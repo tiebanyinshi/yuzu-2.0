@@ -187,6 +187,8 @@ export interface QueuedOrder {
   createdAt: string;
   /** 存下这一单时登录的账号：只补发本账号存的（换了账号登录的不发，lib/localOps 同一个道理） */
   staffId: number;
+  /** 存下这一单时所在的门店：换了店的不发（桌号、厨房按门店分；能进几家店的账号换店后不能把上一家的单发到这一家） */
+  storeId: number;
   /** 门店系统明确拒绝了、「结果待确认」那一格又被占着：拒绝的原因（中文）。有这一项的不再补发，等那一格空出来转过去 */
   refused?: string;
 }
@@ -212,7 +214,7 @@ const lineOk = (l: unknown) =>
  * 认不出的、格式多一项少一项的都不列、不发（lib/localOps 的 accept 同一个道理）
  */
 function wellFormed(q: unknown): q is QueuedOrder {
-  if (!isObject(q) || !isObject(q.body) || typeof q.key !== 'string' || !UUID.test(q.key) || !intIn(q.staffId, 1) || !intIn(q.quantity, 1)) return false;
+  if (!isObject(q) || !isObject(q.body) || typeof q.key !== 'string' || !UUID.test(q.key) || !intIn(q.staffId, 1) || !intIn(q.storeId, 1) || !intIn(q.quantity, 1)) return false;
   if (typeof q.createdAt !== 'string' || (q.refused !== undefined && typeof q.refused !== 'string')) return false;
   const b = q.body;
   return (
@@ -265,14 +267,14 @@ function allQueued(): QueuedOrder[] {
   return queueCache;
 }
 
-let mineCache: { from: QueuedOrder[]; staffId: number; list: QueuedOrder[] } | null = null;
+let mineCache: { from: QueuedOrder[]; staffId: number; storeId: number; list: QueuedOrder[] } | null = null;
 
-/** 这个账号存着、还没补发的单（按存下的先后）；同一份存储没变时返回同一个数组 */
-export function queuedOrders(staffId: number): QueuedOrder[] {
+/** 这个账号在这家店存着、还没补发的单（按存下的先后）；同一份存储没变时返回同一个数组 */
+export function queuedOrders(staffId: number, storeId: number): QueuedOrder[] {
   const all = allQueued();
-  if (mineCache && mineCache.from === all && mineCache.staffId === staffId) return mineCache.list;
-  const list = all.filter((q) => q.staffId === staffId);
-  mineCache = { from: all, staffId, list };
+  if (mineCache && mineCache.from === all && mineCache.staffId === staffId && mineCache.storeId === storeId) return mineCache.list;
+  const list = all.filter((q) => q.staffId === staffId && q.storeId === storeId);
+  mineCache = { from: all, staffId, storeId, list };
   return list;
 }
 
@@ -323,11 +325,11 @@ function subscribeQueue(fn: () => void) {
 
 const NO_QUEUE: QueuedOrder[] = [];
 
-/** 这台平板上这个账号存着、还没补发的单 */
-export function useQueuedOrders(staffId: number): QueuedOrder[] {
+/** 这台平板上这个账号在这家店存着、还没补发的单 */
+export function useQueuedOrders(staffId: number, storeId: number): QueuedOrder[] {
   return useSyncExternalStore(
     subscribeQueue,
-    () => queuedOrders(staffId),
+    () => queuedOrders(staffId, storeId),
     () => NO_QUEUE,
   );
 }

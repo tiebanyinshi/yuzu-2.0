@@ -145,7 +145,7 @@ type Overlay =
 export function EmenuPage() {
   const qc = useQueryClient();
   const can = useCan();
-  const { staff } = useSession();
+  const { staff, store } = useSession();
   const menuQ = useQuery({ queryKey: MENU_KEY, queryFn: () => api.get<EmenuMenu>('/api/emenu/menu'), refetchInterval: 15_000, staleTime: 5_000 });
   const menu = menuQ.data ?? null;
 
@@ -173,8 +173,18 @@ export function EmenuPage() {
   // 断网应急（餐厅第 3b 批）：连不上门店系统（连续两次问不到，lib/connection）时，自助餐区的桌只填桌号照样能点，
   // 单先存在这台平板上（queued），网通了按先后自动补发。店里没设自助餐区的照旧（下单报连不上）
   const link = useConnection();
-  const queued = useQueuedOrders(staff.id);
+  const queued = useQueuedOrders(staff.id, store.id);
   const offlineMode = link.state === 'offline' && buffetTablesOf(menu).length > 0 && !inStudioPreview();
+  /**
+   * 结果待确认的那一单是从现在这份「未下单」发出去的（菜还留在这里；原样重提用记下的原请求，不用它）。
+   * 刷新后恢复的（RESTORE_MS 内）有待确认的一律当作是它的
+   */
+  const [heldCart, setHeldCart] = useState<CartLine[] | null>(() => (pending && saved?.cart.length ? saved.cart : null));
+  /**
+   * 有一单结果待确认时先处理它、不加菜不下单。断网时例外（ZB27）：那一单要等网通了才处理得了，下一位照样能点、单存在平板上；
+   * 但发出那一单的这份「未下单」不放开——再拿它下一单，那一单要是其实下成了就重复了。清空了（换下一位）才算新的
+   */
+  const holdForPending = !!pending && (!offlineMode || heldCart === cart);
   // UI 工作台的版面（8.1.1）：预览码 > 已发布的最新一版 > 内置的默认版面；新的一版只在停在起始页、没有弹窗时才换（GZ6）
   const layout = useEmenuLayout(menuQ.data ?? null, phase === 'start' && !overlay);
   const lastTouch = useRef(saved?.touchedAt ?? Date.now());
@@ -381,7 +391,7 @@ export function EmenuPage() {
   const addSpec = useCallback(
     (dish: EmenuDishView, spec: EmenuSpecView, open: boolean, from?: Element) => {
       const name = dishNames(dish, shown).main;
-      if (pending) return say(m.pendingFirst);
+      if (holdForPending) return say(m.pendingFirst);
       const block = dishBlock(dish, open);
       if (block) return say(m.dishBlocked(name, blockLabel(block, shown).main));
       if (spec.state === 'unavailable') return say(m.dishBlocked(name, blockLabel('unavailable', shown).main));
@@ -403,7 +413,7 @@ export function EmenuPage() {
       if (from) flyToOrder(from);
       say(m.added(name, specLabel(spec, shown)));
     },
-    [cart, pending, say, shown, m, setOverlay],
+    [cart, holdForPending, say, shown, m, setOverlay],
   );
 
   /**
@@ -645,7 +655,7 @@ export function EmenuPage() {
     if (flushing.current || connectionSnapshot().state === 'offline') return;
     flushing.current = true;
     try {
-      for (const q of queuedOrders(staff.id)) {
+      for (const q of queuedOrders(staff.id, store.id)) {
         if (q.refused) {
           handOver(q, q.refused);
           continue;
@@ -663,7 +673,7 @@ export function EmenuPage() {
     } finally {
       flushing.current = false;
     }
-  }, [qc, handOver, staff.id]);
+  }, [qc, handOver, staff.id, store.id]);
   const waiting = queued.length > 0;
   // 每 15 秒一轮；断网、页面在后台不发，网通了、切回来马上发；「结果待确认」那一格空出来也马上转（pending 变了重来）
   useLivePoll(
@@ -894,7 +904,7 @@ export function EmenuPage() {
                           bump={bump}
                           pending={!!pending}
                           onSearch={() => setOverlay({ kind: 'search' })}
-                          onOrder={() => setOverlay(pending ? { kind: 'pending' } : { kind: 'drawer', tab: 'cart' })}
+                          onOrder={() => setOverlay(holdForPending ? { kind: 'pending' } : { kind: 'drawer', tab: 'cart' })}
                           onTag={() => setOverlay({ kind: 'end' })}
                           onLang={langOn ? toggleLang : undefined}
                         />
@@ -969,7 +979,7 @@ export function EmenuPage() {
               guestLoading={guestQ.isFetching}
               tableName={session.tableName}
               remarkText={remarkText}
-              locked={!!pending}
+              locked={holdForPending}
               problem={cartProblem}
               callStaff={requirePin}
               onQuantity={setQuantity}
@@ -1022,7 +1032,11 @@ export function EmenuPage() {
               onResolved={(next) => setSession(next)}
               onSubmit={async (next, pin) => {
                 // 断网（餐厅第 3b 批）：只填桌号的这一单先存在这台平板上（存不下不让下），回到起始页给下一位；网通了自动补发。
-                // 不等「结果待确认」那一单处理完：那一单要等网通了才处理得了，断网期间照样要能点
+                // 不等「结果待确认」那一单处理完：那一单要等网通了才处理得了，断网期间照样要能点（发出那一单的这份未下单除外）
+                if (holdForPending) {
+                  setOverlay({ kind: 'pending' });
+                  return;
+                }
                 if (offlineMode && next.visitId === 0) {
                   const placedAt = new Date().toISOString();
                   const queuedBody: EmenuOrderBody = {
@@ -1044,7 +1058,7 @@ export function EmenuPage() {
                     expectedTotal: overlay.total,
                     queuedAt: placedAt,
                   };
-                  if (!enqueueOrder({ key: queuedBody.clientKey, body: queuedBody, quantity: count, createdAt: placedAt, staffId: staff.id })) {
+                  if (!enqueueOrder({ key: queuedBody.clientKey, body: queuedBody, quantity: count, createdAt: placedAt, staffId: staff.id, storeId: store.id })) {
                     setOpNote({ error: both((t) => t.queueFailed) });
                     return;
                   }
@@ -1079,6 +1093,8 @@ export function EmenuPage() {
                   customNote: remark.custom.trim(),
                   expectedTotal: overlay.total,
                 };
+                // 从这份未下单发出：结果待确认期间（断网也一样）不能再拿它下一单
+                setHeldCart(cart);
                 const result = await send({ key: body.clientKey, body, quantity: count, createdAt: new Date().toISOString() }, pin, false);
                 if (result.outcome === 'uncertain') setOverlay({ kind: 'pending' });
                 // 价格、沽清、时段刚变过的：马上取一次最新的菜单

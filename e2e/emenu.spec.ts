@@ -1429,22 +1429,25 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     const menu: EmenuMenu = { ...syntheticMenu({ requirePin: true, buffetAreas: ['自助区'] }), tables: [{ name: 'A01', area: '自助区' }] };
     const posts: Record<string, unknown>[] = [];
     let net: 'up' | 'down' = 'up';
-    let answer: 'ok' | 'cleared' = 'ok';
+    let answer: 'ok' | 'cleared' | 'server-error' = 'ok';
+    /** 只填桌号时门店系统回的「这张桌这次开台」 */
+    const tableGuest = () => ({ visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: 'A01', sessionNo: 'T0001' } });
     await page.route('**/api/ping', (route) => (net === 'down' ? route.abort('internetdisconnected') : route.continue()));
     await page.route('**/api/emenu/**', async (route) => {
       const req = route.request();
       const url = new URL(req.url());
       if (net === 'down') return route.abort('internetdisconnected');
       if (url.pathname === '/api/emenu/menu') return route.fulfill({ json: menu });
-      if (url.pathname === '/api/emenu/table') return route.fulfill({ json: { tableName: 'A01', buffet: true, guest: null } });
+      if (url.pathname === '/api/emenu/table') return route.fulfill({ json: { tableName: 'A01', buffet: true, guest: tableGuest() } });
       if (url.pathname === '/api/emenu/orders' && req.method() === 'POST') {
         const body = req.postDataJSON() as Record<string, unknown> & { expectedTotal: number };
         posts.push(body);
         if (answer === 'cleared') {
           return route.fulfill({ status: 409, json: { error: { code: 'OFFLINE_TABLE_CLEARED', message: '桌 A01 12:10 清过台，平板 12:03 存的这一单没有发给厨房' } } });
         }
-        const guest = { visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: 'A01', sessionNo: 'T0001' } };
-        return route.fulfill({ json: { orderNo: 'D0001', tableName: 'A01', guests: 2, total: body.expectedTotal, quantity: 1, waiterName: '一号桌平板', replayed: false, guest } });
+        // 服务器出错（5xx）：事务可能已经提交，结果不确定
+        if (answer === 'server-error') return route.fulfill({ status: 502, json: { error: { code: 'BAD_GATEWAY', message: '服务器出错' } } });
+        return route.fulfill({ json: { orderNo: 'D0001', tableName: 'A01', guests: 2, total: body.expectedTotal, quantity: 1, waiterName: '一号桌平板', replayed: false, guest: tableGuest() } });
       }
       if (url.pathname.startsWith('/api/emenu/orders/by-key/')) return route.fulfill({ json: { found: false, abandoned: false } });
       return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '没有' } } });
@@ -1510,13 +1513,14 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(typeof saved[0]!.body.queuedAt).toBe('string');
     expect(posts).toHaveLength(0);
 
-    // 本机存储谁都能改：别的账号存的、格式不对的一条，不列、不发（只补发本账号存的那种单）
+    // 本机存储谁都能改：别的账号存的、别的门店存的、格式不对的，不列、不发（只补发本账号在这家店存的那种单）
     await page.evaluate(
       (own) => {
         const list = JSON.parse(localStorage.getItem('yuzu.emenu.queue.v1') ?? '[]') as Record<string, unknown>[];
         const forged = { ...own, key: '00000000-0000-4000-8000-000000000001', staffId: 999_999, body: { ...(own.body as object), clientKey: '00000000-0000-4000-8000-000000000001' } };
         const extra = { ...own, key: '00000000-0000-4000-8000-000000000002', body: { ...(own.body as object), clientKey: '00000000-0000-4000-8000-000000000002', visitId: 7, tagCode: 'A8060' } };
-        localStorage.setItem('yuzu.emenu.queue.v1', JSON.stringify([...list, forged, extra]));
+        const otherStore = { ...own, key: '00000000-0000-4000-8000-000000000003', storeId: 999_999, body: { ...(own.body as object), clientKey: '00000000-0000-4000-8000-000000000003' } };
+        localStorage.setItem('yuzu.emenu.queue.v1', JSON.stringify([...list, forged, extra, otherStore]));
       },
       saved[0]! as unknown as Record<string, unknown>,
     );
@@ -1528,7 +1532,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(posts[0]).not.toHaveProperty('pin');
     await expect(page.getByTestId('emenu-queue-bar')).toHaveCount(0);
     // 本账号那一单删掉了，这一轮补发就走完了（一轮只发本账号的）：另外两条原样留着、没有发
-    await expect.poll(async () => (await queue()).map((q) => q.key)).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
+    await expect.poll(async () => (await queue()).map((q) => q.key)).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003']);
     expect(posts).toHaveLength(1);
     await page.evaluate(() => localStorage.removeItem('yuzu.emenu.queue.v1'));
 
@@ -1542,6 +1546,49 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await page.getByTestId('emenu-queue-bar').click();
     await expect(page.getByTestId('emenu-pending')).toContainText('补发时门店系统没收');
     await expect(page.getByTestId('emenu-pending')).toContainText('清过台');
+    await page.getByTestId('emenu-pending-close').click();
+
+    // ⑤ 有一单结果待确认（上面转进去的）时又断网：下一位照样能点、单存在平板上（ZB27，Codex #304）；待确认那一单原样留着
+    const pendingKey = () => page.evaluate(() => (JSON.parse(localStorage.getItem('yuzu.emenu.pending.v1') ?? 'null') as { key: string } | null)?.key ?? null);
+    const stuckKey = await pendingKey();
+    expect(stuckKey).not.toBeNull();
+    await goOffline();
+    await orderOffline();
+    expect(await queue()).toHaveLength(1);
+    expect(await pendingKey()).toBe(stuckKey);
+
+    // ⑥ 从这份「未下单」发出的那一单结果待确认，接着断网：这份未下单不放开（再拿它下一单，那一单要是其实下成了就重复了）
+    await clearEmenuStorage(page);
+    net = 'up';
+    answer = 'server-error';
+    await page.reload();
+    await expect(page.getByTestId('emenu-start')).toBeVisible();
+    await page.getByTestId('emenu-start').click();
+    await page.getByTestId('emenu-field-table').click();
+    await page.getByTestId('emenu-key-clear').click();
+    for (const d of '01') await page.getByTestId(`emenu-key-${d}`).click();
+    await page.getByTestId('emenu-field-guests').click();
+    await page.getByTestId('emenu-key-clear').click();
+    await page.getByTestId('emenu-key-2').click();
+    await page.getByTestId('emenu-ask-go').click();
+    await expect(page.getByTestId('emenu-header')).toBeVisible();
+    await page.getByTestId('emenu-add-1').click();
+    await page.getByTestId('emenu-order-open').click();
+    await page.getByTestId('emenu-submit').click();
+    const confirm = page.getByTestId('emenu-confirm');
+    for (const d of '123456') await confirm.getByTestId(`emenu-key-${d}`).click();
+    await confirm.getByTestId('emenu-confirm-go').click();
+    await expect(page.getByTestId('emenu-pending')).toBeVisible();
+    const sentKey = await pendingKey();
+    expect(sentKey).not.toBeNull();
+    await page.getByTestId('emenu-pending-close').click();
+    await goOffline();
+    await page.getByTestId('emenu-add-1').click();
+    await expect(page.getByTestId('emenu-toast')).toContainText('上一单结果待确认');
+    await page.getByTestId('emenu-order-open').click();
+    await expect(page.getByTestId('emenu-pending')).toBeVisible();
+    expect(await queue()).toEqual([]);
+    expect(await pendingKey()).toBe(sentKey);
     await clearEmenuStorage(page);
   });
 });

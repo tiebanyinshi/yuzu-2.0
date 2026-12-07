@@ -80,7 +80,7 @@ beforeAll(async () => {
   const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '小炒肉', category: '热菜', price: 5800 });
   item['小炒肉'] = c.body.items.find((i: { name: string }) => i.name === '小炒肉').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/items', { items: [{ id: item['小炒肉'], stationId, slot: 'restaurant:餐饮' }] })).status).toBe(200);
-  for (const name of ['Z1', 'Z2', 'Z3', 'Z4']) {
+  for (const name of ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7']) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name, area: '自助区', seats: 4 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     table[name] = r.body.tables.find((t: { name: string }) => t.name === name).id;
@@ -171,5 +171,35 @@ describe('断网补单', () => {
     const later = await tabletOrder({ table: 'Z4', queuedAt: new Date() });
     expect(later.status, JSON.stringify(later.body)).toBe(200);
     expect((await openSessionOf(table.Z4!)).length).toBe(1);
+  });
+
+  it('存下以后坐着的客人换了桌的也不补发（Codex #304）：换台把开台挪到新桌，原来那张桌上查不到后来清台；后来坐下的客人账上不记上一拨的菜', async () => {
+    const opened = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: table.Z5, guests: 2 });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    const placed = minutesAgo(2);
+    // 换到 Z6、在 Z6 清台；后来又有一拨客人坐 Z5
+    const moved = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${opened.body.id}/move`, { toTableId: table.Z6, reason: '客人要换桌' });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    const cleared = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${opened.body.id}/buffet-clear`, { clientKey: randomUUID() });
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+    const next = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: table.Z5, guests: 3 });
+    expect(next.status, JSON.stringify(next.body)).toBe(200);
+    const bill = async () => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM bill_lines bl JOIN table_sessions s ON s.bill_id = bl.bill_id WHERE s.id = ${next.body.id}`)[0]!.n;
+    const before = await bill();
+    const key = randomUUID();
+    const r = await tabletOrder({ table: 'Z5', queuedAt: placed, key });
+    expect(r.status).toBe(409);
+    expect(code(r)).toBe('OFFLINE_TABLE_CLEARED');
+    expect((r.body as { error: { message: string } }).error.message).toContain('换过台');
+    expect(await orderRow(key)).toBeUndefined();
+    expect(await bill()).toBe(before);
+    // 只换了台、还没清台的也一样：原来这张桌上的客人已经不在了
+    const third = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: table.Z7, guests: 2 });
+    const placed2 = minutesAgo(1);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${third.body.id}/move`, { toTableId: table.Z6, reason: '客人要换桌' })).status).toBe(200);
+    const r2 = await tabletOrder({ table: 'Z7', queuedAt: placed2 });
+    expect(r2.status).toBe(409);
+    expect(code(r2)).toBe('OFFLINE_TABLE_CLEARED');
+    expect(await openSessionOf(table.Z7!)).toEqual([]);
   });
 });

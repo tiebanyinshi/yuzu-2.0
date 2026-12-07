@@ -836,17 +836,23 @@ async function placeTableOrder(
 }
 
 /**
- * 断网补单（第 3b 批）：平板存下这一单以后这张桌清过台的不补发——那是上一拨客人点的，补发会给这张桌另开一台、厨房白做。
+ * 断网补单（第 3b 批）：平板存下这一单以后，这张桌清过台、或者坐着的那拨客人换到别的桌去了的，不补发——那是上一拨客人点的，
+ * 补发会给这张桌另开一台、或者记到后来坐下的客人账上，厨房白做。换台要单独看：换台把那一次开台整个挪到新桌上，
+ * 原来这张桌上就查不到它后来清台了（table_session_moves 记着从哪张桌换走的）。
  * 拒绝后平板把这一单转进「结果待确认」，请服务员问一下客人、作废这一单。清台以后又开的台不算（同一拨客人可能是服务员在桌台页先开的）
  */
 async function assertNotClearedSince(tx: Tx, deps: Deps, t: { id: number; name: string }, placedAt: Date) {
-  const [cleared] = await tx<{ closedAt: Date }[]>`
-    SELECT closed_at FROM table_sessions WHERE table_id = ${t.id} AND closed_at > ${placedAt} ORDER BY closed_at LIMIT 1`;
-  if (!cleared) return;
+  const [left] = await tx<{ at: Date; moved: boolean }[]>`
+    SELECT at, moved FROM (
+      SELECT closed_at AS at, false AS moved FROM table_sessions WHERE table_id = ${t.id} AND closed_at > ${placedAt}
+      UNION ALL
+      SELECT created_at AS at, true AS moved FROM table_session_moves WHERE from_table_id = ${t.id} AND created_at > ${placedAt}
+    ) x ORDER BY at LIMIT 1`;
+  if (!left) return;
   const tz = deps.config.timezone;
   throw conflict(
     'OFFLINE_TABLE_CLEARED',
-    `桌 ${t.name} ${clockIn(tz, new Date(cleared.closedAt))} 清过台，平板 ${clockIn(tz, placedAt)} 存的这一单没有发给厨房：请服务员问一下客人还要不要，要的在点单页重新点`,
+    `桌 ${t.name} ${clockIn(tz, new Date(left.at))} ${left.moved ? '换过台（客人换到别的桌了）' : '清过台'}，平板 ${clockIn(tz, placedAt)} 存的这一单没有发给厨房：请服务员问一下客人还要不要，要的在点单页重新点`,
   );
 }
 
