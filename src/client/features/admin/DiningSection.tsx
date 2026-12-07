@@ -619,7 +619,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
           htmlFor="station-parent"
           hint={hasChildren ? '这个档口下面挂着分档口，是总档口，不能再挂到别的档口下面（只分一层）' : '选了上级就是分档口：一道菜出一张分单；上级（总档口）出一张总单，列它和分档口的菜'}
         >
-          <Select id="station-parent" value={parent} disabled={hasChildren} onChange={(e) => setParent(e.target.value)} data-testid="dining-station-parent">
+          <Select id="station-parent" value={parent} disabled={hasChildren || busy} onChange={(e) => setParent(e.target.value)} data-testid="dining-station-parent">
             <option value="">没有（独立档口或总档口）</option>
             {parents.map((s) => (
               <option key={s.id} value={s.id}>

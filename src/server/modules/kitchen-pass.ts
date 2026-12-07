@@ -3,7 +3,7 @@
 // · 传菜方案按店（ZB3）：不出传菜单 / 传菜口（总档口各配一台传菜口打印机）/ 区域（各区域配一台，「其他」接没桌号、没分区或区域没配的，ZB16）。
 //   切换只影响之后下的单（已登记的厨房单照旧打）；换方案不清掉另一个方案配的打印机，切回来不用重配。
 // 锁的顺序（docs/LOCKING.md 第 5 节）：改档口的上级——档口行（自己和新的上级，按 id 升序 FOR UPDATE）→ 本店的出单打印机映射；
-// 存传菜方案——这家店的方案一行（插入或更新，即锁住）→ 删了重插传菜口、区域打印机。
+// 存传菜方案——这家店的方案一行（没有先插入，再 FOR UPDATE）→ 删了重插传菜口、区域打印机。
 
 import { z } from 'zod';
 import { TABLE_ZONES, type KitchenPassConfig } from '@shared/dining';
@@ -80,11 +80,10 @@ const PassInput = z
 export async function saveKitchenPass(tx: Tx, raw: unknown, ctx: OpContext) {
   const input = parse(PassInput, raw);
   const store = currentStoreId();
-  // 这家店的方案一行：插入或更新，即锁住（两个人同时存，后存的等前一个存完）
+  // 这家店的方案一行：没有先插一行「不出」，再 FOR UPDATE 锁住后读原来的方案（两个人同时存，后存的等前一个存完、读到前一个存的）
+  await tx`INSERT INTO kitchen_pass_settings (store_id, mode, updated_by) VALUES (${store}, 'none', ${ctx.actor.id}) ON CONFLICT (store_id) DO NOTHING`;
   const [before] = await tx<{ mode: KitchenPassMode }[]>`SELECT mode FROM kitchen_pass_settings WHERE store_id = ${store} FOR UPDATE`;
-  await tx`
-    INSERT INTO kitchen_pass_settings (store_id, mode, updated_by) VALUES (${store}, ${input.mode}, ${ctx.actor.id})
-    ON CONFLICT (store_id) DO UPDATE SET mode = EXCLUDED.mode, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+  await tx`UPDATE kitchen_pass_settings SET mode = ${input.mode}, updated_by = ${ctx.actor.id}, updated_at = now() WHERE store_id = ${store}`;
   const stationIds = input.passPrinters.map((p) => p.stationId);
   const stations = stationIds.length
     ? await tx<{ id: number; name: string; parentId: number | null }[]>`SELECT id, name, parent_id FROM kitchen_stations WHERE id IN ${tx(stationIds)} ORDER BY id`
