@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
 import { CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
-import { entryOf, faceEntryOf, faceQuiet, faceShownOf, faceToSettle, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
+import { closedTextOf, entryOf, faceEntryOf, faceQuiet, faceShownOf, faceToSettle, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
 import { sameCamera } from '../src/client/features/canteen-terminal/FacePanel';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
@@ -79,6 +79,29 @@ describe('自动刷脸（8.4.x）', () => {
     // 刷新页面以后没有在路上的：存着的都去作废
     expect(faceToSettle(pending, new Set())).toEqual(pending);
     expect(faceToSettle(pending, new Set(['a', 'b']))).toEqual([]);
+  });
+});
+
+describe('不在开饭时间那条字（店主 2026-12-07 FV26）', () => {
+  const meals = [
+    { meal: 'dinner', start: '17:00', end: '20:00', enabled: true },
+    { meal: 'breakfast', start: '07:00', end: '09:00', enabled: true },
+    { meal: 'lunch', start: '11:00', end: '13:30', enabled: true },
+    { meal: 'supper', start: '22:00', end: '01:00', enabled: false },
+  ] as Parameters<typeof closedTextOf>[0];
+  it('写下一餐几点开始；最后一餐过了写明天的第一餐；关着的餐次不算', () => {
+    expect(closedTextOf(meals, 9 * 60 + 30)).toBe('现在不是开饭时间 · 下一餐 午餐 11:00 开始');
+    expect(closedTextOf(meals, 14 * 60)).toBe('现在不是开饭时间 · 下一餐 晚餐 17:00 开始');
+    expect(closedTextOf(meals, 21 * 60)).toBe('现在不是开饭时间 · 下一餐 早餐 07:00 开始');
+  });
+  it('一餐都没开：只写前半句', () => {
+    expect(closedTextOf([], 600)).toBe('现在不是开饭时间');
+    expect(
+      closedTextOf(
+        meals.map((m) => ({ ...m, enabled: false })),
+        600,
+      ),
+    ).toBe('现在不是开饭时间');
   });
 });
 
