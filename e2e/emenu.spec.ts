@@ -1510,13 +1510,27 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(typeof saved[0]!.body.queuedAt).toBe('string');
     expect(posts).toHaveLength(0);
 
+    // 本机存储谁都能改：别的账号存的、格式不对的一条，不列、不发（只补发本账号存的那种单）
+    await page.evaluate(
+      (own) => {
+        const list = JSON.parse(localStorage.getItem('yuzu.emenu.queue.v1') ?? '[]') as Record<string, unknown>[];
+        const forged = { ...own, key: '00000000-0000-4000-8000-000000000001', staffId: 999_999, body: { ...(own.body as object), clientKey: '00000000-0000-4000-8000-000000000001' } };
+        const extra = { ...own, key: '00000000-0000-4000-8000-000000000002', body: { ...(own.body as object), clientKey: '00000000-0000-4000-8000-000000000002', visitId: 7, tagCode: 'A8060' } };
+        localStorage.setItem('yuzu.emenu.queue.v1', JSON.stringify([...list, forged, extra]));
+      },
+      saved[0]! as unknown as Record<string, unknown>,
+    );
+
     // ③ 网通了：自动补发（同一个编号、带平板下单的时刻、不带密码），发完上方那一条没了
     await goOnline();
     await expect.poll(() => posts.length, { timeout: 20_000 }).toBe(1);
     expect(posts[0]).toMatchObject({ clientKey: saved[0]!.key, queuedAt: saved[0]!.body.queuedAt, visitId: 0, tagCode: '' });
     expect(posts[0]).not.toHaveProperty('pin');
     await expect(page.getByTestId('emenu-queue-bar')).toHaveCount(0);
-    expect(await queue()).toEqual([]);
+    await page.waitForTimeout(1000);
+    expect(posts).toHaveLength(1);
+    expect((await queue()).map((q) => q.key)).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
+    await page.evaluate(() => localStorage.removeItem('yuzu.emenu.queue.v1'));
 
     // ④ 补发被门店系统拒绝（存下以后这张桌清过台）：转进「结果待确认」，上方写补发没成，点一下打开、写着原因
     await goOffline();

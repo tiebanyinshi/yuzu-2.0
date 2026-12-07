@@ -31,6 +31,7 @@ import {
 } from '@shared/emenu';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { connectionSnapshot, useConnection } from '../../lib/connection';
+import { useLivePoll } from '../../lib/livePoll';
 import { homeIsEmenu } from '../../lib/landing';
 import { useCan, useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
@@ -172,7 +173,7 @@ export function EmenuPage() {
   // 断网应急（餐厅第 3b 批）：连不上门店系统（连续两次问不到，lib/connection）时，自助餐区的桌只填桌号照样能点，
   // 单先存在这台平板上（queued），网通了按先后自动补发。店里没设自助餐区的照旧（下单报连不上）
   const link = useConnection();
-  const queued = useQueuedOrders();
+  const queued = useQueuedOrders(staff.id);
   const offlineMode = link.state === 'offline' && buffetTablesOf(menu).length > 0 && !inStudioPreview();
   // UI 工作台的版面（8.1.1）：预览码 > 已发布的最新一版 > 内置的默认版面；新的一版只在停在起始页、没有弹窗时才换（GZ6）
   const layout = useEmenuLayout(menuQ.data ?? null, phase === 'start' && !overlay);
@@ -644,7 +645,7 @@ export function EmenuPage() {
     if (flushing.current || connectionSnapshot().state === 'offline') return;
     flushing.current = true;
     try {
-      for (const q of queuedOrders()) {
+      for (const q of queuedOrders(staff.id)) {
         if (q.refused) {
           handOver(q, q.refused);
           continue;
@@ -662,14 +663,16 @@ export function EmenuPage() {
     } finally {
       flushing.current = false;
     }
-  }, [qc, handOver]);
+  }, [qc, handOver, staff.id]);
   const waiting = queued.length > 0;
-  useEffect(() => {
-    if (!waiting || link.state === 'offline') return;
-    void flushQueue();
-    const t = window.setInterval(() => void flushQueue(), 15_000);
-    return () => window.clearInterval(t);
-  }, [waiting, link.state, flushQueue, pending?.key]);
+  // 每 15 秒一轮；断网、页面在后台不发，网通了、切回来马上发；「结果待确认」那一格空出来也马上转（pending 变了重来）
+  useLivePoll(
+    async () => {
+      if (waiting) await flushQueue();
+    },
+    [waiting, flushQueue, pending?.key],
+    { intervalMs: 15_000 },
+  );
   /** 最上面那一条：断网了、几单待补发、几单补发没成（点一下打开结果待确认） */
   const stuck = queued.filter((q) => q.refused).length + (pending?.refused ? 1 : 0);
   const bar = offlineMode
@@ -1041,7 +1044,7 @@ export function EmenuPage() {
                     expectedTotal: overlay.total,
                     queuedAt: placedAt,
                   };
-                  if (!enqueueOrder({ key: queuedBody.clientKey, body: queuedBody, quantity: count, createdAt: placedAt })) {
+                  if (!enqueueOrder({ key: queuedBody.clientKey, body: queuedBody, quantity: count, createdAt: placedAt, staffId: staff.id })) {
                     setOpNote({ error: both((t) => t.queueFailed) });
                     return;
                   }
