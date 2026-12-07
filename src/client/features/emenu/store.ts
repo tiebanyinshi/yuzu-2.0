@@ -93,6 +93,11 @@ export const rememberTable = (name: string) => void write(TABLE_KEY, name);
 
 // ───────────────────────── 结果待确认 ─────────────────────────
 
+export interface OrderOrigin {
+  storeId: number;
+  staffId: number;
+}
+
 export interface PendingOrder {
   key: string;
   /** 原请求（不含点单密码）：重新提交时原样再发 */
@@ -102,6 +107,19 @@ export interface PendingOrder {
   createdAt: string;
   /** 断网时存在平板上、补发时门店系统明确拒绝了转过来的（餐厅第 3b 批）：拒绝的原因（中文） */
   refused?: string;
+  /** 从离线队列转来时沿用原门店和原平板账号。 */
+  origin?: OrderOrigin;
+}
+
+export function pendingIsHere(order: PendingOrder, here: OrderOrigin): boolean {
+  if (order.origin) return order.origin.storeId === here.storeId && order.origin.staffId === here.staffId;
+  // 旧版已转出的离线单没有来源，保留原记录，不能猜是哪家店。旧在线单照常处理。
+  return order.body.queuedAt === undefined && order.refused === undefined;
+}
+
+/** 传给门店系统的是请求前提，原请求体及编号照旧。 */
+export function orderUrl(path: string, origin?: OrderOrigin): string {
+  return origin ? `${path}?pendingStoreId=${origin.storeId}&pendingStaffId=${origin.staffId}` : path;
 }
 
 const listeners = new Set<() => void>();
@@ -139,8 +157,16 @@ function notify() {
  */
 export function savePending(p: PendingOrder): 'saved' | 'failed' | 'other' {
   const cur = current();
-  if (cur?.key === p.key) return 'saved'; // 原样重提：记录已在本机
-  if (cur) return 'other';
+  if (cur?.key === p.key) {
+    if (!cur.origin && !p.origin) return 'saved';
+    if (!p.origin) return 'other';
+    if (cur.origin) return pendingIsHere(cur, p.origin) ? 'saved' : 'other';
+    // 旧版可能已另存待确认却未删原队列。只有同编号、同原请求才能补回来源。
+    if (cur.body.queuedAt === undefined || JSON.stringify(cur.body) !== JSON.stringify(p.body)) return 'other';
+    p = { ...cur, origin: p.origin };
+  } else if (cur) {
+    return 'other';
+  }
   if (!write(PENDING_KEY, p)) return 'failed';
   notify();
   return 'saved';

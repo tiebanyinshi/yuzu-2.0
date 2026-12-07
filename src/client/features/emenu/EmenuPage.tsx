@@ -64,6 +64,8 @@ import {
   savePending,
   saveState,
   usePendingOrder,
+  orderUrl,
+  pendingIsHere,
   useQueuedOrders,
   type CartLine,
   type PendingOrder,
@@ -169,7 +171,9 @@ export function EmenuPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<number | null>(null);
   const [bump, setBump] = useState(0);
-  const pending = usePendingOrder();
+  const storedPending = usePendingOrder();
+  const pending = storedPending && pendingIsHere(storedPending, { storeId: store.id, staffId: staff.id }) ? storedPending : null;
+  const hiddenPending = !!storedPending && !pending;
   // 断网应急（餐厅第 3b 批）：连不上门店系统（连续两次问不到，lib/connection）时，自助餐区的桌只填桌号照样能点，
   // 单先存在这台平板上（queued），网通了按先后自动补发。店里没设自助餐区的照旧（下单报连不上）
   const link = useConnection();
@@ -499,11 +503,12 @@ export function EmenuPage() {
         setOpNote({ error: message });
         return { outcome: 'rejected' as const, message };
       };
+      if (!pendingIsHere(p, { storeId: store.id, staffId: staff.id })) return rejected(both((t) => t.pendingOtherContext));
       const saved = savePending(p);
       // 这台平板上还有另一单结果待确认：先处理完，不发新的（也不覆盖那一单的记录）
       if (saved === 'other') {
-        setOverlay({ kind: 'pending' });
-        return rejected(both((t) => t.otherPending));
+        if (pending) setOverlay({ kind: 'pending' });
+        return rejected(both((t) => (pending ? t.otherPending : t.pendingOtherContext)));
       }
       // 记录存不进这台平板：一旦回复丢了就找不回原编号，所以这一单不发
       if (saved === 'failed') return rejected(both((t) => t.storeFailed));
@@ -511,7 +516,7 @@ export function EmenuPage() {
       sending.current = p.key;
       opBegin();
       try {
-        const order = await api.post<EmenuOrderResult>('/api/emenu/orders', { ...p.body, pin });
+        const order = await api.post<EmenuOrderResult>(orderUrl('/api/emenu/orders', p.origin), { ...p.body, pin });
         removePending(p.key);
         finish(order);
         return { outcome: 'ok' };
@@ -519,6 +524,11 @@ export function EmenuPage() {
         // 第一次发被「连不上服务器、没发出去」挡下（8.1.3）：等同明确拒绝，这一单没下、菜还在；重提时照旧待确认
         const error = isRetry ? raw : notSentAsRejection(raw);
         if (isRejected(error)) {
+          // 另一页面换了店或账号时，原单仍待核对，不能作废或删除。
+          if (error.code === 'EMENU_PENDING_CONTEXT_CHANGED') {
+            setOpNote({ error: both((t) => t.pendingOtherContext) });
+            return { outcome: 'uncertain' };
+          }
           // 点单密码不对、锁了、这位员工没有权限：门店系统在动账单之前就拒绝了，这一次什么都没做
           const pinProblem = PIN_ERRORS.includes(error.code) || error.status === 401;
           if (!isRetry) {
@@ -536,7 +546,7 @@ export function EmenuPage() {
             // 重提被明确拒绝，不代表之前那次结果不明的请求不会随后生效：先在门店系统作废编号，再下结论
             let fenced: EmenuOpLookup | null = null;
             try {
-              fenced = await api.post<EmenuOpLookup>(`/api/emenu/orders/by-key/${p.key}/abandon`, { pin });
+              fenced = await api.post<EmenuOpLookup>(orderUrl(`/api/emenu/orders/by-key/${p.key}/abandon`, p.origin), { pin });
             } catch {
               /* 作废没有完成，下面按待确认处理 */
             }
@@ -563,7 +573,7 @@ export function EmenuPage() {
         opEnd();
       }
     },
-    [finish, setOverlay, qc],
+    [finish, setOverlay, qc, pending, store.id, staff.id],
   );
 
   const settle = useCallback(
@@ -597,7 +607,7 @@ export function EmenuPage() {
     try {
       settle(
         pending.key,
-        await api.get<EmenuOpLookup>(`/api/emenu/orders/by-key/${pending.key}`),
+        await api.get<EmenuOpLookup>(orderUrl(`/api/emenu/orders/by-key/${pending.key}`, pending.origin)),
         both((t) => t.checkMiss(requirePin)),
       );
     } catch (error) {
@@ -615,7 +625,7 @@ export function EmenuPage() {
       try {
         settle(
           pending.key,
-          await api.post<EmenuOpLookup>(`/api/emenu/orders/by-key/${pending.key}/abandon`, { pin }),
+          await api.post<EmenuOpLookup>(orderUrl(`/api/emenu/orders/by-key/${pending.key}/abandon`, pending.origin), { pin }),
           both((t) => t.abandonUnfinished),
         );
       } catch (error) {
@@ -642,7 +652,9 @@ export function EmenuPage() {
    * 与原样重提被拒绝一样先作废再下结论）。那一格被占着的先留在存着的单里、标上原因，下一轮再转。
    */
   const handOver = useCallback((q: QueuedOrder, reason: string): boolean => {
-    if (savePending({ key: q.key, body: q.body, quantity: q.quantity, createdAt: q.createdAt, refused: reason }) !== 'saved') {
+    const origin = { storeId: q.storeId, staffId: q.staffId };
+    const record = { key: q.key, body: q.body, quantity: q.quantity, createdAt: q.createdAt, refused: reason, origin };
+    if (savePending(record) !== 'saved') {
       if (q.refused !== reason) markQueuedRefused(q.key, reason);
       return false;
     }
@@ -661,11 +673,15 @@ export function EmenuPage() {
           continue;
         }
         try {
-          const order = await api.post<EmenuOrderResult>('/api/emenu/orders', q.body);
+          const order = await api.post<EmenuOrderResult>(orderUrl('/api/emenu/orders', q), q.body);
           dequeueOrder(q.key);
           qc.setQueryData(guestKeyOf(order.guest), order.guest);
         } catch (error) {
-          const later = !isRejected(error) || error.status === 401 || error.status === 429 || ['BUSY', 'RATE_LIMITED', 'OVERLOADED', 'BLOB_STORE_UNAVAILABLE'].includes(error.code);
+          const later =
+            !isRejected(error) ||
+            error.status === 401 ||
+            error.status === 429 ||
+            ['BUSY', 'RATE_LIMITED', 'OVERLOADED', 'BLOB_STORE_UNAVAILABLE', 'EMENU_PENDING_CONTEXT_CHANGED'].includes(error.code);
           if (later) break;
           handOver(q, reasonOf(error).zh);
         }
@@ -691,7 +707,9 @@ export function EmenuPage() {
       ? { text: m.queueRefusedBar(stuck), tone: 'alert' as const, open: !!pending?.refused }
       : waiting
         ? { text: m.queueBar(queued.length), tone: 'calm' as const }
-        : null;
+        : hiddenPending
+          ? { text: m.pendingOtherContext, tone: 'alert' as const }
+          : null;
 
   // ───────────── 页面 ─────────────
   // 每一页菜单页的上下文（8.1.6，QZ4）：按分类各一份、只在分类或「闪一下的那道菜」变了时换新的——菜单页用 memo 包着，

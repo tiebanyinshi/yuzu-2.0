@@ -202,4 +202,51 @@ describe('断网补单', () => {
     expect(code(r2)).toBe('OFFLINE_TABLE_CLEARED');
     expect(await openSessionOf(table.Z7!)).toEqual([]);
   });
+
+  it('同店另一平板也不能查回、重提或作废带原操作人上下文的离线单', async () => {
+    await createStaff(ctx.sql, { username: 'pad2', displayName: '同店另一台平板', role: 'tablet', password: PASSWORD, mustChangePassword: false });
+    const another = await login(ctx.app, 'pad2');
+    const me = await api<{ store: { id: number } }>(ctx.app, pad, 'GET', '/api/auth/me');
+    expect(me.status).toBe(200);
+    const scope = new URLSearchParams({ pendingStoreId: String(me.body.store.id), pendingStaffId: String(padId) }).toString();
+    const body = (key: string) => ({
+      clientKey: key,
+      visitId: 0,
+      tagCode: '',
+      tableName: 'Z1',
+      guests: 2,
+      lines: [{ itemId: item['小炒肉']!, quantity: 1 }],
+      avoid: [],
+      serve: null,
+      customNote: '',
+      expectedTotal: 5800,
+      queuedAt: new Date().toISOString(),
+    });
+    const postedKey = randomUUID();
+    const posted = await api(ctx.app, pad, 'POST', `/api/emenu/orders?${scope}`, body(postedKey));
+    expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+    const pendingKey = randomUUID();
+    const pendingBody = body(pendingKey);
+
+    const denied = [
+      await api(ctx.app, another, 'GET', `/api/emenu/orders/by-key/${postedKey}?${scope}`),
+      await api(ctx.app, another, 'POST', `/api/emenu/orders?${scope}`, pendingBody),
+      await api(ctx.app, another, 'POST', `/api/emenu/orders/by-key/${pendingKey}/abandon?${scope}`, {}),
+    ];
+    for (const result of denied) {
+      expect.soft(result.status).toBe(409);
+      expect.soft(code(result)).toBe('EMENU_PENDING_CONTEXT_CHANGED');
+    }
+    expect(await orderRow(pendingKey)).toBeUndefined();
+    const pending = await api(ctx.app, pad, 'GET', `/api/emenu/orders/by-key/${pendingKey}?${scope}`);
+    expect(pending.status).toBe(200);
+    expect(pending.body).toEqual({ found: false, abandoned: false });
+
+    const accepted = await api(ctx.app, pad, 'POST', `/api/emenu/orders?${scope}`, pendingBody);
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    const found = await api(ctx.app, pad, 'GET', `/api/emenu/orders/by-key/${pendingKey}?${scope}`);
+    expect(found.status).toBe(200);
+    expect(found.body).toMatchObject({ found: true });
+    expect(Number((await orderRow(pendingKey))?.waiterId)).toBe(padId);
+  });
 });
