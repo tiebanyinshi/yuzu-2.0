@@ -75,7 +75,7 @@ export async function closeRoomSession(deps: Deps, sessionId: number, raw: unkno
     if (s.mergedInto || sub) throw conflict('TABLE_MERGED', '并着台的先拆台，再结单');
     // ZB14：没上的菜按出品单算（赠送的那一行明细已作废、菜照出，也算；与自助桌清台同一个口径）
     const unserved = await tx<{ name: string; quantity: number; status: string }[]>`
-      SELECT l.name, k.quantity, k.status FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
+      SELECT l.name, k.quantity - k.served_qty AS quantity, k.status FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
       WHERE k.table_session_id = ${s.id} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
     if (unserved.length) {
       const names = unserved.slice(0, MAX_LISTED).map((d) => `${d.name}×${d.quantity}`);
