@@ -27,6 +27,22 @@ const ANOMALY_LABELS: Record<string, string> = {
   refund: '退款单',
   refund_void: '作废退款单',
   member_refund: '储值退回',
+  company_charge: '公司承担',
+  ticket_downgrade: '门票降档',
+  bill_unlock: '解开锁单',
+  ticket_discount: '门票打折',
+  line_discount: '单项打折',
+  group_buy: '团购券',
+  manual_epay: '手工电子支付',
+  deposit_refund: '押金 / 预付退款',
+  ar_charge: '挂账',
+  round_off: '自动抹零',
+  wallet_bind: '补记会员用储值',
+  no_dispatch: '只记账不派钟',
+  away_overdue: '外出满 24 小时',
+  away_no_prepay: '外出没收预付',
+  pay_refund_back: '收款中原路退回',
+  pay_refund_offline: '线下已退',
 };
 
 /** 当前门店某一营业日的事实包（调用方在只读快照里调） */

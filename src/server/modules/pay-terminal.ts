@@ -39,6 +39,8 @@ import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { lockPaymentShift, openShiftOf } from './shifts';
+import { loadSettings } from './settings';
+import { businessDateOf } from '@shared/business-date';
 
 /** 支付中超过这么久没结果的去支付方撤单 */
 export const PAYING_CLOSE_AFTER_MS = 5 * 60_000;
@@ -379,6 +381,9 @@ export async function processRefunds(deps: Deps, ids: number[]): Promise<void> {
 
 const Reason = z.string('请写原因').trim().min(2, '请写原因（至少 2 个字）').max(200, '原因最多 200 个字');
 
+/** 退款这一刻的营业日（审计记上，日报按它找） */
+const refundDate = async (db: Db, deps: Deps) => businessDateOf(new Date(), deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
+
 /** 没入账的扫码收款整笔原路退回 */
 export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, actor: Actor, ip?: string): Promise<PayTxView> {
   const input = parse(z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'), reason: Reason }), raw);
@@ -403,6 +408,8 @@ export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, a
       targetId: txId,
       detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: Number(t.amountCents), reason: input.reason },
       ip,
+      // CX70：进那一天的日报「收款中原路退回」
+      businessDate: await refundDate(tx, deps),
     });
     return [id];
   });
@@ -451,6 +458,8 @@ export async function resolveRefund(deps: Deps, refundId: number, raw: unknown, 
       targetId: refundId,
       detail: { op: input.action, ...(input.action === 'offline' ? { note: input.note } : {}) },
       ip,
+      // CX70：改成线下已退的进那一天的日报「线下已退」
+      businessDate: await refundDate(tx, deps),
     });
     return Number(r.txId);
   });
