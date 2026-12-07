@@ -6,9 +6,11 @@
 // 授权人与原因记在改票种记录上。
 // 1205-00（店主 2026-12-05）：票种还记含的餐限哪几段、这张票吃哪一段收多少、时段票（夜间票）的起止；时段票只能在时段里入场、开票、改成它
 // （接待、改票种、结账补选都经 assertTicketWindow）。1206-06 起入场、离场都在时段里才按时段票的一口价，过了时段按 12 / 24 小时档。
+// 店主 2026-12-07：12 / 24 小时拆成两种票种——票种记时长 hours，保存时只给一个价（price）、一个含几餐（meals），照 ticketTiers 存进两档列；
+// 不带 hours 的照旧按两档存（升级前的写法，hours 记空）。
 
 import { z } from 'zod';
-import { inTicketWindow, isFreeTicket, isTicketCut, ticketChangeNeedsGrant, ticketWindowOf, ticketWindowText, type TicketType } from '@shared/checkout';
+import { inTicketWindow, isFreeTicket, isTicketCut, ticketChangeNeedsGrant, ticketTiers, ticketWindowOf, ticketWindowText, type TicketHours, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 import type { VisitDetail } from '@shared/frontdesk';
 import type { Db, Sql, Tx } from '../../db';
@@ -24,7 +26,7 @@ import { loadTicketPick, pickViewOf, pickVisitTicket } from './ticket-pick';
 
 export async function listTicketTypes(db: Db, all = false): Promise<TicketType[]> {
   return db<TicketType[]>`
-    SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick
+    SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick, hours
     FROM ticket_types WHERE ${all} OR active ORDER BY sort_order, id`;
 }
 
@@ -33,10 +35,10 @@ export async function resolveTicketType(db: Db, id: number | undefined): Promise
   const [row] =
     id === undefined
       ? await db<TicketType[]>`
-          SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick
+          SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick, hours
           FROM ticket_types WHERE is_default`
       : await db<TicketType[]>`
-          SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick
+          SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick, hours
           FROM ticket_types WHERE id = ${id}`;
   if (id !== undefined && (!row || !row.active)) throw unprocessable('TICKET_UNAVAILABLE', '所选票种不存在或已停用，请重新选择');
   return row ?? null;
@@ -59,18 +61,27 @@ export function assertTicketWindow(type: Pick<TicketType, 'name' | 'windowStart'
   }
 }
 
+const mealCount = z.number('餐数必须是整数').int('餐数必须是整数').min(0, '餐数不能是负数').max(9, '最多 9 餐');
+
 const TicketTypeInput = z
   .object({
     name: z.string().trim().min(1, '请填写票种名称').max(32, '名称最多 32 字'),
-    price12h: cents('12 小时档价格'),
-    price24h: cents('24 小时档价格'),
+    // 店主 2026-12-07：时长 12 / 24 小时，带了就只看 price、meals（照 ticketTiers 存两档）；不带或为空的照旧给两档的价（升级前的写法）
+    hours: z
+      .union([z.literal(12), z.literal(24)], '时长只能是 12 或 24 小时')
+      .nullable()
+      .optional(),
+    price: cents('票价').optional(),
+    meals: mealCount.optional(),
+    price12h: cents('12 小时档价格').optional(),
+    price24h: cents('24 小时档价格').optional(),
     note: z.string().trim().max(100, '说明最多 100 字').default(''),
     active: z.boolean().default(true),
     isDefault: z.boolean().default(false),
     sortOrder: z.number().int().min(0).max(9999).default(0),
     // 8.2.8 含几餐：不带的修改时照旧、新建时为 0
-    meals12h: z.number('餐数必须是整数').int('餐数必须是整数').min(0, '餐数不能是负数').max(9, '最多 9 餐').optional(),
-    meals24h: z.number('餐数必须是整数').int('餐数必须是整数').min(0, '餐数不能是负数').max(9, '最多 9 餐').optional(),
+    meals12h: mealCount.optional(),
+    meals24h: mealCount.optional(),
     // 1205-00：含的餐限哪几段（空 = 哪一段都算）、这张票吃哪一段收多少（分）、时段票的起止（一天里的第几分钟）；不带的修改时照旧、新建时为空
     mealPeriods: z
       .array(z.enum(MEAL_PERIOD_KEYS, '餐段不正确'))
@@ -88,7 +99,12 @@ const TicketTypeInput = z
     // 1206-07：参与结账时按实际定票种；不带的修改时照旧、新建时不参与
     autoPick: z.boolean('参与自动判定不正确').optional(),
   })
-  .refine((v) => v.price24h >= v.price12h, { message: '24 小时档价格不能低于 12 小时档', path: ['price24h'] })
+  .refine((v) => (v.hours ? v.price !== undefined : v.price12h !== undefined && v.price24h !== undefined), {
+    message: '请填写票价',
+    path: ['price'],
+  })
+  .refine((v) => !!v.hours || (v.price24h ?? 0) >= (v.price12h ?? 0), { message: '24 小时档价格不能低于 12 小时档', path: ['price24h'] })
+  .refine((v) => !v.hours || (v.windowStart ?? null) === null, { message: '时段票（夜间票）不分 12 / 24 小时', path: ['hours'] })
   .refine((v) => (v.windowStart === undefined) === (v.windowEnd === undefined) && (v.windowStart === null) === (v.windowEnd === null), {
     message: '时段票的开始和结束要一起填（不是时段票两个都空着）',
     path: ['windowEnd'],
@@ -109,23 +125,29 @@ export async function saveTicketType(sql: Sql, id: number | null, raw: TicketTyp
     let before: TicketType | undefined;
     if (id) {
       [before] = await tx<TicketType[]>`
-        SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick
+        SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick, hours
         FROM ticket_types WHERE id = ${id} FOR UPDATE`;
       if (!before) throw notFound('票种不存在');
     }
+    // 12 / 24 小时票：一个价、一个含几餐照 ticketTiers 存两档（含几餐没带的照这种票原来的）；两档的照旧
+    const hours = input.hours ?? null;
+    const tiers = hours
+      ? ticketTiers(hours, input.price!, input.meals ?? (before ? (hours === 12 ? before.meals12h : before.meals24h) : 0))
+      : { price12h: input.price12h!, price24h: input.price24h!, meals12h: input.meals12h ?? before?.meals12h ?? 0, meals24h: input.meals24h ?? before?.meals24h ?? 0 };
     // 没带的几样：修改时照旧、新建时为 0 / 空
     const meals = {
-      meals12h: input.meals12h ?? before?.meals12h ?? 0,
-      meals24h: input.meals24h ?? before?.meals24h ?? 0,
+      meals12h: tiers.meals12h,
+      meals24h: tiers.meals24h,
       mealPeriods: input.mealPeriods ?? before?.mealPeriods ?? [],
       mealPrices: input.mealPrices ?? before?.mealPrices ?? {},
-      windowStart: input.windowStart === undefined ? (before?.windowStart ?? null) : input.windowStart,
-      windowEnd: input.windowEnd === undefined ? (before?.windowEnd ?? null) : input.windowEnd,
+      // 12 / 24 小时票不是时段票（改成 12 / 24 小时的，原来的时段去掉）
+      windowStart: hours ? null : input.windowStart === undefined ? (before?.windowStart ?? null) : input.windowStart,
+      windowEnd: hours ? null : input.windowEnd === undefined ? (before?.windowEnd ?? null) : input.windowEnd,
       autoPick: input.autoPick ?? before?.autoPick ?? false,
     };
     if (id) {
       await tx`
-        UPDATE ticket_types SET name = ${input.name}, price_12h = ${input.price12h}, price_24h = ${input.price24h}, note = ${input.note},
+        UPDATE ticket_types SET name = ${input.name}, hours = ${hours}, price_12h = ${tiers.price12h}, price_24h = ${tiers.price24h}, note = ${input.note},
                                 active = ${input.active}, is_default = ${input.isDefault}, sort_order = ${input.sortOrder},
                                 meals_12h = ${meals.meals12h}, meals_24h = ${meals.meals24h}, meal_periods = ${meals.mealPeriods}::text[],
                                 meal_prices = ${tx.json(meals.mealPrices as never)}, window_start = ${meals.windowStart}, window_end = ${meals.windowEnd},
@@ -133,8 +155,8 @@ export async function saveTicketType(sql: Sql, id: number | null, raw: TicketTyp
         WHERE id = ${id}`;
     } else {
       await tx`
-        INSERT INTO ticket_types (name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick)
-        VALUES (${input.name}, ${input.price12h}, ${input.price24h}, ${input.note}, ${input.active}, ${input.isDefault}, ${input.sortOrder},
+        INSERT INTO ticket_types (name, hours, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick)
+        VALUES (${input.name}, ${hours}, ${tiers.price12h}, ${tiers.price24h}, ${input.note}, ${input.active}, ${input.isDefault}, ${input.sortOrder},
                 ${meals.meals12h}, ${meals.meals24h}, ${meals.mealPeriods}::text[], ${tx.json(meals.mealPrices as never)}, ${meals.windowStart}, ${meals.windowEnd}, ${meals.autoPick})`;
     }
     await writeAudit(tx, {
@@ -142,7 +164,7 @@ export async function saveTicketType(sql: Sql, id: number | null, raw: TicketTyp
       action: 'ticket_type_saved',
       targetType: 'ticket_type',
       targetId: id ?? undefined,
-      detail: { name: input.name, before: before ?? null, after: { ...input, ...meals } },
+      detail: { name: input.name, before: before ?? null, after: { ...input, hours, price12h: tiers.price12h, price24h: tiers.price24h, ...meals } },
       ip: ctx.ip,
     });
   });
@@ -181,14 +203,15 @@ export async function setVisitTicket(deps: Deps, visitId: number, raw: unknown, 
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
     assertBillUnlocked(visit);
-    const [cur] = await tx<{ ticketTypeId: number | null; price12h: number | null; price24h: number | null; tagCode: string; checkedInAt: string }[]>`
-      SELECT v.ticket_type_id, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, t.code AS tag_code, v.checked_in_at
-      FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${visitId}`;
+    const [cur] = await tx<{ ticketTypeId: number | null; price12h: number | null; price24h: number | null; hours: TicketHours | null; tagCode: string; checkedInAt: string }[]>`
+      SELECT v.ticket_type_id, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, tt.hours, t.code AS tag_code, v.checked_in_at
+      FROM visits v JOIN hand_tags t ON t.id = v.tag_id LEFT JOIN ticket_types tt ON tt.id = v.ticket_type_id WHERE v.id = ${visitId}`;
     if (cur!.ticketTypeId === input.ticketTypeId) throw badRequest('票种没有变化');
     const type = (await resolveTicketType(tx, input.ticketTypeId))!;
     // 1205-00：时段票（夜间票）只能在时段里改成它，而且客人是在时段里入场的
     assertTicketWindow(type, { at, checkedInAt: cur!.checkedInAt }, deps.config.timezone);
-    const current = cur!.ticketTypeId === null ? null : { price12h: cur!.price12h!, price24h: cur!.price24h! };
+    // 现在的票：留存的票价 + 票种的时长（12 小时票的 24 小时档不拿来比，见 isTicketCut）
+    const current = cur!.ticketTypeId === null ? null : { price12h: cur!.price12h!, price24h: cur!.price24h!, hours: cur!.hours === null ? null : (Number(cur!.hours) as TicketHours) };
     let approval: TicketApproval | null = null;
     if (ticketChangeNeedsGrant(type, current)) {
       if (!input.grantId) throw ticketAuthRequired([{ tagCode: cur!.tagCode, ticketTypeId: type.id, name: type.name, free: isFreeTicket(type) }]);
@@ -253,10 +276,11 @@ export async function visitTicket(db: Db, visitId: number, at: Date, today: stri
       segmentsDelta: number;
       windowStart: number | null;
       windowEnd: number | null;
+      hours: number | null;
     }[]
   >`
     SELECT v.ticket_type_id AS type_id, t.name, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.checked_in_at, v.ticket_end_at,
-           v.member_id, v.status, v.ticket_segments_delta AS segments_delta, t.window_start, t.window_end
+           v.member_id, v.status, v.ticket_segments_delta AS segments_delta, t.window_start, t.window_end, t.hours
     FROM visits v LEFT JOIN ticket_types t ON t.id = v.ticket_type_id WHERE v.id = ${visitId}`;
   if (!v || v.typeId === null) return null;
   const rules = await loadFrontdeskRules(db);
@@ -272,6 +296,7 @@ export async function visitTicket(db: Db, visitId: number, at: Date, today: stri
     typeId: v.typeId,
     name: v.name!,
     ...prices,
+    hours: v.hours === null ? null : (Number(v.hours) as TicketHours),
     segments: p.segments,
     tierLabel: p.tierLabel,
     amount: p.ticketAmount,

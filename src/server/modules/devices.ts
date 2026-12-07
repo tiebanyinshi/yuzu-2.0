@@ -712,9 +712,11 @@ export async function resumeWaitingJobs(deps: Deps, opts: { now?: Date; log?: (m
       WHERE status = 'waiting' RETURNING id`;
     return { resumed: 0, expired: dropped.length };
   }
+  // 厨房单（餐厅第 1 批，ZB7）不过期：等多久都按顺序补打，只有人点「不用打了」才不打（docs/DINING_BUFFET_ROOM.md 第 4.2 节）
   const expired = await sql`
     UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_WAIT_EXPIRED', error_message = ${`等打印机恢复超过 ${printWaitMinutes} 分钟，没有再打`}, finished_at = now()
     WHERE status = 'waiting' AND first_waited_at < ${new Date(now.getTime() - printWaitMinutes * 60_000)}
+      AND kind <> 'kitchen_ticket'
     RETURNING id`;
   const ready = await sql<{ deviceId: number }[]>`
     SELECT DISTINCT j.device_id FROM device_jobs j JOIN devices d ON d.id = j.device_id

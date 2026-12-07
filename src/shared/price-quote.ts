@@ -2,13 +2,14 @@
 // 只读生效中的价目表算一笔，不开单、不写库；页面与用例共用这一份算法（docs/PRICE_CATALOG.md 第 6 节，PC15–PC17）。
 // 金额一律整数分。
 
+import type { TicketHours } from './checkout';
 import type { PriceCatalogEntry } from './price-catalog';
 
 /**
  * 门票（1206-03 起不在价目表里管，只在「价目与套餐 → 门票」配）：试算里每个票种的 12 小时、24 小时档各算一项，与价目表的项目一起搜、一起算。
- * 停用的、这一档是 0 元（免票）的不列。id 用负数，与价目表的条目分开
+ * 12 / 24 小时票（店主 2026-12-07 拆成两种）只列它那一种时长。停用的、这一档是 0 元（免票）的不列。id 用负数，与价目表的条目分开
  */
-export function ticketQuoteEntries(types: readonly { id: number; name: string; price12h: number; price24h: number; active: boolean }[]): PriceCatalogEntry[] {
+export function ticketQuoteEntries(types: readonly { id: number; name: string; hours?: TicketHours | null; price12h: number; price24h: number; active: boolean }[]): PriceCatalogEntry[] {
   const out: PriceCatalogEntry[] = [];
   for (const t of types) {
     if (!t.active) continue;
@@ -16,7 +17,7 @@ export function ticketQuoteEntries(types: readonly { id: number; name: string; p
       [12, t.price12h],
       [24, t.price24h],
     ] as const) {
-      if (!(cents > 0)) continue;
+      if (!(cents > 0) || (t.hours && t.hours !== hours)) continue;
       out.push({
         id: -(t.id * 2 + (hours === 24 ? 1 : 0)),
         sheet: 'store',

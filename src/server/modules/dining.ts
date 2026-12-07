@@ -64,6 +64,8 @@ import { comboPartsOf, withDishOptions } from './dish-options';
 import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
+import { loadSettings } from './settings';
+import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenTickets } from './kitchen-print';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
@@ -237,6 +239,11 @@ export async function createKitchenItems(
   if (args.backfill) {
     await recordRecipeUsage(tx, made);
     await recordPartUsage(tx, madeParts);
+  } else {
+    // 餐厅第 1 批（docs/DINING_BUFFET_ROOM.md 第 4 节）：这一单进了哪几个档口（含套餐在别的档口单独出的），配了出单打印机的各登记一张厨房单；
+    // 补录纸质单的菜早已上过，不出单
+    const stationIds = args.lines.flatMap((l) => [l.stationId, ...(l.parts ?? []).map((p) => p.stationId ?? l.stationId)]);
+    await registerKitchenTickets(tx, { orderNo, stationIds, date: args.date, at: args.at, actorId: args.actor.id });
   }
   return orderNo;
 }
@@ -300,11 +307,23 @@ const defaultPrice = (prices: TierPrice[]) => {
   return prices.find((p) => p.tier === tier)?.price ?? prices[0]!.price;
 };
 
+/** 这家店给档口配出单打印机（一店一档口一行；已核对过是本店能用的小票机） */
+async function setStationPrinter(tx: Tx, stationId: number, deviceId: number, staffId: number) {
+  await tx`
+    INSERT INTO kitchen_station_printers (store_id, station_id, device_id, updated_by) VALUES (${currentStoreId()}, ${stationId}, ${deviceId}, ${staffId})
+    ON CONFLICT (store_id, station_id) DO UPDATE SET device_id = EXCLUDED.device_id, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+}
+
 async function stationsWithCount(db: Db): Promise<KitchenStation[]> {
+  // 餐厅第 1 批：带上这家店给档口配的出单打印机与它现在怎样（后台档口页、厨房屏用；档口全公司一套，打印机各店各配）
   return db<KitchenStation[]>`
     SELECT s.id, s.name, s.sort_order, s.active,
-           (SELECT count(*) FROM service_items i WHERE i.station_id = s.id AND i.active)::int AS item_count
-    FROM kitchen_stations s ORDER BY s.sort_order, s.id`;
+           (SELECT count(*) FROM service_items i WHERE i.station_id = s.id AND i.active)::int AS item_count,
+           sp.device_id AS printer_device_id, d.name AS printer_name, d.enabled AS printer_enabled, d.status AS printer_status, d.status_code AS printer_status_code
+    FROM kitchen_stations s
+    LEFT JOIN kitchen_station_printers sp ON sp.station_id = s.id AND sp.store_id = ${currentStoreId()}
+    LEFT JOIN devices d ON d.id = sp.device_id
+    ORDER BY s.sort_order, s.id`;
 }
 
 /**
@@ -465,6 +484,8 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
     dishes: dishes.map((d) => ({ ...d, limitChange: changes.get(d.id) ?? null })),
     today: t!,
     parts: parts.filter((p) => p.status === 'queued' || p.status === 'cooking' || (p.status === 'done' && openMain.has(p.kitchenItemId))),
+    // 餐厅第 1 批：没打出来的厨房单、档口打印机的问题（厨房屏顶上的横幅）
+    print: await kitchenPrintAlerts(db, now),
   };
 }
 
@@ -745,6 +766,9 @@ export async function diningAdmin(db: Db): Promise<DiningAdmin> {
   const rules = await loadDiningRules(db);
   const outlets = diningOutletsOf(rules);
   return {
+    // 餐厅第 1 批：档口可以选的出单打印机、打印方式（本机打印时厨房单不出）
+    printers: await kitchenPrinterOptions(db),
+    printMode: (await loadSettings(db)).printMode,
     rules,
     rulesUpdatedAt: meta?.updatedAt ? new Date(meta.updatedAt).toISOString() : null,
     rulesUpdatedBy: meta?.updatedBy ?? null,
@@ -800,6 +824,8 @@ const StationInput = z.object({
   name: z.string().trim().min(1, '请填写档口名称').max(MAX_STATION_NAME, `档口名称最多 ${MAX_STATION_NAME} 字`),
   sortOrder: z.number().int().min(0).max(9999).default(0),
   active: z.boolean().default(true),
+  /** 餐厅第 1 批：出单打印机（null 为不出纸单；不带为不改） */
+  printerDeviceId: z.number().int().positive().nullable().optional(),
 });
 /**
  * 菜品的出品档口与点单分类（8.1.7）：两样都可以不带（不带的不改），至少带一样。
@@ -858,8 +884,10 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const [dup] = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE lower(btrim(name)) = lower(${s.name})`;
       if (dup) throw conflict('STATION_NAME_TAKEN', `已有档口「${s.name}」`);
+      await assertStationPrinter(tx, s.printerDeviceId ?? null);
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO kitchen_stations (name, sort_order, active, created_by) VALUES (${s.name}, ${s.sortOrder}, ${s.active}, ${req.actor.id}) RETURNING id`;
+      if (s.printerDeviceId) await setStationPrinter(tx, row!.id, s.printerDeviceId, req.actor.id);
       await writeAudit(tx, { staffId: req.actor.id, action: 'kitchen_station_saved', targetType: 'kitchen_station', targetId: row!.id, detail: { summary: `新建出品档口「${s.name}」` }, ip: req.ip });
     });
     return diningAdmin(sql);
@@ -871,15 +899,30 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const [cur] = await tx<{ name: string }[]>`SELECT name FROM kitchen_stations WHERE id = ${id} FOR UPDATE`;
       if (!cur) throw notFound('档口不存在');
+      // 这家店给这个档口配的出单打印机（档口行锁住以后读；各店各一行）
+      const [had] = await tx<{ deviceId: number; printerName: string }[]>`
+        SELECT sp.device_id, d.name AS printer_name FROM kitchen_station_printers sp JOIN devices d ON d.id = sp.device_id
+        WHERE sp.store_id = ${currentStoreId()} AND sp.station_id = ${id} FOR UPDATE OF sp`;
+      const curPrinter = had ? Number(had.deviceId) : null;
       const [dup] = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE lower(btrim(name)) = lower(${s.name}) AND id <> ${id}`;
       if (dup) throw conflict('STATION_NAME_TAKEN', `已有档口「${s.name}」`);
+      // 餐厅第 1 批：出单打印机（不带的不改）
+      const printer = s.printerDeviceId === undefined ? curPrinter : s.printerDeviceId;
+      const printerChanged = printer !== curPrinter;
+      if (printerChanged) {
+        await assertStationPrinter(tx, printer);
+        if (printer === null) await tx`DELETE FROM kitchen_station_printers WHERE store_id = ${currentStoreId()} AND station_id = ${id}`;
+        else await setStationPrinter(tx, id, printer, req.actor.id);
+      }
       await tx`UPDATE kitchen_stations SET name = ${s.name}, sort_order = ${s.sortOrder}, active = ${s.active}, updated_at = now() WHERE id = ${id}`;
+      const [next] = printerChanged && printer !== null ? await tx<{ name: string }[]>`SELECT name FROM devices WHERE id = ${printer}` : [];
+      const printerText = printerChanged ? `，本店出单打印机 ${had?.printerName ?? '不出纸单'} → ${next?.name ?? '不出纸单'}` : '';
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'kitchen_station_saved',
         targetType: 'kitchen_station',
         targetId: id,
-        detail: { summary: `修改出品档口「${cur.name}」${cur.name !== s.name ? ` → 「${s.name}」` : ''}${s.active ? '' : '（停用）'}` },
+        detail: { summary: `修改出品档口「${cur.name}」${cur.name !== s.name ? ` → 「${s.name}」` : ''}${s.active ? '' : '（停用）'}${printerText}` },
         ip: req.ip,
       });
     });

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { invalidateRevenue, useBusinessToday } from '../../lib/revenue';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { ShieldCheck, Ticket, Undo2 } from 'lucide-react';
-import { CHECKOUT_METHOD_LABELS, checkoutMatches, isFreeTicket, ticketChangeNeedsGrant, type CheckoutDetail, type RefundShiftOptions, type RefundSummary } from '@shared/checkout';
+import { CHECKOUT_METHOD_LABELS, checkoutMatches, isFreeTicket, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type RefundShiftOptions, type RefundSummary } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
 import { ticketGrantCovers, type TicketGrant, type TicketGrantRequest } from '@shared/grants';
 import { describeHours, shiftDate } from '@shared/labels';
@@ -408,7 +408,7 @@ export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; 
   }, [visit]);
   const options = useMemo(() => types.data ?? [], [types.data]);
   const type = options.find((t) => t.id === pick) ?? null;
-  const current = visit.ticket ? { price12h: visit.ticket.price12h, price24h: visit.ticket.price24h } : null;
+  const current = visit.ticket ? { price12h: visit.ticket.price12h, price24h: visit.ticket.price24h, hours: visit.ticket.hours ?? null } : null;
   const needsGrant = !!type && pick !== visit.ticket?.typeId && ticketChangeNeedsGrant(type, current);
   const item = { tagCode: visit.tag.code, ticketTypeId: pick ?? 0 };
   const granted = !!grant && ticketGrantCovers(grant.scope, [item]) && new Date(grant.expiresAt).getTime() > Date.now();
@@ -460,15 +460,7 @@ export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; 
                 <span className="block text-[14px] font-bold">{t.name}</span>
                 {t.note && <span className="block text-[12px] text-ink-3">{t.note}</span>}
               </span>
-              <span className="num text-right text-[12.5px] text-ink-2">
-                {t.price12h || t.price24h ? (
-                  <>
-                    12 小时 <Money cents={t.price12h} className="font-bold" /> · 24 小时 <Money cents={t.price24h} className="font-bold" />
-                  </>
-                ) : (
-                  '免票'
-                )}
-              </span>
+              <span className="num text-right text-[12.5px] font-bold text-ink-2">{ticketPriceText(t)}</span>
             </button>
           </li>
         ))}

@@ -56,6 +56,7 @@
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台
+- [`DINING_BUFFET_ROOM.md`](DINING_BUFFET_ROOM.md)：餐厅：自助餐与包房点餐、厨房打印与防漏单（店主 2026-12-06）
 - [`DINING_V8115.md`](DINING_V8115.md)：8.1.15 餐饮：桌台动作、台账合并退菜、出品口下单权限与房号备注（《浴族系统需求汇总》块 B）
 - [`DINING_V817.md`](DINING_V817.md)：8.1.7 餐饮分区与点菜单（店主 2026-11-18）
 - [`DISHES_V8115.md`](DISHES_V8115.md)：8.1.15 菜品管理（《浴族系统需求汇总》餐饮第 4 条）
@@ -440,6 +441,7 @@
 - [`releases/v8.4.17.md`](releases/v8.4.17.md)：v8.4.17 · 成本卡系统第二批：原料价格浮动、供应链换价、按现价重算
 - [`releases/v8.4.18.md`](releases/v8.4.18.md)：v8.4.18 · 成本卡系统第三批：管理者看板（四个板块每日成本、涨跌曲线、导出）
 - [`releases/v8.4.19.md`](releases/v8.4.19.md)：v8.4.19 · 食堂门口终端自动刷脸：分情况提示与播报（不念名字）
+- [`releases/v8.4.20.md`](releases/v8.4.20.md)：v8.4.20 · 《1206 需求》第四批：结账时按实际定票种（夜间票按时段、满 24 小时另起一张），餐厅入口不拦人
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
