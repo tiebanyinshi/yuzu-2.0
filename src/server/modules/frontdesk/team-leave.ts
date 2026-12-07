@@ -27,6 +27,7 @@ import { masterCovers, quotaCover, type GroupCoverRules, type GroupPayMode, type
 import type { PriceTier } from '@shared/catalog';
 import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
+import { mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -147,6 +148,19 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
       category: null,
       quota: { kind: 'ticket', refId: v.ticket.typeId, tier: null, quantity: 1, amount },
     });
+    // 随票餐费（1206-07）：定出来的票不含、另收的那几餐；与入口照价收的餐一样没有项目编号，部分自付时自付
+    const mealExtra = v.ticket.pick?.mealAmount ?? 0;
+    if (mealExtra > 0) {
+      charges.push({
+        lineId: null,
+        name: mealExtraName(v.ticket.pick!.cards),
+        amount: mealExtra,
+        ticket: false,
+        itemId: null,
+        category: null,
+        quota: { kind: 'item', refId: null, tier: null, quantity: 1, amount: mealExtra },
+      });
+    }
   }
   // 房态中心的房费（福田店：只在收银台结账时挂账，Codex 审查 0fc9eca）：与结账核对同一个算法，按房费项目的挂主规则分；
   // 还登记着的房间下面拦下（离场后房费不能接着涨），在房态中心退了房的到退房那一刻为止，以后不再变

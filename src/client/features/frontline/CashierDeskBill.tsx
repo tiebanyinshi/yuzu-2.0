@@ -13,6 +13,7 @@ import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryE
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
 import { ticketDiscountTag } from '@shared/ticket-discount';
+import { mealExtraLine, mealExtraOf, pickedTicketName, pickNote } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
@@ -574,7 +575,7 @@ export function CashierDeskBill({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">
-                    门票 · {v.ticket.name}
+                    门票 · {pickedTicketName(v.ticket)}
                     {v.ticket.discount && (
                       // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
                       <span
@@ -602,9 +603,15 @@ export function CashierDeskBill({
                       (v.ticket.discount.stale
                         ? ` · 按 ${formatYuan(v.ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
                         : ` · ${v.ticket.discount.reason}（${v.ticket.discount.approvedByName ?? v.ticket.discount.byName}）`)}
-                    {' · 按在店时长计，结账那一刻为准'}
+                    {v.ticket.pick?.auto ? ' · 按吃了哪几餐、在店多久定票种，结账那一刻为准' : ' · 按在店时长计，结账那一刻为准'}
                     {ticketSel && canEdit ? ' · → 降一档、打折、赠送、改价、改票种；整单优惠按 F3 / F4' : ''}
                   </span>
+                  {pickNote(v.ticket) && (
+                    // 1206-06 / 07 / 08：现在按哪种票算、为什么（按实际定票种的）
+                    <span className="block truncate text-[12px] text-pine" title={pickNote(v.ticket)!} data-testid="bill-ticket-pick">
+                      {pickNote(v.ticket)}
+                    </span>
+                  )}
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
                 <span className="flex w-[104px] shrink-0 flex-col items-end">
@@ -612,6 +619,19 @@ export function CashierDeskBill({
                   {!!v.ticket.discount?.discount && <Money cents={v.ticket.amount} className="text-[12px] text-ink-4 line-through" />}
                 </span>
               </button>
+            )}
+            {mealExtraLine(v.ticket) && (
+              // 随票餐费（1206-07）：定出来的票不含的那几餐，结账时随门票另记一行；不能单独改，跟着门票走
+              <div className="flex w-full items-center gap-3 border-b border-line px-5 py-2.5" data-testid="line-meal-extra">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold">{mealExtraLine(v.ticket)!.name}</span>
+                  <span className="block truncate text-[12px] text-ink-3">票里没含的餐，结账时随门票另收</span>
+                </span>
+                <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
+                <span className="flex w-[104px] shrink-0 flex-col items-end">
+                  <Money cents={mealExtraLine(v.ticket)!.amount} className="text-[14px] font-semibold" />
+                </span>
+              </div>
             )}
             {v.lines.map((l) => {
               const voided = l.status === 'voided';
@@ -799,7 +819,11 @@ export function CashierDeskBill({
                 本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
               </span>
               <span>
-                小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
+                小计{' '}
+                <Money
+                  cents={v.bill.amountCents + (v.ticket?.amount ?? 0) + mealExtraOf(v.ticket) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)}
+                  className="text-[15px] font-bold text-ink"
+                />
               </span>
             </div>
           )}

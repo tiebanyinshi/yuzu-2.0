@@ -8,6 +8,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
+import { mealExtraLine, mealExtraOf, pickedTicketName } from '@shared/ticket-pick';
 import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useVisitsBatch } from '../frontdesk/queries';
@@ -88,7 +89,7 @@ function BlockHead({
   onClick: () => void;
   headRef?: (el: HTMLButtonElement | null) => void;
 }) {
-  const subtotal = d ? d.bill.amountCents + (d.ticket?.amount ?? 0) - (d.bill.discountCents ?? 0) : mate.amountCents;
+  const subtotal = d ? d.bill.amountCents + (d.ticket?.amount ?? 0) + mealExtraOf(d.ticket) - (d.bill.discountCents ?? 0) : mate.amountCents;
   return (
     <button
       ref={headRef}
@@ -130,9 +131,15 @@ function MateBlock({ d, mate, on, onPick }: { d: VisitBatchItem | undefined; mat
           )}
           {d.ticket && (
             <button type="button" onClick={() => onPick(TICKET_LINE)} className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-left text-[13.5px]">
-              <span className="min-w-0 flex-1 truncate">门票 · {d.ticket.name}</span>
+              <span className="min-w-0 flex-1 truncate">门票 · {pickedTicketName(d.ticket)}</span>
               <Money cents={d.ticket.amount} className="w-[104px] shrink-0 justify-end" />
             </button>
+          )}
+          {mealExtraLine(d.ticket) && (
+            <div className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-[13.5px]">
+              <span className="min-w-0 flex-1 truncate">{mealExtraLine(d.ticket)!.name}</span>
+              <Money cents={mealExtraLine(d.ticket)!.amount} className="w-[104px] shrink-0 justify-end" />
+            </div>
           )}
           {d.lines
             .filter((l) => l.status === 'active')

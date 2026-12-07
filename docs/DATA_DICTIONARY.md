@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 539 张表、6427 列。
+共 539 张表、6429 列。
 
 ## 目录
 
@@ -1280,6 +1280,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | guests | smallint |  |  | 1 |  |  |
 | ticket_extension_minutes | smallint |  |  | 0 |  |  |
 | ticket_extension_benefit_id | bigint |  | 是 |  | benefits |  |
+| ticket_detail | jsonb |  | 是 |  |  | 1206-06 / 07 / 08：结账时定出来的门票——cards 每张票（票种、档、档位价分、各含哪几餐、另收的餐价分）、reason 为什么、auto 是否按实际判定、mealAmount 随票餐费（分）；只记录，不参与计算；升级前的为空 |
 
 ### checkout_items
 
@@ -3805,7 +3806,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | visit_id | bigint |  |  |  | visits |  |
 | business_date | date |  |  |  |  |  |
 | period | text |  |  |  |  | 餐段：breakfast 早餐 / lunch 午餐 / dinner 晚餐 / supper 夜宵（时间与价钱在餐饮规则里） |
-| kind | text |  |  |  |  | included 含餐抵扣（餐费折成 0）/ paid 裸票照价收 |
+| kind | text |  |  |  |  | included 含餐抵扣（餐费折成 0）/ paid 裸票照价收 / ticket 随门票结（1206-07：那一行折成 0，结账时按定出来的票含不含另收「随票餐费」） |
 | price | bigint |  |  |  |  | 这一餐段的餐费（分，记在那一行明细上的原价） |
 | line_id | bigint |  |  |  | bill_lines | 记在手牌上的那一行餐费明细 |
 | client_key | uuid |  |  |  |  |  |
@@ -7124,6 +7125,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | meal_prices | jsonb |  |  | '{}'::jsonb |  | 1205-00：票不含这一餐（或含的吃满了）时这张票吃这一餐的价，餐段 → 分（正整数）；没写的照餐饮规则里那一段的价，那一段不单独卖的不能吃 |
 | window_start | smallint |  | 是 |  |  | 1205-00 时段票（夜间票）：从一天里的第几分钟起能入场、开票（门店时区）；空 = 不是时段票 |
 | window_end | smallint |  | 是 |  |  | 1205-00 时段票：到一天里的第几分钟为止（不含，不晚于开始的跨过午夜）；门票第一段到入场以后第一次到这一刻为止，之后每 12 小时一段 |
+| auto_pick | boolean |  |  | false |  | 1206-07：参与结账时按实际定票种（在勾了的在用票种里取应收最少的）；默认不参与，免票勾了也不参与 |
 
 ### visit_bill_adjustments
 

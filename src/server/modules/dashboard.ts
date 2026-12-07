@@ -2,13 +2,14 @@
 
 import type { FastifyInstance } from 'fastify';
 import { businessDateOf } from '@shared/business-date';
-import { priceTicket, ticketWindowOf, type CheckoutMethod, type DashboardData } from '@shared/checkout';
+import type { CheckoutMethod, DashboardData } from '@shared/checkout';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { loadFrontdeskRules } from './frontdesk/common';
+import { loadTicketPick, pickVisitTicket } from './frontdesk/index';
 import { loadSettings } from './settings';
 import { memberTicketExtensions } from './ticket-extensions';
 import { storeIn } from '../lib/store-context';
@@ -35,31 +36,37 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
   const { overtimeGraceMinutes } = await loadFrontdeskRules(db);
   const open = await db<
     {
+      id: number;
+      ticketTypeId: number | null;
+      ticketName: string | null;
       checkedInAt: string;
       price12h: number | null;
       price24h: number | null;
       ticketEndAt: string | null;
       memberId: number | null;
-      segmentsDelta: number;
+      ticketSegmentsDelta: number;
       now: string;
-      windowStart: number | null;
-      windowEnd: number | null;
     }[]
   >`
-    SELECT v.checked_in_at, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at, v.member_id, v.ticket_segments_delta AS segments_delta,
-           now() AS now, t.window_start, t.window_end
+    SELECT v.id, v.ticket_type_id, t.name AS ticket_name, v.checked_in_at, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at,
+           v.member_id, v.ticket_segments_delta, now() AS now
     FROM visits v LEFT JOIN ticket_types t ON t.id = v.ticket_type_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
   const extensions = await memberTicketExtensions(
     db,
     open.map((v) => v.memberId),
     today,
   );
+  // 1206-06 / 07 / 08：按实际定票种估（门票 + 随票餐费，结账时两样都收）
+  const pickCtx = await loadTicketPick(
+    db,
+    open.map((v) => Number(v.id)),
+    opts.timeZone,
+  );
   let ticketEstimate = 0;
   for (const v of open) {
-    if (v.price12h === null || v.price24h === null) continue;
     const end = new Date(v.ticketEndAt ?? v.now);
     const extra = v.memberId ? (extensions.get(Number(v.memberId))?.minutes ?? 0) : 0;
-    ticketEstimate += priceTicket({ price12h: v.price12h, price24h: v.price24h }, v.checkedInAt, end, overtimeGraceMinutes + extra, v.segmentsDelta, ticketWindowOf(v, opts.timeZone)).amount;
+    ticketEstimate += pickVisitTicket(pickCtx, v, end, overtimeGraceMinutes + extra)?.amount ?? 0;
   }
   const noTicket = open.filter((v) => v.price12h === null).length;
   const t = await dayNet(db, today);

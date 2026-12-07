@@ -4,8 +4,11 @@
 //     裸票照价收；同一位客人同一营业日同一餐段只登记一次（那一行作废了的可以重新登记）；
 //   · 餐台点菜折零：登记了此刻这一餐的客人在点单页点的餐厅出品口的菜，同一笔里自动折成 0（「自助」）；水吧、果吧、桌台（餐包）照价收；
 //   · 自动折扣记在单项打折那张表（档 auto），结账时照单项打折一起记「单项折扣」。
-// 1205-00（店主 2026-12-05 新规则）：含的餐限票种设的那几段；票不含这一餐（或吃满了）的照票种单写的价、或这一段的价收，这一段「不单独计费」的不能吃
-//   （MEAL_NOT_SOLD）；怎么收由 @shared/dining-meals 的 mealCharge 定，预览与登记同一个算法。
+// 1205-00（店主 2026-12-05 新规则）：含的餐限票种设的那几段；票不含这一餐（或吃满了）的照票种单写的价、或这一段的价收；
+//   怎么收由 @shared/dining-meals 的 mealCharge 定，预览与登记同一个算法。
+// 1206-07（店主 2026-12-06「宵夜等四餐不拦人，按实际用餐自动判定门票种类」）：入口不再拦；票种参与自动判定的客人登记成「随门票结」（kind ticket）：
+//   那一行记这一段的原价、同一笔里自动折成 0，结账时按实际定票种、票里没含的另收「随票餐费」（frontdesk/ticket-pick.ts）。
+//   不参与的（票种没勾、免票、这次来访以前按老规矩收过餐的）照旧含餐 / 照价，不单独卖、票又不含的照这一段的价收。
 // 加锁顺序：入口登记走挂账（postChargesTx：来访 → 账单 → …），先锁来访再核对这一餐有没有登记过；折零在挂账的同一个事务里、写完明细以后记。
 
 import type { FastifyInstance } from 'fastify';
@@ -21,6 +24,7 @@ import {
   mealCharge,
   mealPeriodAt,
   mealPeriodRange,
+  type MealCharge,
   type MealEntryPreview,
   type MealEntryRow,
   type MealPeriod,
@@ -35,7 +39,21 @@ import { currentStoreId } from '../lib/store-context';
 import { loadDiningOutlets } from './dining-v8139';
 import { loadDiningRules } from './dining';
 import { findGuestByTag } from './dining-order-v8115';
-import { assertOpen, awayLockBriefOf, businessDate, hashRequest, insertAutoDiscount, loadBills, loadTags, loadVisitOps, lockVisits, runIdempotent, visitTicket } from './frontdesk/index';
+import {
+  assertOpen,
+  awayLockBriefOf,
+  businessDate,
+  hashRequest,
+  insertAutoDiscount,
+  isAutoPick,
+  loadBills,
+  loadTags,
+  loadTicketPick,
+  loadVisitOps,
+  lockVisits,
+  runIdempotent,
+  visitTicket,
+} from './frontdesk/index';
 
 const EntryInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -43,7 +61,7 @@ const EntryInput = z.object({
   /** 预览时看到的那位客人（Codex 审查：牌刚换过、结账后又发给别人时，不能记到屏幕上没看到的客人头上） */
   visitId: z.number('请先刷手牌看一眼再登记').int().positive(),
   /** 预览时屏幕上的收费（Codex 审查第二轮）：哪一餐、含餐抵扣还是照价、多少钱；提交时对不上（后台刚改了价、票种含餐数）就要重新刷牌看 */
-  expected: z.object({ period: z.enum(MEAL_PERIOD_KEYS), kind: z.enum(['included', 'paid']), price: z.number().int().min(0) }, '请先刷手牌看一眼再登记'),
+  expected: z.object({ period: z.enum(MEAL_PERIOD_KEYS), kind: z.enum(['included', 'paid', 'ticket']), price: z.number().int().min(0) }, '请先刷手牌看一眼再登记'),
 });
 
 /** 此刻的餐段（不在供餐时间为 null） */
@@ -62,18 +80,27 @@ async function entryState(db: Db, visitId: number, date: string, period: string 
   return { entered: !!r?.entered, used: Number(r?.used ?? 0) };
 }
 
-/** 这次来访的票种含几餐、此刻门票几档 → 能用几餐；票种里跟餐有关的那几样（含哪几段、这张票吃哪一段的价，1205-00） */
-async function allowanceOf(db: Db, deps: Deps, visitId: number, at: Date, date: string): Promise<{ allowance: number; ticketName: string | null; rule: TicketMealRule | null }> {
+/**
+ * 这次来访的票种含几餐、此刻门票几档 → 能用几餐；票种里跟餐有关的那几样（含哪几段、这张票吃哪一段的价，1205-00）；
+ * 1206-07：auto = 这位客人参与按实际定票种（登记成随门票结）
+ */
+async function allowanceOf(db: Db, deps: Deps, visitId: number, at: Date, date: string): Promise<{ allowance: number; ticketName: string | null; rule: TicketMealRule | null; auto: boolean }> {
   const ticket = await visitTicket(db, visitId, at, date, deps.config.timezone);
-  if (!ticket) return { allowance: 0, ticketName: null, rule: null };
+  if (!ticket) return { allowance: 0, ticketName: null, rule: null, auto: false };
   const [t] = await db<{ meals12h: number; meals24h: number; mealPeriods: TicketMealRule['mealPeriods']; mealPrices: TicketMealRule['mealPrices'] }[]>`
     SELECT meals_12h, meals_24h, meal_periods, meal_prices FROM ticket_types WHERE id = ${ticket.typeId}`;
+  const ctx = await loadTicketPick(db, [visitId], deps.config.timezone);
   return {
     allowance: mealAllowance(t ? { meals12h: Number(t.meals12h), meals24h: Number(t.meals24h) } : null, ticket.segments),
     ticketName: ticket.name,
     rule: { name: ticket.name, mealPeriods: t?.mealPeriods ?? [], mealPrices: t?.mealPrices ?? {} },
+    auto: isAutoPick(ctx, { id: visitId, ticketTypeId: ticket.typeId, price12h: ticket.price12h, price24h: ticket.price24h }),
   };
 }
+
+/** 这一餐怎么登记：参与按实际定票种的随门票结（记原价、折 0），别的照 mealCharge（不再拦） */
+const chargeOf = (p: MealPeriod, a: { auto: boolean; rule: TicketMealRule | null; allowance: number }, used: number): MealCharge =>
+  a.auto ? { kind: 'ticket', price: p.price } : mealCharge(p, a.rule, a.allowance, used);
 
 async function visitByTag(db: Db, tagCode: string): Promise<{ visitId: number; tagCode: string; guest: string; checkedInAt: string }> {
   const visitId = await findGuestByTag(db, tagCode);
@@ -90,19 +117,18 @@ export async function previewMealEntry(deps: Deps, tagCode: string, now = new Da
   const g = await visitByTag(db, tagCode);
   const date = await businessDate(db, deps, now);
   const p = await periodNow(db, deps, now);
-  const { allowance, ticketName, rule } = await allowanceOf(db, deps, g.visitId, now, date);
+  const a = await allowanceOf(db, deps, g.visitId, now, date);
   const { entered, used } = await entryState(db, g.visitId, date, p?.key ?? null);
   const awayLock = await awayLockBriefOf(db, g.visitId);
-  const charge = p ? mealCharge(p, rule, allowance, used) : null;
+  const charge = p ? chargeOf(p, a, used) : null;
   return {
     ...g,
-    ticketName,
-    period: p ? { key: p.key, label: MEAL_PERIOD_LABELS[p.key], range: mealPeriodRange(p), price: charge && charge.kind !== 'blocked' ? charge.price : p.price } : null,
-    allowance,
+    ticketName: a.ticketName,
+    period: p ? { key: p.key, label: MEAL_PERIOD_LABELS[p.key], range: mealPeriodRange(p), price: charge ? charge.price : p.price } : null,
+    allowance: a.allowance,
     used,
     entered,
-    kind: charge && charge.kind !== 'blocked' ? charge.kind : null,
-    notSold: charge?.kind === 'blocked' ? charge.reason : null,
+    kind: charge ? charge.kind : null,
     awayLock,
   };
 }
@@ -127,11 +153,7 @@ export async function createMealEntry(deps: Deps, raw: unknown, ctx: OpContext):
     if (normalizeTagCode(now?.code ?? '') !== normalizeTagCode(g.tagCode)) throw conflict('VISIT_CHANGED', `这位客人刚换了牌，请重新刷牌核对`);
     const { entered, used } = await entryState(tx, visit.id, date, p.key);
     if (entered) throw conflict('MEAL_ENTERED', `手牌 ${g.tagCode} 今天的${MEAL_PERIOD_LABELS[p.key]}已经登记过了`);
-    const { allowance, rule } = await allowanceOf(tx, deps, visit.id, at, date);
-    const charge = mealCharge(p, rule, allowance, used);
-    // 1205-00：这一段不单独卖、票又不含（或吃满了）的不能吃
-    if (charge.kind === 'blocked') throw unprocessable('MEAL_NOT_SOLD', `手牌 ${g.tagCode}：${charge.reason}`);
-    const { kind, price } = charge;
+    const { kind, price } = chargeOf(p, await allowanceOf(tx, deps, visit.id, at, date), used);
     if (input.expected.period !== p.key || input.expected.kind !== kind || input.expected.price !== price) {
       throw conflict('MEAL_CHANGED', '这一餐的收费刚刚变了（换了餐段、改了价、票种或含餐数），请重新刷牌核对后再登记');
     }
@@ -149,8 +171,10 @@ export async function createMealEntry(deps: Deps, raw: unknown, ctx: OpContext):
     await tx`
       INSERT INTO meal_entries (visit_id, business_date, period, kind, price, line_id, client_key, staff_id, created_at)
       VALUES (${visit.id}, ${date}, ${p.key}, ${kind}, ${price}, ${line.lineId}, ${input.clientKey}, ${ctx.actor.id}, ${at})`;
-    if (kind === 'included') {
-      await insertAutoDiscount(tx, { lineId: line.lineId, billId: visit.billId, amount: price, rule: 'included_meal', reason: '含餐', staffId: ctx.actor.id, opKey: input.clientKey, date, at });
+    if (kind === 'included' || kind === 'ticket') {
+      // 随门票结（1206-07）：这一行同样折成 0，结账时票里没含的另收「随票餐费」
+      const reason = kind === 'ticket' ? '随门票结' : '含餐';
+      await insertAutoDiscount(tx, { lineId: line.lineId, billId: visit.billId, amount: price, rule: 'included_meal', reason, staffId: ctx.actor.id, opKey: input.clientKey, date, at });
     }
     return visit.id;
   });

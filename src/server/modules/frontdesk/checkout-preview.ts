@@ -1,6 +1,6 @@
 // 结账前核对（从 checkout.ts 拆出，收银台抢救 2026-12-05）：按此刻算每张手牌的门票、明细、优惠、押金、会员权益；结账在同一事务里再算一遍。
 
-import { priceTicket, ticketTierLabel, ticketWindowOf, type CheckoutPreview } from '@shared/checkout';
+import type { CheckoutPreview } from '@shared/checkout';
 import { applyGroupBuys } from '@shared/group-buy';
 import { spendRuleOf } from '@shared/spend-quota';
 import type { TicketDiscountView } from '@shared/ticket-discount';
@@ -28,6 +28,7 @@ import { groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { depositsOf } from './tag-deposit-read';
 import { ticketDiscountsOf, ticketDiscountView } from './ticket-line-discount';
+import { loadTicketPick, pickVisitTicket, pickViewOf } from './ticket-pick';
 
 // ───────────────────────── 结账前核对 ─────────────────────────
 
@@ -121,6 +122,8 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       rows.map((r) => Number(r.billId)),
     );
     const deposits = await depositsOf(tx, ids, true);
+    // 1206-06 / 07 / 08：门票按实际定票种（与结账同一个算法、同一份数据）
+    const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);
     for (const d of deposits) {
       const m = members.find((x) => x.id === d.memberId);
       if (m && d.split) {
@@ -133,10 +136,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       const graceMinutes = rules.overtimeGraceMinutes + (extension?.minutes ?? 0);
       const fees = roomFees.filter((f) => f.visitId === Number(r.id));
       const feeAmount = fees.reduce((n, f) => n + f.quote.amount, 0);
-      const t =
-        r.ticketTypeId !== null
-          ? priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), graceMinutes, r.ticketSegmentsDelta, ticketWindowOf(r, deps.config.timezone))
-          : null;
+      const t = pickVisitTicket(pickCtx, r, ticketEnd(r, at), graceMinutes);
       return {
         visitId: r.id,
         visitNo: r.visitNo,
@@ -152,18 +152,19 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         lines: lines.filter((l) => l.billId === r.billId).map(({ billId: _b, ...l }) => ({ ...l, discount: lineDiscounts.byLine.get(Number(l.id)) ?? 0 })),
         ticket: t
           ? {
-              typeId: r.ticketTypeId!,
-              name: r.ticketName!,
+              typeId: t.typeId,
+              name: t.name,
               segments: t.segments,
-              tierLabel: ticketTierLabel(t.segments),
-              amount: t.amount,
+              tierLabel: t.tierLabel,
+              amount: t.ticketAmount,
               stayMinutes: t.stayMinutes,
               nextJumpAt: t.nextJumpAt,
-              nextAmount: t.nextAmount,
+              nextAmount: t.nextTicketAmount,
               endAt: r.ticketEndAt ? new Date(r.ticketEndAt).toISOString() : null,
               segmentsDelta: t.segmentsDelta,
               rawSegments: t.rawSegments,
               discount: null as TicketDiscountView | null,
+              pick: pickViewOf(pickCtx, r, t, ticketEnd(r, at), graceMinutes),
             }
           : null,
         graceMinutes,
@@ -172,6 +173,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         roomFees: fees.map((f) => ({ room: f.label, chargedMinutes: f.quote.chargedMinutes, amount: f.quote.amount })),
         lineDiscount: lineDiscounts.byBill.get(Number(r.billId)) ?? 0,
         serviceFee: 0,
+        // 随票餐费（1206-07）结账时另记一行，算进这位客人的应收
         amount: r.linesAmount + (t?.amount ?? 0) + feeAmount,
       };
     });
@@ -194,6 +196,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         billId: Number(v.billId),
         ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0,
         roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0),
+        mealExtra: v.ticket?.pick?.mealAmount ?? 0,
       })),
     );
     for (const v of visits) {
