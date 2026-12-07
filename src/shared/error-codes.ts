@@ -22,6 +22,7 @@ export const CLIENT_ERROR_CODES = {
   // ── 餐厅第 3 批：自助桌 ──
   BUFFET_UNSERVED: '自助桌清台时还有没上的菜：桌台页列出来，先去上菜或写原因全部退掉再清台',
   TAG_REQUIRED: '平板只填桌号的桌不在自助餐区：起始页把手牌那一格标出来请填',
+  EMENU_PENDING_CONTEXT_CHANGED: '平板已换门店或账号：保留待确认单，回到原门店和账号再处理',
   // ── 「刚被别人改过，请刷新」：页面收到后重新取数 ──
   ASSET_CHANGED: '素材刚被改过（归档、恢复、改名、加版本）',
   BALANCE_CHANGED: '会员余额刚变过',
