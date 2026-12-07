@@ -495,7 +495,7 @@ const KITCHEN_DISPATCH_MAX_PAGES = 20;
 const printerReady = (db: Db) => db`
   (d.enabled AND d.kind = 'printer' AND d.connection IN ${db([...NETWORK_CONNECTIONS])} AND d.host IS NOT NULL AND d.port IS NOT NULL AND d.store_id = t.store_id)`;
 
-/** 派发任务要处理的一页（厨房单 id 大于 after）：还没交出去的、缺纸回补的、上次没打完要自动重打的（只看最近 24 小时下的单） */
+/** 派发任务要处理的一页（厨房单 id 大于 after）：首次派发不过期；已有打印记录的自动回补只看最近 24 小时。 */
 async function findCandidates(sql: Sql, now: Date, after: number, limit: number): Promise<Candidate[]> {
   const since = new Date(now.getTime() - KITCHEN_TICKET_SCAN_MS);
   const rows = await sql<{ ticketId: number; storeId: number; latestPrintId: number | null; deviceId: number; reason: Exclude<KitchenPrintReason, 'manual'> }[]>`
@@ -509,7 +509,7 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
       SELECT t.id AS ticket_id, t.store_id, NULL::bigint AS latest_print_id, d.id AS device_id, 'first' AS reason
       FROM kitchen_tickets t
       JOIN devices d ON d.id = ${printerOf(sql)}
-      WHERE t.id > ${after} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${printerReady(sql)}
+      WHERE t.id > ${after} AND t.dismissed_at IS NULL AND ${printerReady(sql)}
         AND NOT EXISTS (SELECT 1 FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id) AND ${liveSql(sql)}
       UNION ALL
       -- 打过的：补打打回上一次那台
@@ -636,7 +636,7 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
     FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id
     LEFT JOIN LATERAL (SELECT job_id FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id ORDER BY p.id DESC LIMIT 1) lp ON true
     LEFT JOIN device_jobs j ON j.id = lp.job_id LEFT JOIN devices d ON d.id = j.device_id
-    WHERE t.store_id = ${storeId} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${liveSql(db)}
+    WHERE t.store_id = ${storeId} AND (lp.job_id IS NULL OR t.created_at > ${since}) AND t.dismissed_at IS NULL AND ${liveSql(db)}
       AND (j.id IS NULL OR j.status IN ('waiting', 'failed', 'canceled', 'queued', 'sending'))
     ORDER BY t.id`;
   const tickets: KitchenTicketAlert[] = [];
