@@ -1,6 +1,7 @@
 // 房态中心「排队等房」（1206-05，店主 2026-12-06；RE05）：页面上方一条，按排队先后列还排着的客人。
 // 房间空出来时服务端按排队先后把房间留给项目对得上的那位：留了房的排在前面、标出是哪间，点「安排」就带上客人、项目和这间房接着派钟；
 // 「取消」把这一位从队里拿掉（留着的房间接着留给下一位）。客人结账离店的服务端自己拿掉。
+// 排的人多时这一条最多占 7rem、里面滚动，不把房间卡片挤没（手机竖屏上筛选已经占了大半屏）。
 
 import type { RoomCard } from '@shared/room-center';
 import { waitText, type RoomWaitView } from '@shared/room-waits';
@@ -31,7 +32,7 @@ export function WaitsBar({
   const held = waits.filter((w) => roomOf(w));
   const rest = waits.filter((w) => !roomOf(w));
   return (
-    <div className="shrink-0 space-y-1 border-b border-line bg-lake/8 px-4 py-1.5 text-[12.5px]" data-testid="room-waits">
+    <div className="max-h-28 shrink-0 space-y-1 overflow-y-auto overscroll-contain border-b border-line bg-lake/8 px-4 py-1.5 text-[12.5px]" data-testid="room-waits">
       {held.map((w) => {
         const room = roomOf(w)!;
         return (
