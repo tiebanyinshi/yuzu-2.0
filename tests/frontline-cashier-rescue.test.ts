@@ -54,6 +54,12 @@ describe('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡�
     expect(seedPresets({ deposits: [dep(4_000), dep(20_000)] }, 10_000, null, null, []).map(([, a]) => a)).toEqual([4_000, 6_000]);
     expect(seedPresets({ deposits: [dep(10_000, 'wallet')] }, 10_000, null, null, [])).toEqual([]);
   });
+
+  it('押金抵扣的那一笔记着押金单号：收款方式下拉不给它（Codex #309 P1：改成微信就成了凭空的退现金、收微信）', () => {
+    const [[method, , patch]] = seedPresets({ deposits: [dep(5_000)] }, 10_000, null, null, []) as [[string, number, { deposit?: string; ref?: string }]];
+    expect(method).toBe('cash');
+    expect(patch).toMatchObject({ deposit: 'D1', ref: '押金 D1 抵扣' });
+  });
 });
 
 describe('overPaidNotice：非现金多收时回车写明原因', () => {
