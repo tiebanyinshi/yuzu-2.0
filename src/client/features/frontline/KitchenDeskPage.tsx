@@ -103,6 +103,8 @@ import {
 } from './kitchenDeskSide';
 import { AllDayStrip, CfgTable, PassGrid, StationTable, SummaryTable } from './kitchenDeskViews';
 import { createDigitHold } from './roomDeskModel';
+import { KitchenPrintBanner } from '../dining/KitchenPrintBanner';
+import { KitchenOpsPanel } from '../dining/kitchenOps';
 
 const NEED_KITCHEN = '开始做、做好、撤回、沽清要「厨房出品」权限';
 const NEED_CFG = '改出品设置要店长（「菜品管理」权限）';
@@ -821,6 +823,10 @@ export function KitchenDeskPage() {
           <WasteQuickButton />
         </span>
       </header>
+      {/* 餐厅第 1 批：打印机缺纸、离线，厨房单没打出来时才出现（docs/DINING_BUFFET_ROOM.md 第 4.1 节） */}
+      <KitchenPrintBanner alerts={board?.print} canAct={canSee} onChanged={() => void boardQ.refetch()} className="shrink-0 px-4 pt-3 lg:px-6" />
+      {/* 补打、「不用打了」没收到结果的（本人的）：只能原样重提 */}
+      <KitchenOpsPanel className="mx-4 mt-3 shrink-0 lg:mx-6" onSettled={() => void boardQ.refetch()} />
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：标题行、说明、页签、表或格子 */}
         <section className="flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="kitchen-main">

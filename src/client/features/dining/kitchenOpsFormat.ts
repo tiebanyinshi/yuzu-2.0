@@ -1,5 +1,5 @@
 // 后厨本机待重提记录只认哪几种请求（8.4.5，Codex 安全审查 #249，kitchenOps.tsx 用）：本机存储谁都能改，
-// 只认记损耗、做好一批、用完 / 倒掉三种请求的封闭格式（地址、方法、字段都对得上，操作编号就是记录的编号），
+// 只认记损耗、做好一批、用完 / 倒掉，以及厨房单的补打、「不用打了」（餐厅第 1 批）几种请求的封闭格式（地址、方法、字段都对得上，操作编号就是记录的编号），
 // 不带名字之类的说明字段——列表与确认框上的明细按服务端现查。纯函数，tests/kitchen-ops-format.test.ts。
 
 import { WASTE_REASON_LABELS, WASTE_REASONS, type WasteReason } from '@shared/kitchen-waste';
@@ -8,6 +8,8 @@ import type { LocalOp } from '../../lib/localOps';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAKE_URL = /^\/api\/kitchen\/prep\/([1-9]\d{0,17})\/batches$/;
 export const CLOSE_URL = /^\/api\/kitchen\/prep\/batches\/([1-9]\d{0,17})\/close$/;
+export const REPRINT_URL = /^\/api\/kitchen\/tickets\/([1-9]\d{0,17})\/reprint$/;
+export const DISMISS_URL = /^\/api\/kitchen\/tickets\/([1-9]\d{0,17})\/dismiss$/;
 const WASTE_FIELDS = new Set(['clientKey', 'reason', 'subject', 'subjectId', 'qtyMilli', 'warehouseId']);
 
 type Body = Record<string, unknown>;
@@ -29,5 +31,7 @@ export function kitchenOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'bod
     if (!only(b, ['clientKey', 'kind']) || (b.kind !== 'used' && b.kind !== 'discarded')) return null;
     return b.kind === 'used' ? '备菜这一批用完了' : '备菜这一批倒掉了';
   }
+  if (REPRINT_URL.test(op.url)) return only(b, ['clientKey', 'deviceId']) && (b.deviceId === undefined || posInt(b.deviceId)) ? '补打厨房单' : null;
+  if (DISMISS_URL.test(op.url)) return only(b, ['clientKey']) ? '厨房单不用打了' : null;
   return null;
 }
