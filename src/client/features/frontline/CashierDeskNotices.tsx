@@ -96,7 +96,7 @@ export function CashierDeskNotices({
   if (!kinds.length) return null;
   const folded = kinds.length > 1 && !unfold;
   return (
-    <div className={cn('space-y-2 border-b border-line px-5 py-3', !folded && kinds.length > 1 && 'max-h-[45vh] overflow-y-auto')} data-testid="bill-notices" data-no-swipe>
+    <div className={cn('space-y-2 border-b border-line px-5 py-3', !folded && kinds.length > 1 && 'max-h-[45dvh] overflow-y-auto')} data-testid="bill-notices" data-no-swipe>
       {kinds.length > 1 && (
         <button
           type="button"
