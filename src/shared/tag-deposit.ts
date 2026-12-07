@@ -27,6 +27,8 @@ export const PREPAY_REASON = '预付当前消费';
 export interface PrepayQuote {
   visitId: number;
   tagCode: string;
+  /** 算进来的手牌（这张在前，带 also 时还有一起结的那几张）；下面的金额都是这几张合起来的 */
+  tagCodes: string[];
   billTotalCents: number;
   lineDiscountCents: number;
   ticketCents: number;

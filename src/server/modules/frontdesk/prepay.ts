@@ -9,20 +9,26 @@ import type { Tx } from '../../db';
 import type { Deps } from '../../lib/context';
 import { previewCheckout } from './checkout';
 
-/** tx：锁牌外出不收钱时在锁住来访的那个事务里重算（不带就自己开一个只读的） */
-export async function prepayQuote(deps: Deps, visitId: number, at = new Date(), tx?: Tx): Promise<PrepayQuote> {
-  const p = await previewCheckout(deps, [visitId], at, tx);
-  const v = p.visits[0]!;
+/**
+ * tx：锁牌外出不收钱时在锁住来访的那个事务里重算（不带就自己开一个只读的）。
+ * also：这次一起结的另外几张手牌（收银需求 07，预付记在 visitId 这张上）：按这几张一起结账算一次「现在结要付多少」，减去这几张押着的
+ * 全部押金 / 预付（Codex #306：会员折扣一张结账单只用一种、抹零与整单调整也按整单，不能每张各自算好再相加）
+ */
+export async function prepayQuote(deps: Deps, visitId: number, at = new Date(), tx?: Tx, also: readonly number[] = []): Promise<PrepayQuote> {
+  const ids = [visitId, ...new Set(also.filter((x) => x !== visitId))];
+  const p = await previewCheckout(deps, ids, at, tx);
+  const v = p.visits.find((x) => Number(x.visitId) === visitId) ?? p.visits[0]!;
   const held = (p.deposits ?? []).filter((d) => d.status === 'held').reduce((n, d) => n + d.amount, 0);
-  const lineDiscount = v.lineDiscount ?? 0;
+  const sum = (f: (x: (typeof p.visits)[number]) => number) => p.visits.reduce((n, x) => n + f(x), 0);
   const pay = previewPayable(p);
   return {
     visitId,
     tagCode: v.tagCode,
-    billTotalCents: v.linesAmount,
-    lineDiscountCents: lineDiscount,
-    ticketCents: v.ticket?.amount ?? 0,
-    roomFeeCents: v.roomFees.reduce((n, f) => n + f.amount, 0),
+    tagCodes: p.visits.map((x) => x.tagCode),
+    billTotalCents: sum((x) => x.linesAmount),
+    lineDiscountCents: pay.lineDiscount,
+    ticketCents: sum((x) => x.ticket?.amount ?? 0),
+    roomFeeCents: sum((x) => x.roomFees.reduce((n, f) => n + f.amount, 0)),
     groupBuyCents: pay.groupBuy,
     adjustmentCents: pay.adjustment,
     memberDiscountCents: pay.memberDiscount,
