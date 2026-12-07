@@ -46,6 +46,12 @@ const ZH = {
   /** 餐厅第 3 批：自助餐区的桌手牌可以不填；别的桌照旧要 */
   tagOptionalHint: '这张桌在自助餐区：手牌可以不填，菜记在这张桌上',
   needTagHere: '这张桌不在自助餐区，请输入手牌号',
+  // 断网（餐厅第 3b 批）：只填桌号，单先存在这台平板上，网通了自动发给厨房
+  offlineHint: '断网了：只填桌号，手牌不用填；单先存在这台平板上，网通了自动发给厨房',
+  offlineNeedBuffet: '断网了：只有自助餐区的桌能先点，这张桌请找服务员',
+  offlineBar: (n: number) => (n > 0 ? `断网了 · ${n} 单存在这台平板上，网通了自动发给厨房 · 请别刷新页面` : '断网了 · 自助餐区的桌只填桌号照样能点 · 请别刷新页面'),
+  queueBar: (n: number) => `${n} 单待补发，正在发给厨房`,
+  queueRefusedBar: (n: number) => `${n} 单补发没成，请服务员处理`,
   needTable: '请输入桌号',
   needGuests: `请输入人数（1–${EMENU_MAX_GUESTS}）`,
   needPin: `请服务员输入 ${EMENU_PIN_LENGTH} 位点单密码`,
@@ -125,6 +131,8 @@ const ZH = {
   // 服务员那一步：确认下单、结果待确认、没有下成、退出登录（8.1.6，QZ6：切到英文时英文在上、这里的中文在下）
   otherPending: '这台平板上还有一单结果待确认，请先处理完再下新的一单',
   storeFailed: '这台平板存不了「结果待确认」的记录（存储空间满了或被禁用），为了不重复下单，这一单没有提交。请换一台平板，或请服务员在点单页下单。',
+  queueFailed: '断网了，这台平板又存不下这一单（存储空间满了或被禁用），这一单没有下。请找服务员。',
+  queuedRefused: (reason: string) => `断网时存在平板上的这一单，补发时门店系统没收：${reason}。请问一下客人，作废以后要的话在点单页重新点。`,
   stillPending: (reason: string) => `${reason}（原来那一单仍待确认）`,
   retryRefused: (reason: string) => `重新提交被拒绝（${reason}），但原来那一单会不会生效还不确定`,
   serverTrouble: '门店系统出了点问题',
@@ -213,6 +221,14 @@ const EN: typeof ZH = {
   needTag: 'Please enter your tag number',
   tagOptionalHint: 'Buffet table — the tag is optional; your order goes on this table',
   needTagHere: 'This table is not in the buffet area — please enter your tag number',
+  offlineHint: 'Offline: enter the table only, no tag needed; your order is kept on this tablet and goes to the kitchen once back online',
+  offlineNeedBuffet: 'Offline: only buffet tables can order now — please ask our staff for this table',
+  offlineBar: (n) =>
+    n > 0
+      ? `Offline · ${n} order${n === 1 ? '' : 's'} kept on this tablet, sent once back online · please do not refresh`
+      : 'Offline · buffet tables can still order by table number · please do not refresh',
+  queueBar: (n) => `${n} order${n === 1 ? '' : 's'} waiting to be sent to the kitchen`,
+  queueRefusedBar: (n) => `${n} order${n === 1 ? '' : 's'} could not be sent — staff please check`,
   needTable: 'Please enter the table number',
   needGuests: `Please enter the number of guests (1–${EMENU_MAX_GUESTS})`,
   needPin: `Staff: please enter the ${EMENU_PIN_LENGTH}-digit order PIN`,
@@ -283,6 +299,9 @@ const EN: typeof ZH = {
   finish: 'Finish',
   otherPending: 'Another order on this tablet is still unconfirmed — please resolve it first',
   storeFailed: 'This tablet cannot keep a record of the order (storage full or blocked), so it was not sent to avoid a duplicate. Please use another tablet or ask our staff.',
+  queueFailed: 'Offline, and this tablet cannot keep the order (storage full or blocked) — it was not placed. Please ask our staff.',
+  queuedRefused: (reason) =>
+    `This order was kept on the tablet while offline and the store system refused it when sending: ${reason}. Please check with the guest, cancel it, and reorder at the POS if needed.`,
   stillPending: (reason) => `${reason} (the earlier order is still unconfirmed)`,
   retryRefused: (reason) => `Resubmitting was refused (${reason}), but the earlier order may still go through`,
   serverTrouble: 'The store system ran into a problem',

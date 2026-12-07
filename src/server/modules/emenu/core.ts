@@ -56,6 +56,7 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_IMAGE_BYTES } from '@shared/requests';
 import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
+import { clockIn } from '../../lib/dates';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { isFenced } from '../../lib/fences';
@@ -510,6 +511,8 @@ const OrderInput = z.object({
   avoid: z.array(z.string().trim().min(1).max(EMENU_MAX_OPTION_LENGTH)).max(12).default([]),
   serve: z.string().trim().min(1).max(EMENU_MAX_OPTION_LENGTH).nullable().default(null),
   customNote: z.string().trim().max(EMENU_MAX_CUSTOM_NOTE, `自定义备注最多 ${EMENU_MAX_CUSTOM_NOTE} 个字`).default(''),
+  /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（平板的时钟）；当场发的不带 */
+  queuedAt: z.iso.datetime({ offset: true, message: '断网补单的时间格式不对' }).optional(),
   expectedTotal: positiveCents('本次合计'),
 });
 
@@ -637,12 +640,16 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, device: Actor, s
   const note = composeEmenuNote(avoid, input.serve, input.customNote);
   if (note.length > EMENU_MAX_NOTE) throw unprocessable('REMARK_TOO_LONG', `备注太长了（最多 ${EMENU_MAX_NOTE} 个字），请少选几项或写短一点`);
 
-  // 点单密码在事务外核对：密码不对、锁了、没有权限都在这里拒绝，不碰账单。
-  // 后台没开「点单密码」（8.0.15 起默认不开）：不核对，经办人记这台平板登录的账号
-  const waiter = await orderOperator(deps, rules, raw, device, source);
-
   // 手牌与来访要么都带、要么都不带（都不带的是自助餐区的桌只填桌号，餐厅第 3 批）
   if ((input.visitId === 0) !== (input.tagCode === '')) throw badRequest('请先输入手牌', { field: 'tag' });
+  // 断网补单（第 3b 批，ZB21）：断网时平板只能填桌号，补发的单只能是只填桌号的
+  if (input.queuedAt !== undefined && input.visitId !== 0) throw badRequest('断网存在平板上的单只能只填桌号', { field: 'tag' });
+
+  // 点单密码在事务外核对：密码不对、锁了、没有权限都在这里拒绝，不碰账单。
+  // 后台没开「点单密码」（8.0.15 起默认不开）：不核对，经办人记这台平板登录的账号。
+  // 断网补单网通了自动发，不再输密码（ZB20）：经办人记这台平板，操作记录写明没核对点单密码
+  const waiter = input.queuedAt !== undefined ? device : await orderOperator(deps, rules, raw, device, source);
+
   if (input.visitId === 0) return placeTableOrder(deps, input, { rules, avoid, note }, waiter, device, source);
 
   const { clientKey: key, ...payload } = input;
@@ -744,6 +751,8 @@ async function placeTableOrder(
   const itemIds = input.lines.map((l) => l.itemId);
   const { replayed } = await runIdempotent(deps, { key, opType: 'table_post', requestHash }, async (tx) => {
     const at = new Date();
+    // 断网补单（第 3b 批）：平板上点下单的那一刻；平板的钟比门店系统快的按收到的时刻算
+    const placedAt = input.queuedAt === undefined ? null : new Date(Math.min(Date.parse(input.queuedAt), at.getTime()));
     await assertTablesEnabled(tx);
     const tableName = await resolveTable(tx, input.tableName);
     const [row] = await tx<{ id: number }[]>`SELECT id FROM dining_tables WHERE name = ${tableName} AND active AND store_id = ${currentStoreId()}`;
@@ -751,6 +760,7 @@ async function placeTableOrder(
     // ① 桌台
     const t = await lockTableForOpen(tx, Number(row.id));
     if ((await sessionKindFor(tx, t.area)) !== 'buffet') throw tagRequired(t.name);
+    if (placedAt) await assertNotClearedSince(tx, deps, t, placedAt);
     // ② 开台：这张桌开着的那一次（转挂账的不算；拼台时记到先开的那一张），没有就开一张自助桌
     const [open] = await tx<{ id: number }[]>`
       SELECT id FROM table_sessions WHERE table_id = ${t.id} AND status = 'open' AND parked_at IS NULL ORDER BY shared, id LIMIT 1`;
@@ -770,10 +780,11 @@ async function placeTableOrder(
     if (s.kind !== 'buffet') {
       throw conflict('TABLE_NOT_BUFFET', `桌 ${t.name} 开的是收费台（${s.sessionNo}），只填桌号不能点：请输入手牌，或请服务员在点单页点`, { field: 'tag' });
     }
+    // 断网补单按平板上下单那一刻的时段核对（断网期间换了早中晚时段的，照当时的菜单）
     await assertOnMenuNow(
       tx,
       input.lines.filter((l) => l.addonOf === undefined).map((l) => l.itemId),
-      minuteOfDay(at, deps.config.timezone),
+      minuteOfDay(placedAt ?? at, deps.config.timezone),
       rules.periods,
     );
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
@@ -794,9 +805,9 @@ async function placeTableOrder(
     const quantity = posted.lines.reduce((n, l) => n + l.quantity, 0);
     await tx`
       INSERT INTO emenu_orders (client_key, visit_id, table_session_id, tag_code, table_name, guests, avoid, serve, custom_note, note, order_no, total, line_count, quantity,
-                                waiter_id, device_staff_id, business_date, created_at)
+                                waiter_id, device_staff_id, business_date, created_at, placed_at)
       VALUES (${key}, NULL, ${s.id}, '', ${t.name}, ${input.guests}, ${avoid}, ${input.serve ?? ''}, ${input.customNote}, ${note}, ${posted.orderNo},
-              ${posted.total}, ${posted.lines.length}, ${quantity}, ${waiter.id}, ${device.id}, ${posted.date}, ${at})`;
+              ${posted.total}, ${posted.lines.length}, ${quantity}, ${waiter.id}, ${device.id}, ${posted.date}, ${at}, ${placedAt})`;
     await saveKey(tx, key, 'table_post', requestHash, s.id, waiter.id);
     await writeAudit(tx, {
       staffId: waiter.id,
@@ -804,10 +815,11 @@ async function placeTableOrder(
       targetType: 'table_session',
       targetId: s.id,
       detail: {
-        summary: `平板点餐（自助桌只填桌号）：桌 ${t.name}、${input.guests} 人，${quantity} 份 ¥${(posted.total / 100).toFixed(2)}${note ? `（${note}）` : ''}`,
+        summary: `${placedAt ? `断网补单${rules.requirePin ? '（没核对点单密码）' : ''}：平板 ${clockIn(deps.config.timezone, placedAt)} 下的，` : ''}平板点餐（自助桌只填桌号）：桌 ${t.name}、${input.guests} 人，${quantity} 份 ¥${(posted.total / 100).toFixed(2)}${note ? `（${note}）` : ''}`,
         sessionNo: s.sessionNo,
         orderNo: posted.orderNo,
         buffet: true,
+        ...(placedAt ? { offline: true, placedAt: placedAt.toISOString() } : {}),
         ...(opened ? { autoOpened: opened.sessionNo } : {}),
         deviceStaffId: device.id,
         deviceUsername: device.username,
@@ -821,6 +833,27 @@ async function placeTableOrder(
   const order = await orderByKey(deps.sql, key);
   if (!order) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请重新下单');
   return { ...order, replayed };
+}
+
+/**
+ * 断网补单（第 3b 批）：平板存下这一单以后，这张桌清过台、或者坐着的那拨客人换到别的桌去了的，不补发——那是上一拨客人点的，
+ * 补发会给这张桌另开一台、或者记到后来坐下的客人账上，厨房白做。换台要单独看：换台把那一次开台整个挪到新桌上，
+ * 原来这张桌上就查不到它后来清台了（table_session_moves 记着从哪张桌换走的）。
+ * 拒绝后平板把这一单转进「结果待确认」，请服务员问一下客人、作废这一单。清台以后又开的台不算（同一拨客人可能是服务员在桌台页先开的）
+ */
+async function assertNotClearedSince(tx: Tx, deps: Deps, t: { id: number; name: string }, placedAt: Date) {
+  const [left] = await tx<{ at: Date; moved: boolean }[]>`
+    SELECT at, moved FROM (
+      SELECT closed_at AS at, false AS moved FROM table_sessions WHERE table_id = ${t.id} AND closed_at > ${placedAt}
+      UNION ALL
+      SELECT created_at AS at, true AS moved FROM table_session_moves WHERE from_table_id = ${t.id} AND created_at > ${placedAt}
+    ) x ORDER BY at LIMIT 1`;
+  if (!left) return;
+  const tz = deps.config.timezone;
+  throw conflict(
+    'OFFLINE_TABLE_CLEARED',
+    `桌 ${t.name} ${clockIn(tz, new Date(left.at))} ${left.moved ? '换过台（客人换到别的桌了）' : '清过台'}，平板 ${clockIn(tz, placedAt)} 存的这一单没有发给厨房：请服务员问一下客人还要不要，要的在点单页重新点`,
+  );
 }
 
 /** 平板下单按出品口核对（assertOrderOutlets，与点单页同一个函数），拒绝时说清楚是这台平板还是输密码的服务员 */

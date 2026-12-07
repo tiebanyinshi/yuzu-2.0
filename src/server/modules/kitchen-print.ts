@@ -322,13 +322,27 @@ type DocTicket = Pick<
 
 /** 一张厨房单的内容：这张单管的菜（退了的不打），加上套餐在这个档口单独出的几样；小单是登记时的快照。没有可打的返回 null */
 export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrintReason): Promise<KitchenTicketDoc | null> {
-  const [head] = await db<{ tagCode: string | null; tableName: string | null; deliverRoom: string; deliverTo: string; guest: string | null; postedBy: string; orderedAt: Date; orderNote: string }[]>`
+  const [head] = await db<
+    {
+      tagCode: string | null;
+      tableName: string | null;
+      deliverRoom: string;
+      deliverTo: string;
+      guest: string | null;
+      postedBy: string;
+      orderedAt: Date;
+      orderNote: string;
+      offlineAt: Date | null;
+    }[]
+  >`
     SELECT h.code AS tag_code, dt.name AS table_name, k.deliver_room, k.deliver_to,
            coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, '')) AS guest,
-           p.display_name AS posted_by, k.created_at AS ordered_at, k.order_note
+           p.display_name AS posted_by, k.created_at AS ordered_at, k.order_note, eo.placed_at AS offline_at
     FROM kitchen_items k JOIN staff p ON p.id = k.created_by
     LEFT JOIN visits v ON v.id = k.visit_id LEFT JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id LEFT JOIN members tm ON tm.id = ts.member_id
+    -- 断网补单（第 3b 批）：平板只填桌号的单记在开台上，按开台（有索引）与单号找这一单在平板上是几点下的
+    LEFT JOIN emenu_orders eo ON eo.table_session_id = k.table_session_id AND eo.order_no = k.order_no
     WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} ORDER BY k.id LIMIT 1`;
   if (!head) return null;
   const common = {
@@ -340,6 +354,7 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
     orderedAt: new Date(head.orderedAt),
     postedBy: head.postedBy,
     orderNote: head.orderNote,
+    offlineAt: head.offlineAt ? new Date(head.offlineAt) : null,
     reason,
   };
   if (t.kind === 'change') {

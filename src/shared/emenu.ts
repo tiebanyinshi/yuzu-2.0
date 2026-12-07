@@ -666,6 +666,8 @@ export interface EmenuOrderBody {
   customNote: string;
   /** 页面上看到的合计（分）：与门店系统按现在的价格算的不一样时拒绝 */
   expectedTotal: number;
+  /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（ISO）；当场发的不带 */
+  queuedAt?: string;
 }
 
 export interface EmenuOrderResult {

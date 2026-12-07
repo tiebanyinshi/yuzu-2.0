@@ -411,20 +411,53 @@ export function BiText({ text }: { text: string }) {
   );
 }
 
-/** 下单成功：弹窗出现 2 秒，对勾画出来（设计稿「下单成功」） */
-export function SuccessModal({ onDone }: { onDone: () => void }) {
+/**
+ * 下单成功：弹窗出现 2 秒，对勾画出来（设计稿「下单成功」）。
+ * queued：断网时存在了这台平板上（餐厅第 3b 批），网通了自动发给厨房——标题换成「已存在平板上」，多停 1 秒
+ */
+export function SuccessModal({ onDone, queued = false }: { onDone: () => void; queued?: boolean }) {
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => {
-    const t = setTimeout(() => done.current(), 2000);
+    const t = setTimeout(() => done.current(), queued ? 3000 : 2000);
     return () => clearTimeout(t);
-  }, []);
+  }, [queued]);
   return (
     <Backdrop onClick={onDone}>
-      <Frame title="下单成功" subtitle="ORDER CONFIRMED" testId="emenu-success">
+      <Frame title={queued ? '已存在平板上' : '下单成功'} subtitle={queued ? 'SAVED · SENDS WHEN ONLINE' : 'ORDER CONFIRMED'} testId={queued ? 'emenu-queued' : 'emenu-success'}>
         <CheckMark style={{ ...box(114, 174.9) }} />
       </Frame>
     </Backdrop>
+  );
+}
+
+/**
+ * 页面最上面一条（餐厅第 3b 批）：断网了、几单存在平板上待补发、几单补发没成。一直在，不挡点菜；
+ * 补发没成的点一下打开「结果待确认」（onClick）
+ */
+export function QueueBar({ text, tone, onClick }: { text: string | null; tone: 'alert' | 'calm'; onClick?: () => void }) {
+  if (!text) return null;
+  return (
+    <div
+      role="status"
+      onClick={onClick}
+      style={{
+        ...box(0, 0, 1024, 24),
+        zIndex: 50,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: tone === 'alert' ? 'var(--em-error)' : 'var(--em-tan)',
+        color: 'var(--em-light)',
+        fontSize: 12,
+        letterSpacing: '0.5px',
+        cursor: onClick ? 'pointer' : undefined,
+        pointerEvents: onClick ? 'auto' : 'none',
+      }}
+      data-testid="emenu-queue-bar"
+    >
+      {text}
+    </div>
   );
 }
 
