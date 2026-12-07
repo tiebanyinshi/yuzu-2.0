@@ -227,9 +227,6 @@ export function CashierDeskBill({
             {count !== null && <span className="num ml-1.5 opacity-70">{count}</span>}
           </button>
         ))}
-        <span className="ml-auto hidden text-[12px] text-ink-3 md:inline">
-          <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd> 打开操作记录
-        </span>
       </div>
 
       {tab === 'hist' ? (
@@ -774,7 +771,7 @@ export function CashierDeskBill({
                         确认单
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
+                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy || op.locked} onClick={() => void refundDeposit(v, d)}>
                       {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
                     </Button>
                   </div>
