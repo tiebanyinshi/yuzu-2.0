@@ -37,3 +37,44 @@ test.describe('空间台账：房型台账导入预览', () => {
     await expect(page.getByTestId('room-type-issues')).toContainText('解析出 2 间但标注 6 间');
   });
 });
+
+test.describe('空间台账：房型台账写入', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  test('覆盖：新房型确认后建好、导入记录里有一条；更替：二次确认写明删几个房型几间、勾选以后才能确认（这里取消，不动演示库）', async ({ page }) => {
+    const stamp = String(Date.now()).slice(-5);
+    const name = `E2E房${stamp.slice(-3)}`;
+    const a = `Q3${stamp}`;
+    await page.goto('/login');
+    await page.fill('#username', 'linlan');
+    await page.fill('#password', 'yuzu2026');
+    await page.getByRole('button', { name: '登录' }).click();
+    await passPortal(page);
+    await page.goto('/admin/spaces/import');
+    const csv = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注', `${name},1间,99/H,,SPA,房态中心,"单人间：${a}（1间）"`].join('\r\n');
+    await page.getByTestId('room-type-file').setInputFiles({ name: `e2e-${stamp}.csv`, mimeType: 'text/csv', buffer: Buffer.from(`﻿${csv}`, 'utf8') });
+    await page.getByTestId('room-type-preview').click();
+    await expect(page.getByTestId(`room-type-row-${name}`)).toContainText('新');
+    // 没确认新房型不能写
+    await expect(page.getByTestId('room-type-apply')).toBeDisabled();
+
+    // 更替：二次确认的文字，勾选才能确认；取消
+    await page.getByTestId(`room-type-confirm-${name}`).getByText('该房型系统中不存在，是否确定创建？').click();
+    await page.getByRole('radio', { name: '更替所有房型' }).click();
+    await expect(page.getByTestId('room-type-replace-summary')).toContainText('将删除（停用）现有全部');
+    await page.getByTestId('room-type-apply').click();
+    const dialog = page.getByTestId('room-type-replace-dialog');
+    await expect(dialog).toContainText(/将删除现有全部 \d+ 个房型 \/ \d+ 个房间，替换为导入的 1 个房型/);
+    await expect(page.getByTestId('room-type-replace-confirm')).toBeDisabled();
+    await page.getByRole('button', { name: '取消' }).click();
+
+    // 覆盖：写入
+    await page.getByRole('radio', { name: '覆盖房型' }).click();
+    await expect(page.getByTestId('room-type-overlay-summary')).toContainText('更新 0 / 新建 1 / 未变 0');
+    await page.getByTestId('room-type-apply').click();
+    await expect(page.getByText('更新 0 / 新建 1 / 未变 0').first()).toBeVisible();
+    await expect(page.getByTestId('room-type-history')).toContainText(`e2e-${stamp}.csv`);
+    const spaces = (await (await page.request.get('/api/admin/spaces')).json()) as { spaces: { code: string; active: boolean }[] };
+    expect(spaces.spaces.find((s) => s.code === a)?.active).toBe(true);
+  });
+});

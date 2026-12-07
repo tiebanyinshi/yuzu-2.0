@@ -1,8 +1,11 @@
 // 空间台账新模版「房型台账」第一批（docs/SPACES.md 第 13 节）：模版下载、预览（新 / 旧房型、每间房的状态、逐行问题）、按新模版导出再预览不丢不重。
-// 只读：预览与导出都不写库。文件内容是合成样例。
+// 第二批：覆盖房型（更新 / 新建 / 未变）、新房型逐个确认、操作编号重提、更替所有房型（二次确认的条数、占用拦截、停用）、房态中心按直接指定的房型分组。
+// 文件内容是合成样例。
 
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { RoomTypePreview } from '../src/shared/room-types';
+import type { RoomCenterBoard } from '../src/shared/room-center';
+import type { RoomTypeImportRecord, RoomTypePreview } from '../src/shared/room-types';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { api, setup, type TestContext } from './helpers';
@@ -74,5 +77,127 @@ describe('房型台账：模版与预览', () => {
     expect(rooms.every((x) => x.state === 'same')).toBe(true);
     expect(rooms.map((x) => x.code)).toEqual(expect.arrayContaining(['S501', 'S502', 'S503', 'F501']));
     expect(again.body.rows.every((x) => !x.isNew)).toBe(true);
+  });
+});
+
+const TPL_CSV = (rows: string[]) => ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注,其他备注', ...rows].join('\r\n');
+const write = (csv: string, body: Record<string, unknown> = {}, clientKey = randomUUID()) =>
+  api<{ import: RoomTypeImportRecord; replayed: boolean }>(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/room-types/imports', {
+    fileName: 'rt.csv',
+    csv,
+    mode: 'overlay',
+    confirmNew: [],
+    clientKey,
+    ...body,
+  });
+const board = async () => (await api<RoomCenterBoard>(ctx.app, ctx.owner, 'GET', '/api/room-center')).body;
+const roomsOf = async (name: string) => {
+  const b = await board();
+  const c = b.categories.find((x) => x.name === name);
+  return c ? b.rooms.filter((r) => r.categoryKey === c.key).map((r) => r.code) : [];
+};
+
+describe('房型台账：写入（第二批）', () => {
+  const tpl = TPL_CSV(['头疗房,8间,399/2H起开,"超时199/H\n999封顶过夜",SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318（6间）",']);
+
+  it('覆盖：新房型没确认不建；确认后建房型与 8 间房，房态中心按直接指定的房型分组；同一编号重提不再写；再导一次是「未变」', async () => {
+    const none = await write(tpl);
+    expect(none.status).toBe(422);
+    expect((none.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_NOTHING_NEW');
+
+    const key = randomUUID();
+    const r = await write(tpl, { confirmNew: ['头疗房'] }, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ mode: 'overlay', typeCount: 1, createdTypes: 1, createdRooms: 8, createdByName: expect.any(String) });
+    const [cat] = await ctx.sql<{ id: number; feeRef: string; feeNote: string; area: string; crmModule: string; source: string; businessTypes: string[] }[]>`
+      SELECT id, fee_ref, fee_note, area, crm_module, source, business_types FROM room_categories WHERE name = '头疗房'`;
+    expect(cat).toMatchObject({ feeRef: '399/2H起开', feeNote: '超时199/H\n999封顶过夜', area: 'SPA', crmModule: '房态中心', source: 'service', businessTypes: [] });
+    const rooms = await ctx.sql<{ code: string; businessType: string; capacity: number; roomKind: string; roomCategoryId: number }[]>`
+      SELECT code, business_type, capacity, room_kind, room_category_id FROM spaces WHERE room_category_id = ${cat!.id} ORDER BY code`;
+    expect(rooms.map((x) => [x.code, x.businessType, x.capacity, x.roomKind])).toEqual([
+      ['S310', '头疗', 1, '单人间'],
+      ['S311', '头疗', 1, '单人间'],
+      ...['S312', 'S313', 'S315', 'S316', 'S317', 'S318'].map((c) => [c, '头疗', 2, '双人间']),
+    ]);
+    // 头疗业态默认归「按摩房」：直接指定的房型在先
+    expect(await roomsOf('头疗房')).toEqual(['S310', 'S311', 'S312', 'S313', 'S315', 'S316', 'S317', 'S318']);
+
+    const again = await write(tpl, { confirmNew: ['头疗房'] }, key);
+    expect(again.status).toBe(200);
+    expect(again.body.replayed).toBe(true);
+    const other = await write(tpl, { confirmNew: [] }, key);
+    expect(other.status).toBe(409);
+
+    const same = await write(tpl);
+    expect(same.status, JSON.stringify(same.body)).toBe(201);
+    expect(same.body.import).toMatchObject({ unchangedTypes: 1, updatedTypes: 0, createdTypes: 0, createdRooms: 0, updatedRooms: 0 });
+    const exported = readSheet({ xlsxBase64: (await download('/api/admin/spaces/room-types/export')).toString('base64') });
+    const row = exported.rows.find((x) => x.cells[0] === '头疗房')!.cells;
+    expect(row).toEqual(['头疗房', '8间', '399/2H起开', '超时199/H\n999封顶过夜', 'SPA', '房态中心', '单人间：S310、S311（2间）\n双人间：S312、S313、S315—S318（6间）', '']);
+  });
+
+  it('覆盖：有变化的更新、新房型没确认的跳过且不挡别的行；预览写明「更新 / 新建 / 未变」', async () => {
+    const csv = TPL_CSV(['头疗房,9间,459/2H起开,,SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318、S320（7间）",改价', '茶室房,2间,,,茶室,房态中心,"Z501、Z502（2间）",']);
+    // Z 开头的房号推不出楼层（没有 L5）：先把楼层建好
+    const p0 = await preview({ fileName: 'rt.csv', csv });
+    expect(p0.body.issues.map((i) => i.message).join()).toContain('推不出楼层');
+    const csv2 = csv.replace('Z501、Z502', 'Z301、Z302');
+    const p = await preview({ fileName: 'rt.csv', csv: csv2 });
+    expect(p.body.issues).toEqual([]);
+    expect(p.body.rows.map((x) => [x.name, x.change])).toEqual([
+      ['头疗房', 'updated'],
+      ['茶室房', 'new'],
+    ]);
+    expect(p.body.rows[0]!.changes).toEqual(['收费参考', '费用备注', '其他备注']);
+    const r = await write(csv2);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ updatedTypes: 1, createdTypes: 0, createdRooms: 1, skippedTypes: ['茶室房'] });
+    expect(await roomsOf('头疗房')).toContain('S320');
+    expect((await ctx.sql`SELECT 1 FROM spaces WHERE code IN ('Z301', 'Z302')`).length).toBe(0);
+    expect((await ctx.sql`SELECT 1 FROM room_categories WHERE name = '茶室房'`).length).toBe(0);
+  });
+
+  it('更替所有房型：确认的条数对不上拒绝；有人用着的房间拦下并列出房型；处理后停用文件里没有的房型与房间，客房、大厅类不动', async () => {
+    const csv = TPL_CSV(['头疗房,8间,399/2H起开,,SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318（6间）",']);
+    const p = (await preview({ fileName: 'rt.csv', csv })).body;
+    expect(p.replace.removeTypes).toEqual(expect.arrayContaining(['SPA 房', '足浴房', '按摩房']));
+    expect(p.replace.removeRooms).toBeGreaterThan(0);
+    expect(p.replace.blockers).toEqual([]);
+
+    // 有人在 S501 休息（虫洞休息开着）：拦下
+    await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 3, width: 3, zone: 'female' });
+    const v = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'F001', zone: 'female' }] });
+    expect(v.status, JSON.stringify(v.body)).toBe(201);
+    const [s501] = await ctx.sql<{ id: number }[]>`SELECT id FROM spaces WHERE code = 'S501'`;
+    await ctx.sql`
+      INSERT INTO wormhole_stays (space_id, visit_id, gender, open_key, opened_at, opened_by)
+      VALUES (${s501!.id}, ${v.body.visits[0].id}, 'female', ${randomUUID()}, now(), ${ctx.ownerId})`;
+    const busy = (await preview({ fileName: 'rt.csv', csv })).body;
+    expect(busy.replace.blockers).toEqual([{ type: 'SPA 房', rooms: ['S501'] }]);
+    const count = { types: busy.replace.types, rooms: busy.replace.rooms };
+    const blocked = await write(csv, { mode: 'replace', replaceCount: count });
+    expect(blocked.status).toBe(409);
+    expect((blocked.body as unknown as { error: { code: string; message: string } }).error).toMatchObject({ code: 'ROOM_TYPES_IN_USE', message: expect.stringContaining('SPA 房（S501）') });
+    await ctx.sql`UPDATE wormhole_stays SET status = 'closed', closed_at = now(), closed_by = ${ctx.ownerId} WHERE space_id = ${s501!.id}`;
+
+    const stale = await write(csv, { mode: 'replace', replaceCount: { types: count.types + 1, rooms: count.rooms } });
+    expect(stale.status).toBe(409);
+    expect((stale.body as unknown as { error: { code: string } }).error.code).toBe('REPLACE_STALE');
+    const noConfirm = await write(csv, { mode: 'replace' });
+    expect(noConfirm.status).toBe(400);
+
+    const halls = await ctx.sql<{ name: string }[]>`SELECT name FROM room_categories WHERE active AND source IN ('hotel', 'hall') ORDER BY name`;
+    const done = await write(csv, { mode: 'replace', replaceCount: count });
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(done.body.import).toMatchObject({ mode: 'replace', removedTypes: count.types - 1, removedRooms: count.rooms - 8 });
+    const active = await ctx.sql<{ name: string }[]>`SELECT name FROM room_categories WHERE active AND source IN ('service', 'party') ORDER BY name`;
+    expect(active.map((x) => x.name)).toEqual(['头疗房']);
+    expect(await ctx.sql<{ name: string }[]>`SELECT name FROM room_categories WHERE active AND source IN ('hotel', 'hall') ORDER BY name`).toEqual(halls);
+    expect((await ctx.sql<{ active: boolean }[]>`SELECT active FROM spaces WHERE code IN ('S501', 'S320', 'F501')`).every((x) => !x.active)).toBe(true);
+    expect(await roomsOf('头疗房')).toEqual(['S310', 'S311', 'S312', 'S313', 'S315', 'S316', 'S317', 'S318']);
+
+    const list = (await api<RoomTypeImportRecord[]>(ctx.app, ctx.owner, 'GET', '/api/admin/spaces/room-types/imports')).body;
+    expect(list[0]).toMatchObject({ mode: 'replace', fileName: 'rt.csv' });
+    expect(list.length).toBe(4);
   });
 });

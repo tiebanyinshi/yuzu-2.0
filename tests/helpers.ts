@@ -582,6 +582,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '882_material_price_changes.sql',
   '900_kitchen_tickets.sql',
   '901_kitchen_tickets_validate.sql',
+  '910_room_type_import.sql',
+  '911_room_type_import_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

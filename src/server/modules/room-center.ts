@@ -98,7 +98,7 @@ async function loadCategories(db: Db): Promise<RoomCategory[]> {
 }
 
 /** 房型的写入都串行（按门店一把锁）：同一种业态不会同时被两个在用的房型管上 */
-const lockCategories = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${currentStoreId() === DEFAULT_STORE_ID ? 'room_categories' : `room_categories:${currentStoreId()}`}))`;
+export const lockCategories = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${currentStoreId() === DEFAULT_STORE_ID ? 'room_categories' : `room_categories:${currentStoreId()}`}))`;
 
 export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> {
   const categories = await loadCategories(db);
@@ -177,7 +177,10 @@ const CategoryInput = z.object({
 async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: OpContext): Promise<RoomCategoriesAdmin> {
   const input = parse(CategoryInput, raw);
   const problem = categoryProblem(input.source, input.businessTypes);
-  if (problem) throw unprocessable('CATEGORY_TYPES', problem);
+  // 房型台账导入建的房型按房号直接管房间（迁移 910），可以一种业态都不管：有直接指定的房间时不要求选业态
+  const direct = async () =>
+    id !== null && input.businessTypes.length === 0 && (await deps.sql`SELECT 1 FROM spaces WHERE room_category_id = ${id} AND store_id = ${currentStoreId()} LIMIT 1`).length > 0;
+  if (problem && !(await direct())) throw unprocessable('CATEGORY_TYPES', problem);
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
@@ -399,8 +402,11 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     ).map((r) => Number(r.spaceId)),
   );
 
-  const categoryKeyOf = (businessType: string) => {
-    const c = categories.find((x) => x.businessTypes.includes(businessType));
+  /** 房间归哪个房型：房型台账按房号直接指定的（那个房型在用）在先，没指定的照旧按业态归（迁移 910，docs/SPACES.md 第 13 节） */
+  const categoryOf = (businessType: string, roomCategoryId: number | null) =>
+    (roomCategoryId === null ? undefined : categories.find((x) => x.id === Number(roomCategoryId))) ?? categories.find((x) => x.businessTypes.includes(businessType));
+  const categoryKeyOf = (businessType: string, roomCategoryId: number | null = null) => {
+    const c = categoryOf(businessType, roomCategoryId);
     return c ? `c${c.id}` : OTHER_CATEGORY_KEY;
   };
   // 房间点单能力开关（8.2.37 第六项）：单间覆盖 → 房型 → 默认
@@ -410,8 +416,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       r.orderOutlets,
     ]),
   );
-  const switchesOf = (businessType: string, spaceId: number | null) =>
-    effectiveOrderSwitches(categories.find((x) => x.businessTypes.includes(businessType))?.orderOutlets ?? null, spaceId === null ? null : (spaceSwitches.get(spaceId) ?? null), businessType);
+  const switchesOf = (businessType: string, spaceId: number | null, roomCategoryId: number | null = null) =>
+    effectiveOrderSwitches(categoryOf(businessType, roomCategoryId)?.orderOutlets ?? null, spaceId === null ? null : (spaceSwitches.get(spaceId) ?? null), businessType);
   const guestView = (g: GuestFact): RoomGuestView => {
     const badge = g.visit.memberId === null ? undefined : grades.get(Number(g.visit.memberId));
     const sessions = g.sessions.map(sessionView);
@@ -499,7 +505,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     const techs = [...new Set((all.some((s) => s.status !== 'done') ? all.filter((s) => s.status !== 'done') : all).map((s) => `${s.techNo} 号 ${s.techName}`))];
     rooms.push({
       key: `s${id}`,
-      categoryKey: categoryKeyOf(sp.businessType),
+      categoryKey: categoryKeyOf(sp.businessType, sp.roomCategoryId),
       kind,
       spaceId: id,
       code: sp.code,
@@ -542,7 +548,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
       orders: sumOrders([...guests.map((g) => g.visitId), ...(usage ? [usage.visitId] : [])]),
-      orderOutlets: switchesOf(sp.businessType, id),
+      orderOutlets: switchesOf(sp.businessType, id, sp.roomCategoryId),
     });
   }
   for (const r of hotel?.rooms ?? []) {
