@@ -487,6 +487,9 @@ export type AuditAction =
   | 'items_station_pinned'
   | 'dining_room_type_saved'
   | 'table_return'
+  // 餐厅第 4 批（docs/DINING_BUFFET_ROOM.md 第 5.3 节）：包房结单、撤销结单
+  | 'table_room_close'
+  | 'table_room_reopen'
   // 8.1.40：导出券的发放台账；生成一批礼品卡
   | 'coupon_ledger_export'
   | 'gift_card_batch'

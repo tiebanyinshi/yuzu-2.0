@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
-import { checkoutRoundOff } from '@shared/frontdesk-billing';
+import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
 import { mealExtraLine } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
@@ -10,7 +10,8 @@ import { PrintedAt, PrintFrame, Row, Rule, SlipHeader, stamp, yuan } from './Pri
 
 // 收银台「打单」（8.1.44《前台系统开发》第 9 条，docs/V8144_CASHIER.md）：80mm 预结单——几张手牌的已挂明细与按此刻估算的门票、
 // 合计。只读：不收款、不扣会员余额、不释放手牌；数据就是结账对话框用的同一个核对接口（按打单这一刻计价），结账时按结账那一刻重算。
-// 权益与优惠（券、会员折扣）在结账时选，预结单上不扣，写明「以结账为准」。
+// 结账时会自动带上的优惠（登记的团购券、整单调整、省得最多的会员折扣）照收银台的应收扣掉，服务费按扣完以后算（店主 2026-12-07 CX03、
+// CX05 写基数，@shared/checkout-payable）；店内券、次卡在结账时选，预结单上不扣，写明「以结账为准」。
 
 export function PrebillPrintPage() {
   const ids = (useParams().ids ?? '')
@@ -33,9 +34,9 @@ export function PrebillPrintPage() {
 function PrebillSlip({ d }: { d: CheckoutPreview }) {
   const session = useSession();
   const tz = session.timezone;
-  // 单项打折与自动抹零（门店需求 1205-18）：抹零按没用券、会员折扣、优惠的算（那几样结账时才选，与收银台没带优惠时的应收一致）
-  const lineDiscount = d.lineDiscountAmount ?? 0;
-  const round = d.visits.some((v) => v.needsTicket) ? 0 : checkoutRoundOff(d.totalAmount - lineDiscount, [], d.roundOff).amount;
+  // 单项打折、会自动带上的优惠、折后的服务费与自动抹零（门店需求 1205-18）：与收银台没另选券、次卡时的应收同一个算法
+  const pay = previewPayable(d);
+  const noTicket = d.visits.some((v) => v.needsTicket);
   return (
     <div data-testid="print-prebill">
       <SlipHeader title="预结单" />
@@ -55,21 +56,20 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
             ))}
             {v.ticket ? <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} /> : <Row left="门票（还没选票种，结账时选）" right="—" />}
             {mealExtraLine(v.ticket) && <Row left={mealExtraLine(v.ticket)!.name} right={yuan(mealExtraLine(v.ticket)!.amount)} />}
-            {(v.serviceFee ?? 0) > 0 && <Row left={serviceFeeText(d.serviceFeeBp ?? 0)} right={yuan(v.serviceFee!)} />}
           </div>
           <Row left="小计" right={yuan(v.amount)} strong />
         </section>
       ))}
       <Rule double />
-      <Row left="应收合计" right={yuan(d.totalAmount)} big />
-      {(lineDiscount > 0 || round > 0) && (
-        <>
-          {lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(lineDiscount)}`} />}
-          {round > 0 && <Row left="自动抹零" right={`−${yuan(round)}`} />}
-          <Row left="应付" right={yuan(d.totalAmount - lineDiscount - round)} strong />
-        </>
-      )}
-      <p className="mt-1">门票按打单这一刻的在店时长（与吃了哪几餐）估算，结账时按结账那一刻重新计算；券、会员折扣与优惠在结账时扣，以结账单为准。</p>
+      <Row left="消费合计" right={yuan(d.totalAmount)} big />
+      {pay.lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(pay.lineDiscount)}`} />}
+      {pay.groupBuy > 0 && <Row left="团购券" right={`−${yuan(pay.groupBuy)}`} />}
+      {pay.adjustment > 0 && <Row left="整单调整" right={`−${yuan(pay.adjustment)}`} />}
+      {pay.memberDiscount > 0 && <Row left="会员折扣" right={`−${yuan(pay.memberDiscount)}`} />}
+      {pay.serviceFee > 0 && <Row left={`${serviceFeeText(d.serviceFeeBp ?? 0)}（基数 ${yuan(pay.serviceFeeBase)}）`} right={yuan(pay.serviceFee)} />}
+      {!noTicket && pay.roundOff > 0 && <Row left="自动抹零" right={`−${yuan(pay.roundOff)}`} />}
+      <Row left="应付" right={yuan(noTicket ? pay.payable + pay.roundOff : pay.payable)} strong />
+      <p className="mt-1">门票按打单这一刻的在店时长（与吃了哪几餐）估算，结账时按结账那一刻重新计算；服务费按优惠都扣完以后算；店内券、次卡与另给的优惠在结账时扣，以结账单为准。</p>
       <PrintedAt />
     </div>
   );

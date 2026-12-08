@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）底部的两块：左边命令栏（项目 / 命令匹配、就地问一句、输入框、F 键一排、更多），右边结账区（主按钮跟着步骤走）。
  * 只管画：状态、处理函数、按键（连输入框里的按键）都在 CashierDeskPage 里，这里全靠 props。
  */
+import { serviceFeeText } from '@shared/table-charges';
 import type { ChangeEvent, Dispatch, KeyboardEvent as ReactKeyboardEvent, RefObject, SetStateAction } from 'react';
 import { Hash } from 'lucide-react';
 import type { CheckoutDetail } from '@shared/checkout';
@@ -13,11 +14,11 @@ import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Button, Kbd } from '../../components/ui';
 import type { CashierDeskScan } from './cashierDeskActions';
-import { itemDirect, rowLabel, type Ask, type CMDS, type Mate, type PayMethod, type PayMethods, type PayStep } from './cashierDeskModel';
+import { itemDirect, rowLabel, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-
-type Cmd = (typeof CMDS)[number];
+import { settleDeltaNote } from './cashierDeskPrepay';
+import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 
 /** 底部左边：命令栏（敲牌号、「/」敲命令、敲项目名加项目、就地问一句）+ F 键一排 + 更多 */
 export function CashierDeskCommandBar({
@@ -179,7 +180,7 @@ export function CashierDeskCommandBar({
                 : payStep
                   ? payStep.kind === 'scan'
                     ? '等待扫码：扫客人的付款码'
-                    : '收完直接回车；要记参考号的照 POS 小票输（6–20 位）'
+                    : '收完照 POS 小票或支付凭证输参考号 / 单号（6–32 位，必填），回车'
                   : payRemain <= 0
                     ? '已收齐，回车结清'
                     : payMethod.id === 'cash'
@@ -203,11 +204,7 @@ export function CashierDeskCommandBar({
             <button
               type="button"
               onClick={() => runCmd(c.id)}
-              className={cn(
-                'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-              )}
-              title={c.st === 'ok' ? undefined : '暂未开放'}
+              className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
             >
               {c.key && <Kbd>{c.key}</Kbd>} {c.name}
             </button>
@@ -252,19 +249,35 @@ export function CashierDeskCommandBar({
           </button>
         )}
       </div>
+      {/* 窄屏、平板上 F 键那一排不显示：常显一个「命令」按钮，点开是全部命令（CX59 G6） */}
+      <button
+        type="button"
+        onClick={() => setMoreOpen((x) => !x)}
+        aria-expanded={moreOpen}
+        className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-[12px] border border-line bg-card text-[14px] font-semibold text-ink-2 md:hidden"
+        data-testid="cmd-narrow"
+      >
+        命令 <span className="num text-ink-3">{barCmds.length + moreCmds.length}</span>
+      </button>
       {barEdit && <p className="mt-1 text-[12px] text-ink-3">用 ← → 调顺序，可以收起或放到外面；F 键跟着命令走，不跟位置。设置存在这台电脑上。</p>}
       {moreOpen && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="cmd-more-list">
+          {barCmds.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => runCmd(c.id)}
+              className="flex h-10 items-center gap-1.5 rounded-full border border-line bg-card px-3 text-[13px] font-semibold text-ink-2 md:hidden"
+            >
+              {c.name}
+            </button>
+          ))}
           {moreCmds.map((c) => (
             <span key={c.id} className="flex items-center gap-0.5">
               <button
                 type="button"
                 onClick={() => runCmd(c.id)}
-                className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-                )}
-                title={c.st === 'ok' ? undefined : '暂未开放'}
+                className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
               >
                 {c.key && <Kbd>{c.key}</Kbd>} {c.name}
               </button>
@@ -289,6 +302,7 @@ export function CashierDeskCheckout({
   payIds,
   due,
   dueShown,
+  serviceFee,
   block,
   startPay,
   result,
@@ -311,6 +325,8 @@ export function CashierDeskCheckout({
   payStep,
   payGo,
   payEsc,
+  reviewing,
+  depositOffset,
   showRows,
   setShowRows,
   scanOn,
@@ -319,6 +335,7 @@ export function CashierDeskCheckout({
   scanLookup,
   scanAbandon,
   walletLeft,
+  status,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -326,6 +343,8 @@ export function CashierDeskCheckout({
   payIds: number[];
   due: number | null;
   dueShown: number | null;
+  /** 服务费（CX04：结账区常显「服务费 10%（自动）」；按优惠扣完以后算，收款中随登记的优惠变）；不收为 null */
+  serviceFee: { bp: number; amount: number; base: number } | null;
   block: string | null;
   startPay: () => void;
   result: CheckoutDetail | null;
@@ -349,6 +368,10 @@ export function CashierDeskCheckout({
   payStep: PayStep | null;
   payGo: () => void;
   payEsc: () => void;
+  /** 收齐了、正在看结清汇总（CX41）：再按一次回车才结清；wait 是刚出来、回车还不算，ripe 是停够了 */
+  reviewing: false | 'wait' | 'ripe';
+  /** 结账时抵的押金、预付（现金类）合计 */
+  depositOffset: number;
   showRows: boolean;
   setShowRows: Dispatch<SetStateAction<boolean>>;
   scanOn: boolean;
@@ -358,9 +381,12 @@ export function CashierDeskCheckout({
   scanAbandon: CashierDeskScan['scanAbandon'];
   /** 会员卡这次还能扣多少（几位会员合计，已扣掉登记了的）；没会员是 null */
   walletLeft: number | null;
+  /** 常驻的状态：应收变了、加入本单、锁单中、补录中、结果待确认（CX59 G2） */
+  status: DeskStatus[];
 }) {
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
+      {!result && <DeskStatusRow items={status} />}
       {result ? (
         <div data-testid="pay-done">
           <div className="mb-2 flex items-end justify-between gap-3">
@@ -392,9 +418,11 @@ export function CashierDeskCheckout({
               </div>
               {payStep.kind === 'pos' ? (
                 <p className="mt-1.5 text-[12.5px] text-ink-2" data-testid="pay-pos-hint">
-                  {payStep.refRequired
-                    ? `${payStep.label}的交易号必填：照支付凭证在左边输入框输（6–20 位）再按 Enter；没输交易号不记这一笔、不结账`
-                    : '在 POS 机上刷卡或扫码。收完直接按 Enter；要记参考号的照 POS 小票在左边输入框输（6–20 位）再按 Enter'}
+                  {payStep.method === 'wechat' || payStep.method === 'alipay'
+                    ? `用收款机或扫码牌收${payStep.label}，到账后照支付凭证在左边输入框输单号（6–32 位）再按 Enter；没输单号不记这一笔、不结账`
+                    : payStep.refRequired
+                      ? `${payStep.label}的参考号 / 交易号必填：照 POS 小票或支付凭证在左边输入框输（6–32 位）再按 Enter；没输不记这一笔、不结账`
+                      : '在 POS 机上刷卡或扫码。收完照 POS 小票在左边输入框输参考号（6–32 位，必填）再按 Enter'}
                 </p>
               ) : scan.uncertain ? (
                 <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="scan-uncertain">
@@ -448,6 +476,7 @@ export function CashierDeskCheckout({
                   <Money cents={payRemain} className="text-[26px] leading-none font-bold" />
                 </span>
               </div>
+              {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
               <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pay-methods">
                 {payMs.list.map((m, i) => (
                   <button
@@ -479,7 +508,39 @@ export function CashierDeskCheckout({
                   {payMs.scanOff}
                 </p>
               )}
-              {pay.rows.length > 0 && (
+              {/* 收银台改版 CX74：通道开着但出了故障，服务端自动放开了手工登记微信 / 支付宝 */}
+              {payMs.faultNote && (
+                <p className="mb-2 text-xs font-semibold text-clay" data-testid="pay-scan-fault">
+                  {payMs.faultNote}
+                </p>
+              )}
+              {reviewing && (
+                <div role="status" className="mb-2 rounded-[14px] border border-pine bg-pine-tint px-3.5 py-3" data-testid="settle-summary" data-ripe={reviewing === 'ripe'}>
+                  <p className="text-[14px] font-bold text-ink">收齐了，核对一下再结清</p>
+                  <dl className="mt-1.5 space-y-0.5 text-[13px] text-ink-2">
+                    <div className="flex justify-between gap-3">
+                      <dt>应收</dt>
+                      <dd className="num font-semibold text-ink">{formatYuan(dueShown ?? 0)}</dd>
+                    </div>
+                    {pay.rows.map((r, i) => (
+                      <div key={r.id} className="flex justify-between gap-3">
+                        <dt>{rowLabel(r)}</dt>
+                        <dd className="num">{formatYuan(pay.rowCents[i] ?? 0)}</dd>
+                      </div>
+                    ))}
+                    {change > 0 && (
+                      <div className="flex justify-between gap-3 font-bold text-ink" data-testid="settle-change">
+                        <dt>找零</dt>
+                        <dd className="num">{formatYuan(change)}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  <p className="mt-1.5 text-[12px] text-ink-3">
+                    <Kbd>Enter</Kbd> 结清 · <Kbd>Esc</Kbd> 回去改收款
+                  </p>
+                </div>
+              )}
+              {pay.rows.length > 0 && !reviewing && (
                 <p className="mb-2 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3" data-testid="pay-got">
                   已收：
                   {pay.rows.map((r, i) => (
@@ -492,18 +553,28 @@ export function CashierDeskCheckout({
                   </button>
                 </p>
               )}
-              <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
-                {op.busy
-                  ? '正在结账…'
-                  : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
-                    ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
-                    : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
-                      ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
-                      : payMethod.id === 'wechat' || payMethod.id === 'alipay'
-                        ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
-                        : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
-                <Kbd>Enter</Kbd>
-              </Button>
+              {/* 结果待确认时收款锁住，大字写清（CX47）：查回或确认作废以后才放开 */}
+              {op.locked ? (
+                <div role="alert" className="rounded-[14px] border border-clay bg-clay-soft px-3.5 py-3 text-center" data-testid="pay-locked">
+                  <p className="text-[18px] font-bold text-clay">先查回，不要再收钱</p>
+                  <p className="mt-1 text-[12.5px] text-ink-2">这一单结账结果待确认：在上面「结果待确认」里查回或确认作废以后才能再收</p>
+                </div>
+              ) : (
+                <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
+                  {op.busy
+                    ? '正在结账…'
+                    : reviewing
+                      ? `结清 ${dueShown !== null ? formatYuan(dueShown) : ''}`
+                      : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
+                        ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
+                        : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
+                          ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
+                          : payMethod.id === 'wechat' || payMethod.id === 'alipay'
+                            ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
+                            : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
+                  <Kbd>Enter</Kbd>
+                </Button>
+              )}
             </>
           )}
         </div>
@@ -530,6 +601,13 @@ export function CashierDeskCheckout({
               </span>
             )}
           </div>
+          {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
+          {/* 押着押金、预付的：写清这次还要补多少、退多少（CX08） */}
+          {v && open && dueShown !== null && depositOffset > 0 && (
+            <p className="mb-2 text-right text-[13px] font-bold text-lake" data-testid="checkout-delta">
+              {settleDeltaNote(dueShown, depositOffset)}
+            </p>
+          )}
           {block && v && open && <p className="mb-2 text-[12.5px] font-semibold text-clay">{block}</p>}
           {v && !open && viewCheckout ? (
             <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={viewCheckout} data-testid="checkout-view">
@@ -543,5 +621,17 @@ export function CashierDeskCheckout({
         </>
       )}
     </div>
+  );
+}
+
+/** 结账区常显的服务费（CX04、CX05）：「服务费 10%（自动）¥x · 基数 ¥y」，基数是优惠都扣完以后的消费（CX03） */
+function ServiceFeeNote({ fee }: { fee: { bp: number; amount: number; base: number } }) {
+  return (
+    <p className="mb-2 flex justify-between gap-2 text-[12.5px] text-ink-3" data-testid="checkout-service-fee">
+      <span>
+        {serviceFeeText(fee.bp)}（自动）· 基数 {formatYuan(fee.base)}
+      </span>
+      <Money cents={fee.amount} />
+    </p>
   );
 }

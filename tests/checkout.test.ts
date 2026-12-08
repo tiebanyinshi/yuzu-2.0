@@ -101,7 +101,7 @@ describe('结账', () => {
     await expect(pay([id], 66700, [{ method: 'cash', amount: 60000 }])).rejects.toMatchObject({ code: 'NOT_SETTLED' });
     await expect(pay([id], 60000, [{ method: 'cash', amount: 60000 }])).rejects.toMatchObject({ code: 'PRICE_CHANGED' });
 
-    const done = await pay([id], 66700, [{ method: 'wechat', amount: 66700, ref: '尾号 1234' }]);
+    const done = await pay([id], 66700, [{ method: 'wechat', amount: 66700, ref: 'WX1234' }]);
     expect(done).toMatchObject({ status: 'completed', totalAmount: 66700 });
     expect(done.bills[0]).toMatchObject({ ticketName: '不含餐', ticketSegments: 2, ticketAmount: 59900, amount: 66700 });
     expect(await tagState('A010')).toBe(0);
@@ -229,7 +229,7 @@ describe('反结账', () => {
     await checks();
 
     // 更正后重新结账：同一张券可以再登记
-    const redo = await pay([id], 49900, [{ ...coupon }, { method: 'alipay', amount: 29900 }]);
+    const redo = await pay([id], 49900, [{ ...coupon }, { method: 'alipay', amount: 29900, ref: 'POS0001' }]);
     expect(redo.status).toBe('completed');
     await checks();
   });

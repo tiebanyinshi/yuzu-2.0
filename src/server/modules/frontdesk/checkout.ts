@@ -24,6 +24,7 @@ import { isFreeTicket, type CheckoutDetail } from '@shared/checkout';
 import { mealExtraName } from '@shared/ticket-pick';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
+import { checkoutServiceFee } from '@shared/frontdesk-billing';
 import { formatYuan } from '@shared/money';
 import { consumeDiscountGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
@@ -47,7 +48,7 @@ import { CheckoutInput, type CheckoutInputData } from './checkout-input';
 import { recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
-import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFees, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
+import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFeePlan, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
 import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
@@ -100,7 +101,10 @@ async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (numbe
   }
 }
 
-export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext): Promise<CheckoutDetail> {
+/**
+ * options.history：演示数据补的历史单（只由 seed 传，接口不传），和钱包充值的 history 一样，不受「扫码通道正常时不能手工登记微信 / 支付宝」（CX74）
+ */
+export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext, options: { history?: boolean } = {}): Promise<CheckoutDetail> {
   const input = parse(CheckoutInput, raw);
   const ids = [...new Set(input.visitIds)];
   if (ids.length !== input.visitIds.length) throw badRequest('同一张手牌不能重复结账');
@@ -234,9 +238,14 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 房费（福田店：只在收银台收）：钟已在上面收尾，按结账这一刻算（与预览同一个算法），算进各自的应收
     const roomFees = await cashierRoomFees(tx, ids, at);
     for (const r of priced) r.amount += roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
-    // 8.3.32 门票打折（改价失效的整笔拒绝）；门店需求 1205-00 服务费按门票打折以后的算，算进各自的应收（checkout-charges.ts）
+    // 8.3.32 门票打折（改价失效的整笔拒绝）；门店需求 1205-00 服务费：店主 2026-12-07 CX03 一律折后——每位客人的计费基数（门票打折以后），
+    // 再扣掉收款里的会员折扣、券、次卡、团购券、优惠（各自的金额在下面按自己的算法核对，对不上整笔拒绝），乘比例、按基数分到各人，
+    // 算进各自的应收（checkout-charges.ts，与结账核对、页面同一个算法）
     const ticketDiscounts = await ticketDiscountsAtCheckout(tx, priced);
-    const serviceFees = await checkoutServiceFees(tx, rules.serviceFeeBp, priced, ticketDiscounts, roomFees);
+    const preFeeTotal = priced.reduce((s, r) => s + r.amount, 0);
+    const feePlan = await checkoutServiceFeePlan(tx, rules.serviceFeeBp, priced, ticketDiscounts, roomFees);
+    const fee = checkoutServiceFee(feePlan, input.payments);
+    const serviceFees = fee.byVisit;
     for (const r of priced) r.amount += serviceFees.get(Number(r.id)) ?? 0;
     const total = priced.reduce((s, r) => s + r.amount, 0);
     if (total !== input.expectedTotal) {
@@ -265,7 +274,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const groupBuys = applyGroupBuys(holds, {
       lineNet: holdLines,
       ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0)])),
-      due: total - lineDiscountTotal,
+      due: preFeeTotal - lineDiscountTotal,
       // 会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）：按收款里的算；这几样各自的金额在下面按自己的算法核对，对不上整笔拒绝
       benefit: input.payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
     });
@@ -279,10 +288,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const d0 = discounts[0];
     const adjustment = await takeAdjustment(tx, { visitIds: ids, adjustmentId: d0?.adjustmentId ?? null, amount: d0?.amount ?? null });
     // 8.3.34：整单打折的基数不能含团购券抵掉的（团购券抵过的不再打折）；登了券以后照旧按原来的基数打的，撤销重新打
-    if (adjustment && adjustment.rateBp !== null && groupBuys.total > 0 && adjustment.base > total - lineDiscountTotal - groupBuys.total) {
+    // CX03：整单打折的基数不含服务费（服务费按打完折的算）
+    if (adjustment && adjustment.rateBp !== null && groupBuys.total > 0 && adjustment.base > preFeeTotal - lineDiscountTotal - groupBuys.total) {
       throw conflict(
         'ADJUSTMENT_BASE',
-        `整单打折是按 ${formatYuan(adjustment.base)} 打的；团购券抵掉 ${formatYuan(groupBuys.total)} 以后能打折的只剩 ${formatYuan(Math.max(0, total - lineDiscountTotal - groupBuys.total))}（团购券抵过的不再打折）：请撤销整单打折，按现在的重新打`,
+        `整单打折是按 ${formatYuan(adjustment.base)} 打的；团购券抵掉 ${formatYuan(groupBuys.total)} 以后能打折的只剩 ${formatYuan(Math.max(0, preFeeTotal - lineDiscountTotal - groupBuys.total))}（团购券抵过的不再打折）：请撤销整单打折，按现在的重新打`,
       );
     }
     const discount = adjustment
@@ -370,6 +380,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       memberDiscount,
       companyScope: { visitIds: ids, tableSessionIds: [] },
       heldCoupons,
+      skipScanGate: !!backfill || !!options.history,
     });
     // 自动抹零记在那一行上（会员折扣、券、次卡、团购券都已记好），随单项打折记进同一笔「单项折扣」
     const roundLine = await applyAutoRoundOff(tx, round, { ticketLineOf, feeLineOf, staffId: ctx.actor.id, opKey: key, date, at });
@@ -420,7 +431,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(roomFees.length ? { roomFees: roomFees.map((f) => ({ room: f.label, tagCode: f.quote.tagCode, amount: f.quote.amount, chargedMinutes: f.quote.chargedMinutes })) } : {}),
         ...(unstarted.length ? { unstartedSessions: unstarted.map((u) => u.sessionNo) } : {}),
         ...(lineDiscountTotal ? { lineDiscount: { amount: lineDiscountTotal, lineIds: [...lineDiscount.lineIds] } } : {}),
-        ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, lines: [...feeLineOf.values()], amount: [...serviceFees.values()].reduce((n, f) => n + f, 0) } } : {}),
+        ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, base: fee.base, lines: [...feeLineOf.values()], amount: fee.amount } } : {}),
         ...(round.amount ? { roundOff: { mode: rules.roundOff, amount: round.amount, lineId: roundLine } } : {}),
         ...(deposits.length ? { depositsRefunded: deposits } : {}),
         ...backfillDetail(backfill),

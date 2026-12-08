@@ -1,6 +1,8 @@
 // 每日敏感操作汇总（8.3.33，店主 2026-12-03《发卡台与收银台优化 PRD》I16「敏感操作日报」；docs/CASHIER_V8326.md 第 19 节）。前后端共用：
 //   · 从日结的「异常与提醒」里挑出收银台少收、更正一类的几种，按类别数笔数、合计金额（撤销、恢复原价那一行金额记负，净额相抵）；
 //   · 日结页的「敏感操作汇总」、`GET /api/reports/sensitive-ops`、每天推企业微信都用这一份，口径与日结一致。
+//   · CX70（店主 2026-12-07）加团购、手工登记的电子支付、押金 / 预付退款、挂账、补录、自动抹零、结账前才挂会员并用储值、只记账不派钟、
+//     外出满 24 小时、外出没收预付、收款中原路退回、线下已退；CX71 每类能展开完整清单，另按经办人（收银员）分一节（docs/CASHIER_REVAMP.md 第 5 节）。
 
 import { formatYuan } from './money';
 import type { SettlementAnomaly } from './types';
@@ -18,10 +20,29 @@ export const SENSITIVE_OP_KINDS = [
   'visit_cancel',
   'bill_unlock',
   'refund',
+  // CX70：收银台日常但要人过目的几类
+  'group_buy',
+  'manual_epay',
+  'deposit_refund',
+  'ar_charge',
+  'backfill',
+  'round_off',
+  'wallet_bind',
+  'no_dispatch',
+  'away_overdue',
+  'away_no_prepay',
+  'pay_refund_back',
+  'pay_refund_offline',
+  // CX75：新建的协议单位
+  'ar_unit_new',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
-/** 类别名；金额：降档、打折、优惠是少收的，反结账是那张结账单的金额，退项是作废的明细金额，退款单是退出去的 */
+/**
+ * 类别名；金额：降档、打折、优惠是少收的，反结账是那张结账单的金额，退项是作废的明细金额，退款单是退出去的；
+ * CX70 的几类：团购是券抵的、手工电子支付与挂账是记的那一笔、押金退款与原路退回 / 线下已退是退出去的、补录是那一步的金额、
+ * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）
+ */
 export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   ticket_downgrade: '门票降档',
   ticket_discount: '门票打折 / 赠送 / 改价',
@@ -34,6 +55,19 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   visit_cancel: '撤销误开的牌',
   bill_unlock: '解开结账锁单',
   refund: '退款单',
+  group_buy: '团购券',
+  manual_epay: '手工登记的电子支付',
+  deposit_refund: '押金 / 预付退款',
+  ar_charge: '挂账',
+  backfill: '补录纸质单',
+  round_off: '自动抹零',
+  wallet_bind: '结账前才挂会员并用储值',
+  no_dispatch: '只记账不派钟',
+  away_overdue: '外出满 24 小时',
+  away_no_prepay: '外出没收预付',
+  pay_refund_back: '收款中原路退回',
+  pay_refund_offline: '线下已退',
+  ar_unit_new: '新建协议单位',
 };
 
 export interface SensitiveOpItem {
@@ -42,6 +76,16 @@ export interface SensitiveOpItem {
   /** 撤销、恢复原价的一行为负数；没有金额的（解开锁单、撤销误开的牌）为 null */
   amount: number | null;
   description: string;
+  /** 经办人；没记的（旧的日结快照）为 null */
+  staffName: string | null;
+}
+
+/** CX71 按经办人（收银员）分：这个人这一天各类几笔 */
+export interface SensitiveOpStaff {
+  /** 经办人；没记的写「没记经办人」 */
+  name: string;
+  count: number;
+  kinds: { kind: SensitiveOpKind; label: string; count: number }[];
 }
 
 export interface SensitiveOpGroup {
@@ -59,7 +103,11 @@ export interface SensitiveOpsReport {
   /** 只列有的类别，按 SENSITIVE_OP_KINDS 的顺序 */
   groups: SensitiveOpGroup[];
   count: number;
+  /** CX71：按经办人分，笔数多的在前 */
+  byStaff: SensitiveOpStaff[];
 }
+
+export const SENSITIVE_NO_STAFF = '没记经办人';
 
 const isSensitive = (k: SettlementAnomaly['kind']): k is SensitiveOpKind => (SENSITIVE_OP_KINDS as readonly string[]).includes(k);
 
@@ -71,15 +119,32 @@ export function sensitiveOpsOf(date: string, anomalies: readonly SettlementAnoma
     const g = groups.get(a.kind) ?? { kind: a.kind, label: SENSITIVE_OP_LABELS[a.kind], count: 0, amount: 0, items: [] };
     g.count += 1;
     g.amount += a.amount ?? 0;
-    g.items.push({ at: a.at, docNo: a.docNo, amount: a.amount, description: a.description });
+    g.items.push({ at: a.at, docNo: a.docNo, amount: a.amount, description: a.description, staffName: a.staffName ?? null });
     groups.set(a.kind, g);
   }
   const list = SENSITIVE_OP_KINDS.flatMap((k) => (groups.has(k) ? [groups.get(k)!] : []));
-  return { date, groups: list, count: list.reduce((n, g) => n + g.count, 0) };
+  return { date, groups: list, count: list.reduce((n, g) => n + g.count, 0), byStaff: byStaffOf(list) };
 }
 
-/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单）：只数笔数 */
-export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set(['ticket_override', 'visit_cancel', 'bill_unlock']);
+function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
+  const people = new Map<string, Map<SensitiveOpKind, number>>();
+  for (const g of groups)
+    for (const i of g.items) {
+      const name = i.staffName || SENSITIVE_NO_STAFF;
+      const kinds = people.get(name) ?? new Map<SensitiveOpKind, number>();
+      kinds.set(g.kind, (kinds.get(g.kind) ?? 0) + 1);
+      people.set(name, kinds);
+    }
+  return [...people]
+    .map(([name, kinds]) => {
+      const list = SENSITIVE_OP_KINDS.flatMap((k) => (kinds.has(k) ? [{ kind: k, label: SENSITIVE_OP_LABELS[k], count: kinds.get(k)! }] : []));
+      return { name, count: list.reduce((n, k) => n + k.count, 0), kinds: list };
+    })
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+}
+
+/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付）：只数笔数 */
+export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set(['ticket_override', 'visit_cancel', 'bill_unlock', 'away_overdue', 'away_no_prepay', 'ar_unit_new']);
 
 /** 一类一句（企业微信、日结页的小结共用）：「门票降档 3 笔，金额 ¥120.00」 */
 export const sensitiveGroupText = (g: Pick<SensitiveOpGroup, 'label' | 'count' | 'amount' | 'kind'>) =>

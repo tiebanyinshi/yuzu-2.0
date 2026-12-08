@@ -31,6 +31,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf, ISO_DATE } from '@shared/business-date';
 import { CASH_DRAWER_KEY, type DrawerBoard, type RefundShiftOptions, type ShiftMember, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
+import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
 import type { PaymentMethod } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../db';
@@ -504,10 +505,10 @@ export async function blindView(db: Db, actor: OpContext['actor'], s: ShiftRecor
   };
 }
 
-/** 门店开没开交班盲点（前台规则 frontdesk_rules.shiftBlind，默认关）；直接读设置，不引用前台模块（前台模块引用这里的班次锁） */
+/** 门店开没开交班盲点（前台规则 frontdesk_rules.shiftBlind，CX72 起默认开）；直接读设置，不引用前台模块（前台模块引用这里的班次锁） */
 async function shiftBlindOn(db: Db): Promise<boolean> {
   const row = await settingRow<{ shiftBlind?: boolean }>(db, 'frontdesk_rules');
-  return row?.value?.shiftBlind === true;
+  return row?.value?.shiftBlind ?? DEFAULT_FRONTDESK_RULES.shiftBlind;
 }
 
 /**

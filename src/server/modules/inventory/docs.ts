@@ -65,7 +65,8 @@ import { attachReceiptPhotos, receiptAttachments } from './attachments';
 import { currentMonths, loadSettings } from '../settings';
 import { loadPurchaseRules } from './purchase-rules';
 import { receiptContractDue } from './contract-due';
-import { checkReceiptShelves, rowProblemsError } from './shelves';
+import { SHELF_MAX } from '@shared/inbound';
+import { receiptLineProblems, rowProblemsError } from './inbound';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -110,11 +111,11 @@ const ReceiptLine = z.object({
   /** 计量方式（8.3.13 FR-02）：按数量（整数）或按重量（库存单位要是重量单位）；不填按物料推断（旧页面、导入） */
   measure: z.enum(RECEIPT_MEASURES, '计量方式只能是按数量或按重量').nullable().default(null),
   /**
-   * 入到哪个仓、哪个货架（2026-12-07 库存入库优化，docs/INBOUND.md，IB4、IB5）：仓库要是这张单进的仓（不填按这张单的仓），
-   * 货架要属于这个仓、在用；这个仓有在用的货架时每行必选。导入的库管入库不带
+   * 入到哪个仓、放在哪个货架（2026-12-07 库存入库优化，docs/INBOUND.md，IB3–IB5）：仓库要是这张单进的仓（不填按这张单的仓）；
+   * 货架位置是一段说明文字（店主 2026-12-08：不建货架档案），收货页每行都带、必填；台账导入与旧接口调用不带这一项，不要求
    */
   warehouseId: id.nullable().default(null),
-  shelfId: id.nullable().default(null),
+  shelf: z.string().trim().max(SHELF_MAX, `货架位置最多 ${SHELF_MAX} 个字`).optional(),
   /** 扫码加入的行扫到的条形码（IB12）：保存时逐行核对仍与物料档案的条码一致；不另存 */
   barcode: z.string().trim().min(1).max(32, '条形码最多 32 位').nullable().default(null),
   note: note(),
@@ -362,7 +363,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
            l.delivered_milli, l.rejected_milli, l.reject_reason, l.redeliver_milli, l.hold_milli, l.price_cents, l.amount_cents, l.po_line_id,
            l.book_milli, l.counted_milli, l.diff_reason, l.diff_note, l.source_line_id, l.note, m.counter_use, m.weighed,
            l.batch_no, l.produced_on::text AS produced_on, l.expires_on::text AS expires_on, l.measure, m.expiry_tracked,
-           l.shelf_id, sh.code AS shelf_code, sh.name AS shelf_name,
+           l.shelf,
            CASE WHEN ${isDept} THEN coalesce(ws.stock_milli, 0) ELSE m.stock_milli END AS stock_milli,
            -- 台面日耗品（#14，v0.7.13）：领料、急采生效时在部门小仓自动记的耗用
            EXISTS (SELECT 1 FROM stock_moves am WHERE am.doc_line_id = l.id AND am.move_type = 'direct_use'
@@ -373,7 +374,6 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
                      WHERE rl.source_line_id = l.id AND rd.status IN ('confirmed', 'submitted', 'awaiting_supplier')), 0) AS returned_milli
     FROM inv_doc_lines l JOIN materials m ON m.id = l.material_id
     LEFT JOIN warehouse_stock ws ON ws.warehouse_id = ${stockWarehouseId} AND ws.material_id = l.material_id
-    LEFT JOIN warehouse_shelves sh ON sh.id = l.shelf_id
     WHERE l.doc_id = ${docId} ORDER BY l.line_no`;
 
   if (d.docType === 'receipt') {
@@ -579,8 +579,8 @@ interface PreparedLine {
   expiresOn?: string | null;
   /** 收货的计量方式（8.3.13 FR-02） */
   measure?: ReceiptMeasure | null;
-  /** 收货入到哪个货架（2026-12-07 库存入库优化） */
-  shelfId?: number | null;
+  /** 收货行的货架位置（2026-12-07 库存入库优化） */
+  shelf?: string;
 }
 
 interface Prepared {
@@ -808,8 +808,6 @@ async function prepare(
   existing: { id: number; lines: { materialId: number; bookMilli: number | null; bookMoveId: number | null }[] } | null,
   wh: WarehouseRef | null,
   actor: Actor,
-  /** 导入的库管入库（台账导入）不带货架：不按「这个仓有货架就必选」核对（IB5） */
-  opts: { shelfOptional?: boolean } = {},
 ): Promise<Prepared> {
   assertNotFuture(body.docDate, deps.config.timezone);
   if (body.docType === 'receipt' && body.arrivedOn && body.arrivedOn > body.docDate) {
@@ -1058,9 +1056,8 @@ async function prepare(
         poLines = new Map(rows.map((r) => [r.id, r]));
         received = await receivedByPoLine(db, body.purchaseOrderId, existing?.id ?? null);
       }
-      // 逐行核对货架与扫到的条码（2026-12-07 库存入库优化 P02、P03）：有问题的行一起列出行号，整单不保存
-      const shelves = await checkReceiptShelves(db, wh?.id ?? CENTRAL_WAREHOUSE_ID, body.lines, { required: !opts.shelfOptional });
-      const problems = [...shelves.problems, ...(await barcodeProblems(db, body.lines))].sort((a, b) => a.row - b.row);
+      // 逐行核对仓库、货架位置与扫到的条码（2026-12-07 库存入库优化 P02、P03）：有问题的行一起列出行号，整单不保存
+      const problems = [...receiptLineProblems(wh?.id ?? CENTRAL_WAREHOUSE_ID, body.lines), ...(await barcodeProblems(db, body.lines))].sort((a, b) => a.row - b.row);
       if (problems.length > 0) throw rowProblemsError(problems);
       let amount = 0;
       const prepared = body.lines.map((l) => {
@@ -1117,7 +1114,7 @@ async function prepare(
           note: l.note,
           ...expiryOf(m, l),
           measure: measureFor(m, l),
-          shelfId: l.shelfId,
+          shelf: l.shelf ?? '',
         };
       });
       if (body.purchaseOrderId) {
@@ -1159,12 +1156,12 @@ async function insertLines(tx: Tx, docId: number, lines: PreparedLine[]) {
       INSERT INTO inv_doc_lines (doc_id, line_no, material_id, qty_milli, inventory_unit, purchase_unit, factor_milli,
                                  entered_qty_milli, entered_unit, delivered_milli, rejected_milli, reject_reason, redeliver_milli, hold_milli, price_cents,
                                  amount_cents, po_line_id, book_milli, counted_milli, book_move_id, source_line_id, note, diff_reason, diff_note,
-                                 batch_no, produced_on, expires_on, measure, shelf_id)
+                                 batch_no, produced_on, expires_on, measure, shelf)
       VALUES (${docId}, ${i + 1}, ${l.materialId}, ${l.qtyMilli}, ${l.inventoryUnit}, ${l.purchaseUnit}, ${l.factorMilli},
               ${l.enteredQtyMilli}, ${l.enteredUnit}, ${l.deliveredMilli}, ${l.rejectedMilli}, ${l.rejectReason}, ${l.redeliverMilli}, ${l.holdMilli ?? 0}, ${l.priceCents},
               ${l.amountCents}, ${l.poLineId}, ${l.bookMilli}, ${l.countedMilli}, ${l.bookMoveId}, ${l.sourceLineId}, ${l.note},
               ${l.diffReason ?? null}, ${l.diffNote ?? ''}, ${l.batchNo ?? null}, ${l.producedOn ?? null}, ${l.expiresOn ?? null}, ${l.measure ?? null},
-              ${l.shelfId ?? null})`;
+              ${l.shelf ?? ''})`;
   }
 }
 
@@ -1606,7 +1603,7 @@ export async function createImportedReceipt(tx: Tx, deps: Deps, raw: DocBodyInpu
   if (body.docType !== 'receipt' || !body.direct) throw badRequest('台账导入只生成库管入库');
   const wh = await warehouseOfBody(tx, body);
   await assertCanOperate(tx, actor, body.docType, wh);
-  const prepared = await prepare(tx, deps, body, null, wh, actor, { shelfOptional: true });
+  const prepared = await prepare(tx, deps, body, null, wh, actor);
   const newId = await insertDocRow(tx, body, prepared, { docNo: o.docNo, clientKey: randomUUID(), staffId: actor.id, importId: o.importId });
   await insertLines(tx, newId, prepared.lines);
   await logApproval(tx, 'inv_doc', newId, 'create', actor.id, o.note);
@@ -1629,7 +1626,7 @@ export async function createLedgerDoc(tx: Tx, deps: Deps, raw: DocBodyInput, act
   if (!((body.docType === 'receipt' && body.direct) || body.docType === 'issue')) throw badRequest('出入库台账导入只生成库管入库与部门领料');
   const wh = await warehouseOfBody(tx, body);
   await assertCanOperate(tx, actor, body.docType, wh);
-  const prepared = await prepare(tx, deps, body, null, wh, actor, { shelfOptional: true });
+  const prepared = await prepare(tx, deps, body, null, wh, actor);
   const newId = await insertDocRow(tx, body, prepared, { docNo: o.docNo, clientKey: randomUUID(), staffId: actor.id, importId: null, ledgerImportId: o.ledgerImportId });
   await insertLines(tx, newId, prepared.lines);
   await logApproval(tx, 'inv_doc', newId, 'create', actor.id, o.note);
@@ -1695,10 +1692,10 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
     approveNow: meta.approveNow,
   };
   // 收货行的计量方式（8.3.13）不填时也不进摘要：升级前的请求没有这个字段
-  // 收货行的仓库、货架、扫到的条码（2026-12-07）不填时也不进摘要：升级前的请求没有这几个字段
+  // 收货行的仓库、扫到的条码（2026-12-07）不填时也不进摘要、货架位置不带时不进摘要：升级前的请求没有这几个字段
   const noMeasure = <L extends object>(l: L): L => {
     const out = { ...l } as Record<string, unknown>;
-    for (const k of ['measure', 'warehouseId', 'shelfId', 'barcode']) if (k in out && out[k] === null) out[k] = undefined;
+    for (const k of ['measure', 'warehouseId', 'barcode']) if (k in out && out[k] === null) out[k] = undefined;
     return out as L;
   };
   const hashLines = receipt ? body.lines.map((l) => noMeasure('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;

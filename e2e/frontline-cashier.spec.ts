@@ -27,6 +27,7 @@ import { formatYuan } from '../src/shared/money';
 import { pinyinInitials } from '../src/shared/pinyin-initials';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
 /**
@@ -78,8 +79,7 @@ async function tempShift(page: Page, note: string) {
     if (!opened) return;
     const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
     if (!shift) return;
-    const expected = shift.summary.cash.expected;
-    const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note } });
+    const closed = await closeShiftAtExpected(page.request, shift, note);
     expect(closed.ok(), await closed.text()).toBe(true);
   };
 }
@@ -129,6 +129,12 @@ async function openTag(page: Page, code: string) {
   await expect(page.getByTestId('bill-tag')).toHaveText(code);
 }
 
+/** 收齐以后先出结清汇总（CX41），停够了（汇总上 data-ripe）再按回车才结清 */
+async function settleNow(page: Page) {
+  await expect(page.getByTestId('settle-summary')).toHaveAttribute('data-ripe', 'true');
+  await page.keyboard.press('Enter');
+}
+
 /** 结账区的应收（关键金额） */
 const dueKey = (page: Page) => page.getByTestId('checkout-due').locator('[data-money="key"]');
 
@@ -163,7 +169,9 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('checkout-start')).toBeDisabled();
     // 一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
     const fkeys = page.getByTestId('fkey-bar');
-    for (const key of ['F1 会员', 'F2 促销', 'F4 减免', 'F9 打单', 'F12 结账']) await expect(fkeys).toContainText(key);
+    for (const key of ['F1 会员', 'F4 减免', 'F9 打单', 'F12 结账']) await expect(fkeys).toContainText(key);
+    // 没接上的藏起来了，F2 空着（CX59 G1）
+    for (const gone of ['F2', '促销', '暂未开放']) await expect(fkeys).not.toContainText(gone);
     await expectFits(page);
   });
 
@@ -229,7 +237,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page).not.toHaveURL(/[?&]v=/);
   });
 
-  test('F 键：F4 减免、F3 打折在命令栏上面就地问一句，Esc 退回；F2 促销提示「暂未开放」；Esc 一层层退', async ({ page }) => {
+  test('F 键：F4 减免、F3 打折在命令栏上面就地问一句，Esc 退回；F2 空着；「?」打开快捷键表；Esc 一层层退', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -258,10 +266,20 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(ask).toHaveCount(0);
     await expect(search).not.toBeFocused();
 
-    // F2 促销：还没有接口，只提示一句
+    // F2 空着（促销藏起来了，CX59 G1）：什么都不做
     await page.keyboard.press('F2');
-    await expect(page.getByText('「促销」暂未开放')).toBeVisible();
     await expect(ask).toHaveCount(0);
+    await expect(page.getByText('暂未开放')).toHaveCount(0);
+
+    // 「?」打开快捷键表（CX59 G5）：F 键跟着命令读，能打印；Esc 关掉
+    await page.keyboard.press('?');
+    const keys = page.getByTestId('cashier-keys');
+    await expect(keys).toContainText('F12');
+    await expect(keys).toContainText('全组离场 ↔ 全部不管');
+    await expect(page.getByTestId('keys-print')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(keys).toHaveCount(0);
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
 
     // 再按 Esc 两次：退回没打开手牌的样子（上面几步都没有改这张牌）；第一次只提示
     await page.keyboard.press('Escape');
@@ -291,12 +309,21 @@ test.describe('前端线 · 收银台（新版）', () => {
     await page.keyboard.press('Backspace');
     expect(page.url()).toBe(url);
 
-    // 滴一张别组的在店手牌：加进这次结账，不换组
+    // 滴一张别组的在店手牌：先问一句（CX40），Esc 不加；再滴一次回车加进这次结账，不换组
     if (other) {
       await page.keyboard.type(other.code, { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`${other.code} 是别组的手牌`);
+      await page.keyboard.press('Escape');
+      await expect(page.getByText(`没有加 ${other.code}`)).toBeVisible();
+      await expect(page.getByTestId(`team-tag-${other.code}`)).toHaveCount(0);
+      await page.keyboard.type(other.code, { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`${other.code} 是别组的手牌`);
+      await page.keyboard.press('Enter');
       await expect(page.getByText(`手牌 ${other.code} 加入这次结账`)).toBeVisible();
       await expect(page.getByTestId(`team-tag-${other.code}`)).toContainText('加入本单');
+      await expect(page.getByTestId('desk-status-merged')).toHaveText('加入本单 1 张'); // 结账区常驻（CX59 G2）
       await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
     }
 
@@ -350,7 +377,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('bill-tag')).toHaveCount(0);
   });
 
-  test('「/」敲命令：/bd 对上补单、并单，Esc 收起；「更多」里是其余命令', async ({ page }) => {
+  test('「/」敲命令：/bd 对上补单、加入本单（旧叫法并单也认），Esc 收起；「更多」里是其余命令', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
     await page.keyboard.press('/');
@@ -358,14 +385,27 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('cashier-search')).toHaveValue('/bd');
     const matches = page.getByTestId('cmd-matches');
     await expect(matches).toContainText('补单');
-    await expect(matches).toContainText('并单');
+    await expect(matches).toContainText('加入本单');
     await page.keyboard.press('Escape');
     await expect(matches).toHaveCount(0);
+    // 改了叫法的命令敲旧拼音照样找得到（CX59 G4）：ycsp 移除手牌 → 移出同行，hbjz 合并结账 → 全组离场
+    for (const [word, name] of [
+      ['ycsp', '移出同行'],
+      ['hbjz', '全组离场'],
+    ] as const) {
+      await page.keyboard.press('/');
+      await page.keyboard.type(word, { delay: HAND_DELAY });
+      await expect(matches).toContainText(name);
+      await page.keyboard.press('Escape');
+      await expect(matches).toHaveCount(0);
+    }
 
     await page.getByTestId('cmd-more').click();
     const more = page.getByTestId('cmd-more-list');
     await expect(more).toContainText('单独结账');
+    await expect(more).toContainText('全部不管');
     await expect(more).toContainText('历史账单');
+    for (const gone of ['审批中心', '附加费', '操作日志']) await expect(more).not.toContainText(gone);
     await page.getByTestId('cmd-more').click();
     await expect(more).toHaveCount(0);
   });
@@ -554,8 +594,13 @@ test.describe('前端线 · 收银台（新版）', () => {
     // 明细行：技师号与点钟、出菜状态与口味备注
     await expect(page.getByTestId('line-990101-technician')).toContainText('E2E1 号 测试 · 点钟');
     await expect(page.getByTestId('line-990102-kitchen')).toContainText(`${KITCHEN_STATUS_LABELS.cooking}（少辣）`);
-    // 结账前的提醒：在明细上面，不用进收款也看得到
+    // 结账前的提醒：在明细上面，不用进收款也看得到；有好几类时合成一条「提醒（N）」，默认收起、点开再看（CX59 G3）
     const notices = page.getByTestId('bill-notices');
+    const fold = notices.getByTestId('bill-notices-toggle');
+    await expect(fold).toContainText('提醒（4）');
+    await expect(fold).toContainText('技师没上钟 · 菜没上齐 · 客房没退 · 计时房间没结束');
+    await expect(notices.getByTestId('checkout-sessions')).toHaveCount(0);
+    await fold.click();
     await expect(notices.getByTestId('checkout-sessions')).toContainText('E2E1 号 测试 · E2E 推拿 × 1 · 还没上钟');
     const confirm = notices.getByTestId('checkout-sessions-confirm');
     await confirm.check();
@@ -916,8 +961,25 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await expect(page.getByTestId('pay-go')).toContainText(`人民币现金 收 ${total}`);
 
-      // 直接回车 = 收刚好：这一笔正好收齐，不用再按一次就结清
+      // 直接回车 = 收刚好：这一笔正好收齐，先出结清汇总（CX41）——马上再按回车不结清（连按几下不会结了账）
       await page.keyboard.press('Enter');
+      const summary = page.getByTestId('settle-summary');
+      await expect(summary).toContainText('收齐了，核对一下再结清');
+      await expect(summary).toContainText(total);
+      await expect(page.getByTestId('pay-go')).toContainText(`结清 ${total}`);
+      await page.keyboard.press('Enter');
+      // 刚出来的回车不算：等到停够了（data-ripe）也还没结
+      await expect(summary).toHaveAttribute('data-ripe', 'true');
+      await expect(page.getByTestId('checkout-done')).toHaveCount(0);
+      // Esc 回去改收款：收款明细展开着、那一笔还在；再回车回到汇总
+      await page.keyboard.press('Escape');
+      await expect(summary).toHaveCount(0);
+      await expect(page.getByTestId('pay-row-cash')).toBeVisible();
+      // 手工收款行的收款方式是下拉（CX50）：记错了能改
+      await expect(page.getByTestId('pay-row-cash').getByTestId('pay-row-method')).toHaveValue('cash');
+      await page.getByTestId('cashier-search').focus();
+      await page.keyboard.press('Enter');
+      await settleNow(page);
       const done = page.getByTestId('checkout-done');
       await expect(done).toContainText('已结清', { timeout: 30_000 });
       await expect(done).toContainText(`手牌 ${tag} 已释放`);
@@ -996,8 +1058,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       if (opened) {
         const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
         if (shift) {
-          const expected = shift.summary.cash.expected;
-          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收银台临时开的班' } });
+          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收银台临时开的班');
           expect(closed.ok(), await closed.text()).toBe(true);
         }
       }
@@ -1345,6 +1406,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await expect(bar).toContainText('请填写纸质单号');
       await expect(page.getByTestId('cashier-backfill')).toContainText('发卡台的接待不按纸质单时间登记');
       await expect(page.getByTestId('checkout-area')).toContainText('正在补录纸质单');
+      await expect(page.getByTestId('desk-status-backfill')).toHaveText('补录中'); // 结账区常驻（CX59 G2）
 
       // 填好单号与 2 小时前：命令栏直接加一项，按这个时间挂、明细写纸质单号
       await bar.getByTestId('backfill-slip').fill(slip);
@@ -1375,6 +1437,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await page.keyboard.press('ArrowUp');
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查
       const slips: (string | null)[] = [];
@@ -1385,9 +1448,9 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       }
       expect(slips).toContain(slip);
 
-      // 退出补录
-      await bar.getByTestId('backfill-exit').click();
+      // 结完这一单补录条自动关（CX44）
       await expect(page.getByTestId('backfill-bar')).toHaveCount(0);
+      await expect(page.getByText('补录条关了').first()).toBeVisible();
     } finally {
       await cancelIfOpen(page, visitId, 'E2E：前端线补录收尾');
       await closeShift();
@@ -1421,8 +1484,7 @@ async function preparePayKeys(page: Page) {
     if (opened) {
       const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
       if (shift) {
-        const expected = shift.summary.cash.expected;
-        const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收款键临时开的班' } });
+        const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收款键临时开的班');
         expect(closed.ok(), await closed.text()).toBe(true);
       }
     }
@@ -1547,7 +1609,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
       await page.keyboard.type('12', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
-      await expect(page.getByText('交易号要 6–20 位').first()).toBeVisible();
+      await expect(page.getByText('交易号要 6–32 位').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
       // 1205-16：第三方支付的交易号必填——清空以后直接回车不记、不结账
       await page.keyboard.press('Backspace');
@@ -1556,9 +1618,13 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByText('先输第三方支付的交易号').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
       await expect(page.getByTestId('checkout-done')).toHaveCount(0);
-      // 输了交易号再回车：记下这一笔，收齐了直接结清
+      // 输了交易号再回车：记下这一笔，收齐了出结清汇总，再回车结清
       await page.keyboard.type('TP20261205', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText('第三方支付 到账');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
     } finally {
       await prep.cleanup();
@@ -1583,6 +1649,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-go')).toContainText('确认结账 ¥0.00');
       await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       await expect(page.getByTestId('pay-row-cash')).toHaveCount(0);
     } finally {
@@ -1609,6 +1676,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       const code = `E${Date.now().toString().slice(-7)}`;
       await page.getByTestId('ar-code').fill(code);
       await page.getByTestId('ar-name').fill(`E2E 挂账单位 ${code}`);
+      // 收银台改版 CX75：收银台新建的协议单位要填挂账额度，没填不让存
+      await page.getByTestId('ar-account-save').click();
+      await expect(page.getByText('收银台新建的协议单位要填挂账额度')).toBeVisible();
+      await page.getByTestId('ar-limit').fill('5000');
       await page.getByTestId('ar-account-save').click();
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expect(row.getByTestId('on-account-unit').locator('option:checked')).toContainText(code);
@@ -1634,9 +1705,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     });
     const ids = r.visits.map((v) => v.id);
     const closeShift = await tempShift(page, 'E2E：预付两张临时开的班');
+    let depositId = 0;
     try {
-      const dues = await Promise.all(ids.map((id) => getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${id}/prepay-quote`)));
-      const sum = dues.reduce((n, d) => n + d.currentDueCents, 0);
+      // 两张一起结算一次（Codex #306：会员折扣、抹零按整单，不是每张算好再相加）
+      const sum = (await getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${ids[0]}/prepay-quote?also=${ids[1]}`)).currentDueCents;
       await openDesk(page);
       await openTag(page, pair[0]!);
       const ask = page.getByTestId('ask-panel');
@@ -1646,7 +1718,30 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(ask).toContainText(`此刻应收 ¥${(sum / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`);
       await page.keyboard.press('Escape');
       await expect(ask).toHaveCount(0);
+
+      // 记一笔 ¥10 预付在第一张上（CX08）：顶栏、左栏写「已预付 ¥10.00 · 时:分」，结账区写本次补多少
+      const after = await postJson<{ deposits: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${ids[0]}/deposits`, {
+        clientKey: randomUUID(),
+        method: 'cash',
+        amount: 1000,
+        reason: '预付当前消费',
+        ref: '',
+        kind: 'current_bill_prepay',
+      });
+      depositId = after.deposits.find((d) => d.status === 'held')!.id;
+      await openDesk(page);
+      await openTag(page, pair[0]!);
+      await expect(page.getByTestId('bill-prepaid')).toContainText(/已预付 ¥10\.00 · \d{2}:\d{2}/);
+      await expect(page.getByTestId(`mate-prepaid-${pair[0]}`)).toContainText('已预付 ¥10.00');
+      await expect(page.getByTestId('checkout-delta')).toContainText('本次补');
+      // 预付确认单（CX07）：付款人没写就是客人本人、手牌在客人手上、发票离场时开
+      await page.goto(`/print/prepay/${ids[0]}/${depositId}`);
+      const slip = page.getByTestId('print-prepay');
+      await expect(slip).toContainText('客人本人');
+      await expect(slip).toContainText('在客人手上，离场时交回');
+      await expect(slip).toContainText('发票离场结账时开');
     } finally {
+      if (depositId) await page.request.post(`/api/frontdesk/deposits/${depositId}/refund`, { data: { clientKey: randomUUID() } });
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：预付两张收尾' } });
       await closeShift();
     }
@@ -1672,6 +1767,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折' });
       // 结账核对每 30 秒刷新一次：刷到以后退出收款
       await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
+      await expect(page.getByTestId('desk-status-due')).toContainText('应收变了'); // 提示消失以后结账区照样写着（CX59 G2）
       // 停在收款里、已收的那 ¥1 留着（扫码已扣、现金已收的不能清掉重收，Codex 审查），不会自动结账
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
@@ -1729,6 +1825,24 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(pickedPay(page)).toContainText('微信');
       await expect(page.getByTestId('pay-go')).toContainText(/微信 到账登记 ¥[\d,]+\.\d{2}/);
       await page.keyboard.type('1', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      // CX73：手工登记的微信先输支付单号，空着回车不记
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 微信 收款');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('先输微信的交易号').first()).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      await page.keyboard.type('4200002026120801', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      // 人工登记先问一句到账了没有（CX48）：直接回车 = 还没到账，不记
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('已看到到账 ¥1.00');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('微信 这一笔没记').first()).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      // 再回车、选「已看到到账」才记下
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('已看到到账 ¥1.00');
+      await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('pay-got')).toContainText('微信 ¥1.00');
       await expect(page.getByTestId('pay-wait')).toHaveCount(0);
@@ -1936,6 +2050,8 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
 
       // 慢的读卡器滴 B（别组的在店牌）：照敲牌号的规矩加入本单；回车没跑「在店的手牌里没有」
       await slowReader(page, cards[b!]!);
+      await expect(page.getByTestId('ask-panel')).toContainText(`${b} 是别组的手牌`);
+      await page.keyboard.press('Enter');
       await expect(page.getByText(`手牌 ${b} 加入这次结账`).first()).toBeVisible();
       await expect(page.getByTestId(`team-tag-${b}`)).toContainText('加入本单');
       await expect(page.getByTestId('bill-tag')).toHaveText(a!);
@@ -1987,6 +2103,8 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       await swipeCard(page, cards[a!]!, 8);
       await expect(page.getByTestId('bill-tag')).toHaveText(a!);
       await swipeCard(page, cards[b!]!, 8);
+      await expect(page.getByTestId('ask-panel')).toContainText(`${b} 是别组的手牌`);
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId(`team-tag-${b}`)).toContainText('加入本单');
 
       // 单项操作展开时：快读卡器卡号第 3 位是 1、慢读卡器卡号最后一位是 1（10 位十进制，不绑牌，这一步本来就不读）——都不选操作
@@ -2062,8 +2180,7 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       if (opened) {
         const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
         if (shift) {
-          const expected = shift.summary.cash.expected;
-          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收银台刷卡用例临时开的班' } });
+          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收银台刷卡用例临时开的班');
           expect(closed.ok(), await closed.text()).toBe(true);
         }
       }
@@ -2085,6 +2202,15 @@ test.describe('前端线 · 收银台（新版）· 三台目标设备', () => {
           await openDesk(p);
           await expectFits(p);
           await expectOnScreen(p, ['cashier-search', 'checkout-start']);
+          // F 键那一排只在 768 宽以上排出来；窄屏常显「命令」按钮，点开是全部命令（CX59 G6）
+          if (d.viewport.width < 768) {
+            await expect(p.getByTestId('fkey-bar')).toBeHidden();
+            await p.getByTestId('cmd-narrow').click();
+            const all = p.getByTestId('cmd-more-list');
+            for (const name of ['会员', '结账', '全组离场', '历史账单']) await expect(all).toContainText(name);
+            await p.getByTestId('cmd-narrow').click();
+            await expect(all).toHaveCount(0);
+          } else await expect(p.getByTestId('cmd-narrow')).toBeHidden();
           if (!tag) return;
           // 点左栏这张在店手牌：明细、小票、应收排出来以后再量一次
           await p.getByTestId(`queue-${tag.code}`).click();

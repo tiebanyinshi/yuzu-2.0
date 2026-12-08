@@ -2,6 +2,7 @@
 // 一张单一个档口、一次下单：档口名（大字）、送到哪（大字）、单号与下单时间、一道道菜（份数大字，加急、等叫、打包写明，套餐写含什么）、整单备注。
 // 补打的单头写为什么补（缺纸前后可能重复、上一次可能没打完、人点的补打）；末尾的走纸、切纸与「打印机恢复后补打」在发送时补上（finishSlip）。
 // 第 2 批：单头小字写哪一种单（厨房单 / 总单 / 分单 / 传菜单 / 区域单 / 退菜单 / 加急单 / 起菜单）；小单（退菜、加急、起菜）单头加粗，写原因。
+// 第 3b 批：断网存在平板上、网通后补发的单，单头加一行「断网补单 · 平板 12:03 下的」。
 
 import { KITCHEN_CHANGE_LABELS, KITCHEN_REPRINT_TITLES, type KitchenChangeKind, type KitchenPrintReason } from '@shared/kitchen-print';
 import { columnsOf, EscPos, textWidth } from './escpos';
@@ -33,6 +34,8 @@ export interface KitchenTicketDoc {
   orderedAt: Date;
   postedBy: string;
   orderNote: string;
+  /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点下单的那一刻；当场下的为 null */
+  offlineAt?: Date | null;
   reason: KitchenPrintReason;
   lines: KitchenTicketLine[];
 }
@@ -70,6 +73,8 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   // 第 1 批的独立档口单补打时只写为什么补（同第 1 批）；第 2 批的几种单补打时也写是哪一种
   else if (d.reason === 'first' || d.title !== '厨房单') p.bold(false).line(spaced).bold(true);
   if (d.reason !== 'first') p.line(`【${KITCHEN_REPRINT_TITLES[d.reason]}】`);
+  // 断网补单：客人早就点了，厨房先看到这一句（断网期间可能已经按手写单做了，对一下）
+  if (d.offlineAt) p.line(`【断网补单 · 平板 ${time(d.offlineAt, meta.timeZone)} 下的】`);
   p.bold(false);
   if (!meta.production) p.bold(true).line(`【${meta.instanceLabel} · 不是正式服】`).bold(false);
   p.align(0);

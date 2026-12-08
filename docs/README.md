@@ -47,6 +47,7 @@
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
 - [`CASHIER_RESCUE.md`](CASHIER_RESCUE.md)：收银台抢救（店主 2026-12-05）
+- [`CASHIER_REVAMP.md`](CASHIER_REVAMP.md)：收银台改版（店主 2026-12-07，CX00–CX77）
 - [`CASHIER_V8326.md`](CASHIER_V8326.md)：发卡台与收银台优化（8.3.26 起，收银台测试提需 I01–I24）
 - [`CONCIERGE.md`](CONCIERGE.md)：管家部 · 8.0.12
 - [`CONCIERGE_LINKS.md`](CONCIERGE_LINKS.md)：管家部与会员、资源系统联动
@@ -447,8 +448,19 @@
 - [`releases/v8.4.22.md`](releases/v8.4.22.md)：v8.4.22 · 门票 12 小时、24 小时拆成两种票种单独配置，买单自动推荐票种跟着调整
 - [`releases/v8.4.23.md`](releases/v8.4.23.md)：v8.4.23 · 空间台账新模版第一批：房型台账的模版、预览与导出
 - [`releases/v8.4.24.md`](releases/v8.4.24.md)：v8.4.24 · 空间台账新模版第二批：房型台账写入（覆盖 / 更替）；客房计费只列对应项目、可手填价格
+- [`releases/v8.4.27.md`](releases/v8.4.27.md)：v8.4.27 · 餐厅第 2 批：总档口与分档口、传菜单，退菜加急起菜出小单
+- [`releases/v8.4.29.md`](releases/v8.4.29.md)：v8.4.29 · 饭堂终端：摄像头打不开时写清原因，加「重新打开摄像头」
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
+- [`releases/v8.4.30.md`](releases/v8.4.30.md)：v8.4.30 · 餐厅第 3 批（3a）：自助桌——手牌选填、自助餐区、自助折 0、清台
+- [`releases/v8.4.31.md`](releases/v8.4.31.md)：v8.4.31 · 餐厅第 3 批（3b）：平板断网应急——单先存在平板上，网通了自动补发
+- [`releases/v8.4.33.md`](releases/v8.4.33.md)：v8.4.33 · 收银台改版第 1 批：服务费一律折后算、预付建议按结账的算法
+- [`releases/v8.4.34.md`](releases/v8.4.34.md)：v8.4.34 · 收银台改版第 2 批（2a）：防误操作
+- [`releases/v8.4.35.md`](releases/v8.4.35.md)：v8.4.35 · 餐厅第 4 批：包房结单——用完餐结单，包房待清台，账单到收银台结
+- [`releases/v8.4.36.md`](releases/v8.4.36.md)：v8.4.36 · 收银台改版第 2 批（2b-1）：结账前汇总、到账确认、收款方式下拉、已预付
+- [`releases/v8.4.38.md`](releases/v8.4.38.md)：v8.4.38 · 收银台改版第 2 批（2b-2）：命令改名与补齐、状态条、提醒折叠、快捷键表
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
+- [`releases/v8.4.41.md`](releases/v8.4.41.md)：v8.4.41 · 收银台改版第 3 批（③a）：日报加的几类、每类完整清单、按收银员分
+- [`releases/v8.4.42.md`](releases/v8.4.42.md)：v8.4.42 · 收银台改版第 3 批（③b-1）：交班盲点默认开、收银台新建协议单位要填额度
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时

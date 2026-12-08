@@ -225,6 +225,8 @@ beforeAll(async () => {
   await skipPositionPrompt(sql);
   // 升级后的收款这里按小额核对班次；会员体系 v2 的首充 / 续充最低（默认 5,000 元）设成不限
   await sql`INSERT INTO settings (key, value) VALUES ('membership_rules', '{"firstRechargeMinCents": 0, "topUpMinCents": 0}'::jsonb)`;
+  // 交班盲点（CX72，迁移 930）默认开：这里核对的是升级前后的交班快照，与 setup 一样关上（交班盲点默认开由 tests/cashier-cx72-75.test.ts、手工登记的拦截由 tests/cashier-cx73-74.test.ts 验证）
+  await sql`UPDATE settings SET value = value || '{"shiftBlind": false, "manualScanPayBlock": false}'::jsonb WHERE key = 'frontdesk_rules'`;
   app = await buildApp(sql, config);
 }, 60_000);
 

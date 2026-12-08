@@ -7,7 +7,8 @@
 
 import { useSyncExternalStore } from 'react';
 import type { DishSwapChoice } from '@shared/dishes';
-import type { EmenuOrderBody } from '@shared/emenu';
+import { MAX_TABLE_NAME } from '@shared/dining';
+import { EMENU_MAX_GUESTS, type EmenuOrderBody } from '@shared/emenu';
 
 export interface CartLine {
   itemId: number;
@@ -92,6 +93,11 @@ export const rememberTable = (name: string) => void write(TABLE_KEY, name);
 
 // ───────────────────────── 结果待确认 ─────────────────────────
 
+export interface OrderOrigin {
+  storeId: number;
+  staffId: number;
+}
+
 export interface PendingOrder {
   key: string;
   /** 原请求（不含点单密码）：重新提交时原样再发 */
@@ -99,6 +105,21 @@ export interface PendingOrder {
   /** 展示用：几份、多少钱 */
   quantity: number;
   createdAt: string;
+  /** 断网时存在平板上、补发时门店系统明确拒绝了转过来的（餐厅第 3b 批）：拒绝的原因（中文） */
+  refused?: string;
+  /** 从离线队列转来时沿用原门店和原平板账号。 */
+  origin?: OrderOrigin;
+}
+
+export function pendingIsHere(order: PendingOrder, here: OrderOrigin): boolean {
+  if (order.origin) return order.origin.storeId === here.storeId && order.origin.staffId === here.staffId;
+  // 旧版已转出的离线单没有来源，保留原记录，不能猜是哪家店。旧在线单照常处理。
+  return order.body.queuedAt === undefined && order.refused === undefined;
+}
+
+/** 传给门店系统的是请求前提，原请求体及编号照旧。 */
+export function orderUrl(path: string, origin?: OrderOrigin): string {
+  return origin ? `${path}?pendingStoreId=${origin.storeId}&pendingStaffId=${origin.staffId}` : path;
 }
 
 const listeners = new Set<() => void>();
@@ -136,8 +157,16 @@ function notify() {
  */
 export function savePending(p: PendingOrder): 'saved' | 'failed' | 'other' {
   const cur = current();
-  if (cur?.key === p.key) return 'saved'; // 原样重提：记录已在本机
-  if (cur) return 'other';
+  if (cur?.key === p.key) {
+    if (!cur.origin && !p.origin) return 'saved';
+    if (!p.origin) return 'other';
+    if (cur.origin) return pendingIsHere(cur, p.origin) ? 'saved' : 'other';
+    // 旧版可能已另存待确认却未删原队列。只有同编号、同原请求才能补回来源。
+    if (cur.body.queuedAt === undefined || JSON.stringify(cur.body) !== JSON.stringify(p.body)) return 'other';
+    p = { ...cur, origin: p.origin };
+  } else if (cur) {
+    return 'other';
+  }
   if (!write(PENDING_KEY, p)) return 'failed';
   notify();
   return 'saved';
@@ -167,4 +196,166 @@ function subscribe(fn: () => void) {
 /** 这台平板上结果待确认的那一单（没有为 null）。没处理完之前这台平板不能再下新的一单 */
 export function usePendingOrder(): PendingOrder | null {
   return useSyncExternalStore(subscribe, current, () => null);
+}
+
+// ───────────────────────── 断网存在平板上的单（餐厅第 3b 批） ─────────────────────────
+//
+// 平板连不上门店系统时，只填桌号的单先存在这里（存不下不让下），回到起始页给下一位；网通了按存下的先后自动补发（不再输点单密码，ZB20）。
+// 补发成功才删；门店系统明确拒绝的转进「结果待确认」（那里由服务员查回、作废），那一格被占着的先留在这里、标上拒绝的原因。
+// 断网期间别刷新页面：菜单在页面里，刷新就没了；存下的单还在，网通了打开页面照样补发。
+
+export interface QueuedOrder {
+  key: string;
+  /** 原请求（带 queuedAt：平板上点下单的那一刻）：补发时原样发 */
+  body: EmenuOrderBody;
+  /** 展示用：几份 */
+  quantity: number;
+  createdAt: string;
+  /** 存下这一单时登录的账号：只补发本账号存的（换了账号登录的不发，lib/localOps 同一个道理） */
+  staffId: number;
+  /** 存下这一单时所在的门店：换了店的不发（桌号、厨房按门店分；能进几家店的账号换店后不能把上一家的单发到这一家） */
+  storeId: number;
+  /** 门店系统明确拒绝了、「结果待确认」那一格又被占着：拒绝的原因（中文）。有这一项的不再补发，等那一格空出来转过去 */
+  refused?: string;
+}
+
+const QUEUE_KEY = 'yuzu.emenu.queue.v1';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BODY_KEYS = new Set(['clientKey', 'visitId', 'tagCode', 'tableName', 'guests', 'lines', 'avoid', 'serve', 'customNote', 'expectedTotal', 'queuedAt']);
+const LINE_KEYS = new Set(['itemId', 'quantity', 'methods', 'addonOf', 'swaps']);
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const intIn = (x: unknown, min: number, max = Number.MAX_SAFE_INTEGER) => Number.isInteger(x) && (x as number) >= min && (x as number) <= max;
+const strings = (x: unknown) => Array.isArray(x) && x.every((v) => typeof v === 'string');
+const lineOk = (l: unknown) =>
+  isObject(l) &&
+  Object.keys(l).every((k) => LINE_KEYS.has(k)) &&
+  intIn(l.itemId, 1) &&
+  intIn(l.quantity, 1) &&
+  (l.methods === undefined || strings(l.methods)) &&
+  (l.addonOf === undefined || intIn(l.addonOf, 0)) &&
+  (l.swaps === undefined || (Array.isArray(l.swaps) && l.swaps.every((w) => isObject(w) && Object.keys(w).length === 2 && intIn(w.from, 1) && intIn(w.to, 1))));
+
+/**
+ * 只认这台平板断网时自己存下的那一种单（封闭格式）：本机存储谁都能改，网通了这里是自动发、不要点单密码的，
+ * 认不出的、格式多一项少一项的都不列、不发（lib/localOps 的 accept 同一个道理）
+ */
+function wellFormed(q: unknown): q is QueuedOrder {
+  if (!isObject(q) || !isObject(q.body) || typeof q.key !== 'string' || !UUID.test(q.key) || !intIn(q.staffId, 1) || !intIn(q.storeId, 1) || !intIn(q.quantity, 1)) return false;
+  if (typeof q.createdAt !== 'string' || (q.refused !== undefined && typeof q.refused !== 'string')) return false;
+  const b = q.body;
+  return (
+    Object.keys(b).every((k) => BODY_KEYS.has(k)) &&
+    b.clientKey === q.key &&
+    b.visitId === 0 &&
+    b.tagCode === '' &&
+    typeof b.tableName === 'string' &&
+    b.tableName.length >= 1 &&
+    b.tableName.length <= MAX_TABLE_NAME &&
+    intIn(b.guests, 1, EMENU_MAX_GUESTS) &&
+    Array.isArray(b.lines) &&
+    b.lines.length >= 1 &&
+    b.lines.every(lineOk) &&
+    strings(b.avoid) &&
+    (b.serve === null || typeof b.serve === 'string') &&
+    typeof b.customNote === 'string' &&
+    intIn(b.expectedTotal, 0) &&
+    typeof b.queuedAt === 'string' &&
+    !Number.isNaN(Date.parse(b.queuedAt))
+  );
+}
+
+let queueRaw: string | null | undefined;
+/** 本机存着的原样（认不出的也在里面：不发、不列，也不删——比如新版本存的、回退以后认不出的，lib/localOps 同样留着） */
+let queueStored: unknown[] = [];
+let queueCache: QueuedOrder[] = [];
+
+function readQueue() {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(QUEUE_KEY);
+  } catch {
+    raw = null;
+  }
+  if (raw === queueRaw) return;
+  queueRaw = raw;
+  try {
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    queueStored = Array.isArray(list) ? list : [];
+  } catch {
+    queueStored = [];
+  }
+  queueCache = queueStored.filter(wellFormed).filter((q) => !settled.has(q.key));
+}
+
+/** 认得出的、存着的单（所有账号的，按存下的先后） */
+function allQueued(): QueuedOrder[] {
+  readQueue();
+  return queueCache;
+}
+
+let mineCache: { from: QueuedOrder[]; staffId: number; storeId: number; list: QueuedOrder[] } | null = null;
+
+/** 这个账号在这家店存着、还没补发的单（按存下的先后）；同一份存储没变时返回同一个数组 */
+export function queuedOrders(staffId: number, storeId: number): QueuedOrder[] {
+  const all = allQueued();
+  if (mineCache && mineCache.from === all && mineCache.staffId === staffId && mineCache.storeId === storeId) return mineCache.list;
+  const list = all.filter((q) => q.staffId === staffId && q.storeId === storeId);
+  mineCache = { from: all, staffId, storeId, list };
+  return list;
+}
+
+const keyOf = (x: unknown) => (isObject(x) ? x.key : undefined);
+
+/** 改存着的原样：认不出的条目原样留着 */
+function writeQueue(change: (stored: unknown[]) => unknown[]): boolean {
+  readQueue();
+  const list = change(queueStored);
+  const ok = write(QUEUE_KEY, list.length ? list : null);
+  queueRaw = undefined;
+  listeners.forEach((fn) => fn());
+  return ok;
+}
+
+/** 存下一单：存进去并读回核对过才算（false 的不得当作下了单）；格式不对的不存 */
+export function enqueueOrder(q: QueuedOrder): boolean {
+  if (!wellFormed(q)) return false;
+  if (allQueued().some((x) => x.key === q.key)) return true;
+  return writeQueue((stored) => [...stored.filter((x) => keyOf(x) !== q.key), q]);
+}
+
+/** 补发有了结论（成功、转进了结果待确认）：删掉；删不掉的本页先当它没有 */
+export function dequeueOrder(key: string) {
+  if (!allQueued().some((x) => x.key === key)) return;
+  if (!writeQueue((stored) => stored.filter((x) => keyOf(x) !== key))) settled.add(key);
+}
+
+/** 门店系统拒绝了、结果待确认那一格又被占着：标上原因，先不补发 */
+export function markQueuedRefused(key: string, reason: string) {
+  writeQueue((stored) => stored.map((x) => (keyOf(x) === key && wellFormed(x) ? { ...x, refused: reason } : x)));
+}
+
+function subscribeQueue(fn: () => void) {
+  listeners.add(fn);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === QUEUE_KEY) {
+      queueRaw = undefined;
+      fn();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    listeners.delete(fn);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+const NO_QUEUE: QueuedOrder[] = [];
+
+/** 这台平板上这个账号在这家店存着、还没补发的单 */
+export function useQueuedOrders(staffId: number, storeId: number): QueuedOrder[] {
+  return useSyncExternalStore(
+    subscribeQueue,
+    () => queuedOrders(staffId, storeId),
+    () => NO_QUEUE,
+  );
 }

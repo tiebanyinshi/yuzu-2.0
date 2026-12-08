@@ -129,6 +129,8 @@ const RulesInput = z.object({
   bigChangeCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(1, '金额要大于 0').max(10_000_00, '最多 ¥10,000'),
   // 8.2.30 交班盲点：开了以后交班先填实点、再显示应有与差额
   shiftBlind: z.boolean('请选开或关'),
+  // 收银台改版 CX74：扫码通道正常时不许手工登记微信 / 支付宝（默认开）
+  manualScanPayBlock: z.boolean('请选开或关'),
   // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
   billUnlockRequireAuth: z.boolean('请选开或关'),
   ticketDowngradeRequireAuth: z.boolean('请选开或关'),
@@ -269,9 +271,18 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return refundDeposit(deps, id, req.body, ctxOf(req));
   });
   // 预付当前消费的建议金额（8.3.28 I05）：口径同结账核对的这一张手牌，减去已押着的押金 / 预付
+  // also：这次一起结的另外几张（收银需求 07）——按这几张一起结账算一次（Codex #306：会员折扣一张结账单只用一种，不能每张算好再相加）
+  const PrepayAlso = z.object({
+    also: z
+      .string()
+      .optional()
+      .transform((s) => (s ? s.split(',').map(Number) : []))
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).max(29, '一次最多合并 30 张手牌')),
+  });
   app.get('/api/frontdesk/visits/:id/prepay-quote', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
-    return prepayQuote(deps, id);
+    const { also } = parse(PrepayAlso, req.query);
+    return prepayQuote(deps, id, new Date(), undefined, also);
   });
   // 锁牌外出（8.2.7）：先收预售再锁（限时最多 4 小时；8.3.28 起可以不限时、当前消费 ¥0 可以不收）、客人回来解锁；在收银台办
   app.post('/api/frontdesk/visits/:id/away-lock', { preHandler: guard('frontdesk.operate') }, async (req) => {

@@ -6,7 +6,9 @@
 // ③ 收款中通道状态变了（payChannelShift，审稿 2026-12-01）：实际用的从扫码支付换走了（默认选着的也算）要提示、第一次回车先确认。秒级，不连数据库。
 
 import { describe, expect, it } from 'vitest';
-import { payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
+import { normalizeQuery } from '../src/shared/pinyin-initials';
+import { deskStatus } from '../src/client/features/frontline/CashierDeskStatus';
+import { CMDS, cmdHit, LOCKED_CMDS, payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
 
 const ids = (scan: Parameters<typeof payMethodsOf>[0]) => payMethodsOf(scan).list.map((m) => m.id);
 
@@ -49,6 +51,20 @@ describe('收款方式（payMethodsOf）', () => {
 
   it('通道从没开变成开着：选着的微信（第 8 种）不在了，回到默认扫码支付', () => {
     expect(payMethodsOf('on').resolve(7)).toBe(0);
+  });
+
+  it('CX74：通道开着、服务端放开了手工登记（通道故障或后台关了开关）：9 种都列，默认还是扫码支付；故障时写明原因，后台关了开关的不写', () => {
+    const fault = payMethodsOf('on', true, { allowed: true, fault: '刚才调用支付方失败（10 分钟内最近一次）' });
+    expect(fault.list.map((m) => m.id)).toEqual(['scan', 'cash', 'wallet', 'hkd', 'pos1', 'pos2', 'account', 'wechat', 'alipay']);
+    expect(fault.resolve(null)).toBe(0);
+    expect(fault.resolve(7)).toBe(7);
+    expect(fault.faultNote).toMatch(/^扫码通道刚才调用支付方失败.*选微信或支付宝登记（进日报）$/);
+    const switchedOff = payMethodsOf('on', true, { allowed: true, fault: null });
+    expect(switchedOff.list).toHaveLength(9);
+    expect(switchedOff.faultNote).toBeNull();
+    // 默认（服务端拦着）照原来的 7 种、没有提示；通道没开时不看这一项
+    expect(payMethodsOf('on').faultNote).toBeNull();
+    expect(payMethodsOf('off', true, { allowed: false, fault: '有 1 笔扫码收款超过 2 分钟没有结果' }).faultNote).toBeNull();
   });
 });
 
@@ -141,5 +157,55 @@ describe('收款中扫码通道状态变了（payChannelShift）', () => {
   it('还在查通道状态：标出来（没自己选过方式就先不收）', () => {
     expect(payMethodsOf('loading').loading).toBe(true);
     expect(payMethodsOf('off').loading).toBe(false);
+  });
+});
+
+describe('结果待确认时锁住的命令（LOCKED_CMDS，收银台改版 CX47）', () => {
+  it('F8 预付、⇧空格 买单不离场、押金、退押金、锁牌外出、先离场都锁住；都是收银台真有的命令', () => {
+    const key = (id: string) => CMDS.find((c) => c.id === id)?.key;
+    expect(key('prepay')).toBe('F8');
+    expect(key('stay')).toBe('⇧空格');
+    for (const id of ['prepay', 'stay', 'deposit', 'refund', 'away', 'single', 'leave']) expect(LOCKED_CMDS.has(id), id).toBe(true);
+    for (const id of LOCKED_CMDS)
+      expect(
+        CMDS.some((c) => c.id === id),
+        id,
+      ).toBe(true);
+    // 看操作记录、打单不碰钱：照常能用
+    for (const id of ['undo', 'printonly', 'history']) expect(LOCKED_CMDS.has(id), id).toBe(false);
+  });
+  it('操作记录不再挂 Ctrl+Z（CX46）', () => {
+    expect(CMDS.find((c) => c.id === 'undo')?.key).toBe('');
+  });
+});
+
+describe('收银台界面（CX59）：藏起没接上的命令、统一叫法、旧拼音照样找得到', () => {
+  it('促销、附加费、审批中心、操作日志藏起来了（G1）', () => {
+    for (const name of ['促销', '附加费', '审批中心', '操作日志'])
+      expect(
+        CMDS.some((c) => c.name === name),
+        name,
+      ).toBe(false);
+  });
+  it('改名的命令：新名字、旧名字、旧拼音首字母都对得上（G4）', () => {
+    const hit = (raw: string) => CMDS.filter((c) => cmdHit(c, raw, normalizeQuery(raw))).map((c) => c.name);
+    expect(hit('bd')).toEqual(expect.arrayContaining(['补单', '加入本单']));
+    expect(hit('并单')).toEqual(['加入本单']);
+    expect(hit('ycsp')).toEqual(['移出同行']);
+    expect(hit('hbjz')).toEqual(['全组离场']);
+    expect(hit('qbbg')).toEqual(['全部不管']);
+    expect(hit('qbx')).toEqual(['全部不管']);
+    expect(hit('f12')).toEqual(['结账']);
+    expect(hit('?')).toEqual(['快捷键表']);
+  });
+});
+
+describe('结账区常驻的状态（deskStatus，CX59 G2）', () => {
+  it('都没有时不写；有几样写几样，结果待确认排最前、标红', () => {
+    const none = { dueChange: null, merged: 0, billLock: false, backfill: false, locked: false };
+    expect(deskStatus(none)).toEqual([]);
+    const all = deskStatus({ dueChange: { was: 8800, now: 9900 }, merged: 2, billLock: true, backfill: true, locked: true });
+    expect(all.map((x) => x.text)).toEqual(['结果待确认：先查回', '应收变了 ¥88.00 → ¥99.00', '加入本单 2 张', '锁单中', '补录中']);
+    expect(all.filter((x) => x.alarm).map((x) => x.key)).toEqual(['locked', 'due']);
   });
 });

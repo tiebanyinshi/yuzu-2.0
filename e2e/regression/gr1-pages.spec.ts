@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { relaxRechargeMinimum } from '../membership';
 import { clickNav } from '../nav';
 import { passPortal } from '../portal';
+import { closeShiftAtExpected } from '../shift';
 
 const PASSWORD = 'yuzu2026';
 
@@ -33,8 +34,7 @@ const currentShift = async (page: Page) => ((await (await page.request.get('/api
 async function closeOpenShift(page: Page) {
   const s = await currentShift(page);
   if (!s) return;
-  const expected = s.summary.cash.expected;
-  const res = await page.request.post(`/api/shifts/${s.id}/close`, { data: { countedCash: Math.max(0, expected), expectedCash: expected, note: 'E2E：从没有开班开始' } });
+  const res = await closeShiftAtExpected(page.request, s, 'E2E：从没有开班开始');
   expect(res.ok(), await res.text()).toBe(true);
 }
 

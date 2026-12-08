@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
 import { CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
 import { closedTextOf, entryOf, faceEntryOf, faceQuiet, faceShownOf, faceToSettle, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
-import { sameCamera } from '../src/client/features/canteen-terminal/FacePanel';
+import { browserCore, cameraTrouble, sameCamera } from '../src/client/features/canteen-terminal/FacePanel';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
   ({
@@ -124,6 +124,30 @@ describe('记住的摄像头（8.4.x，双目摄像头是彩色、红外两个�
     expect(sameCamera([rgb, ir], { id: 'gone', label: '别的摄像头', index: 0 })).toBeNull();
     expect(sameCamera([rgb, ir], { id: 'gone', label: '', index: 0 })).toBeNull();
     expect(sameCamera([rgb, ir], null)).toBeNull();
+  });
+});
+
+describe('摄像头打不开写清原因（店主 2026-12-07，商米终端的 QQ 浏览器）', () => {
+  it('按浏览器给的错误名分：没给权限、被占着、没找到；老内核的旧名字也认', () => {
+    expect(cameraTrouble('NotAllowedError')).toBe('denied');
+    expect(cameraTrouble('PermissionDeniedError')).toBe('denied');
+    expect(cameraTrouble('SecurityError')).toBe('denied');
+    expect(cameraTrouble('NotReadableError')).toBe('busy');
+    expect(cameraTrouble('TrackStartError')).toBe('busy');
+    expect(cameraTrouble('NotFoundError')).toBe('missing');
+    expect(cameraTrouble('DevicesNotFoundError')).toBe('missing');
+    expect(cameraTrouble('OverconstrainedError')).toBe('missing');
+    expect(cameraTrouble('')).toBe('other');
+    expect(cameraTrouble('TypeError')).toBe('other');
+  });
+  it('浏览器内核：Chrome 版本，QQ 浏览器加 X5 与版本；认不出写空', () => {
+    expect(browserCore('Mozilla/5.0 (Linux; Android 7.1.1; T2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/74.0.3729.136 Safari/537.36')).toBe('Chrome 74');
+    expect(
+      browserCore(
+        'Mozilla/5.0 (Linux; U; Android 7.1.1; zh-cn; T2 Build/NMF26F) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 MQQBrowser/9.0 TBS/045130 Mobile Safari/537.36',
+      ),
+    ).toBe('Chrome 66 · X5 内核 · QQ 浏览器 9.0');
+    expect(browserCore('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Safari/604.1')).toBe('');
   });
 });
 

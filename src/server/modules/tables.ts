@@ -28,7 +28,7 @@ import type { Db, Tx } from '../db';
 import { consumeDiscountGrant } from '../auth/grants';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
-import type { Deps, OpContext } from '../lib/context';
+import type { Actor, Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { loadSettings } from './settings';
@@ -54,6 +54,7 @@ import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
+import { activeBuffetAreas, assertBuffetDishes, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
 
 // ───────────────────────── 后台：桌台 ─────────────────────────
 
@@ -123,7 +124,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   const now = new Date();
   // 停用的桌台还有没结的开台时照样显示，结完为止
   const rows = await db<(TablesBoard['tables'][number] & { sessionId: number | null })[]>`
-    SELECT t.id, t.name, t.area, t.seats, t.sort_order, t.active, s.id AS session_id,
+    SELECT t.id, t.name, t.area, t.seats, t.sort_order, t.active, t.room_type_id, s.id AS session_id,
            t.state, t.maintenance_reason, t.maintenance_until, t.state_since
     FROM dining_tables t
     -- 一张桌一个格子：没拼台的那一张（拼台的先开的主单结了以后，按先开的拼台单）；8.1.39 转挂账的不算
@@ -142,7 +143,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   const ids = rows.flatMap((r) => (r.sessionId ? [r.sessionId] : []));
   const sessions = ids.length
     ? await db<NonNullable<TablesBoard['tables'][number]['session']>[]>`
-        SELECT s.id, s.session_no, s.table_id, s.guests, s.guest_label, s.member_id, m.name AS member_name, s.opened_at,
+        SELECT s.id, s.session_no, s.table_id, s.guests, s.guest_label, s.member_id, m.name AS member_name, s.opened_at, s.kind,
                st.display_name AS opened_by_name, b.amount_cents AS amount, b.line_count,
                (SELECT coalesce(sum(k.quantity), 0) FROM kitchen_items k
                 WHERE k.table_session_id = s.id AND k.status IN ('queued', 'cooking', 'done'))::int AS pending_dishes, s.merged_into,
@@ -155,6 +156,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   return {
     serverTime: now.toISOString(),
     businessDate: await businessDate(db as Tx, deps, now),
+    buffetAreas: await activeBuffetAreas(db),
     tables: rows.map(({ sessionId, ...t }) => ({
       ...t,
       maintenanceUntil: t.maintenanceUntil ? new Date(t.maintenanceUntil).toISOString() : null,
@@ -171,7 +173,7 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
   >`
     SELECT s.id, s.session_no, s.status, s.table_id, t.name AS table_name, t.area, s.guests, s.guest_label, s.member_id, m.member_no,
            m.name AS member_name, s.opened_at, st.display_name AS opened_by_name, s.closed_at, s.close_reason, s.bill_id, b.bill_no,
-           b.amount_cents AS amount, s.merged_into, s.parked_at, s.park_reason
+           b.amount_cents AS amount, s.merged_into, s.parked_at, s.park_reason, s.park_kind, s.kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id JOIN staff st ON st.id = s.opened_by
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.id = ${id} AND s.store_id = ${currentStoreId()}`;
@@ -213,27 +215,33 @@ interface LockedSession {
   mergedInto: number | null;
   /** 转挂账（8.1.39）的时间；没转的为空 */
   parkedAt: Date | null;
+  /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（结单时包房已经待清台） */
+  parkKind: 'park' | 'close';
+  /** 餐厅第 3 批：自助桌 / 收费台（开台时定，之后不变） */
+  kind: SessionKind;
 }
 
 /** 开台按 id 升序加锁 */
-async function lockSessions(tx: Tx, ids: number[]): Promise<Map<number, LockedSession>> {
+export async function lockSessions(tx: Tx, ids: number[]): Promise<Map<number, LockedSession>> {
   const unique = [...new Set(ids)].sort((a, b) => a - b);
   if (unique.length === 0) return new Map();
   const rows = await tx<LockedSession[]>`
-    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at
+    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at, park_kind, kind
     FROM table_sessions WHERE id IN ${tx(unique)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
   // 别家店的开台（8.0.22）：与不存在一样
   if (rows.length !== unique.length) throw notFound('开台记录不存在，请刷新后重试');
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-function assertSessionOpen(s: LockedSession) {
+export function assertSessionOpen(s: LockedSession) {
   if (s.status !== 'open') throw conflict('TABLE_CLOSED', `开台 ${s.sessionNo} 已${s.status === 'settled' ? '结账' : '撤台'}，不能再操作`);
 }
 
-/** 转挂账的单（8.1.39）：桌台已经空出来给别人了，不能再点菜、改人数、换台、撤台，只能结账（退菜照常） */
-function assertNotParked(s: LockedSession) {
-  if (s.parkedAt) throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经转挂账，桌台空出来了；挂账的单只能结账`);
+/** 转挂账的单（8.1.39）、包房结单（餐厅第 4 批，ZB4）：桌台已经空出来了，不能再点菜、改人数、换台、撤台，只能结账（退菜照常） */
+export function assertNotParked(s: LockedSession) {
+  if (!s.parkedAt) return;
+  if (s.parkKind === 'close') throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经结单，账单到收银台结；客人还要加菜，先在桌台页「撤销结单」`);
+  throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经转挂账，桌台空出来了；挂账的单只能结账`);
 }
 
 async function assertDiningEnabled(db: Db) {
@@ -241,7 +249,7 @@ async function assertDiningEnabled(db: Db) {
 }
 
 /** 桌台点单下架（8.0.8，A05，F10）：不能再开台、加菜；已经开着的桌台照常查看、结账、退菜、撤台、转台 */
-async function assertTablesEnabled(db: Db) {
+export async function assertTablesEnabled(db: Db) {
   if (!(await loadDiningRules(db)).tablesEnabled) {
     throw unprocessable('TABLES_DISABLED', '桌台点单已下架：所有消费请挂手牌点单（店主可在后台「餐饮」里重新打开桌台点单）');
   }
@@ -281,10 +289,7 @@ export async function openTable(deps: Deps, raw: unknown, ctx: OpContext): Promi
     await assertDiningEnabled(tx);
     await assertTablesEnabled(tx);
     // ① 桌台：启用、空闲（部分唯一索引兜底）
-    const [t] = await tx<{ id: number; name: string; active: boolean; state: TableState; maintenanceReason: string | null }[]>`
-      SELECT id, name, active, state, maintenance_reason FROM dining_tables WHERE id = ${input.tableId} AND store_id = ${currentStoreId()} FOR UPDATE`;
-    if (!t) throw notFound('桌台不存在，请刷新后重试');
-    if (!t.active) throw conflict('TABLE_INACTIVE', `桌台「${t.name}」已停用，请换一张桌`);
+    const t = await lockTableForOpen(tx, input.tableId);
     const [busy] = await tx<{ sessionNo: string }[]>`SELECT session_no FROM table_sessions WHERE table_id = ${t.id} AND status = 'open' AND parked_at IS NULL`;
     // 拼台（8.1.39，R2）：这张桌正在用餐，另一拨客人坐过来另开一张单；桌是空的不用拼
     if (input.share) {
@@ -294,29 +299,71 @@ export async function openTable(deps: Deps, raw: unknown, ctx: OpContext): Promi
       if (busy) throw conflict('TABLE_TAKEN', `桌台「${t.name}」正在用餐（${busy.sessionNo}），请换一张空桌，或者「拼台」`);
     }
     await assertMember(tx, input.memberId);
-    const date = await businessDate(tx, deps, at);
-    const billNo = await nextDocNo(tx, 'bill', 'ZD', date);
-    const [bill] = await tx<{ id: number }[]>`
-      INSERT INTO bills (bill_no, kind, business_date, opened_at) VALUES (${billNo}, 'table', ${date}, ${at}) RETURNING id`;
-    const sessionNo = await nextDocNo(tx, 'table_session', 'KT', date);
-    const [s] = await tx<{ id: number }[]>`
-      INSERT INTO table_sessions (session_no, bill_id, table_id, guests, guest_label, member_id, business_date, opened_at, opened_by, open_key, shared)
-      VALUES (${sessionNo}, ${bill!.id}, ${t.id}, ${input.guests}, ${input.guestLabel || (input.share ? '拼台' : '')}, ${input.memberId ?? null}, ${date}, ${at},
-              ${ctx.actor.id}, ${key}, ${input.share === true})
-      RETURNING id`;
-    await saveKey(tx, key, 'table_open', requestHash, s!.id, ctx.actor.id);
+    const opened = await openSessionTx(tx, deps, t, { ...input, openKey: key }, { actor: ctx.actor, at });
+    await saveKey(tx, key, 'table_open', requestHash, opened.id, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'table_open',
       targetType: 'table_session',
-      targetId: s!.id,
-      detail: { sessionNo, table: t.name, guests: input.guests, guestLabel: input.guestLabel, memberId: input.memberId ?? null, ...(input.share ? { shared: true } : {}) },
+      targetId: opened.id,
+      detail: {
+        sessionNo: opened.sessionNo,
+        table: t.name,
+        guests: input.guests,
+        guestLabel: input.guestLabel,
+        memberId: input.memberId ?? null,
+        ...(input.share ? { shared: true } : {}),
+        ...(opened.kind === 'buffet' ? { buffet: true } : {}),
+      },
       ip: ctx.ip,
-      businessDate: date,
+      businessDate: opened.date,
     });
-    return s!.id;
+    return opened.id;
   });
   return getTableSession(deps.sql, run.refId);
+}
+
+export interface TableForOpen {
+  id: number;
+  name: string;
+  area: string;
+  active: boolean;
+  state: TableState;
+  maintenanceReason: string | null;
+}
+
+/** 开台前锁住桌台（FOR UPDATE）并核对启用 */
+export async function lockTableForOpen(tx: Tx, tableId: number): Promise<TableForOpen> {
+  const [t] = await tx<TableForOpen[]>`
+    SELECT id, name, area, active, state, maintenance_reason FROM dining_tables WHERE id = ${tableId} AND store_id = ${currentStoreId()} FOR UPDATE`;
+  if (!t) throw notFound('桌台不存在，请刷新后重试');
+  if (!t.active) throw conflict('TABLE_INACTIVE', `桌台「${t.name}」已停用，请换一张桌`);
+  return t;
+}
+
+/**
+ * 开一次台（桌台已锁、核对过能开）：建账单与开台；桌在自助餐区的是自助桌（餐厅第 3 批，ZB24）。
+ * 不写操作编号、不写审计：点单页的开台（table_open）与平板只填桌号时自动开台（随那一单的 table_post）各写各的
+ */
+export async function openSessionTx(
+  tx: Tx,
+  deps: Deps,
+  t: TableForOpen,
+  input: { guests: number; guestLabel: string; memberId?: number; share?: true; openKey: string },
+  ctx: { actor: { id: number }; at: Date },
+): Promise<{ id: number; sessionNo: string; kind: SessionKind; date: string }> {
+  const kind = await sessionKindFor(tx, t.area);
+  const date = await businessDate(tx, deps, ctx.at);
+  const billNo = await nextDocNo(tx, 'bill', 'ZD', date);
+  const [bill] = await tx<{ id: number }[]>`
+    INSERT INTO bills (bill_no, kind, business_date, opened_at) VALUES (${billNo}, 'table', ${date}, ${ctx.at}) RETURNING id`;
+  const sessionNo = await nextDocNo(tx, 'table_session', 'KT', date);
+  const [s] = await tx<{ id: number }[]>`
+    INSERT INTO table_sessions (session_no, bill_id, table_id, guests, guest_label, member_id, business_date, opened_at, opened_by, open_key, shared, kind)
+    VALUES (${sessionNo}, ${bill!.id}, ${t.id}, ${input.guests}, ${input.guestLabel || (input.share ? '拼台' : '')}, ${input.memberId ?? null}, ${date}, ${ctx.at},
+            ${ctx.actor.id}, ${input.openKey}, ${input.share === true}, ${kind})
+    RETURNING id`;
+  return { id: s!.id, sessionNo, kind, date };
 }
 
 const UpdateInput = z.object(guestFields);
@@ -359,8 +406,8 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
     if (!peek) throw notFound('开台记录不存在');
     if (peek.tableId === input.toTableId) throw badRequest('已经在这张桌台上了');
     // ① 两张桌台按 id 升序加锁 → ② 开台；加锁后核对没有被其他终端转走
-    const tables = await tx<{ id: number; name: string; active: boolean; state: TableState; maintenanceReason: string | null }[]>`
-      SELECT id, name, active, state, maintenance_reason FROM dining_tables WHERE id IN ${tx([peek.tableId, input.toTableId])} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
+    const tables = await tx<{ id: number; name: string; area: string; active: boolean; state: TableState; maintenanceReason: string | null }[]>`
+      SELECT id, name, area, active, state, maintenance_reason FROM dining_tables WHERE id IN ${tx([peek.tableId, input.toTableId])} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
     const to = tables.find((t) => t.id === input.toTableId);
     if (!to) throw notFound('要转去的桌台不存在');
     const s = (await lockSessions(tx, [id])).get(id)!;
@@ -369,6 +416,8 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
     if (s.tableId !== peek.tableId) throw conflict('SESSION_CHANGED', '这桌刚刚被其他终端转台了，请刷新后重试');
     if (!to.active) throw conflict('TABLE_INACTIVE', `桌台「${to.name}」已停用，请换一张桌`);
     assertTableUsable(to, '换台');
+    // 餐厅第 3 批（ZB24）：自助桌只换到自助餐区、收费台只换到收费区
+    await assertSameKindTable(tx, s.kind, to);
     const [busy] = await tx<{ sessionNo: string }[]>`SELECT session_no FROM table_sessions WHERE table_id = ${to.id} AND status = 'open' AND parked_at IS NULL`;
     if (busy) throw conflict('TABLE_TAKEN', `桌台「${to.name}」正在用餐（${busy.sessionNo}），请换一张空桌`);
     await tx`UPDATE table_sessions SET table_id = ${to.id} WHERE id = ${id}`;
@@ -466,87 +515,19 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
   await runIdempotent(deps, { key, opType: 'table_post', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
     await assertTablesEnabled(tx);
-    // ② 开台 → 账单
+    // ② 开台 → 账单（postSessionLinesTx 里）
     const s = (await lockSessions(tx, [id])).get(id)!;
     assertSessionOpen(s);
     assertNotParked(s);
-    const [bill] = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id = ${s.billId} FOR UPDATE`;
-    if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再点单');
-    const items = await loadPricedItems(
+    const posted = await postSessionLinesTx(
       tx,
-      input.lines.map((l) => l.itemId),
+      deps,
+      s,
+      { key, lines: input.lines, expectedTotal: input.expectedTotal, orderNote: input.orderNote },
+      { actor: ctx.actor, at },
+      // 8.1.15（块 B3）：按出品口逐行核对下单权限（重提时这里不再走：编号已有结果，照原样返回）
+      { checkOutlets: true },
     );
-    // 8.1.15（块 B3）：按出品口逐行核对下单权限（重提时这里不再走：编号已有结果，照原样返回）
-    await assertOrderOutlets(
-      tx,
-      ctx.actor,
-      input.lines.map((l) => l.itemId),
-    );
-    // 8.1.39：售卖时段、档口时段按这一刻算
-    const clock = { at, timeZone: deps.config.timezone };
-    const stations = await kitchenStationsOf(
-      tx,
-      input.lines.map((l) => l.itemId),
-      clock,
-    );
-    const pricedOnSite: Record<string, unknown>[] = [];
-    const priced = input.lines.map((l) => {
-      const item = items.get(l.itemId);
-      // 8.1.17（BW5）：按选的档计价（不带按默认档，与以前一样）
-      const listed = priceLine(item, l.tier, l.quantity, '有菜已停用，请刷新后重新点');
-      const stationId = stations.get(l.itemId) ?? null;
-      if (stationId === null) throw unprocessable('DISH_NOT_KITCHEN', `「${item!.name}」不是点单的菜，桌台只能点进厨房的菜`);
-      // 8.1.39：时价 / 杂项、称重按点的时候填的价、斤数计
-      const mode = applyPriceMode(item!.priceMode, listed, l, { channel: false });
-      if (mode.detail) pricedOnSite.push({ name: mode.line.name, ...mode.detail });
-      return { ...mode.line, stationId, priceNote: mode.note };
-    });
-    // 8.1.17：做法（分组、加价、必选）与加料，与手牌点单同一个核对（dish-lines.ts）；加价按份加进单价
-    const plans = await planDishLines(tx, input.lines, { strict: true, isDish: () => true, nameOf: (id) => items.get(id)?.name ?? '这道菜' });
-    const lines = priced.map((l, i) => {
-      const unitPrice = l.unitPrice + plans[i]!.extra;
-      return {
-        ...l,
-        itemId: l.itemId!,
-        unitPrice,
-        amount: unitPrice * l.quantity,
-        note: [l.priceNote, plans[i]!.note].filter(Boolean).join('，'),
-        addonOf: plans[i]!.addonOf,
-        parts: plans[i]!.parts,
-      };
-    });
-    const total = lines.reduce((sum, l) => sum + l.amount, 0);
-    if (total !== input.expectedTotal) {
-      throw conflict('PRICE_CHANGED', '菜价刚刚有调整，本次合计与确认时不同，请核对后重新确认', { total });
-    }
-    const date = await businessDate(tx, deps, at);
-    // 沽清（明细之前）：今天还剩的份数不够整笔拒绝；套餐的子项各扣各的（8.1.17 BW7）
-    const limited = await takeDishLimits(tx, limitLinesOf(lines), date, clock);
-    // 8.3.46：下单时标的等叫、加急、打包（加料跟着主菜）
-    const flags = kitchenFlagsOf(
-      input.lines,
-      lines.map((l) => l.addonOf),
-    );
-    const kitchen: KitchenLine[] = [];
-    for (const [i, l] of lines.entries()) {
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, addon_of)
-        VALUES (${s.billId}, 'dining', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
-                ${ctx.actor.id}, ${at}, ${l.addonOf === null ? null : kitchen[l.addonOf]!.billLineId})
-        RETURNING id`;
-      kitchen.push({
-        billLineId: row!.id,
-        itemId: l.itemId,
-        stationId: l.stationId,
-        quantity: l.quantity,
-        note: l.note,
-        limitTaken: limited.has(l.itemId),
-        ...kitchenPartsOf(l.parts, limited),
-        flags: flags[i]!,
-      });
-    }
-    await createKitchenItems(tx, { visitId: null, tableSessionId: s.id, lines: kitchen, date, at, actor: ctx.actor, backfill: false, orderNote: input.orderNote });
-    await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${s.billId}`;
     await saveKey(tx, key, 'table_post', requestHash, s.id, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
@@ -555,16 +536,124 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
       targetId: s.id,
       detail: {
         sessionNo: s.sessionNo,
-        total,
-        lines: lines.map((l) => `${l.name}×${l.quantity}${l.note ? `（${l.note}）` : ''}`),
-        ...(pricedOnSite.length ? { pricedOnSite } : {}),
+        total: posted.total,
+        lines: posted.lines.map((l) => `${l.name}×${l.quantity}${l.note ? `（${l.note}）` : ''}`),
+        ...(posted.pricedOnSite.length ? { pricedOnSite: posted.pricedOnSite } : {}),
+        ...(s.kind === 'buffet' ? { buffet: true } : {}),
       },
       ip: ctx.ip,
-      businessDate: date,
+      businessDate: posted.date,
     });
     return s.id;
   });
   return getTableSession(deps.sql, id);
+}
+
+export type TableOrderLine = z.infer<typeof TablePostInput>['lines'][number];
+
+/**
+ * 给一次开台点菜的核心（调用方已锁好开台、核对过开着没转挂账）：账单 → 核对价格 → 明细 → 沽清 → 出品单。
+ * 点单页（postTableCharges）与平板只填桌号的单（emenu/core.ts，餐厅第 3 批）都走这里；不写操作编号、不写审计。
+ * 自助桌（ZB22、ZB23）：只能点餐厅的菜，写完明细同一笔里折成 0「自助」
+ */
+export async function postSessionLinesTx(
+  tx: Tx,
+  deps: Deps,
+  s: Pick<LockedSession, 'id' | 'billId' | 'kind'>,
+  input: { key: string; lines: TableOrderLine[]; expectedTotal: number; orderNote?: string },
+  ctx: { actor: Actor; at: Date },
+  opts: { checkOutlets: boolean },
+): Promise<{ total: number; lines: { name: string; quantity: number; note: string }[]; orderNo: string | null; pricedOnSite: Record<string, unknown>[]; date: string }> {
+  const key = input.key;
+  const at = ctx.at;
+  const [bill] = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id = ${s.billId} FOR UPDATE`;
+  if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再点单');
+  const items = await loadPricedItems(
+    tx,
+    input.lines.map((l) => l.itemId),
+  );
+  if (opts.checkOutlets) {
+    await assertOrderOutlets(
+      tx,
+      ctx.actor,
+      input.lines.map((l) => l.itemId),
+    );
+  }
+  if (s.kind === 'buffet') {
+    await assertBuffetDishes(
+      tx,
+      input.lines.map((l) => l.itemId),
+    );
+  }
+  // 8.1.39：售卖时段、档口时段按这一刻算
+  const clock = { at, timeZone: deps.config.timezone };
+  const stations = await kitchenStationsOf(
+    tx,
+    input.lines.map((l) => l.itemId),
+    clock,
+  );
+  const pricedOnSite: Record<string, unknown>[] = [];
+  const priced = input.lines.map((l) => {
+    const item = items.get(l.itemId);
+    // 8.1.17（BW5）：按选的档计价（不带按默认档，与以前一样）
+    const listed = priceLine(item, l.tier, l.quantity, '有菜已停用，请刷新后重新点');
+    const stationId = stations.get(l.itemId) ?? null;
+    if (stationId === null) throw unprocessable('DISH_NOT_KITCHEN', `「${item!.name}」不是点单的菜，桌台只能点进厨房的菜`);
+    // 8.1.39：时价 / 杂项、称重按点的时候填的价、斤数计
+    const mode = applyPriceMode(item!.priceMode, listed, l, { channel: false });
+    if (mode.detail) pricedOnSite.push({ name: mode.line.name, ...mode.detail });
+    return { ...mode.line, stationId, priceNote: mode.note };
+  });
+  // 8.1.17：做法（分组、加价、必选）与加料，与手牌点单同一个核对（dish-lines.ts）；加价按份加进单价
+  const plans = await planDishLines(tx, input.lines, { strict: true, isDish: () => true, nameOf: (id) => items.get(id)?.name ?? '这道菜' });
+  const lines = priced.map((l, i) => {
+    const unitPrice = l.unitPrice + plans[i]!.extra;
+    return {
+      ...l,
+      itemId: l.itemId!,
+      unitPrice,
+      amount: unitPrice * l.quantity,
+      note: [l.priceNote, plans[i]!.note].filter(Boolean).join('，'),
+      addonOf: plans[i]!.addonOf,
+      parts: plans[i]!.parts,
+    };
+  });
+  const total = lines.reduce((sum, l) => sum + l.amount, 0);
+  if (total !== input.expectedTotal) {
+    throw conflict('PRICE_CHANGED', '菜价刚刚有调整，本次合计与确认时不同，请核对后重新确认', { total });
+  }
+  const date = await businessDate(tx, deps, at);
+  // 沽清（明细之前）：今天还剩的份数不够整笔拒绝；套餐的子项各扣各的（8.1.17 BW7）
+  const limited = await takeDishLimits(tx, limitLinesOf(lines), date, clock);
+  // 8.3.46：下单时标的等叫、加急、打包（加料跟着主菜）
+  const flags = kitchenFlagsOf(
+    input.lines,
+    lines.map((l) => l.addonOf),
+  );
+  const kitchen: KitchenLine[] = [];
+  const written: { lineId: number; amount: number }[] = [];
+  for (const [i, l] of lines.entries()) {
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, addon_of)
+      VALUES (${s.billId}, 'dining', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
+              ${ctx.actor.id}, ${at}, ${l.addonOf === null ? null : kitchen[l.addonOf]!.billLineId})
+      RETURNING id`;
+    written.push({ lineId: row!.id, amount: l.amount });
+    kitchen.push({
+      billLineId: row!.id,
+      itemId: l.itemId,
+      stationId: l.stationId,
+      quantity: l.quantity,
+      note: l.note,
+      limitTaken: limited.has(l.itemId),
+      ...kitchenPartsOf(l.parts, limited),
+      flags: flags[i]!,
+    });
+  }
+  const orderNo = await createKitchenItems(tx, { visitId: null, tableSessionId: s.id, lines: kitchen, date, at, actor: ctx.actor, backfill: false, orderNote: input.orderNote });
+  await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${s.billId}`;
+  if (s.kind === 'buffet') await zeroBuffetLines(tx, { billId: s.billId, lines: written, opKey: key, staffId: ctx.actor.id, date, at });
+  return { total, lines, orderNo, pricedOnSite, date };
 }
 
 const VoidInput = z.object({
@@ -671,15 +760,17 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
         openedAt: string;
         amount: number;
         mergedInto: number | null;
+        kind: SessionKind;
       }[]
     >`
       SELECT s.id, s.session_no, s.bill_id, s.status, t.name AS table_name, s.guests, s.guest_label, s.member_id, m.name AS member_name,
-             s.opened_at, b.amount_cents AS amount, s.merged_into
+             s.opened_at, b.amount_cents AS amount, s.merged_into, s.kind
       FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id LEFT JOIN members m ON m.id = s.member_id
       WHERE s.id IN ${tx(ids)} AND s.store_id = ${currentStoreId()} ORDER BY t.sort_order, t.id`;
     if (rows.length !== ids.length) throw notFound('有开台记录不存在，请刷新后重试');
     const closed = rows.find((r) => r.status !== 'open');
     if (closed) throw conflict('TABLE_CLOSED', `桌台「${closed.tableName}」的这次开台已结束，请刷新后重新选择`);
+    assertNotBuffet(rows, '结账');
     // 8.1.39：结账时自动记的服务费、低消补足（反结账回来的）不列，按此刻重算
     const lines = await tx<{ id: number; billId: number; name: string; quantity: number; amount: number }[]>`
       SELECT id, bill_id, name, quantity, amount FROM bill_lines
@@ -773,6 +864,8 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     const seenTables = await lockTablesOfSessions(tx, ids);
     const locked = await lockSessions(tx, ids);
     for (const s of locked.values()) assertSessionOpen(s);
+    // 餐厅第 3 批（ZB23）：自助桌不经收银，吃完清台
+    assertNotBuffet([...locked.values()], '结账');
     assertSessionsStayed(seenTables, locked.values());
     // 并台（8.1.15 块 B1）：附台不能单独结，主台带着附台一起结
     await assertMergeGroupsComplete(tx, [...locked.values()]);
@@ -845,8 +938,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     // 结清：账单与开台结束，桌台空出来
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id IN ${tx(billIds)}`;
     await tx`UPDATE table_sessions SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id} WHERE id IN ${tx(ids)}`;
-    // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）
-    await markTablesDirty(tx, [...new Set([...locked.values()].map((s) => s.tableId))], at);
+    // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）。
+    // 餐厅第 4 批：包房结单的单在结单时包房就待清台了，之后清过台、开给下一拨客人的不再标回待清台
+    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => s.parkKind !== 'close').map((s) => s.tableId))], at);
     await saveKey(tx, key, 'table_checkout', requestHash, checkoutId, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,

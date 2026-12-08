@@ -551,11 +551,15 @@ export interface TableSessionBrief {
   mergedInto: number | null;
   /** 8.2.30 待催：最早一道下了单、还没出餐的菜的下单时刻（等叫的不算）；没有为 null。超过「多少分钟没出餐标红」就标待催 */
   oldestWaitingAt?: string | null;
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
+  kind?: 'regular' | 'buffet';
 }
 
 export interface TablesBoard {
   serverTime: string;
   businessDate: string;
+  /** 餐厅第 3 批：现在生效的自助餐区（后台电子菜单「自助餐」勾的、电子菜单与桌台点单都开着）；这些区开的台是自助桌 */
+  buffetAreas?: string[];
   /** shared：拼台（8.1.39）——同一张桌上另外几拨客人的单（各点各的、各结各的）；没拼台的为空 */
   tables: (DiningTable & TableStateInfo & { session: TableSessionBrief | null; shared?: { id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[] })[];
 }
@@ -587,6 +591,10 @@ export interface TableSessionDetail {
   /** 转挂账（8.1.39）：几点、原因；没转的为空。转了的桌台已空出来，只能结账 */
   parkedAt?: string | null;
   parkReason?: string | null;
+  /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（客人还要加菜先撤销结单） */
+  parkKind?: 'park' | 'close';
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
+  kind?: 'regular' | 'buffet';
 }
 
 /** 桌台结账前核对（只读） */

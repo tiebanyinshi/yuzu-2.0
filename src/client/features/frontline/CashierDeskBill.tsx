@@ -39,7 +39,7 @@ import { CashierDeskNotices } from './CashierDeskNotices';
 import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { BillLockStrip } from './cashierDeskBillLock';
 import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
-import { openPrepayReceipt } from './cashierDeskPrepay';
+import { openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -227,9 +227,6 @@ export function CashierDeskBill({
             {count !== null && <span className="num ml-1.5 opacity-70">{count}</span>}
           </button>
         ))}
-        <span className="ml-auto hidden text-[12px] text-ink-3 md:inline">
-          <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd> 打开操作记录
-        </span>
       </div>
 
       {tab === 'hist' ? (
@@ -476,6 +473,11 @@ export function CashierDeskBill({
               入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
             </span>
             {v.group && <GroupMark groupNo={v.group.groupNo} count={mates.filter((m) => !m.merged).length} />}
+            {open && prepaidNote(v.deposits) && (
+              <span className="rounded-sm bg-lake-soft px-1.5 text-[12px] font-bold text-lake" data-testid="bill-prepaid">
+                {prepaidNote(v.deposits)}
+              </span>
+            )}
             {!open &&
               (v.checkout && viewCheckout ? (
                 // 已结的手牌：直接去历史账单看这张结账单（同旧版账单上的「结账单」按钮）
@@ -774,7 +776,7 @@ export function CashierDeskBill({
                         确认单
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
+                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy || op.locked} onClick={() => void refundDeposit(v, d)}>
                       {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
                     </Button>
                   </div>

@@ -259,8 +259,9 @@ export async function seedMembershipTrialDemo(sql: Sql, config: AppConfig, opts:
           planId: null,
           paidAmount: TRIAL_DEMO.inviter.paid,
           bonusAmount: outcome.bonusCents,
-          paymentMethod: 'wechat',
-          paymentRef: '演示',
+          // 当天的充值走当场收款：扫码通道（模拟模式算正常）开着时不能手工登记微信 / 支付宝（CX74），演示记成刷卡
+          paymentMethod: 'bank_card',
+          paymentRef: '000123456789',
           note: '会员体系演示：邀请人充值',
           paymentConfirmed: true,
         },

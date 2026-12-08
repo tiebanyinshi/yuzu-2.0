@@ -823,6 +823,21 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     dflt: emd.periods,
     metaKey: 'emenu_rules',
   });
+  // 自助餐（餐厅第 3 批，ZB18/ZB19）：全店一个开关与勾的桌台区域
+  const buffetText = (r: typeof em) => (!r.buffetEnabled ? '关' : r.buffetAreas.length ? `自助餐区：${r.buffetAreas.join('、')}` : '开着，还没勾自助餐区（什么都不变）');
+  add({
+    key: 'emenu_rules.buffet',
+    group: 'emenu',
+    label: '自助餐区',
+    value: buffetText(em),
+    defaultValue: buffetText(emd),
+    pending: true,
+    section: 'emenu',
+    hint: '勾了的区域里的桌开台就是自助桌：平板只填桌号能点、餐厅的菜不收钱、吃完清台不经收银',
+    current: { enabled: em.buffetEnabled, areas: em.buffetAreas },
+    dflt: { enabled: emd.buffetEnabled, areas: emd.buffetAreas },
+    metaKey: 'emenu_rules',
+  });
   // ── 客房（S7，v0.7.4）──
   const rm = await loadRoomRules(db);
   const rmd = DEFAULT_ROOM_RULES;

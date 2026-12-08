@@ -77,6 +77,11 @@ export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Pr
   // 8.1.15 的实体卡押金默认 20 元：之前的用例发卡不收押金（也不开班），这里设成不收，
   // 押金的行为由 tests/member-card-types.test.ts 单独验证（那里改回 20 元）
   await sql`INSERT INTO settings (key, value) VALUES ('member_form_rules', ${sql.json({ cardDeposit: 0 })})`;
+  // 交班盲点（收银台改版 CX72，迁移 930）默认开：之前的用例按交班直接看应有现金的口径编写，这里关上，
+  // 默认开由 tests/cashier-cx72-75.test.ts（那里去掉这一项再看默认）、迁移 930 由 tests/upgrade-shift-blind.test.ts 单独验证。
+  // 扫码通道正常时不许手工登记微信 / 支付宝（CX74）默认开：用例里的扫码收款是模拟的、一直「正常」，之前的用例按手工登记微信的口径编写，
+  // 这里一起关上，开着时的行为由 tests/cashier-cx73-74.test.ts 单独验证
+  await sql`UPDATE settings SET value = value || '{"shiftBlind": false, "manualScanPayBlock": false}'::jsonb WHERE key = 'frontdesk_rules'`;
   // 8.0.20 起功能开关都默认开（店主 2026-11-14，迁移 126）；之前的用例按「默认关、用到时自己打开」的口径编写，这里都关上，
   // 默认开与迁移 126 的行为由 tests/switches-default.test.ts 单独验证（那里不经这一段）
   if (!options.keepDefaultSwitches) await legacySwitchesOff(sql);
@@ -584,14 +589,19 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '901_kitchen_tickets_validate.sql',
   '902_kitchen_pass.sql',
   '903_kitchen_pass_validate.sql',
+  '904_buffet_tables.sql',
+  '905_buffet_tables_validate.sql',
+  '906_room_close.sql',
+  '907_room_close_validate.sql',
   '908_kitchen_pass_review.sql',
   '909_kitchen_pass_review_validate.sql',
   '910_room_type_import.sql',
   '911_room_type_import_validate.sql',
   '920_org_layout_op.sql',
   '921_org_layout_op_validate.sql',
-  '930_inbound_shelves.sql',
-  '931_inbound_shelves_validate.sql',
+  '930_shift_blind_default.sql',
+  '950_inbound_shelf.sql',
+  '951_inbound_shelf_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

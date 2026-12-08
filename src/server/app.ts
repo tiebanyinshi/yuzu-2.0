@@ -34,7 +34,7 @@ import { registerCashierRequestRoutes } from './modules/frontdesk/index';
 import { registerDiningV8230Routes } from './modules/dining-v8230';
 import { registerDeptStockRoutes } from './modules/inventory/dept-stock';
 import { registerDocRoutes } from './modules/inventory/docs';
-import { registerShelfRoutes } from './modules/inventory';
+import { registerInboundRoutes } from './modules/inventory';
 import { registerReceiptImportRoutes } from './modules/inventory/direct-import';
 import { registerLedgerImportRoutes } from './modules/inventory/ledger-import';
 import { registerMasterRoutes } from './modules/inventory/master';
@@ -212,6 +212,8 @@ import { registerConciergeRoutes } from './modules/concierge/routes';
 import { registerCustomerRoutes } from './modules/customer/routes';
 import { registerPatrolAdminRoutes } from './modules/patrol/routes';
 import { registerTablesV8115Routes } from './modules/tables-v8115';
+import { registerBuffetTableRoutes } from './modules/buffet-tables';
+import { registerRoomCloseRoutes } from './modules/room-close';
 import { registerDishRoutes } from './modules/dishes';
 import { registerDishCostRoutes } from './modules/dish-cost';
 import { registerDishImportRoutes } from './modules/dishes-import';
@@ -484,7 +486,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerTechBoardRoutes(app, deps);
   registerMasterRoutes(app, deps);
   registerDocRoutes(app, deps);
-  registerShelfRoutes(app, deps);
+  registerInboundRoutes(app, deps);
   // 8.1.9 库管入库的台账模板与一键导入（docs/ERP_V819.md 第 3.2 节）
   registerReceiptImportRoutes(app, deps);
   registerLedgerImportRoutes(app, deps);
@@ -622,6 +624,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerPatrolAdminRoutes(app, deps);
   // 8.1.15 块 B（docs/DINING_V8115.md）：桌台动作——清台、维修、恢复、并台、拆台、桌台历史
   registerTablesV8115Routes(app, deps);
+  registerBuffetTableRoutes(app, deps);
+  registerRoomCloseRoutes(app, deps);
   // 菜品管理（8.1.15，docs/DISHES_V8115.md）：菜品表、新增 / 编辑、上下架、改价与改价记录、Excel 导出与导入
   registerDishRoutes(app, deps);
   registerDishCostRoutes(app, deps);

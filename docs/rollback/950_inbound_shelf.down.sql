@@ -1,7 +1,7 @@
--- 回滚 930_inbound_shelves.sql（库存入库优化：货架档案、收货行的货架）。先停服务、先备份；只在回到这一版以前的版本时执行。
--- 删的是「收货入到哪个货架」与货架档案，数量、金额、库存、成本都不动（物料档案上的库位文字照旧在）。先回滚 931。
+-- 回滚 950_inbound_shelf.sql（库存入库优化：收货行的货架位置）。先停服务、先备份；只在回到这一版以前的版本时执行。
+-- 删的只是收货行上「放在哪」的说明文字，数量、金额、库存、成本都不动（物料档案上的库位文字照旧在）。先回滚 951。
 BEGIN;
--- 明细守护触发器先换回 790_receipt_measure.sql 的定义（不再引用 shelf_id），再删列
+-- 明细守护触发器先换回 790_receipt_measure.sql 的定义（不再引用 shelf），再删列
 CREATE OR REPLACE FUNCTION yuzu_inv_line_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   doc_status text;
@@ -27,9 +27,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-DROP INDEX IF EXISTS inv_doc_lines_shelf_id_fk_idx;
-ALTER TABLE inv_doc_lines DROP CONSTRAINT IF EXISTS inv_doc_lines_shelf_id_fkey;
-ALTER TABLE inv_doc_lines DROP COLUMN IF EXISTS shelf_id;
-DROP TABLE IF EXISTS warehouse_shelves;
-DELETE FROM schema_migrations WHERE version = '930_inbound_shelves.sql';
+ALTER TABLE inv_doc_lines DROP CONSTRAINT IF EXISTS inv_doc_lines_shelf_len;
+ALTER TABLE inv_doc_lines DROP COLUMN IF EXISTS shelf;
+DELETE FROM schema_migrations WHERE version = '950_inbound_shelf.sql';
 COMMIT;

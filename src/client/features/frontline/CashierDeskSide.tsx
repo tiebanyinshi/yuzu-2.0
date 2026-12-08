@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）两边的两栏：左「团队手牌 · 本次结账」（没打开手牌时是在店手牌 / 对上的手牌 / 风险手牌）、右「小票」。
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
+import type { TagDeposit } from '@shared/tag-deposit';
 import type { Dispatch, SetStateAction } from 'react';
 import { COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
@@ -20,7 +21,8 @@ import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontd
 import { ticketDiscountTag } from '@shared/ticket-discount';
 import { mealExtraLine } from '@shared/ticket-pick';
 import { serviceFeeText } from '@shared/table-charges';
-import { stagedRoundOff } from './cashierDeskPay';
+import { stagedCharges } from './cashierDeskPay';
+import { prepaidNote } from './cashierDeskPrepay';
 
 /** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
 export function useRiskOf(now: number) {
@@ -43,6 +45,7 @@ export function CashierDeskTeam({
   payByMap,
   codeOf,
   nowAmount,
+  deposits,
   board,
   matches,
   inStore,
@@ -69,6 +72,8 @@ export function CashierDeskTeam({
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
   nowAmount: (id: number) => number | null;
+  /** 这次结账的手牌押着的押金、预付（左栏写「已预付 ¥x · 时:分」，CX08） */
+  deposits: readonly TagDeposit[] | undefined;
   /** 放下这一组（这次不买单），和按两次 Esc 一样 */
   onDrop: () => void;
   /** 全选 / 全不选（I06） */
@@ -108,7 +113,7 @@ export function CashierDeskTeam({
         {v && open && (
           <span className="flex items-center gap-1.5">
             {mates.length > 1 && (
-              // 全选 / 全不选（I06，Ctrl+A 在两者之间切）
+              // 全组离场 / 全部不管（I06 的全选 / 全不选，CX59 G4 改叫法；Ctrl+A 在两者之间切）
               <>
                 <button
                   type="button"
@@ -117,7 +122,7 @@ export function CashierDeskTeam({
                   className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-all"
                 >
-                  全选
+                  全组离场
                 </button>
                 <button
                   type="button"
@@ -126,7 +131,7 @@ export function CashierDeskTeam({
                   className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-none"
                 >
-                  全不选
+                  全部不管
                 </button>
               </>
             )}
@@ -157,9 +162,14 @@ export function CashierDeskTeam({
                     <span className="min-w-0 flex-1">
                       <span className="num block text-[18px] leading-tight font-bold">{m.tagCode}</span>
                       <span className="block truncate text-[12px] text-ink-3">
-                        {m.merged && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">加入本单</span>}
+                        {m.merged && <span className="mr-1 rounded-sm bg-ember px-1 font-bold text-on-bright">加入本单</span>}
                         {inStore.find((t) => t.visit?.id === m.visitId)?.visit?.awaySince && <span className="mr-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">外出</span>}
                         {payByMap[m.visitId] && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">由 {codeOf(payByMap[m.visitId]!)} 代付</span>}
+                        {prepaidNote(deposits, m.visitId) && (
+                          <span className="mr-1 rounded-sm bg-lake-soft px-1 font-bold text-lake" data-testid={`mate-prepaid-${m.tagCode}`}>
+                            {prepaidNote(deposits, m.visitId)}
+                          </span>
+                        )}
                         {m.label} · {m.lineCount > 0 ? `${m.lineCount} 项` : '只有门票'}
                       </span>
                     </span>
@@ -322,7 +332,10 @@ export function CashierDeskReceipt({
 }) {
   // 门店需求 1205-18 自动抹零：收款中按登记的几笔算（usePayRows），收款前按会自动带上的优惠算（与应收大字同一个算法）
   const due = p && !p.visits.some((x) => x.needsTicket) ? p.totalAmount - lineDiscount : null;
-  const roundOff = paying ? pay.roundOff : stagedRoundOff(p?.roundOff, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons });
+  // 服务费（CX03 一律折后）同样：收款前按会自动带上的优惠算，收款中按登记的几笔算
+  const staged = stagedCharges(p, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons });
+  const roundOff = paying ? pay.roundOff : staged.roundOff;
+  const fee = paying ? pay.serviceFee : { amount: staged.serviceFee, base: staged.serviceFeeBase };
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line-strong bg-paper-2 lg:w-[clamp(260px,30cqw,380px)]" data-testid="receipt">
       <div className="border-b border-dashed border-line-strong px-5 py-3 text-center">
@@ -413,13 +426,6 @@ export function CashierDeskReceipt({
                     )}
                   </div>
                 ))}
-                {/* 门店需求 1205-00：服务费（结账时挂一行，已算进这位客人的金额） */}
-                {(x.serviceFee ?? 0) > 0 && (
-                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-service-fee-${x.tagCode}`}>
-                    <span>{serviceFeeText(p.serviceFeeBp ?? 0)}</span>
-                    <Money cents={x.serviceFee!} />
-                  </div>
-                )}
               </div>
             ))}
             <dl className="space-y-1">
@@ -493,6 +499,17 @@ export function CashierDeskReceipt({
                     <dd>{pay.rowCents[i] === null || pay.rowCents[i] === undefined ? <span className="text-clay">金额没填</span> : <Money cents={pay.rowCents[i]!} />}</dd>
                   </div>
                 ))}
+              {/* 门店需求 1205-00 服务费：CX03 优惠都扣完以后算，CX05 小票写基数（结账时每位客人挂一行） */}
+              {fee.amount > 0 && (
+                <div className="flex justify-between gap-2" data-testid="receipt-service-fee">
+                  <dt className="text-ink-3">
+                    {serviceFeeText(p.serviceFeeBp ?? 0)}（基数 {formatYuan(fee.base)}）
+                  </dt>
+                  <dd>
+                    <Money cents={fee.amount} />
+                  </dd>
+                </div>
+              )}
               {roundOff > 0 && (
                 <div className="flex justify-between gap-2" data-testid="receipt-round-off">
                   <dt className="text-ink-3">自动抹零</dt>

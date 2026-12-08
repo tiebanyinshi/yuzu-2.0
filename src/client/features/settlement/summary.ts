@@ -24,6 +24,19 @@ export const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   bill_unlock: '解开锁单',
   ticket_discount: '门票打折',
   line_discount: '单项打折',
+  // CX70（店主 2026-12-07）
+  group_buy: '团购券',
+  manual_epay: '手工电子支付',
+  deposit_refund: '押金 / 预付退款',
+  ar_charge: '挂账',
+  round_off: '自动抹零',
+  wallet_bind: '补记会员用储值',
+  no_dispatch: '只记账不派钟',
+  away_overdue: '外出满 24 小时',
+  away_no_prepay: '外出没收预付',
+  pay_refund_back: '收款中原路退回',
+  pay_refund_offline: '线下已退',
+  ar_unit_new: '新建协议单位',
 };
 
 /**

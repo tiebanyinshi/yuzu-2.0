@@ -111,7 +111,7 @@ beforeAll(async () => {
   // ② 会员王查询：微信
   const m = await createMember(ctx, '王查询', PHONE);
   const v2 = await enter('Q9002', { memberId: m.id });
-  wang = await pay(v2, (t) => [{ method: 'wechat', amount: t }]);
+  wang = await pay(v2, (t) => [{ method: 'wechat', amount: t, ref: 'POS0001' }]);
 
   // ③ 散客：结账后反结账
   const v3 = await enter('Q9003');
@@ -139,7 +139,7 @@ beforeAll(async () => {
     clientKey: randomUUID(),
     sessionIds: [open.body.id],
     expectedTotal: 5600,
-    payments: [{ method: 'wechat', amount: 5600 }],
+    payments: [{ method: 'wechat', amount: 5600, ref: 'POS0001' }],
   });
   expect(done.status, JSON.stringify(done.body)).toBe(200);
   table = done.body;

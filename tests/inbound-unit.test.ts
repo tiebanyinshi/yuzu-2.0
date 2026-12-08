@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Material } from '../src/shared/inventory';
-import { feedScanKey, searchMaterials, SCAN_GAP_MS, SCAN_MIN_LENGTH, shelfLabel, type ScanBurst } from '../src/shared/inbound';
+import { feedScanKey, searchMaterials, SCAN_GAP_MS, SCAN_MIN_LENGTH, type ScanBurst } from '../src/shared/inbound';
 
 const mat = (over: Partial<Material>): Material =>
   ({
@@ -108,12 +108,5 @@ describe('feedScanKey（扫码枪识别，IB11）', () => {
     let at = 0;
     for (const ch of '123456') burst = feedScanKey(burst, ch, (at += 8)).burst;
     expect(feedScanKey(burst, 'Enter', at + 1000).code).toBeNull();
-  });
-});
-
-describe('shelfLabel', () => {
-  it('有说明时带上说明', () => {
-    expect(shelfLabel({ code: 'J-1', name: '' })).toBe('J-1');
-    expect(shelfLabel({ code: 'J-1', name: '干货区' })).toBe('J-1 · 干货区');
   });
 });

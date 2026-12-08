@@ -7,6 +7,9 @@
 //     「现在不是开饭时间」。每个人每种结果只念一次，路过、太远的不念；不念员工名字。
 //   · 找脸加载不了（老浏览器）、或在这台终端上把「自动」关了：照旧点「刷脸」。自动开着时按钮还在（「手动刷脸」）。
 //   · 插了不止一个摄像头（双目摄像头的彩色、红外两个镜头会是两个）：「换摄像头」挑彩色的那个，这台终端记住。
+//   · 摄像头打不开（店主 2026-12-07，商米终端的 QQ 浏览器上「摄像头打不开」，WebRTC 测试页却能开）：按浏览器给的错误分开写原因
+//     （没给权限、被别的应用占着、没找到、断开了），带上错误名与浏览器内核版本；带尺寸、朝向要求开不了的再不带要求开一次；
+//     加「重新打开摄像头」按钮——有的浏览器只在点过屏幕以后才让网页用摄像头，原来打不开只能拔插摄像头重试。
 // 画面只交给门店系统、终端上不存。摄像头要 https（或本机）才能开；打不开时这一块写明原因，扫码照旧。
 
 import { useEffect, useRef, useState } from 'react';
@@ -31,6 +34,49 @@ function grab(video: HTMLVideoElement): string {
 }
 
 type CamState = 'starting' | 'ready' | 'unsupported' | 'denied';
+
+/** 摄像头打不开的原因：denied 没给权限、busy 被别的应用占着、missing 没找到、ended 用着用着断开了、other 别的 */
+export type CameraTrouble = 'denied' | 'busy' | 'missing' | 'ended' | 'other';
+/** 按 getUserMedia 失败时浏览器给的错误名分（纯函数，用例里核对）；老内核的旧名字（PermissionDeniedError 等）也认 */
+export function cameraTrouble(name: string): Exclude<CameraTrouble, 'ended'> {
+  switch (name) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+    case 'SecurityError':
+      return 'denied';
+    case 'NotReadableError':
+    case 'TrackStartError':
+    case 'AbortError':
+      return 'busy';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+    case 'OverconstrainedError':
+    case 'ConstraintNotSatisfiedError':
+      return 'missing';
+    default:
+      return 'other';
+  }
+}
+const TROUBLE_TEXT: Record<CameraTrouble, string> = {
+  denied: '浏览器没让用摄像头：在浏览器的网站权限里允许本网站用摄像头，再点「重新打开摄像头」',
+  busy: '摄像头被别的应用占着：关掉别的在用摄像头的页面或应用，再点「重新打开摄像头」',
+  missing: '没找到摄像头：检查摄像头插好了没有，再点「重新打开摄像头」',
+  ended: '摄像头断开了：检查摄像头插好了没有（插回来会自己重开）',
+  other: '摄像头打不开：点「重新打开摄像头」再试一次',
+};
+/** 错误名：标准的是 DOMException，老内核给的是带 name 的普通对象 */
+function errorName(e: unknown): string {
+  return e && typeof e === 'object' && 'name' in e && typeof e.name === 'string' ? e.name : '';
+}
+/** 浏览器内核（摄像头打不开时写在那一块里，排查老终端用；纯函数，用例里核对）：「Chrome 74」，QQ 浏览器的 X5 内核加一句 */
+export function browserCore(ua: string): string {
+  const chrome = /Chrome\/(\d+)/.exec(ua)?.[1];
+  const parts = [chrome ? `Chrome ${chrome}` : ''];
+  if (/\bTBS\/\d+/.test(ua)) parts.push('X5 内核');
+  const qq = /MQQBrowser\/([\d.]+)/.exec(ua)?.[1];
+  if (qq) parts.push(`QQ 浏览器 ${qq}`);
+  return parts.filter(Boolean).join(' · ');
+}
 /** 找脸：off 没开（自动关着、不在开饭时间、摄像头没好）、loading 加载中、on 在找、failed 这台终端跑不了 */
 type DetectorState = 'off' | 'loading' | 'on' | 'failed';
 
@@ -131,6 +177,8 @@ export function FacePanel({
 }) {
   const video = useRef<HTMLVideoElement | null>(null);
   const [cam, setCam] = useState<CamState>('starting');
+  /** 打不开时：哪一种、浏览器给的错误名 */
+  const [trouble, setTrouble] = useState<{ kind: CameraTrouble; name: string } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const cameraPref = useRef<CameraPref | null>(readCameraPref());
@@ -154,6 +202,7 @@ export function FacePanel({
     let stream: MediaStream | null = null;
     let stopped = false;
     setCam('starting');
+    setTrouble(null);
     const size = { width: { ideal: 640 }, height: { ideal: 480 } };
     const md = navigator.mediaDevices;
     const openOne = (id?: string) => md.getUserMedia({ video: id ? { deviceId: { exact: id }, ...size } : { facingMode: 'user', ...size }, audio: false });
@@ -162,7 +211,13 @@ export function FacePanel({
     const openCamera = async (): Promise<{ stream: MediaStream; list: MediaDeviceInfo[] }> => {
       const pref = cameraPref.current;
       // 记住的那个摄像头不在了（拔了、换了）：用默认的
-      let s = (pref ? await openOne(pref.id).catch(() => null) : null) ?? (await openOne());
+      // 带尺寸、朝向要求开不了的（有的老内核、外接 USB 摄像头认不了这些要求）：不带要求再开一次；没给权限的不用再试
+      let s =
+        (pref ? await openOne(pref.id).catch(() => null) : null) ??
+        (await openOne().catch((e: unknown) => {
+          if (cameraTrouble(errorName(e)) === 'denied') throw e;
+          return md.getUserMedia({ video: true, audio: false });
+        }));
       // 给了权限以后才拿得到摄像头的名字
       const list = await inputs();
       // 记住的那个换了编号（浏览器清过数据）：按名字找回来，编号记成新的
@@ -188,16 +243,26 @@ export function FacePanel({
         }
         stream = s;
         // 摄像头被拔掉：这一块写「摄像头打不开」，插回来（devicechange）再开
-        s.getVideoTracks()[0]?.addEventListener('ended', () => !stopped && setCam('denied'));
+        s.getVideoTracks()[0]?.addEventListener('ended', () => {
+          if (stopped) return;
+          setTrouble({ kind: 'ended', name: '' });
+          setCam('denied');
+        });
         if (video.current) {
           video.current.srcObject = s;
-          await video.current.play().catch(() => undefined);
+          // 很老的内核 play() 不回 Promise
+          await Promise.resolve(video.current.play()).catch(() => undefined);
         }
         if (stopped) return;
         setCameras(list);
         setCam('ready');
       })
-      .catch(() => !stopped && setCam('denied'));
+      .catch((e: unknown) => {
+        if (stopped) return;
+        const name = errorName(e);
+        setTrouble({ kind: cameraTrouble(name), name });
+        setCam('denied');
+      });
     return () => {
       stopped = true;
       stream?.getTracks().forEach((t) => t.stop());
@@ -377,6 +442,7 @@ export function FacePanel({
       className="flex w-[560px] shrink-0 flex-col gap-4 rounded-3xl border border-line bg-card p-6"
       data-testid="terminal-face"
       data-cam={cam}
+      data-cam-trouble={cam === 'denied' ? (trouble?.kind ?? 'other') : undefined}
       data-auto={!autoOn ? 'off' : detector}
       data-hint={autoRunning ? hint : undefined}
     >
@@ -404,10 +470,25 @@ export function FacePanel({
         {cam !== 'ready' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-8 text-center text-paper" data-testid="terminal-face-cam-note">
             <Camera className="size-14 opacity-70" aria-hidden />
-            <p className="text-[22px] font-semibold">
-              {cam === 'starting' ? '正在打开摄像头…' : cam === 'denied' ? '摄像头打不开：请检查有没有插好、浏览器有没有允许用摄像头' : '这台终端打不开摄像头（要用 https 打开门店系统）'}
+            <p className="text-[22px] font-semibold" data-testid="terminal-face-cam-text">
+              {cam === 'starting' ? '正在打开摄像头…' : cam === 'denied' ? TROUBLE_TEXT[trouble?.kind ?? 'other'] : '这台终端打不开摄像头（要用 https 打开门店系统）'}
             </p>
+            {cam === 'denied' && (
+              <button
+                type="button"
+                onClick={() => setPlug((n) => n + 1)}
+                className="tap relative h-14 rounded-xl border-2 border-paper/80 px-6 text-[20px] font-bold"
+                data-testid="terminal-face-cam-retry"
+              >
+                重新打开摄像头
+              </button>
+            )}
             {cam !== 'starting' && <p className="text-[18px] opacity-80">扫饭卡码照常用</p>}
+            {cam !== 'starting' && (
+              <p className="text-[14px] opacity-60" data-testid="terminal-face-cam-detail">
+                {[trouble?.name, browserCore(navigator.userAgent)].filter(Boolean).join(' · ')}
+              </p>
+            )}
           </div>
         )}
         {cam === 'ready' && <div className={cn('pointer-events-none absolute inset-[12%_22%] rounded-[50%] border-4 transition-colors', ring)} />}

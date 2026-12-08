@@ -41,7 +41,7 @@ import { applyBalance, assertNotMerged, lockMember, nextDocNo, type LockedMember
 import { hashRequest } from '../lib/idempotency';
 import { ctxOf } from '../lib/context';
 import { setTxTimeouts } from '../lib/tx';
-import { lockPayTxForUse, markPayTxUsed } from './pay-terminal';
+import { assertManualScanPayAllowed, lockPayTxForUse, markPayTxUsed } from './pay-terminal';
 
 type OpType = 'recharge' | 'consume' | 'reversal';
 const OP_TYPES = ['recharge', 'consume', 'reversal'] as const satisfies readonly OpType[];
@@ -658,6 +658,8 @@ export async function recharge(deps: Deps, raw: RechargeInputData, ctx: OpContex
 
     // 扫码收款（8.0.21）：在会员之后锁交易一行，核对到账、没被用过、方式与金额一致；参考号记支付方单号
     if (input.payTxId && input.paymentMethod !== 'wechat' && input.paymentMethod !== 'alipay') throw badRequest('只有微信、支付宝能用扫码收款');
+    // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开，通道故障时自动放开）；补录的充值不管
+    if (!input.payTxId && !options.history) await assertManualScanPayAllowed(tx, deps, [input.paymentMethod]);
     const paymentRef = input.payTxId ? await lockPayTxForUse(tx, input.payTxId, { provider: input.paymentMethod, amountCents: input.paidAmount }) : input.paymentRef;
     const docNo = await nextDocNo(tx, 'recharge', businessDate);
     const [row] = await tx<{ id: number }[]>`

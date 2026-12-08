@@ -98,7 +98,7 @@ describe('开退款单', () => {
   it('核对：每项的实收、每种方式还能退多少；店员没有开退款单的权限', async () => {
     const c = await sale(
       (t) => [
-        { method: 'wechat', amount: 30000 },
+        { method: 'wechat', amount: 30000, ref: 'POS0001' },
         { method: 'cash', amount: t - 30000 },
       ],
       [
@@ -247,7 +247,7 @@ describe('钱箱、班次与作废', () => {
     expect(after.summary.cash.refundSlip).toBe(6800);
     expect(after.summary.refundSlips!.list.find((x) => x.refundNo === r.body.refundNo)!.operatorName).toBe('值班经理');
 
-    const c2 = await sale((t) => [{ method: 'wechat', amount: t }]);
+    const c2 = await sale((t) => [{ method: 'wechat', amount: t, ref: 'POS0001' }]);
     const bad = await refund(c2.id, {
       items: [{ category: '门票', name: (await options(c2.id)).items[0]!.name, quantity: 0, amount: 1000 }],
       payments: [{ method: 'wechat', amount: 1000, ref: 'WX-2' }],

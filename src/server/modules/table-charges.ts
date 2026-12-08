@@ -151,10 +151,12 @@ export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx
     if (!peek) throw notFound('这次开台不存在');
     // 桌台 → 开台
     await tx`SELECT id FROM dining_tables WHERE id = ${peek.tableId} FOR UPDATE`;
-    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; mergedInto: number | null; tableName: string }[]>`
-      SELECT s.session_no, s.status, s.table_id, s.parked_at, s.merged_into, t.name AS table_name
+    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; mergedInto: number | null; tableName: string; kind: string }[]>`
+      SELECT s.session_no, s.status, s.table_id, s.parked_at, s.merged_into, t.name AS table_name, s.kind
       FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id WHERE s.id = ${id} FOR UPDATE OF s`;
     if (s!.status !== 'open') throw conflict('TABLE_CLOSED', '这桌已经结账或撤台了，请刷新');
+    // 餐厅第 3 批（ZB23）：自助桌不收钱，没有账可挂，吃完清台
+    if (s!.kind === 'buffet') throw conflict('BUFFET_TABLE', `${s!.sessionNo} 是自助桌，不能转挂账：自助桌的菜不收钱，吃完在桌台页点「清台」就行`);
     if (s!.parkedAt) throw conflict('TABLE_PARKED', '这桌已经转挂账了');
     if (s!.tableId !== peek.tableId) throw conflict('TABLE_MOVED', '这桌刚刚换了台，请刷新后再转');
     const [sub] = await tx<{ id: number }[]>`SELECT id FROM table_sessions WHERE merged_into = ${id} AND status = 'open' LIMIT 1`;
@@ -173,11 +175,25 @@ export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx
   return parkedTableSessions(deps.sql);
 }
 
-/** 挂账中的单（还没结的）：哪张桌转过来的、几点、谁、原因、多少钱 */
+/** 挂账中的单（还没结的）：哪张桌转过来的、几点、谁、原因、多少钱；parkKind 为 close 的是包房结单（餐厅第 4 批，页面标「已结单」） */
 export async function parkedTableSessions(db: Db) {
-  const rows = await db<{ id: number; sessionNo: string; tableName: string; guestLabel: string; memberName: string | null; amount: number; parkedAt: Date; parkedByName: string; reason: string }[]>`
-    SELECT s.id, s.session_no, t.name AS table_name, s.guest_label, m.name AS member_name, b.amount_cents AS amount,
-           s.parked_at, st.display_name AS parked_by_name, s.park_reason AS reason
+  const rows = await db<
+    {
+      id: number;
+      sessionNo: string;
+      tableId: number;
+      tableName: string;
+      guestLabel: string;
+      memberName: string | null;
+      amount: number;
+      parkedAt: Date;
+      parkedByName: string;
+      reason: string;
+      parkKind: 'park' | 'close';
+    }[]
+  >`
+    SELECT s.id, s.session_no, s.table_id, t.name AS table_name, s.guest_label, m.name AS member_name, b.amount_cents AS amount,
+           s.parked_at, st.display_name AS parked_by_name, s.park_reason AS reason, s.park_kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id
     JOIN staff st ON st.id = s.parked_by LEFT JOIN members m ON m.id = s.member_id
     WHERE s.status = 'open' AND s.parked_at IS NOT NULL AND s.store_id = ${currentStoreId()} ORDER BY s.parked_at, s.id`;

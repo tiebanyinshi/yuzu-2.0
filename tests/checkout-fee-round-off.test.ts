@@ -1,5 +1,6 @@
 // 门店需求 1205-00「服务费 10%：全场消费加 10%（配上了要在全部账单内体现）」、1205-18「后台加抹零配置，开启后所有账单自动抹零」：
 //   · 服务费：每位客人一行「服务费 10%」，按明细（扣掉单项打折）+ 门票 + 房费算，丢牌赔偿不算；算进应收，不进会员折扣；
+//     店主 2026-12-07 CX03 一律折后：会员折扣、团购券、整单打折都先扣，再乘比例，服务费不再被打折；
 //   · 自动抹零：扣掉会员折扣、团购券这些以后抹零，记成那一行的自动折扣，随单项打折进「单项折扣」那一笔，报表算优惠；
 //   · 页面少算了服务费（PRICE_CHANGED）、收款没扣抹零（NOT_SETTLED）都拒绝；反结账作废服务费、撤下抹零，重新结账照算；自检一致。
 
@@ -7,9 +8,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Benefit, BenefitCatalog } from '../src/shared/benefits';
 import type { CheckoutPreview } from '../src/shared/checkout';
-import { checkoutRoundOff } from '../src/shared/frontdesk-billing';
+import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/shared/frontdesk-billing';
 import { rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
-import { api, createMember, rechargeBody, setup, type TestContext } from './helpers';
+import { createStaff } from '../src/server/modules/staff';
+import { api, createMember, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -80,10 +82,12 @@ describe('服务费 10%（1205-00）', () => {
     const swap = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/swap`, { clientKey: randomUUID(), toTagCode: 'R002', reason: '手牌丢失', lostFee: 20000, lockOld: true });
     expect(swap.status, JSON.stringify(swap.body)).toBe(200);
     const p = await preview([v]);
-    // (6800 + 1255 + 49900) × 10% = 5795.5 → 5796；丢牌赔偿 200 元不算
+    // (6800 + 1255 + 49900) × 10% = 5795.5 → 5796；丢牌赔偿 200 元不算。核对只给基数（CX03：按收款里的优惠扣完再算），应收不含服务费
     expect(p.serviceFeeBp).toBe(1000);
-    expect(p.visits[0]).toMatchObject({ serviceFee: 5796, amount: 6800 + 1255 + 20000 + 49900 + 5796 });
-    expect(p.totalAmount).toBe(83751);
+    expect(p.serviceFee).toEqual({ bp: 1000, visits: [{ visitId: v, base: 57955 }] });
+    expect(p.visits[0]).toMatchObject({ amount: 6800 + 1255 + 20000 + 49900 });
+    expect(p.totalAmount).toBe(77955);
+    expect(checkoutServiceFee(p.serviceFee, [{ method: 'cash', amount: 83751 }]).amount).toBe(5796);
     expect(p.roundOff).toEqual({ mode: 'none', candidates: [] });
 
     const stale = await checkout([v], 83751 - 5796, [{ method: 'cash', amount: 83751 - 5796 }]);
@@ -142,7 +146,7 @@ describe('自动抹零（1205-18）', () => {
     expect(bill!.amount).toBe(1255);
     const p = await preview([visitId]);
     expect(p.totalAmount).toBe(51155);
-    const again = await checkout([visitId], 51155, [{ method: 'wechat', amount: 51100, ref: '尾号 0001' }]);
+    const again = await checkout([visitId], 51155, [{ method: 'wechat', amount: 51100, ref: 'WX0001' }]);
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect((await roundOffRows(visitId)).map((r) => r.status)).toEqual(['revoked', 'active']);
     await checks();
@@ -150,7 +154,7 @@ describe('自动抹零（1205-18）', () => {
 });
 
 describe('服务费 + 自动抹零 + 会员折扣 + 团购券', () => {
-  it('会员折扣不打服务费；扣掉会员折扣、团购券以后抹零；收款合计 = 应收 − 会员折扣 − 团购券 − 抹零；自检一致', async () => {
+  it('服务费按扣掉会员折扣、团购券以后的算（CX01、CX03）；再抹零；收款合计 = 应收 − 会员折扣 − 团购券 − 抹零；自检一致', async () => {
     // 会员日（QY-054）整张账单 9 折，今天算
     const r = (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/membership/rules', { ...r, firstRechargeMinCents: 100000, topUpMinCents: 100000 })).status).toBe(200);
@@ -189,26 +193,35 @@ describe('服务费 + 自动抹零 + 会员折扣 + 团购券', () => {
     await charge(v, scrub, 6800);
     await charge(v, fruit, 1255);
     const p = await preview([v]);
-    expect(p.visits[0]!.serviceFee).toBe(5796);
-    expect(p.totalAmount).toBe(63751);
+    expect(p.serviceFee?.visits).toEqual([{ visitId: v, base: 57955 }]);
+    expect(p.totalAmount).toBe(57955);
     const d = p.memberDiscounts![0]!;
     // 会员折扣的基数是明细 + 门票（57955），不含服务费
     expect(d).toMatchObject({ code: 'QY-054', base: 57955, amount: 5796 });
     const coupon = { method: 'coupon', platform: 'meituan', code: '5555 6666 7777', dealName: '代金券', amount: 10000 };
     const pays = [{ method: 'member_discount', amount: d.amount }, coupon];
-    const round = checkoutRoundOff(p.totalAmount, pays, p.roundOff);
-    // 63751 − 5796 − 10000 = 47955 → 抹 55，记在门票上（会员折扣以后门票还能记一成）
-    expect(round).toEqual({ amount: 55, target: `ticket:${v}` });
-    const payments = [{ method: 'member_discount', memberId: d.memberId, benefitId: d.benefitId, amount: d.amount }, coupon, { method: 'cash', amount: 47900 }];
+    // 服务费：(57955 − 5796 − 10000) × 10% = 4215.9 → 4216（原来不扣优惠收 5796）
+    const fee = checkoutServiceFee(p.serviceFee, pays);
+    expect([fee.base, fee.amount]).toEqual([42159, 4216]);
+    const round = checkoutRoundOff(p.totalAmount + fee.amount, pays, withServiceFees(p.roundOff, fee.byVisit));
+    // 62171 − 5796 − 10000 = 46375 → 抹 75，记在门票上（会员折扣以后门票还能记一成）
+    expect(round).toEqual({ amount: 75, target: `ticket:${v}` });
+    const payments = [{ method: 'member_discount', memberId: d.memberId, benefitId: d.benefitId, amount: d.amount }, coupon, { method: 'cash', amount: 46300 }];
 
-    const unrounded = await checkout([v], 63751, [...payments.slice(0, 2), { method: 'cash', amount: 47955 }]);
+    // 页面还按原来的（服务费不扣优惠）算：应收合计对不上，拒绝
+    const oldWay = await checkout([v], 63751, [...payments.slice(0, 2), { method: 'cash', amount: 47900 }]);
+    expect(oldWay.body.error.code).toBe('PRICE_CHANGED');
+    const unrounded = await checkout([v], 62171, [...payments.slice(0, 2), { method: 'cash', amount: 46375 }]);
     expect(unrounded.body.error.code).toBe('NOT_SETTLED');
-    const done = await checkout([v], 63751, payments);
+    const done = await checkout([v], 62171, payments);
     expect(done.status, JSON.stringify(done.body)).toBe(200);
-    expect(await lineDiscountPay(done.body.id)).toEqual([{ amount: 55, ref: '自动抹零 ¥0.55' }]);
+    expect(await lineDiscountPay(done.body.id)).toEqual([{ amount: 75, ref: '自动抹零 ¥0.75' }]);
+    const [feeLine] = await ctx.sql<{ amount: number }[]>`
+      SELECT l.amount::int FROM bill_lines l JOIN visits x ON x.bill_id = l.bill_id WHERE x.id = ${v} AND l.charge_kind = 'service_fee' AND l.status = 'active'`;
+    expect(feeLine!.amount).toBe(4216);
     const methods = await ctx.sql<{ method: string; amount: number }[]>`SELECT method, amount::int FROM checkout_payments WHERE checkout_id = ${done.body.id} ORDER BY method`;
-    expect(methods.reduce((n, x) => n + x.amount, 0)).toBe(63751);
-    expect(await roundOffRows(v)).toEqual([expect.objectContaining({ status: 'active', listAmount: 49900, finalAmount: 49845 })]);
+    expect(methods.reduce((n, x) => n + x.amount, 0)).toBe(62171);
+    expect(await roundOffRows(v)).toEqual([expect.objectContaining({ status: 'active', listAmount: 49900, finalAmount: 49825 })]);
     await checks();
 
     // 反结账：服务费那一行作废、抹零撤下，账单回到明细 ¥80.55；自检一致
@@ -220,7 +233,44 @@ describe('服务费 + 自动抹零 + 会员折扣 + 团购券', () => {
     expect((await roundOffRows(v)).map((x) => x.status)).toEqual(['revoked']);
     const [bill] = await ctx.sql<{ amount: number }[]>`SELECT b.amount_cents::int AS amount FROM bills b JOIN visits x ON x.bill_id = b.id WHERE x.id = ${v}`;
     expect(bill!.amount).toBe(6800 + 1255);
-    expect((await preview([v])).totalAmount).toBe(63751);
+    expect((await preview([v])).totalAmount).toBe(57955);
+    await checks();
+    await setRules({ serviceFeeBp: 0, roundOff: 'none' });
+  });
+});
+
+// H1（店主 2026-12-07）：原来整单打折的基数含服务费，打九折连服务费一起打；CX03 起整单打折按不含服务费的打，服务费按打完折的算、不再被打折
+describe('服务费 + 整单打折（CX03）', () => {
+  it('九折：整单打折基数不含服务费，服务费 = 打完折的 × 10%；按原来（连服务费一起打）的确认被拒；自检一致', async () => {
+    await setRules({ serviceFeeBp: 1000, roundOff: 'none' });
+    await createStaff(ctx.sql, { username: 'duty', displayName: '值班经理', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
+    const v = await enter('R020');
+    await charge(v, scrub, 6800);
+    const p = await preview([v]);
+    // 明细 6800 + 门票 49900 = 56700；整单打折的基数就是它（不含服务费）
+    expect(p.totalAmount).toBe(56700);
+    expect(p.discountBase).toBe(56700);
+    const discount = 5670;
+    const g = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', {
+      purpose: 'checkout_discount',
+      scope: { visitIds: [v], amount: discount, reason: '老客九折' },
+      mode: 'password',
+      username: 'duty',
+      password: PASSWORD,
+    });
+    expect(g.status, JSON.stringify(g.body)).toBe(200);
+    const pays = [{ method: 'discount', amount: discount }];
+    // 服务费：(56700 − 5670) × 10% = 5103；原来是 56700 × 10% = 5670 再连服务费打九折
+    const fee = checkoutServiceFee(p.serviceFee, pays);
+    expect(fee.amount).toBe(5103);
+    const discountPay = { method: 'discount', amount: discount, grantId: g.body.grantId };
+    const oldWay = await checkout([v], 56700 + 5670, [discountPay, { method: 'cash', amount: 56700 + 5670 - discount }]);
+    expect(oldWay.body.error.code).toBe('PRICE_CHANGED');
+    const done = await checkout([v], 56700 + 5103, [discountPay, { method: 'cash', amount: 56700 + 5103 - discount }]);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const [feeLine] = await ctx.sql<{ amount: number }[]>`
+      SELECT l.amount::int FROM bill_lines l JOIN visits x ON x.bill_id = l.bill_id WHERE x.id = ${v} AND l.charge_kind = 'service_fee' AND l.status = 'active'`;
+    expect(feeLine!.amount).toBe(5103);
     await checks();
     await setRules({ serviceFeeBp: 0, roundOff: 'none' });
   });

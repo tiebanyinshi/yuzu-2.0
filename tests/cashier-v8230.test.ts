@@ -354,7 +354,7 @@ describe('收银申请', () => {
   });
 
   it('退款申请：怎么退由批准人定——申请人带的原路退回、退款单号不存；不原路退要登记单号；扫码收的默认原路退回', async () => {
-    const r = await sale((t) => [{ method: 'wechat', amount: t }]);
+    const r = await sale((t) => [{ method: 'wechat', amount: t, ref: 'POS0001' }]);
     expect(r.res.status, JSON.stringify(r.res.body)).toBe(200);
     const opts = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts/${r.res.body.id}/refund-options`)).body;
     const item = { category: opts.items[0].category, name: opts.items[0].name, quantity: 0 };
@@ -391,7 +391,7 @@ describe('收银申请', () => {
     expect(changed.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
 
     // 扫码收的单：批准人不说就原路退回（安全的那条路）
-    const r2 = await sale((t) => [{ method: 'wechat', amount: t }]);
+    const r2 = await sale((t) => [{ method: 'wechat', amount: t, ref: 'POS0001' }]);
     await ctx.sql`
       INSERT INTO pay_transactions (out_trade_no, provider, adapter, purpose, amount_cents, status, client_key, request_hash, staff_id, provider_trade_no, paid_at, consumed_kind, consumed_id)
       VALUES ('YZPTEST8230001', 'wechat', 'mock', 'checkout', ${r2.total}, 'paid', ${randomUUID()}, 'h', ${dutyId}, 'MOCK-1', now(), 'checkout', ${r2.res.body.id})`;

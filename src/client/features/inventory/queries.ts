@@ -17,7 +17,7 @@ import {
   type WarehouseSel,
   type WarehouseStockRow,
 } from '@shared/inventory';
-import type { Shelf, ShelfStockRow } from '@shared/inbound';
+import type { ShelfStockRow } from '@shared/inbound';
 import { api } from '../../lib/api';
 
 export const ik = {
@@ -141,16 +141,7 @@ export function usePendingReissues(enabled = true) {
   return useQuery({ queryKey: ['inv', 'reissue'], queryFn: () => api.get<{ lines: ReissueLine[] }>('/api/inventory/reissue'), enabled });
 }
 
-/** 货架档案（2026-12-07 库存入库优化，docs/INBOUND.md）：all = 连停用的一起（档案页） */
-export const useShelves = (all = false, enabled = true) =>
-  useQuery({
-    queryKey: ['inv', 'shelves', all] as const,
-    queryFn: () => api.get<Shelf[]>(`/api/inventory/shelves${all ? '?all=1' : ''}`),
-    staleTime: 60_000,
-    enabled,
-  });
-
-/** 按货架看库存（只读推算，IB6）：这个仓每样物料在各货架上的数量，未指定货架的 shelfId 为空 */
+/** 按货架看库存（只读推算，IB6，docs/INBOUND.md 第 5 节）：这个仓每样物料在各个货架位置上的数量，未填货架的 shelf 为空字符串 */
 export const useShelfStock = (warehouseId: number | null, enabled = true) =>
   useQuery({
     queryKey: ['inv', 'shelf-stock', warehouseId ?? 0] as const,

@@ -232,13 +232,13 @@ describe('桌台结账与反结账', () => {
     expect((await pay([s.id], 10000, [{ method: 'cash', amount: 10000 }])).body.error.code).toBe('PRICE_CHANGED');
     expect((await pay([s.id], 11100, [{ method: 'cash', amount: 10000 }])).body.error.code).toBe('NOT_SETTLED');
     const key = randomUUID();
-    const paid = await pay([s.id], 11100, [{ method: 'wechat', amount: 11100 }], ctx.clerk, key);
+    const paid = await pay([s.id], 11100, [{ method: 'wechat', amount: 11100, ref: 'POS0001' }], ctx.clerk, key);
     expect(paid.status, JSON.stringify(paid.body)).toBe(200);
     expect(paid.body).toMatchObject({ status: 'completed', totalAmount: 11100 });
     expect(paid.body.bills).toEqual([
       expect.objectContaining({ tableName: 'A2', guests: 4, visitId: null, tagCode: null, ticketName: null, ticketAmount: null, amount: 11100, guestLabel: '张总一行' }),
     ]);
-    expect((await pay([s.id], 11100, [{ method: 'wechat', amount: 11100 }], ctx.clerk, key)).body.id).toBe(paid.body.id);
+    expect((await pay([s.id], 11100, [{ method: 'wechat', amount: 11100, ref: 'POS0001' }], ctx.clerk, key)).body.id).toBe(paid.body.id);
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${key}?type=table_checkout`)).body).toMatchObject({ found: true, type: 'table_checkout', checkout: { id: paid.body.id } });
     expect((await detail(s.id)).status).toBe('settled');
     expect((await board()).tables.find((t) => t.name === 'A2')!.session).toBeNull();

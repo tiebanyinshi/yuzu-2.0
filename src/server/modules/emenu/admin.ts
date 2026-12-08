@@ -10,6 +10,7 @@
 //   · 导入英文对照表（8.0.13）：一个事务里按菜品编号升序锁菜品一行，只改有变化的、版本号加一；同样的内容再导一次什么都不改。
 
 import { z } from 'zod';
+import { MAX_TABLE_AREA } from '@shared/dining';
 import { readPublishedStudio } from '../studio/published';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import {
@@ -23,6 +24,7 @@ import {
   EMENU_ENGLISH_MAX_ROWS,
   emenuSheetCellOut,
   EMENU_MAX_AVOID_OPTIONS,
+  EMENU_MAX_BUFFET_AREAS,
   EMENU_MAX_FOOTER,
   EMENU_MAX_IDLE_MINUTES,
   EMENU_MAX_PERIOD_NAME,
@@ -53,6 +55,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { currentStoreId } from '../../lib/store-context';
 import { loadDiningRules } from '../dining';
 import { pricesColumn } from '../pricing';
 import { emenuTables, loadEmenuRules } from './core';
@@ -207,6 +210,12 @@ const RulesInput = z.object({
     .length(EMENU_PERIODS.length, '早、中、晚三个时段都要有')
     .refine((list) => list.every((p, i) => p.key === EMENU_PERIODS[i]), '时段要按早、中、晚排')
     .refine(periodsValid, '三个时段的开始时间要按早、午、晚从早到晚排，不能相同'),
+  // 自助餐（餐厅第 3 批，ZB18/ZB19）：全店一个开关，勾的是桌台区域（「餐饮 → 桌台」里建桌时填的）
+  buffetEnabled: z.boolean(),
+  buffetAreas: z
+    .array(z.string().trim().min(1, '区域名不能为空').max(MAX_TABLE_AREA, `区域名最多 ${MAX_TABLE_AREA} 个字`))
+    .max(EMENU_MAX_BUFFET_AREAS, `自助餐区最多勾 ${EMENU_MAX_BUFFET_AREAS} 个`)
+    .refine((list) => new Set(list).size === list.length, '自助餐区有重复'),
 });
 
 /** 保存设置：只交改过的项；带页面打开时的版本，别人先保存过拒绝 */
@@ -229,6 +238,13 @@ export async function saveEmenuRules(deps: Deps, raw: unknown, ctx: OpContext): 
       if (next.coverImageId !== null) {
         const [img] = await tx<{ id: number }[]>`SELECT id FROM emenu_images WHERE id = ${next.coverImageId}`;
         if (!img) throw unprocessable('IMAGE_NOT_FOUND', '氛围大图不存在，请重新上传');
+      }
+      // 新勾的自助餐区要是这家店现在有的桌台区域（之前勾过、后来桌改了区域的照留，后台标「没有桌了」）
+      const added = next.buffetAreas.filter((a) => !before.buffetAreas.includes(a));
+      if (added.length) {
+        const have = await tx<{ area: string }[]>`SELECT DISTINCT area FROM dining_tables WHERE store_id = ${currentStoreId()} AND area IN ${tx(added)}`;
+        const missing = added.filter((a) => !have.some((h) => h.area === a));
+        if (missing.length) throw unprocessable('BUFFET_AREA_NOT_FOUND', `没有「${missing.join('」「')}」这个桌台区域，请刷新后重新勾选`);
       }
       return next;
     },

@@ -11,7 +11,9 @@
 //   ③' 原因与预计恢复时间（审稿后补，只在门店电脑跑）：点空桌格子直接开台（照 demo）；维修原因空着回车只提示、不默认选第 1 项；
 //      预计恢复时间空着回车只提示，人手每个字 0.2 秒敲「18:30」记成 18:30（头一个「1」不被当成快捷项）；
 //   ④ 五个尺寸（docs/DEVICES.md 三台目标设备 + 1024×768）下不横向溢出（另开窗口，只读）；
-//   ⑤ 8.3.25 换到原地址：开台响应丢失（原来测旧版的 dining-tables.spec.ts 改过来，只在门店电脑跑），横幅「去处理」回到原地址那一笔。
+//   ⑤ 8.3.25 换到原地址：开台响应丢失（原来测旧版的 dining-tables.spec.ts 改过来，只在门店电脑跑），横幅「去处理」回到原地址那一笔；
+//   ⑥ 餐厅第 4 批 · 包房结单（docs/DINING_BUFFET_ROOM.md 第 5.3 节，只在门店电脑跑）：专用桌挂专用房型（低消 ¥0）→ F9 提示先结单 → 菜没上不能结单 →
+//      上齐后 F8 结单（包房没有转挂账）→ 待清台、挂账中标「已结单」→ 撤销结单回到用餐中；用完拿掉房型、房型停用。
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。桌台点单关着的临时打开，结束时恢复原样；
 // 专用的两张桌（E2E前端线T1、E2E前端线C1）用完停用（下次启用沿用）；菜退掉、开台撤掉、结过的反结账，来访撤销，芯片号解绑，可重复执行。
 // 主流程点的菜不靠库里现成的（CI 的演示库不灌场景块，没有挂档口的菜）：自己建一道专用菜挂到专用档口、归在餐厅（同 frontline-soldout.spec.ts），
@@ -25,6 +27,7 @@ import { formatYuan } from '../src/shared/money';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -163,10 +166,11 @@ async function setUp(page: Page, ctx: Ctx): Promise<string> {
   const have = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables;
   for (const [i, d] of DEF.entries()) {
     const t = have.find((x) => x.name === d.name);
-    // 不设低消、不收服务费（8.3.25 起核对结账金额：上次没收拾干净的低消也在这里改回去）
-    const body = { ...d, sortOrder: 9101 + i, active: true, minSpend: 0, serviceFeeBp: 0 };
+    // 不设低消、不收服务费、不挂房型（8.3.25 起核对结账金额：上次没收拾干净的低消也在这里改回去；餐厅第 4 批包房结单用例挂的房型同样拿掉）
+    const body = { ...d, sortOrder: 9101 + i, active: true, minSpend: 0, serviceFeeBp: 0, roomTypeId: null };
     if (!t) await send(page, 'post', '/api/admin/dining/tables', body);
-    else if (!t.active || t.area !== d.area || t.seats !== d.seats || (t.minSpend ?? 0) !== 0 || t.serviceFeeBp !== 0) await send(page, 'put', `/api/admin/dining/tables/${t.id}`, body);
+    else if (!t.active || t.area !== d.area || t.seats !== d.seats || (t.minSpend ?? 0) !== 0 || t.serviceFeeBp !== 0 || t.roomTypeId)
+      await send(page, 'put', `/api/admin/dining/tables/${t.id}`, body);
   }
   await cleanTables(page);
   const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
@@ -179,13 +183,14 @@ async function setUp(page: Page, ctx: Ctx): Promise<string> {
 
 /**
  * 专用桌上转了挂账的单（cleanTables 看不到，挂账的单又不能撤台）：返台回到原来的桌，再照常退菜、撤台。
- * 返台要低消没够，所以在把低消改回 0 之前做
+ * 返台要低消没够，所以在把低消改回 0 之前做。包房结单的单不能返台：撤销结单回到原来的包房（不看低消）
  */
 async function unpark(page: Page) {
-  const { parked } = await getJson<{ parked: { id: number; tableName: string }[] }>(page, '/api/dining/tables/parked');
+  const { parked } = await getJson<{ parked: { id: number; tableName: string; parkKind?: 'park' | 'close' }[] }>(page, '/api/dining/tables/parked');
   for (const p of parked.filter((x) => DEF.some((d) => d.name === x.tableName))) {
     await cleanTables(page);
-    await send(page, 'post', `/api/dining/tables/sessions/${p.id}/return`, { clientKey: randomUUID(), reason: 'E2E 收拾' });
+    if (p.parkKind === 'close') await send(page, 'post', `/api/dining/tables/sessions/${p.id}/room-reopen`, { clientKey: randomUUID(), reason: 'E2E 收拾' });
+    else await send(page, 'post', `/api/dining/tables/sessions/${p.id}/return`, { clientKey: randomUUID(), reason: 'E2E 收拾' });
   }
 }
 
@@ -520,8 +525,7 @@ async function tempShift(page: Page) {
     if (!opened) return;
     const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
     if (!shift) return;
-    const expected = shift.summary.cash.expected;
-    const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线桌台照旧版补的用例临时开的班' } });
+    const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线桌台照旧版补的用例临时开的班');
     expect(closed.ok(), await closed.text()).toBe(true);
   };
 }
@@ -551,6 +555,23 @@ const nextCheckout = (page: Page) =>
       expect(r.ok(), `结账 → ${r.status()} ${await r.text()}`).toBe(true);
       return (await r.json()) as CheckoutDetail;
     });
+
+/** 包房结单用例的专用房型：按低消、低消 ¥0（结账金额只看菜）；停用的重新启用。返回房型编号 */
+const ROOM_TYPE = 'E2E前端线包房';
+async function ensureRoomType(page: Page): Promise<number> {
+  const body = { name: ROOM_TYPE, chargeMode: 'min_spend', minSpend: 0, sortOrder: 9101, active: true };
+  const old = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).roomTypes.find((r) => r.name === ROOM_TYPE);
+  const { roomTypes } = old ? await send<TablesAdmin>(page, 'put', `/api/admin/dining/room-types/${old.id}`, body) : await send<TablesAdmin>(page, 'post', '/api/admin/dining/room-types', body);
+  return roomTypes.find((r) => r.name === ROOM_TYPE)!.id;
+}
+
+/** 收尾：专用桌拿掉房型（tearDown 停用桌台时不动房型），专用房型停用（留在库里下次沿用） */
+async function dropRoomType(page: Page, roomTypeId: number) {
+  for (const t of (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables.filter((x) => x.roomTypeId === roomTypeId && DEF.some((d) => d.name === x.name))) {
+    await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: t.active, minSpend: 0, roomTypeId: null });
+  }
+  await send(page, 'put', `/api/admin/dining/room-types/${roomTypeId}`, { name: ROOM_TYPE, chargeMode: 'min_spend', minSpend: 0, sortOrder: 9101, active: false });
+}
 
 /** F8 更多，点名字是 label 的那一项（按钮的名字是「序号 + 名称 + 说明」） */
 async function more(page: Page, label: RegExp) {
@@ -816,6 +837,103 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
     } finally {
       await tearDown(page, ctx);
       await closeShift();
+    }
+  });
+
+  test('包房结单（餐厅第 4 批）：F9 提示先结单 → 菜没上不能结单 → 上齐后 F8 结单（包房没有转挂账）→ 待清台、挂账中标「已结单」→ 撤销结单回到用餐中', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会挂房型、结单，只在门店电脑尺寸跑一次');
+    test.setTimeout(150_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    let roomTypeId: number | null = null;
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      roomTypeId = await ensureRoomType(page);
+      const t = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables.find((x) => x.name === C2)!;
+      await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: true, minSpend: 0, roomTypeId });
+      const s = await openVia(page, C2);
+      await orderVia(page, s.id, dish, 2);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      const recent = page.getByTestId('tables-recent');
+      const panel = page.getByTestId('ask-panel');
+      const line = page.getByTestId(`tables-line-${dish.name}`);
+      await typeEnter(page, C2);
+      await expect(line).toContainText('待做', { timeout: 25_000 });
+
+      // 包房用完餐不直接清台：F9 提示先结单
+      await page.keyboard.press('F9');
+      await expect(page.getByText(`${C2} 还没结单`).first()).toBeVisible();
+
+      // F8：包房是「结单」，没有「转挂账」；菜还没上，先不能结单
+      await page.keyboard.press('F8');
+      await expect(panel.getByRole('button', { name: /^\d\s*结单/ })).toBeVisible();
+      await expect(panel.getByRole('button', { name: /转挂账/ })).toHaveCount(0);
+      await panel.getByRole('button', { name: /^\d\s*结单/ }).click();
+      await expect(page.getByText(`${C2} 还有 2 份菜没上，先不能结单`).first()).toBeVisible();
+      expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).parkKind ?? 'park').toBe('park');
+
+      // 先上一份，再用正常 F8 入口核对包房余量。仍停在提示，不发结单请求。
+      const sessionPath = `/api/dining/tables/sessions/${s.id}`;
+      const [item] = (await getJson<TableSessionDetail>(page, sessionPath)).pending;
+      for (const action of ['start', 'done']) await send(page, 'post', `/api/kitchen/items/${item!.id}/${action}`, {});
+      await send(page, 'post', `/api/kitchen/items/${item!.id}/serve`, { from: 'done', quantity: 1, servedQty: 0 });
+      await expect(line).toContainText('已上 1/2', { timeout: 25_000 });
+      let closeRequests = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().endsWith(`${sessionPath}/room-close`)) closeRequests += 1;
+      });
+      await more(page, /^\d\s*结单/);
+      await expect(page.getByText(`${C2} 还有 1 份菜没上，先不能结单`).first()).toBeVisible();
+      expect(closeRequests).toBe(0);
+      expect(await getJson<TableSessionDetail>(page, sessionPath)).toMatchObject({ status: 'open', parkKind: 'park', amount: dish.price * 2 });
+
+      // 全上齐后正常结单。包房待清台，单子在挂账中标「已结单」。
+      await send(page, 'post', `/api/kitchen/items/${item!.id}/serve`, { from: 'done', quantity: 1, servedQty: 1 });
+      await page.reload();
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toContainText('上齐了', { timeout: 25_000 });
+      await typeEnter(page, C2);
+      await expect(line).toContainText('已上', { timeout: 25_000 });
+      await more(page, /^\d\s*结单/);
+      await expect(ask).toContainText(`结单 · ${C2} · ${formatYuan(dish.price * 2)}`);
+      await page.keyboard.press('1');
+      await expect(recent).toContainText(`${C2} 已结单，包房待清台`);
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', /^(dirty|free)$/, { timeout: 15_000 });
+      expect(await sessionOf(page, C2)).toBeNull();
+      const row = page.getByTestId(`tables-parked-${s.sessionNo}`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await expect(row).toContainText(formatYuan(dish.price * 2));
+      await expect(page.getByTestId(`tables-parked-closed-${s.sessionNo}`)).toHaveText('已结单');
+      expect(await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).toMatchObject({ status: 'open', parkKind: 'close' });
+
+      // 待清台的包房上 F8：直接有「撤销结单（单号）」（看一眼就退出）
+      if ((await page.getByTestId(`tables-tile-${C2}`).getAttribute('data-state')) === 'dirty') {
+        await typeEnter(page, C2);
+        await page.keyboard.press('F8');
+        await expect(panel.getByRole('button', { name: new RegExp(`撤销结单（${s.sessionNo}）`) })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(panel).toHaveCount(0);
+      }
+
+      // 从挂账中选这张单：标「已结单」，F8 有结账、撤销结单，没有返台补低消；撤销结单选第 1 个原因，回到用餐中
+      await row.click();
+      await expect(page.getByTestId('tables-detail')).toContainText('已结单');
+      await page.keyboard.press('F8');
+      await expect(panel.getByRole('button', { name: /^\d\s*结账/ })).toBeVisible();
+      await expect(panel.getByRole('button', { name: /返台补低消/ })).toHaveCount(0);
+      await panel.getByRole('button', { name: /^\d\s*撤销结单/ }).click();
+      await expect(ask).toContainText(`撤销结单 · ${C2}`);
+      await page.keyboard.press('1');
+      await expect(recent).toContainText(`${C2} 已撤销结单，回到用餐中`);
+      await expect(row).toHaveCount(0, { timeout: 15_000 });
+      expect((await sessionOf(page, C2))?.id).toBe(s.id);
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', BUSY, { timeout: 15_000 });
+      const back = await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`);
+      expect(back).toMatchObject({ status: 'open', parkKind: 'park' });
+    } finally {
+      await tearDown(page, ctx);
+      if (roomTypeId !== null) await dropRoomType(page, roomTypeId);
     }
   });
 

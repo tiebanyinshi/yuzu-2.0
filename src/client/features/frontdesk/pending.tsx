@@ -177,7 +177,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   booking_change: '改预约',
   technician_state: '停牌 / 复牌 / 休假',
   visit_incident: '异常处置',
-  table_state: '清台 / 维修 / 恢复',
+  table_state: '清台 / 维修 / 恢复 / 结单',
   table_merge: '并台 / 拆台',
   space_state: '改房态',
   space_dispatch: '换房 / 退房 / 并房',

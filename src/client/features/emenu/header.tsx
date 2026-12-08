@@ -192,6 +192,7 @@ export function Header({
   activeId,
   onCategory,
   tagCode,
+  byTable = false,
   count,
   bump,
   pending,
@@ -204,6 +205,8 @@ export function Header({
   activeId: number | null;
   onCategory: (id: number) => void;
   tagCode: string;
+  /** 自助餐区的桌只填桌号（餐厅第 3 批）：tagCode 传的是桌号，那一块写「桌」 */
+  byTable?: boolean;
   count: number;
   bump: number;
   pending: boolean;
@@ -424,7 +427,7 @@ export function Header({
         <button
           type="button"
           onClick={onTag}
-          aria-label={m.tagAria(tagCode)}
+          aria-label={m.tagAria(tagCode, byTable)}
           className="em-tap-soft"
           // 手牌的字（8.4.x）：字号、字重、字距、颜色在工作台里改
           style={textStyle(
@@ -451,7 +454,7 @@ export function Header({
           data-studio-part={head ? 'tag/text' : undefined}
         >
           <span style={{ position: 'absolute', inset: '-11px -6px' }} />
-          {lang === 'en' ? <span className="em-en">{m.tagPill}</span> : m.tagPill}
+          {lang === 'en' ? <span className="em-en">{byTable ? m.tablePill : m.tagPill}</span> : byTable ? m.tablePill : m.tagPill}
           <span className="em-en">: {tagCode}</span>
         </button>
       </div>

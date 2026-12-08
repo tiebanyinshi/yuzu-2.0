@@ -9,6 +9,9 @@ import {
   COUPON_CODE_PATTERN,
   COUPON_PLATFORM_LABELS,
   COUPON_PLATFORMS,
+  isManualEpay,
+  isPosRef,
+  MANUAL_EPAY_REF_REQUIRED,
   normalizeCouponCode,
   type CheckoutMethod,
   type CouponPlatform,
@@ -22,7 +25,7 @@ import { companyGrantFits, CompanyPayRow, companyRequest } from './CompanyPayRow
 import { maskPhone, PAYMENT_METHODS } from '@shared/labels';
 import { formatHkd, hkdDue, hkdWorth, rateText as hkdRateText } from '@shared/cashier-v8230';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, type FrontdeskRules } from '@shared/frontdesk';
-import { checkoutRoundOff, type RoundOffPlan } from '@shared/frontdesk-billing';
+import { checkoutRoundOff, checkoutServiceFee, withServiceFees, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
@@ -33,7 +36,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, Input, Kbd, MoneyInput, Select } from '../../components/ui';
 import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
-import { ScanPayButton } from '../pay/ScanPay';
+import { ScanPayButton, usePayTerminalStatus } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
 import { AccountDialog } from '../receivables/AccountDialog';
 
@@ -100,6 +103,11 @@ export interface PayRow {
   adjustmentId?: number | null;
   /** 团购券（8.3.34 I19）：收款前登记在账单上的那一张；平台、券码、项目、金额都锁定（抵多少由服务端按此刻的账单算） */
   holdId?: number | null;
+  /**
+   * 押金 / 预付抵扣：这一笔是哪一笔押着的押金抵的（押金单号）。收款方式跟着那笔押金，不能改：结账时押金按原方式退、
+   * 这一笔按这里的方式记收款，改了就成了凭空的「退现金、收微信」（Codex #309 P1）
+   */
+  deposit?: string;
 }
 
 let paySeq = 1;
@@ -214,9 +222,18 @@ export function usePayRows(opts: {
    * （@shared/frontdesk-billing，与结账同一个算法），还差 = 应收 − 抹零 − 已收
    */
   roundOff?: RoundOffPlan | null;
+  /**
+   * 服务费（门店需求 1205-00，只有手牌结账；店主 2026-12-07 CX03 一律折后）：结账核对给的比例与每位客人的计费基数；
+   * 按收款里的会员折扣、券、次卡、团购券、优惠扣完以后算（@shared/frontdesk-billing，与结账同一个算法），加进要收的。
+   * total 是不含服务费的应收 − 单项打折；还差 = total + 服务费 − 抹零 − 已收
+   */
+  serviceFee?: ServiceFeePlan | null;
 }) {
   const session = useSession();
   const cashRules = useCashRules();
+  // 收银台改版 CX74：扫码通道正常、后台开关开着时不能手工登记微信 / 支付宝（服务端也拦；补录不管）
+  const terminal = usePayTerminalStatus(opts.open && !opts.backfill);
+  const manualScanBlocked = !opts.backfill && terminal.data?.manualAllowed === false;
   const [rows, setRows] = useState<PayRow[]>([]);
   useResetOnOpen(opts.open, () => setRows([]));
   // 储值那几笔记的是加上那一刻的会员快照；结账核对重取以后（例如收款途中「去充值」充完值）换成最新的余额与额度，
@@ -233,8 +250,10 @@ export function usePayRows(opts: {
     ...(countCard ? [{ method: 'count_card', amount: countCard.amount }] : []),
     ...rows.map((r, i) => ({ method: r.method, amount: rowCents[i] ?? 0 })),
   ];
-  const roundOff = opts.total === null ? 0 : checkoutRoundOff(opts.total, benefitPays, opts.roundOff).amount;
-  const remaining = opts.total === null ? null : opts.total - roundOff - paid;
+  const serviceFee = checkoutServiceFee(opts.serviceFee, benefitPays);
+  const due = opts.total === null ? null : opts.total + serviceFee.amount;
+  const roundOff = due === null ? 0 : checkoutRoundOff(due, benefitPays, withServiceFees(opts.roundOff, serviceFee.byVisit)).amount;
+  const remaining = due === null ? null : due - roundOff - paid;
   const splitOf = (r: PayRow, cents: number | null) =>
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
@@ -268,8 +287,9 @@ export function usePayRows(opts: {
       if (rows.filter((x) => x.method === 'on_account').length > 1) return '一张结账单只能挂一笔账，请合并金额';
     }
     if (r.method === 'other' && !r.ref.trim()) return '「其他」收款请在备注里写明收的是什么';
-    // 8.2.27：银行卡（POS）填了参考号的，要是 4–20 位字母或数字（敲成金额、多敲了空格的这里拦下）
-    if (r.method === 'bank_card' && r.ref.trim() && !POS_REF_PATTERN.test(normalizeTagCode(r.ref))) return 'POS 参考号要是 4–20 位字母或数字（小票上的「参考号」）';
+    // 收银台改版 CX73：手工登记的微信、支付宝、银行卡（没挂扫码收款的）必填参考号，4–32 位字母或数字（8.2.27 起敲成金额、多敲了空格的这里拦下）
+    if (manualScanBlocked && (r.method === 'wechat' || r.method === 'alipay') && !r.payTx) return '扫码收款通道正常：微信、支付宝请点「扫码收款」扫客人的付款码';
+    if (isManualEpay({ method: r.method, payTxId: r.payTx?.id }) && !isPosRef(r.ref)) return MANUAL_EPAY_REF_REQUIRED;
     if (r.method === 'cash' && r.hkd) {
       // 港元（8.2.30）：实给的港元要登记（交班按港元对实点），折成人民币要够这笔
       const rate = cashRules.hkdRatePpm;
@@ -391,6 +411,9 @@ export function usePayRows(opts: {
     remaining,
     /** 这次自动抹掉的零头（分，没开或没抹为 0） */
     roundOff,
+    /** 这次的服务费（按登记的优惠扣完以后算；没开为 0）与要收的（total + 服务费，没取到核对为 null） */
+    serviceFee: { amount: serviceFee.amount, base: serviceFee.base },
+    due,
     problems,
     dupWallet,
     hasDiscount: rows.some((r) => r.method === 'discount'),
@@ -588,6 +611,9 @@ function MemberDiscountRow({ offered, applied }: { offered: MemberDiscountOption
   );
 }
 
+/** 手工收款行能互相改的收款方式（CX50） */
+const MANUAL_METHODS: readonly CheckoutMethod[] = ['cash', 'wechat', 'alipay', 'bank_card'];
+
 function PayRowEditor({
   row,
   cents,
@@ -633,18 +659,37 @@ function PayRowEditor({
   return (
     <li className={cn('rounded-lg border bg-card p-3', problem ? 'border-clay/40' : 'border-line')} data-testid={`pay-row-${row.method}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge tone={row.method === 'wallet' ? 'pine' : row.method === 'coupon' || row.method === 'discount' || row.method === 'store_coupon' ? 'yuzu' : 'neutral'} className="h-7 px-3 text-[13px]">
-          {row.method === 'wallet' ? (
-            <WalletCards className="size-3.5" />
-          ) : row.method === 'coupon' ? (
-            <Ticket className="size-3.5" />
-          ) : row.method === 'discount' ? (
-            <BadgePercent className="size-3.5" />
-          ) : row.method === 'store_coupon' ? (
-            <TicketCheck className="size-3.5" />
-          ) : null}
-          {CHECKOUT_METHOD_LABELS[row.method]}
-        </Badge>
+        {/* 手工收款行（现金、微信、支付宝、POS机）收款方式是下拉，记错了能改（收银台改版 CX50）；扫码到账的、收港元的、押金抵扣的不能改 */}
+        {MANUAL_METHODS.includes(row.method) && !row.payTx && !row.hkd && !row.deposit ? (
+          <Select
+            value={row.method}
+            onChange={(e) => onChange({ method: e.target.value as CheckoutMethod, ref: '', tendered: '' })}
+            disabled={locked}
+            fullWidth={false}
+            className="h-10 w-[120px]"
+            aria-label="收款方式"
+            data-testid="pay-row-method"
+          >
+            {MANUAL_METHODS.map((m) => (
+              <option key={m} value={m}>
+                {CHECKOUT_METHOD_LABELS[m]}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Badge tone={row.method === 'wallet' ? 'pine' : row.method === 'coupon' || row.method === 'discount' || row.method === 'store_coupon' ? 'yuzu' : 'neutral'} className="h-7 px-3 text-[13px]">
+            {row.method === 'wallet' ? (
+              <WalletCards className="size-3.5" />
+            ) : row.method === 'coupon' ? (
+              <Ticket className="size-3.5" />
+            ) : row.method === 'discount' ? (
+              <BadgePercent className="size-3.5" />
+            ) : row.method === 'store_coupon' ? (
+              <TicketCheck className="size-3.5" />
+            ) : null}
+            {CHECKOUT_METHOD_LABELS[row.method]}
+          </Badge>
+        )}
         <div className="w-[150px]">
           <MoneyInput
             value={row.amount}
@@ -681,7 +726,7 @@ function PayRowEditor({
             value={row.ref}
             onChange={(e) => onChange({ ref: e.target.value })}
             placeholder={
-              row.method === 'cash' ? '备注（选填）' : row.method === 'other' ? '写明收的是什么（必填）' : row.method === 'bank_card' ? 'POS 参考号（选填，填了能查重）' : '单号后几位（选填）'
+              row.method === 'cash' ? '备注（选填）' : row.method === 'other' ? '写明收的是什么（必填）' : row.method === 'bank_card' ? 'POS 参考号（必填，能查重）' : '支付单号后几位（必填）'
             }
             maxLength={64}
             disabled={locked}
@@ -799,6 +844,7 @@ function PayRowEditor({
             </span>
           )}
           <AccountDialog
+            fromCheckout
             editing={newAccount ? 'new' : null}
             onClose={() => setNewAccount(false)}
             onSaved={(a) => {
@@ -1138,16 +1184,13 @@ function GiftTag({ gift }: { gift: NonNullable<CheckoutCouponOption['gift']> }) 
   return <span className="rounded bg-lake/10 px-1.5 py-px text-[12px] font-semibold whitespace-nowrap text-lake">签赠 · {gift.segment}</span>;
 }
 
-/** 8.2.27 POS 参考号：4–20 位字母或数字 */
-const POS_REF_PATTERN = /^[0-9A-Z]{4,20}$/;
-
 /**
  * 8.2.27（收银 demo「同一个交易号当天重复要确认」）：银行卡填了参考号，查今天有没有别的单用过——多半是同一笔刷了两次单、
  * 或者抄错了参考号。只提醒，不拦（同一张卡分两次刷，参考号也不同）
  */
 function PosRefCheck({ refText }: { refText: string }) {
   const ref = normalizeTagCode(refText);
-  const ok = POS_REF_PATTERN.test(ref);
+  const ok = isPosRef(ref);
   const q = useQuery({
     queryKey: ['frontdesk', 'payment-ref', ref],
     queryFn: () => api.get<{ count: number; checkoutNos: string[] }>(`/api/frontdesk/payment-ref-check?ref=${encodeURIComponent(ref)}`),

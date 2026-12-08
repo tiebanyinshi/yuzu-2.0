@@ -15,7 +15,7 @@ import { writeAudit } from '../lib/audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import type { Deps } from '../lib/context';
 import { unprocessable } from '../lib/errors';
-import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
+import { toCsv, CSV_TYPE, attachment, csvReply } from '../lib/csv';
 import { dateSchema, parse } from '../lib/validate';
 import { resolveReadableDate } from './ledger';
 import { loadFrontdeskRules } from './frontdesk/common';
@@ -27,6 +27,7 @@ import { platformDayTotals } from './platform-redemptions';
 import { EMPTY_PLATFORM_DAY_TOTALS } from '@shared/platform';
 import { EMPTY_CARD_DEPOSIT_TOTALS } from '@shared/member-form';
 import { blindRestricted, shiftBlindError } from './shifts';
+import { cashierSensitiveAnomalies, manualEpayExport } from './settlement-sensitive';
 
 type Pair = { principal: number; bonus: number };
 
@@ -274,6 +275,18 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   bill_unlock: '解开锁单',
   ticket_discount: '门票打折',
   line_discount: '单项打折',
+  group_buy: '团购券',
+  manual_epay: '手工电子支付',
+  deposit_refund: '押金 / 预付退款',
+  ar_charge: '挂账',
+  round_off: '自动抹零',
+  wallet_bind: '补记会员用储值',
+  no_dispatch: '只记账不派钟',
+  away_overdue: '外出满 24 小时',
+  away_no_prepay: '外出没收预付',
+  pay_refund_back: '收款中原路退回',
+  pay_refund_offline: '线下已退',
+  ar_unit_new: '新建协议单位',
 };
 const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${formatYuan(p.bonus)}`;
 /** 补录隔了多久：90 → 1.5 小时 */
@@ -429,6 +442,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.docNo,
       memberName: r.memberName,
       amount: r.amount,
+      staffName: r.operatorName,
       description: `${crossDay ? `跨营业日撤销（原单营业日 ${r.consumptionDate}）` : '撤销消费'} · 原单 ${r.consumptionDocNo} · ${r.reason} · ${r.operatorName}`,
     });
   }
@@ -480,6 +494,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: v.checkoutNo,
       memberName: null,
       amount: v.total,
+      staffName: v.staffName,
       description: `反结账${v.createdDate !== date ? `（原单营业日 ${v.createdDate}）` : ''} · ${v.reason} · ${v.staffName}；储值已按原单撤销，现金等请核对是否已退还或重新收取`,
     });
   }
@@ -513,6 +528,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.refundNo,
       memberName: null,
       amount: r.amount,
+      staffName: r.staffName,
       description: `退款单 · 原结账单 ${r.checkoutNo}${r.checkoutDate !== date ? `（营业日 ${r.checkoutDate}）` : ''} · ${pays} · ${r.reason} · ${r.staffName}${r.status === 'voided' ? '（已作废）' : ''}`,
     });
     if (r.status === 'voided') {
@@ -522,6 +538,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         docNo: r.refundNo,
         memberName: null,
         amount: r.amount,
+        staffName: r.voidedByName,
         description: `作废退款单 · ${r.voidReason ?? ''} · ${r.voidedByName ?? ''}；钱已退出去的请核对是否收回`,
       });
     }
@@ -552,6 +569,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.refundNo,
       memberName: r.memberName,
       amount: Number(r.principal),
+      staffName: r.staffName,
       description: `储值退回 · ${pays}${Number(r.bonus) ? ` · 扣回赠金 ${formatYuan(Number(r.bonus))}` : ''} · ${r.reason} · 经办 ${r.staffName}，${r.approverName}当场授权`,
     });
   }
@@ -567,6 +585,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: d.checkoutNo,
       memberName: null,
       amount: d.amount,
+      staffName: d.operatorName,
       description: `优惠 / 免单 · ${d.reason} · 经办 ${d.operatorName}，${d.approverName}当场授权${d.status === 'voided' ? '（结账单已反结账）' : ''}`,
     });
   }
@@ -582,6 +601,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: d.checkoutNo,
       memberName: null,
       amount: Number(d.amount),
+      staffName: d.operatorName,
       description: `公司承担 · ${d.reason} · 经办 ${d.operatorName}，${d.approverName}当场授权${d.status === 'voided' ? '（结账单已反结账）' : ''}`,
     });
   }
@@ -605,6 +625,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     const d = e.detail;
     const text = (key: string) => (d[key] as string | undefined) ?? '';
     const staff = e.staffName ?? '';
+    const before = anomalies.length;
     if (e.action === 'frontdesk_cancel') {
       if (!e.late) continue;
       anomalies.push({
@@ -709,6 +730,8 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
           : `接待时选免票（手牌 ${f.tags.join('、')}，不用授权）· 经办 ${staff}`,
       });
     }
+    // CX71：经办人
+    for (const a of anomalies.slice(before)) a.staffName = e.staffName;
   }
   // 按实际时间补录的纸质单（R1.9）：每一步补录一行，时间为纸质单上的实际时间，写明补录人和隔了多久补录
   const backfills = await db<
@@ -738,9 +761,12 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: b.docNo,
       memberName: null,
       amount: b.amount,
+      staffName: b.staffName,
       description: `补录${BACKFILL_KIND_LABELS[b.kind]}${b.tagCode ? `（手牌 ${b.tagCode}）` : ''} · 纸质单 ${b.slipNo} · ${b.staffName}在实际时间后 ${describeDelay(b.delayMinutes)}补录${b.checkoutStatus === 'voided' ? '（结账单已反结账）' : ''}`,
     });
   }
+  // CX70：团购、手工电子支付、押金退款、挂账、自动抹零、补记会员用储值、只记账不派钟、外出、扫码收款退款
+  anomalies.push(...(await cashierSensitiveAnomalies(db, date)));
   for (const c of chainBreaks) {
     anomalies.push({ kind: 'chain_break', at: c.createdAt, docNo: c.docNo, memberName: c.memberName, amount: null, description: '流水变动后余额不连续，请联系维护人员' });
   }
@@ -926,6 +952,14 @@ export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
     if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
     const today = await todayNow();
     return readSnapshot(sql, async (tx) => sensitiveOpsOf(target, (await computeSettlement(tx, target, today)).anomalies));
+  });
+
+  // 收银台改版 CX73：手工登记的电子支付每天导出（权限、交班盲点同日结）
+  app.get('/api/reports/manual-epay/export', { preHandler: guard('ledger.readToday') }, async (req, reply) => {
+    const { date } = parse(DateParam, req.query);
+    const target = await resolveReadableDate(deps, req, date);
+    if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
+    return csvReply(reply, `手工登记的电子支付_${target}.csv`, toCsv(await readSnapshot(sql, (tx) => manualEpayExport(tx, target, deps.config.timezone))));
   });
 
   app.post('/api/settlements/:date/close', { preHandler: guard('settlement.close') }, async (req) => {

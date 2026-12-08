@@ -21,8 +21,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
 import { Badge, Button, IconButton, Notice, Skeleton, Spinner } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
-import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useShelves, useStockCard, useWarehouseStock, useWarehouses } from './queries';
-import { shelfLabel } from '@shared/inbound';
+import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useStockCard, useWarehouseStock, useWarehouses } from './queries';
 import { useMedia } from './useMedia';
 import type { StocktakeProgress } from '@shared/cycles';
 import { useStocktakeReminders } from '../cycles/queries';
@@ -47,20 +46,23 @@ export function StockTab() {
   const overview = useOverview();
   const warehouses = useWarehouses();
   const deptStock = useWarehouseStock(dept ? warehouseId : null);
-  // 按货架查库存（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 5 节）：?shelf=货架 id，none = 未指定货架；数量按入库记录推算（IB6）
-  const shelfParam = params.get('shelf') ?? '';
-  const shelves = useShelves(true);
-  const whShelves = useMemo(() => (shelves.data ?? []).filter((x) => x.warehouseId === warehouseId), [shelves.data, warehouseId]);
-  const shelfStock = useShelfStock(warehouseId, !!shelfParam);
+  // 按货架查库存（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 5 节）：?shelf=货架位置（入库时填的说明文字），?noshelf=1 = 未填货架；
+  // 数量按入库记录推算（IB6）。下拉列出这个仓入库时填过、现在还推算得到货的位置
+  const NO_SHELF = '__noshelf__';
+  const shelfParam = params.get('noshelf') === '1' ? NO_SHELF : (params.get('shelf') ?? '');
+  const shelfStock = useShelfStock(warehouseId);
+  const shelfOptions = useMemo(() => [...new Set((shelfStock.data ?? []).map((r) => r.shelf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [shelfStock.data]);
   const shelfQty = useMemo(() => {
     if (!shelfParam || !shelfStock.data) return null;
-    const want = shelfParam === 'none' ? null : Number(shelfParam);
-    return new Map(shelfStock.data.filter((r) => r.shelfId === want && r.qtyMilli > 0).map((r) => [r.materialId, r.qtyMilli]));
+    const want = shelfParam === NO_SHELF ? '' : shelfParam;
+    return new Map(shelfStock.data.filter((r) => r.shelf === want && r.qtyMilli > 0).map((r) => [r.materialId, r.qtyMilli]));
   }, [shelfParam, shelfStock.data]);
   const chooseShelf = (v: string) => {
     const next = new URLSearchParams(params);
-    if (v) next.set('shelf', v);
-    else next.delete('shelf');
+    next.delete('shelf');
+    next.delete('noshelf');
+    if (v === NO_SHELF) next.set('noshelf', '1');
+    else if (v) next.set('shelf', v);
     setParams(next, { replace: true });
   };
   const wide = useMedia('(min-width: 1280px)');
@@ -105,6 +107,7 @@ export function StockTab() {
     if (id === CENTRAL_WAREHOUSE_ID) next.delete('wh');
     else next.set('wh', String(id));
     next.delete('shelf');
+    next.delete('noshelf');
     setParams(next, { replace: true });
   };
   const deptRows = useMemo(() => {
@@ -235,23 +238,23 @@ export function StockTab() {
               ))}
             </select>
           )}
-          {(whShelves.length > 0 || shelfParam) && (
+          {(shelfOptions.length > 0 || shelfParam) && (
             <select
               value={shelfParam}
               onChange={(e) => chooseShelf(e.target.value)}
               aria-label="货架"
               data-testid="shelf-select"
-              title="按入库记录推算：出库不记货架，先进先出从最早入库的货架扣"
+              title="按入库记录推算：出库不记货架，先进先出从最早入库的那几笔扣"
               className="h-9 rounded-md border border-line-strong bg-card px-2.5 text-[13px] font-semibold outline-none focus:border-pine"
             >
               <option value="">全部货架</option>
-              {whShelves.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {shelfLabel(x)}
-                  {!x.active ? '（已停用）' : ''}
+              {shelfParam && shelfParam !== NO_SHELF && !shelfOptions.includes(shelfParam) && <option value={shelfParam}>{shelfParam}</option>}
+              {shelfOptions.map((x) => (
+                <option key={x} value={x}>
+                  {x}
                 </option>
               ))}
-              <option value="none">未指定货架</option>
+              <option value={NO_SHELF}>未填货架</option>
             </select>
           )}
           <div className="relative min-w-[200px] flex-1 md:max-w-xs">
@@ -286,7 +289,7 @@ export function StockTab() {
               ))}
             </>
           )}
-          {shelfParam && <span className="text-[12.5px] text-ink-3">货架上的数量按入库记录推算：出库不记货架，按先进先出从最早入库的货架扣（只读，不影响账面）</span>}
+          {shelfParam && <span className="text-[12.5px] text-ink-3">货架上的数量按入库记录推算：出库不记货架，按先进先出从最早入库的那几笔扣（只读，不影响账面）</span>}
           {dept && <span className="text-[12.5px] text-ink-3">部门小仓的东西由部门登记耗用、盘点；仓库在这里看结存，领料与退回照常登记</span>}
         </div>
 

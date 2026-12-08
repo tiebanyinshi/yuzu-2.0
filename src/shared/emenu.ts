@@ -46,6 +46,12 @@ export interface EmenuRules {
    * 分类勾了在哪几段供应的，只在那几段显示（没勾的是全天）。
    */
   periods: EmenuPeriod[];
+  /**
+   * 自助餐（餐厅第 3 批，ZB18/ZB19）：全店一个开关（默认开），勾哪几个桌台区域是自助餐区（默认一个都没勾，什么都不变）。
+   * 自助餐区的桌开台就是自助桌：平板上只填桌号也能下单、餐厅的菜不收钱、吃完清台不经收银
+   */
+  buffetEnabled: boolean;
+  buffetAreas: string[];
 }
 
 export type EmenuTextSize = 'large' | 'design';
@@ -89,7 +95,12 @@ export const DEFAULT_EMENU_RULES: EmenuRules = {
   requirePin: false,
   textSize: 'large',
   periods: DEFAULT_EMENU_PERIODS.map((p) => ({ ...p })),
+  buffetEnabled: true,
+  buffetAreas: [],
 };
+
+/** 自助餐区最多勾几个 */
+export const EMENU_MAX_BUFFET_AREAS = 20;
 
 /** 点单密码：6 位数字（设计稿「密码 ******」） */
 export const EMENU_PIN_LENGTH = 6;
@@ -517,6 +528,8 @@ export interface EmenuMenu {
   enabled: boolean;
   rules: Pick<EmenuRules, 'footerText' | 'avoidOptions' | 'serveOptions' | 'idleMinutes' | 'offHours' | 'langSwitch' | 'optionsEn' | 'motion' | 'requirePin' | 'textSize' | 'periods'> & {
     coverUrl: string | null;
+    /** 现在生效的自助餐区（餐厅第 3 批）：开关关着、桌台点单下架时为空（没有这一项当空）。这几个区域的桌手牌可以不填 */
+    buffetAreas?: string[];
   };
   /** 现在是哪一段（8.1.5）：工作台按某一段看时是那一段，看「全部」时为 null */
   period: (EmenuPeriod & { end: number }) | null;
@@ -602,7 +615,9 @@ export interface EmenuOrderedLine {
 
 /** 按手牌找到的在店客人：只给点餐要的（不含会员姓名、手机号、余额与别的消费） */
 export interface EmenuGuest {
+  /** 0：自助桌只填桌号、没填手牌（餐厅第 3 批），这一单记在这张桌的这次开台上（见 table） */
   visitId: number;
+  /** 只填桌号的为空 */
   tagCode: string;
   /** 入场时刻（1205-13：平板上也看得到入场时间与在场时长） */
   checkedInAt: string;
@@ -610,6 +625,18 @@ export interface EmenuGuest {
   ordered: EmenuOrderedLine[];
   /** 餐饮明细的合计（分） */
   orderedTotal: number;
+  /** 自助桌只填桌号（餐厅第 3 批）：这张桌与这次开台（还没开台的为 null，下第一单时自动开）；填手牌的没有这一项 */
+  table?: { name: string; sessionNo: string | null };
+}
+
+/**
+ * 平板核对桌号的答复（/api/emenu/table）：桌台的名称；这张桌能只填桌号（自助餐区、没开着收费台，餐厅第 3 批）时
+ * 另带 buffet 与这张桌这次开台已经点了的（还没开台的是空单）——不能的与升级前的答复完全一样
+ */
+export interface EmenuTableCheck {
+  tableName: string;
+  buffet?: true;
+  guest?: EmenuGuest;
 }
 
 // ───────────────────────── 下单 ─────────────────────────
@@ -627,6 +654,7 @@ export interface EmenuOrderLineInput {
 /** 下单的内容（不含点单密码）：结果待确认时本机保存的就是这一份，重提时原样再发 */
 export interface EmenuOrderBody {
   clientKey: string;
+  /** 0：自助桌只填桌号（餐厅第 3 批），这时 tagCode 为空 */
   visitId: number;
   /** 页面上显示的手牌号：锁住来访后核对还是这张牌 */
   tagCode: string;
@@ -638,6 +666,8 @@ export interface EmenuOrderBody {
   customNote: string;
   /** 页面上看到的合计（分）：与门店系统按现在的价格算的不一样时拒绝 */
   expectedTotal: number;
+  /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（ISO）；当场发的不带 */
+  queuedAt?: string;
 }
 
 export interface EmenuOrderResult {

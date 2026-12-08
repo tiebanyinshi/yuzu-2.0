@@ -4,7 +4,7 @@
 // 8.3.35（I20）：结账单开票码的对外地址（客人手机能打开的柚子地址），空着不打开票码。
 //下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
 import { useEffect, useState } from 'react';
-import type { FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LINE_DISCOUNT_TIERS, type LineDiscountFloors } from '@shared/line-discount';
 import { centsToInput, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
@@ -21,7 +21,9 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   // 8.2.30：港元汇率（空 = 不收港元）、大额找零门槛、交班盲点
   const [rate, setRate] = useState('');
   const [bigChange, setBigChange] = useState('');
-  const [blind, setBlind] = useState(false);
+  const [blind, setBlind] = useState(DEFAULT_FRONTDESK_RULES.shiftBlind);
+  // 收银台改版 CX74：扫码通道正常时不许手工登记微信 / 支付宝
+  const [manualBlock, setManualBlock] = useState(DEFAULT_FRONTDESK_RULES.manualScanPayBlock);
   // 8.3.31 D2：解锁结账锁单、门票一键降档要不要经理授权
   const [unlockAuth, setUnlockAuth] = useState(false);
   const [downgradeAuth, setDowngradeAuth] = useState(false);
@@ -36,7 +38,8 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setDepositMax(centsToInput(rules.tagDepositMaxCents ?? MAX_TAG_DEPOSIT));
     setRate(rules.hkdRatePpm ? rateText(rules.hkdRatePpm) : '');
     setBigChange(centsToInput(rules.bigChangeCents ?? 50000));
-    setBlind(rules.shiftBlind ?? false);
+    setBlind(rules.shiftBlind ?? DEFAULT_FRONTDESK_RULES.shiftBlind);
+    setManualBlock(rules.manualScanPayBlock ?? DEFAULT_FRONTDESK_RULES.manualScanPayBlock);
     setUnlockAuth(rules.billUnlockRequireAuth ?? false);
     setDowngradeAuth(rules.ticketDowngradeRequireAuth ?? false);
     setQrBase(rules.invoiceQrBaseUrl ?? '');
@@ -74,6 +77,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         hkdRatePpm: ratePpm,
         bigChangeCents,
         shiftBlind: blind,
+        manualScanPayBlock: manualBlock,
         billUnlockRequireAuth: unlockAuth,
         ticketDowngradeRequireAuth: downgradeAuth,
         invoiceQrBaseUrl: qrBase.trim(),
@@ -123,6 +127,13 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
           <input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} className="mt-0.5" data-testid="rules-shift-blind" />
           <span>
             <span className="font-semibold">交班盲点</span>：交班时先点钱、填实点，提交以后才显示应有现金和长短款
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
+          <input type="checkbox" checked={manualBlock} onChange={(e) => setManualBlock(e.target.checked)} className="mt-0.5" data-testid="rules-manual-scan-block" />
+          <span>
+            <span className="font-semibold">扫码通道正常时不许手工登记微信 / 支付宝</span>：结账、充值要扫客人的付款码收；通道出故障（调用失败、一笔扫码收款超过 2
+            分钟没结果）时自动放开，手工登记的每一笔进日报
           </span>
         </label>
         <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">

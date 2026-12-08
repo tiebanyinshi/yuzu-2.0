@@ -21,6 +21,7 @@ import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -514,8 +515,7 @@ test.describe('前端线 · 泡池（新版）· 锁牌外出', () => {
       if (opened) {
         const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
         if (shift) {
-          const expected = shift.summary.cash.expected;
-          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线泡池锁牌用例临时开的班' } });
+          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线泡池锁牌用例临时开的班');
           expect(closed.ok(), await closed.text()).toBe(true);
         }
       }

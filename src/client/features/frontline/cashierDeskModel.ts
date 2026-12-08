@@ -10,65 +10,74 @@ import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { ServiceItem } from '@shared/types';
+import { pinyinInitials } from '@shared/pinyin-initials';
 import { stayMinutes } from '../frontdesk/queries';
 
 /**
- * 命令（照 demo 收银台的顺序与键位）：前 12 个在 F1–F12 上，其余在「更多」和「/」命令里。
- * st：ok = 已接上；todo = 柚子有现成接口、新版面还没接（收银台功能对照表「我来补」）；wait = 要等主线加接口。
+ * 命令（照 demo 收银台的顺序与键位）：带 F 键的默认放在快捷栏上，其余在「更多」和「/」命令里。
+ * 还没接上的（促销、附加费、审批中心、操作日志）藏起来了，F2 空着（CX59 G1）。
+ * alias：改名以前的叫法（CX59 G4 统一成 同行 / 加入本单 / 移出同行 / 全组离场 / 全部不管），「/」敲旧名字或旧拼音首字母照样找得到。
  */
-type CmdState = 'ok' | 'todo' | 'wait';
-export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
-  { id: 'member', name: '会员', key: 'F1', st: 'ok' },
-  { id: 'promo', name: '促销', key: 'F2', st: 'wait' },
-  { id: 'discount', name: '打折', key: 'F3', st: 'ok' },
-  { id: 'reduce', name: '减免', key: 'F4', st: 'ok' },
-  { id: 'comp', name: '赠送', key: 'F5', st: 'ok' },
-  { id: 'price', name: '改价', key: 'F6', st: 'ok' },
-  { id: 'proxy', name: '代付', key: 'F7', st: 'ok' },
-  { id: 'prepay', name: '预付当前消费', key: 'F8', st: 'ok' },
-  { id: 'print', name: '打单并锁单', key: 'F9', st: 'ok' },
-  { id: 'layout', name: '布局', key: 'F10', st: 'ok' },
-  { id: 'coupon', name: '团购券', key: 'F11', st: 'ok' },
-  { id: 'checkout', name: '结账', key: 'F12', st: 'ok' },
-  { id: 'single', name: '单独结账', key: '', st: 'ok' },
-  { id: 'together', name: '合并结账', key: '', st: 'ok' },
-  { id: 'leave', name: '本人买单（团队先离场）', key: '', st: 'ok' },
-  { id: 'printonly', name: '仅打单', key: '', st: 'ok' },
-  { id: 'void', name: '退项', key: 'Del', st: 'ok' },
-  { id: 'undo', name: '操作记录', key: 'Ctrl Z', st: 'ok' },
-  { id: 'history', name: '历史账单', key: '', st: 'ok' },
-  { id: 'records', name: '结账记录', key: '', st: 'ok' },
-  { id: 'trial', name: '价目试算', key: '', st: 'ok' },
-  { id: 'checks', name: '自检', key: '', st: 'ok' },
-  { id: 'risk', name: '风险手牌', key: '', st: 'ok' },
-  { id: 'find', name: '找客人', key: '', st: 'ok' },
-  { id: 'add', name: '补单', key: '', st: 'ok' },
-  { id: 'buy', name: '买角', key: '', st: 'ok' },
-  { id: 'backfill', name: '补录纸质单', key: '', st: 'ok' },
-  { id: 'merge', name: '并单', key: '', st: 'ok' },
-  { id: 'remove', name: '移除手牌', key: '', st: 'ok' },
-  { id: 'note', name: '备注', key: '', st: 'ok' },
-  { id: 'unnote', name: '撤下备注', key: '', st: 'ok' },
-  { id: 'swap', name: '换手牌', key: '', st: 'ok' },
-  { id: 'move', name: '转项', key: '', st: 'ok' },
-  { id: 'ticket', name: '改票种', key: '', st: 'ok' },
-  { id: 'deposit', name: '押金', key: '', st: 'ok' },
-  { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
-  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'ok' },
-  { id: 'benefit', name: '权益', key: '', st: 'ok' },
-  { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
-  { id: 'complain', name: '客诉', key: '', st: 'ok' },
-  { id: 'care', name: '关照', key: '', st: 'ok' },
-  { id: 'refund', name: '退预付 / 退押金', key: '', st: 'ok' },
-  { id: 'round', name: '抹零', key: '', st: 'ok' },
-  { id: 'log', name: '操作日志', key: '', st: 'todo' },
-  { id: 'handover', name: '交班', key: '', st: 'ok' },
-  { id: 'service', name: '服务费', key: '', st: 'wait' },
-  { id: 'fee', name: '附加费', key: '', st: 'wait' },
-  { id: 'lock', name: '锁单', key: '', st: 'ok' },
-  { id: 'unlock', name: '解锁', key: '', st: 'ok' },
-  { id: 'approve', name: '审批中心', key: '', st: 'wait' },
+export type Cmd = { id: string; name: string; key: string; alias?: readonly string[] };
+export const CMDS: readonly Cmd[] = [
+  { id: 'member', name: '会员', key: 'F1' },
+  { id: 'discount', name: '打折', key: 'F3' },
+  { id: 'reduce', name: '减免', key: 'F4' },
+  { id: 'comp', name: '赠送', key: 'F5' },
+  { id: 'price', name: '改价', key: 'F6' },
+  { id: 'proxy', name: '代付', key: 'F7' },
+  { id: 'prepay', name: '预付当前消费', key: 'F8' },
+  { id: 'print', name: '打单并锁单', key: 'F9' },
+  { id: 'layout', name: '布局', key: 'F10' },
+  { id: 'coupon', name: '团购券', key: 'F11' },
+  { id: 'checkout', name: '结账', key: 'F12' },
+  { id: 'single', name: '单独结账', key: '' },
+  { id: 'together', name: '全组离场', key: '', alias: ['合并结账', '全选'] },
+  { id: 'none', name: '全部不管', key: '', alias: ['全不选'] },
+  { id: 'leave', name: '本人买单（团队先离场）', key: '' },
+  { id: 'printonly', name: '仅打单', key: '' },
+  { id: 'void', name: '退项', key: 'Del' },
+  { id: 'undo', name: '操作记录', key: '' }, // Ctrl+Z 去掉了（CX46）
+  { id: 'keys', name: '快捷键表', key: '?' },
+  { id: 'history', name: '历史账单', key: '' },
+  { id: 'records', name: '结账记录', key: '' },
+  { id: 'trial', name: '价目试算', key: '' },
+  { id: 'checks', name: '自检', key: '' },
+  { id: 'risk', name: '风险手牌', key: '' },
+  { id: 'find', name: '找客人', key: '' },
+  { id: 'add', name: '补单', key: '' },
+  { id: 'buy', name: '买角', key: '' },
+  { id: 'backfill', name: '补录纸质单', key: '' },
+  { id: 'merge', name: '加入本单', key: '', alias: ['并单'] },
+  { id: 'remove', name: '移出同行', key: '', alias: ['移除手牌'] },
+  { id: 'note', name: '备注', key: '' },
+  { id: 'unnote', name: '撤下备注', key: '' },
+  { id: 'swap', name: '换手牌', key: '' },
+  { id: 'move', name: '转项', key: '' },
+  { id: 'ticket', name: '改票种', key: '' },
+  { id: 'deposit', name: '押金', key: '' },
+  { id: 'away', name: '锁牌外出', key: '' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格' },
+  { id: 'benefit', name: '权益', key: '' },
+  { id: 'gift', name: '发放签赠', key: '' },
+  { id: 'complain', name: '客诉', key: '' },
+  { id: 'care', name: '关照', key: '' },
+  { id: 'refund', name: '退预付 / 退押金', key: '' },
+  { id: 'round', name: '抹零', key: '' },
+  { id: 'handover', name: '交班', key: '' },
+  { id: 'lock', name: '锁单', key: '' },
+  { id: 'unlock', name: '解锁', key: '' },
 ];
+
+/** 「/」敲的字配不配这个命令：名字里有，或者名字、旧叫法的拼音首字母以它开头，或者就是它的键 */
+export function cmdHit(c: Cmd, raw: string, word: string): boolean {
+  if (!raw) return true;
+  if ([c.name, ...(c.alias ?? [])].some((n) => n.includes(raw) || (!!word && pinyinInitials(n).startsWith(word)))) return true;
+  return !!word && c.key.toLowerCase() === word;
+}
+
+/** 这一单结账结果待确认时不能用的命令：都会再收（或退）客人的钱（CX47：先查回，不要再收钱） */
+export const LOCKED_CMDS: ReadonlySet<string> = new Set(['deposit', 'prepay', 'stay', 'refund', 'away', 'single', 'leave']);
 /**
  * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
  * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
@@ -92,9 +101,11 @@ const SCAN_ON_COUNT = 7;
  * 这台店现在能用的收款方式，和每种不能用的原因（null = 能用）。
  * scan：通道开着是 'on'；没开 'off'；还在查 'loading'；没查到 'error'（后三种都不能扫码收）
  */
-export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true) {
+export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true, manual: { allowed: boolean; fault: string | null } = { allowed: false, fault: null }) {
   const accountOff = canOnAccount ? null : '挂账要「挂账」权限（店主、店总、值班经理），请他们来收';
-  const list: readonly PayMethod[] = scan === 'on' ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
+  // 收银台改版 CX74：通道开着时不列微信、支付宝；通道出故障（或后台关了「不许手工登记」）时服务端放开，这里也列出来
+  const list: readonly PayMethod[] = scan === 'on' && !manual.allowed ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
+  const faultNote = scan === 'on' && manual.fault ? `扫码通道${manual.fault}：客人付款码扫不了的，用收款机或扫码牌收，到账后选微信或支付宝登记（进日报）` : null;
   const scanOff =
     scan === 'on'
       ? null
@@ -113,6 +124,8 @@ export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAcco
     list,
     offOf,
     scanOff,
+    /** CX74：通道开着、但此刻有故障（自动放开了手工登记）时的提示；没有是 null */
+    faultNote,
     /** 还在查扫码通道开没开：这时没自己选过方式就不收（查到是开着的，默认会变成扫码支付） */
     loading: scan === 'loading',
     /** 选着的那一种（null = 还没自己选，用默认的：能用的第一种）；选着的那种不能用了也回到默认 */
@@ -302,8 +315,11 @@ export type StagedCoupon = {
 /** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
 export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };
 /** 收款时等扫码或等 POS 的那一步 */
-/** refRequired：第三方支付的交易号必填（1205-16，店主 2026-12-05：不能空着回车就结账）；POS 机的参考号照旧可以不输 */
-export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean };
+/**
+ * refRequired：交易号 / 参考号必填。第三方支付 1205-16（店主 2026-12-05）起必填；收银台改版 CX73（店主 2026-12-07）起 POS 机的参考号、
+ * 手工登记的微信 / 支付宝的单号也必填（每天导出对账）。method：这一步记成哪种收款（POS 机、第三方支付记银行卡；微信、支付宝照原样）
+ */
+export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay' };
 
 /** 次卡这次抵多少：权益里选的每张卡各抵几次，按柚子同一个算法分好；一张都没选上是 null */
 export function countCardOf(p: CheckoutPreview | undefined, activeUses: Record<number, number>) {

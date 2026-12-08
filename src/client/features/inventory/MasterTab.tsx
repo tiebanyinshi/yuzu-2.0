@@ -31,10 +31,9 @@ import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
 import { AdmissionBadges, AdmissionSection } from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
-import { ShelvesSection } from './ShelvesSection';
 import { usePurchaseRules } from '../purchasing/queries';
 
-type Section = 'materials' | 'suppliers' | 'departments' | 'shelves';
+type Section = 'materials' | 'suppliers' | 'departments';
 
 export function MasterTab() {
   const can = useCan();
@@ -52,7 +51,6 @@ export function MasterTab() {
             { value: 'materials', label: '物料' },
             { value: 'suppliers', label: '供应商' },
             { value: 'departments', label: '部门' },
-            { value: 'shelves', label: '货架' },
           ]}
         />
         <p className="text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
@@ -61,7 +59,6 @@ export function MasterTab() {
         {section === 'materials' && <Materials editable={editable} />}
         {section === 'suppliers' && <Suppliers editable={editable} />}
         {section === 'departments' && <Departments editable={editable} />}
-        {section === 'shelves' && <ShelvesSection editable={editable} />}
       </div>
     </>
   );

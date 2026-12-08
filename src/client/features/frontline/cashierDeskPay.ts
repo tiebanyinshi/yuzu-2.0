@@ -9,7 +9,7 @@ import { formatYuan } from '@shared/money';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { CheckoutMethod, CheckoutPreview } from '@shared/checkout';
 import type { MemberAvailable } from '@shared/frontdesk';
-import { checkoutRoundOff, type RoundOffPlan } from '@shared/frontdesk-billing';
+import { checkoutRoundOff, checkoutServiceFee, withServiceFees, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
 import type { TagDeposit } from '@shared/tag-deposit';
 import type { PayMember, PayRow } from '../frontdesk/payments';
 import type { StagedCoupon, StagedReduce } from './cashierDeskModel';
@@ -89,7 +89,7 @@ export function seedPresets(
   perkCoupon: CheckoutCouponOption | null,
   coupons: readonly StagedCoupon[],
   credited = 0,
-  round?: { plan: RoundOffPlan | null | undefined; pays: readonly RoundPay[] },
+  round?: { plan: RoundOffPlan | null | undefined; pays: readonly RoundPay[]; fee?: ServiceFeePlan | null },
 ): [CheckoutMethod, number, Partial<PayRow>][] {
   const out: [CheckoutMethod, number, Partial<PayRow>][] = [];
   let left = due - credited;
@@ -106,12 +106,18 @@ export function seedPresets(
     if (amount <= 0) break;
     take('coupon', amount, { platform: 'other', code: h.couponCode, dealName: `${h.channelName}${h.roomTypeName ? ` · ${h.roomTypeName}` : ''}`.slice(0, 48) });
   }
-  if (round) left -= checkoutRoundOff(due, [...round.pays, ...out.map(([method, amount]) => ({ method, amount }))], round.plan).amount;
+  // 服务费（CX03 一律折后）按上面带上的优惠算，加进要收的；抹零再按加上服务费以后的算（与 usePayRows、结账同一个算法）
+  if (round) {
+    const pays = [...round.pays, ...out.map(([method, amount]) => ({ method, amount }))];
+    const fee = checkoutServiceFee(round.fee, pays);
+    left += fee.amount;
+    left -= checkoutRoundOff(due + fee.amount, pays, withServiceFees(round.plan, fee.byVisit)).amount;
+  }
   for (const d of p.deposits ?? []) {
     if (d.method === 'wallet') continue;
     const amount = Math.min(d.amount, left);
     if (amount <= 0) break;
-    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣` });
+    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣`, deposit: d.depositNo }); // deposit：这一笔的收款方式不能改（Codex #309）
   }
   return out;
 }
@@ -130,7 +136,7 @@ const creditedPays = (autoDiscount: { amount: number } | null, countCard: { amou
 
 /** 收银台收款开始时带上的几笔（seedPresets）：credited 与自动抹零都按会自动带上的会员折扣、次卡算 */
 export function seedPresetsFor(
-  p: Pick<CheckoutPreview, 'otaPrepaid' | 'roundOff'> & { deposits?: TagDeposit[] },
+  p: Pick<CheckoutPreview, 'otaPrepaid' | 'roundOff' | 'serviceFee'> & { deposits?: TagDeposit[] },
   due: number,
   s: {
     reduce: StagedReduce | null;
@@ -140,15 +146,25 @@ export function seedPresetsFor(
     countCard: { amount: number; payments: readonly unknown[] } | null;
   },
 ): [CheckoutMethod, number, Partial<PayRow>][] {
-  return seedPresets(p, due, s.reduce, s.perkCoupon, s.coupons, creditedOf(s.autoDiscount, s.countCard), { plan: p.roundOff, pays: creditedPays(s.autoDiscount, s.countCard) });
+  return seedPresets(p, due, s.reduce, s.perkCoupon, s.coupons, creditedOf(s.autoDiscount, s.countCard), { plan: p.roundOff, pays: creditedPays(s.autoDiscount, s.countCard), fee: p.serviceFee });
+}
+
+/** 结账区常显的服务费（CX04）：收款中按登记的几笔算（usePayRows 的 serviceFee），收款前按 stagedCharges；不收服务费为 null */
+export function serviceFeeView(
+  plan: ServiceFeePlan | null | undefined,
+  fee: { amount: number; base: number } | { serviceFee: number; serviceFeeBase: number },
+): { bp: number; amount: number; base: number } | null {
+  if (!plan?.bp) return null;
+  return 'amount' in fee ? { bp: plan.bp, amount: fee.amount, base: fee.base } : { bp: plan.bp, amount: fee.serviceFee, base: fee.serviceFeeBase };
 }
 
 /**
- * 收款前小票、结账区写的自动抹零（门店需求 1205-18）：按收款开始时会自动带上的优惠（会员折扣、次卡、团购券、整单减免、券，与 seedPresets 同一批）
- * 用结账同一个算法算；收款中照 usePayRows 的 roundOff（按实际登记的几笔算）。没开、没取到核对为 0
+ * 收款前小票、结账区写的服务费（CX03 一律折后）与自动抹零（门店需求 1205-18）：按收款开始时会自动带上的优惠（会员折扣、次卡、团购券、
+ * 整单减免、券，与 seedPresets 同一批）用结账同一个算法算；收款中照 usePayRows 的 serviceFee、roundOff（按实际登记的几笔算）。
+ * due 是应收（不含服务费）− 单项打折；没取到核对为 0
  */
-export function stagedRoundOff(
-  plan: RoundOffPlan | null | undefined,
+export function stagedCharges(
+  p: Pick<CheckoutPreview, 'roundOff' | 'serviceFee'> | null | undefined,
   due: number | null,
   s: {
     autoDiscount: { amount: number } | null;
@@ -157,14 +173,16 @@ export function stagedRoundOff(
     perkCoupon: { amount: number } | null;
     coupons: readonly StagedCoupon[];
   },
-): number {
-  if (due === null || !plan) return 0;
+): { serviceFee: number; serviceFeeBase: number; roundOff: number } {
+  if (due === null || !p) return { serviceFee: 0, serviceFeeBase: 0, roundOff: 0 };
   const pays: RoundPay[] = [
     ...creditedPays(s.autoDiscount, s.countCard),
     ...s.coupons.filter((c) => c.amount > 0).map((c) => ({ method: 'coupon', amount: c.amount })),
     ...(s.reduce ? [{ method: 'discount', amount: s.reduce.amount }] : s.perkCoupon ? [{ method: 'store_coupon', amount: s.perkCoupon.amount }] : []),
   ];
-  return checkoutRoundOff(due, pays, plan).amount;
+  const fee = checkoutServiceFee(p.serviceFee, pays);
+  const roundOff = checkoutRoundOff(due + fee.amount, pays, withServiceFees(p.roundOff, fee.byVisit)).amount;
+  return { serviceFee: fee.amount, serviceFeeBase: fee.base, roundOff };
 }
 
 /**

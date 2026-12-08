@@ -1,31 +1,17 @@
 // 库存入库优化（店主 2026-12-07《库存入库功能优化需求说明》，docs/INBOUND.md）：
-// 货架档案、按货架看库存的类型，入库时从物料档案查物品（名称 / 编号模糊、条码精确）与扫码枪识别的纯函数。
+// 收货行的货架位置、按货架看库存的类型，入库时从物料档案查物品（名称 / 编号模糊、条码精确）与扫码枪识别的纯函数。
 
 import type { Material } from './inventory';
 
-/** 货架（迁移 930 warehouse_shelves）：属于一个仓；只停用不删除 */
-export interface Shelf {
-  id: number;
-  warehouseId: number;
-  warehouseName: string;
-  code: string;
-  name: string;
-  active: boolean;
-}
+/** 收货行的货架位置（迁移 950 inv_doc_lines.shelf）：说明这一行入库的东西放在哪的一段文字（店主 2026-12-08：不建货架档案，IB3） */
+export const SHELF_MAX = 40;
 
-/** 按货架看库存的一行（只读推算，docs/INBOUND.md 第 5 节，IB6）：shelfId 为空 = 未指定货架 */
+/** 按货架看库存的一行（只读推算，docs/INBOUND.md 第 5 节，IB6）：shelf 为空字符串 = 未填货架 */
 export interface ShelfStockRow {
   materialId: number;
-  shelfId: number | null;
+  shelf: string;
   qtyMilli: number;
 }
-
-/** 货架编码：1–20 个字，去掉首尾空格 */
-export const SHELF_CODE_MAX = 20;
-export const SHELF_NAME_MAX = 40;
-
-/** 货架的显示：「J-1」或「J-1 · 干货区」 */
-export const shelfLabel = (s: Pick<Shelf, 'code' | 'name'>) => (s.name ? `${s.code} · ${s.name}` : s.code);
 
 // ───────────────────────── 查物品（P01） ─────────────────────────
 

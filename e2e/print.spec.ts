@@ -168,6 +168,14 @@ test.describe('打印', () => {
     expect(box.scroll).toBeLessThanOrEqual(box.width);
     await page.emulateMedia({ media: 'screen' });
 
+    // CX71：日结页「敏感操作汇总」带 ?sensitive= 的直接展开那一类的完整清单，点一下收起；下面按经办人分一节
+    await page.goto(`/crm/settlement/${date}?sensitive=checkout_void`);
+    const voids = page.getByTestId('sensitive-items-checkout_void');
+    await expect(voids).toContainText('反结账');
+    await expect(page.getByTestId('sensitive-staff')).toContainText('笔');
+    await page.getByTestId('sensitive-group-checkout_void').getByRole('button').click();
+    await expect(voids).toBeHidden();
+
     // 入口：日结页的「打印」在新窗口打开 A4 日结单
     await page.goto('/crm/settlement');
     const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByTestId('settlement-print').click()]);
