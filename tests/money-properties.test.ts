@@ -14,6 +14,7 @@ import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } f
 import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared/money';
 import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '../src/shared/dining-meals';
+import { splitPrepay } from '../src/shared/tag-deposit';
 import { pickTicket, type PickInput, type PickTicketType } from '../src/shared/ticket-pick';
 import { fc, forAll } from './property';
 
@@ -555,6 +556,42 @@ describe('手牌结账的服务费（src/shared/frontdesk-billing.ts checkoutSer
           { method: 'on_account', amount: a },
         ]).amount,
       ).toBe(checkoutServiceFee(plan, []).amount);
+    });
+  });
+});
+
+describe('几张手牌一起付的预付按张拆（src/shared/tag-deposit.ts splitPrepay，店主 2026-12-07 CX58）', () => {
+  // 权重是每张手牌当时的应付（分）；一张手牌到十万元
+  const weights = fc.array(fc.integer({ min: 0, max: 10_000_000 }), { minLength: 1, maxLength: 12 });
+
+  it('拆出去的加起来正好是预付；每份是正整数分；顺序不变', () => {
+    forAll([amount, weights], (total, ws) => {
+      const parts = ws.map((weight, i) => ({ i, weight }));
+      const r = splitPrepay(total, parts);
+      expect(sum(r.map((p) => p.amount))).toBe(total);
+      for (const p of r) expect(Number.isSafeInteger(p.amount) && p.amount > 0).toBe(true);
+      const idx = r.map((p) => p.i);
+      expect(idx).toEqual([...idx].sort((a, b) => a - b));
+    });
+  });
+
+  it('按应付的比例分，每份和准确比例差不到一分；应付多的不会分得少；有应付时应付为 0 的不分', () => {
+    forAll([amount, weights], (total, ws) => {
+      const parts = ws.map((weight, i) => ({ i, weight }));
+      const w = ws.reduce((a, b) => a + b, 0);
+      const eff = w > 0 ? ws : ws.map(() => 1);
+      const effSum = eff.reduce((a, b) => a + b, 0);
+      const got = new Map(splitPrepay(total, parts).map((p) => [p.i, p.amount]));
+      ws.forEach((_, i) => {
+        const exact = (total * eff[i]!) / effSum;
+        expect(Math.abs((got.get(i) ?? 0) - exact)).toBeLessThan(1);
+        if (w > 0 && ws[i] === 0) expect(got.has(i)).toBe(false);
+      });
+      ws.forEach((_, i) =>
+        ws.forEach((_, j) => {
+          if (eff[i]! > eff[j]!) expect(got.get(i) ?? 0).toBeGreaterThanOrEqual(got.get(j) ?? 0);
+        }),
+      );
     });
   });
 });
