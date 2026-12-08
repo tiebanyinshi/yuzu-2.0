@@ -25,7 +25,6 @@ import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } fro
 import { describeDate, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import type { SettlementAnomaly, SettlementSummary } from '@shared/types';
-import { sensitiveGroupText, sensitiveOpsOf, SENSITIVE_NO_AMOUNT } from '@shared/sensitive-ops';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useSettlement } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
@@ -41,6 +40,7 @@ import { Badge, Button, Card, ConfirmCheck, Field, Notice, PendingBadge, Section
 import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { ANOMALY_LABELS, receivedByMethod } from './summary';
+import { SensitiveOpsCard } from './SensitiveOpsCard';
 
 export function SettlementPage() {
   const session = useSession();
@@ -452,34 +452,19 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   bill_unlock: { label: ANOMALY_LABELS.bill_unlock, tone: 'lake', icon: Undo2, iconClass: 'bg-lake-soft text-lake' },
   ticket_discount: { label: ANOMALY_LABELS.ticket_discount, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   line_discount: { label: ANOMALY_LABELS.line_discount, tone: 'yuzu', icon: BadgePercent, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  // CX70：收银台日常但要人过目的几类
+  group_buy: { label: ANOMALY_LABELS.group_buy, tone: 'lake', icon: Ticket, iconClass: 'bg-lake-soft text-lake' },
+  manual_epay: { label: ANOMALY_LABELS.manual_epay, tone: 'lake', icon: FilePenLine, iconClass: 'bg-lake-soft text-lake' },
+  deposit_refund: { label: ANOMALY_LABELS.deposit_refund, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  ar_charge: { label: ANOMALY_LABELS.ar_charge, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  round_off: { label: ANOMALY_LABELS.round_off, tone: 'yuzu', icon: BadgePercent, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  wallet_bind: { label: ANOMALY_LABELS.wallet_bind, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
+  no_dispatch: { label: ANOMALY_LABELS.no_dispatch, tone: 'lake', icon: FilePenLine, iconClass: 'bg-lake-soft text-lake' },
+  away_overdue: { label: ANOMALY_LABELS.away_overdue, tone: 'clay', icon: Hourglass, iconClass: 'bg-clay-soft text-clay' },
+  away_no_prepay: { label: ANOMALY_LABELS.away_no_prepay, tone: 'ember', icon: Lock, iconClass: 'bg-ember-soft text-ember' },
+  pay_refund_back: { label: ANOMALY_LABELS.pay_refund_back, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  pay_refund_offline: { label: ANOMALY_LABELS.pay_refund_offline, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
 };
-
-/**
- * 每日敏感操作汇总（8.3.33，PRD I16）：从下面的「异常与提醒」里挑出门票降档、打折、优惠、反结账、退项等，按类数笔数与金额（撤销记负、净额相抵）；
- * 每天营业日切换以后推到企业微信的就是这一份（后台「可调的数值」能关）
- */
-function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
-  const r = sensitiveOpsOf(s.businessDate, s.anomalies);
-  return (
-    <Card className="p-5" data-testid="sensitive-ops">
-      <SectionTitle aside={<span className="text-[12px] text-ink-3">{r.count} 笔</span>}>敏感操作汇总</SectionTitle>
-      {r.groups.length === 0 ? (
-        <p className="mt-2 text-[13px] text-ink-3">没有门票降档、打折、优惠、反结账、退项这类操作。</p>
-      ) : (
-        <ul className="mt-3 divide-y divide-line/70">
-          {r.groups.map((g) => (
-            <li key={g.kind} className="flex items-baseline justify-between gap-3 py-1.5 text-[13.5px]" title={sensitiveGroupText(g)}>
-              <span className="font-bold text-ink">{g.label}</span>
-              <span className="text-ink-3 tabular-nums">
-                {g.count} 笔{SENSITIVE_NO_AMOUNT.has(g.kind) ? '' : <Money cents={g.amount} className="ml-2 font-bold text-ink" />}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {
   const meta = ANOMALY_META[a.kind];

@@ -1,0 +1,214 @@
+// 日报加的几类（CX70，店主 2026-12-07；docs/CASHIER_REVAMP.md 第 5 节）：收银台天天会有、但要人过目的操作，
+// 和日结「异常与提醒」里原来那几类一样，按营业日一笔一行列出来，带上经办人（CX71 按收银员分一节）。
+//   · 只读、不锁行，在日结的只读快照里跟着 computeSettlement 一起算；都按当前门店。
+//   · 作废了的（团购券作废、挂账作废、自动抹零在反结账时撤下……）照样列出、写「已作废」，金额记空（不算进合计）。
+//   · 还没做出来的几类（撤下会员、预授权、经理授权按手机号挂会员、没入账的钱挪作他用）随各自那一批加。
+
+import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
+import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
+import { formatYuan } from '@shared/money';
+import type { SettlementAnomaly } from '@shared/types';
+import type { Db } from '../db';
+import { currentStoreId } from '../lib/store-context';
+
+/** 外出满多久进日报（CX70「外出满 24 小时」） */
+export const AWAY_OVERDUE_HOURS = 24;
+
+const sid = () => currentStoreId();
+const tail = (code: string) => (code.length > 4 ? `尾号 ${code.slice(-4)}` : code);
+const voidedNote = (voided: boolean) => (voided ? '（已作废）' : '');
+
+/** 这个营业日收银台的 CX70 几类（按类、再按时间排） */
+export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<SettlementAnomaly[]> {
+  const out: SettlementAnomaly[] = [];
+
+  // 团购券：登记在这一天结账单上的每一张（券码只写尾号）
+  const coupons = await db<{ at: string; checkoutNo: string; platform: CouponPlatform; code: string; dealName: string; amount: number; status: string; staffName: string; checkoutStatus: string }[]>`
+    SELECT g.registered_at AS at, c.checkout_no, g.platform, g.code, g.deal_name, g.amount, g.status, s.display_name AS staff_name, c.status AS checkout_status
+    FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id JOIN staff s ON s.id = g.registered_by
+    WHERE g.business_date = ${date} AND c.store_id = ${sid()} ORDER BY g.registered_at, g.id`;
+  for (const g of coupons) {
+    const voided = g.status !== 'active';
+    out.push({
+      kind: 'group_buy',
+      at: g.at,
+      docNo: g.checkoutNo,
+      memberName: null,
+      amount: voided ? null : Number(g.amount),
+      staffName: g.staffName,
+      description: `${COUPON_PLATFORM_LABELS[g.platform] ?? g.platform}${g.dealName ? `「${g.dealName}」` : ''} · ${tail(g.code)} · 抵 ${formatYuan(Number(g.amount))} · ${g.staffName}${voidedNote(voided)}${g.checkoutStatus === 'voided' ? '（结账单已反结账）' : ''}`,
+    });
+  }
+
+  // 手工登记的电子支付：结账时记的微信、支付宝、刷卡，不是扫码付自动记的（没挂扫码收款）
+  const manual = await db<{ at: string; checkoutNo: string; method: PaymentMethod; amount: number; ref: string; staffName: string; status: string }[]>`
+    SELECT c.created_at AS at, c.checkout_no, p.method, p.amount, p.ref, s.display_name AS staff_name, c.status
+    FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id JOIN staff s ON s.id = c.operator_id
+    WHERE p.method IN ('wechat', 'alipay', 'bank_card') AND p.pay_tx_id IS NULL AND c.business_date = ${date} AND c.store_id = ${sid()}
+    ORDER BY c.created_at, p.id`;
+  for (const m of manual) {
+    out.push({
+      kind: 'manual_epay',
+      at: m.at,
+      docNo: m.checkoutNo,
+      memberName: null,
+      amount: Number(m.amount),
+      staffName: m.staffName,
+      description: `手工登记${PAYMENT_METHOD_LABELS[m.method]} ${formatYuan(Number(m.amount))}${m.ref ? `（单号 ${m.ref}）` : '（没写单号）'} · ${m.staffName}${m.status === 'voided' ? '（结账单已反结账）' : ''}`,
+    });
+  }
+
+  // 押金 / 预付退款：一键退押金、撤销来访时退的（结账时抵扣的不算退款）
+  const deposits = await db<{ at: string; depositNo: string; kind: string; method: PaymentMethod; amount: number; refundKind: string; tagCode: string | null; staffName: string }[]>`
+    SELECT d.refunded_at AS at, d.deposit_no, d.kind, d.method, d.amount, d.refund_kind, t.code AS tag_code, s.display_name AS staff_name
+    FROM tag_deposits d JOIN staff s ON s.id = d.refunded_by LEFT JOIN visits v ON v.id = d.visit_id LEFT JOIN hand_tags t ON t.id = v.tag_id
+    WHERE d.refund_business_date = ${date} AND d.refund_kind IN ('manual', 'cancel') AND d.store_id = ${sid()}
+    ORDER BY d.refunded_at, d.id`;
+  for (const d of deposits) {
+    out.push({
+      kind: 'deposit_refund',
+      at: d.at,
+      docNo: d.depositNo,
+      memberName: null,
+      amount: Number(d.amount),
+      staffName: d.staffName,
+      description: `${d.kind === 'deposit' ? '退押金' : '退预付'}${d.tagCode ? `（手牌 ${d.tagCode}）` : ''} · ${PAYMENT_METHOD_LABELS[d.method]} ${formatYuan(Number(d.amount))}${d.refundKind === 'cancel' ? ' · 撤销来访时退' : ''} · ${d.staffName}`,
+    });
+  }
+
+  // 挂账：记到协议单位上的每一笔
+  const charges = await db<{ at: string; checkoutNo: string; amount: number; accountName: string; signer: string; status: string; staffName: string }[]>`
+    SELECT ch.created_at AS at, c.checkout_no, ch.amount_cents AS amount, a.name AS account_name, ch.signer, ch.status, s.display_name AS staff_name
+    FROM ar_charges ch JOIN checkouts c ON c.id = ch.checkout_id JOIN ar_accounts a ON a.id = ch.account_id JOIN staff s ON s.id = ch.created_by
+    WHERE ch.business_date = ${date} AND c.store_id = ${sid()} ORDER BY ch.created_at, ch.id`;
+  for (const ch of charges) {
+    const voided = ch.status === 'voided';
+    out.push({
+      kind: 'ar_charge',
+      at: ch.at,
+      docNo: ch.checkoutNo,
+      memberName: null,
+      amount: voided ? null : Number(ch.amount),
+      staffName: ch.staffName,
+      description: `挂「${ch.accountName}」${formatYuan(Number(ch.amount))}${ch.signer ? ` · 签字 ${ch.signer}` : ''} · ${ch.staffName}${voidedNote(voided)}`,
+    });
+  }
+
+  // 自动抹零：结账时系统按规则抹掉的零头（反结账时撤下的写「已作废」）
+  const rounds = await db<{ at: string; docNo: string | null; amount: number; status: string; staffName: string }[]>`
+    SELECT d.created_at AS at, coalesce(v.visit_no, b.bill_no) AS doc_no, d.list_amount - d.final_amount AS amount, d.status, s.display_name AS staff_name
+    FROM bill_line_discounts d JOIN bills b ON b.id = d.bill_id JOIN staff s ON s.id = d.staff_id LEFT JOIN visits v ON v.bill_id = d.bill_id
+    WHERE d.rule = 'round_off' AND d.business_date = ${date} AND b.store_id = ${sid()} ORDER BY d.created_at, d.id`;
+  for (const r of rounds) {
+    const voided = r.status !== 'active';
+    out.push({
+      kind: 'round_off',
+      at: r.at,
+      docNo: r.docNo,
+      memberName: null,
+      amount: voided ? null : Number(r.amount),
+      staffName: r.staffName,
+      description: `自动抹零 ${formatYuan(Number(r.amount))} · ${r.staffName}${voided ? '（反结账时已撤下）' : ''}`,
+    });
+  }
+
+  // 结账前才挂会员并用储值：来访中途补记了会员（不是接待时就记的），同一营业日结账用了这位会员的储值
+  const binds = await db<{ at: string; visitNo: string; tagCode: string; memberName: string; checkoutNo: string; amount: number; staffName: string | null; checkoutStatus: string }[]>`
+    SELECT c.created_at AS at, a.detail->>'visitNo' AS visit_no, a.detail->>'tagCode' AS tag_code, a.detail->>'memberName' AS member_name,
+           c.checkout_no, sum(p.amount)::bigint AS amount, s.display_name AS staff_name, c.status AS checkout_status
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    JOIN checkout_bills cb ON cb.visit_id::text = a.target_id
+    JOIN checkouts c ON c.id = cb.checkout_id AND c.business_date = ${date} AND c.created_at > a.created_at
+    JOIN checkout_payments p ON p.checkout_id = c.id AND p.method = 'wallet' AND p.member_id::text = a.detail->>'memberId'
+    WHERE a.action = 'frontdesk_bind_member' AND a.business_date = ${date} AND a.store_id = ${sid()}
+    GROUP BY a.id, c.id, s.display_name ORDER BY c.created_at, a.id`;
+  for (const b of binds) {
+    out.push({
+      kind: 'wallet_bind',
+      at: b.at,
+      docNo: b.checkoutNo,
+      memberName: b.memberName,
+      amount: Number(b.amount),
+      staffName: b.staffName,
+      description: `手牌 ${b.tagCode}（${b.visitNo}）中途补记会员「${b.memberName}」，结账用储值付 ${formatYuan(Number(b.amount))} · 补记的人 ${b.staffName ?? ''}${b.checkoutStatus === 'voided' ? '（结账单已反结账）' : ''}`,
+    });
+  }
+
+  // 只记账不派钟：收银台补单挂上的要技师的项目，勾了「只记账」
+  const noDispatch = await db<{ at: string; docNo: string | null; name: string; quantity: number; amount: number; status: string; staffName: string }[]>`
+    SELECT l.posted_at AS at, coalesce(v.visit_no, b.bill_no) AS doc_no, l.name, l.quantity, l.amount, l.status, s.display_name AS staff_name
+    FROM bill_lines l JOIN bills b ON b.id = l.bill_id JOIN staff s ON s.id = l.posted_by LEFT JOIN visits v ON v.bill_id = l.bill_id
+    WHERE l.no_dispatch AND l.business_date = ${date} AND b.store_id = ${sid()} ORDER BY l.posted_at, l.id`;
+  for (const l of noDispatch) {
+    const voided = l.status !== 'active';
+    out.push({
+      kind: 'no_dispatch',
+      at: l.at,
+      docNo: l.docNo,
+      memberName: null,
+      amount: voided ? null : Number(l.amount),
+      staffName: l.staffName,
+      description: `${l.name} × ${l.quantity} 只记账、不派钟 · ${l.staffName}${voidedNote(voided)}`,
+    });
+  }
+
+  // 锁牌外出：没收预付就锁的（这一天锁的），外出满 24 小时的（满的那一刻落在这一天：前一个营业日锁的，到现在还锁着或锁满了 24 小时才解开）
+  const aways = await db<{ at: string; overdue: boolean; visitNo: string; tagCode: string; staffName: string | null; releasedAt: string | null; noPrepay: boolean }[]>`
+    SELECT CASE WHEN a.business_date = ${date} THEN l.locked_at ELSE l.locked_at + make_interval(hours => ${AWAY_OVERDUE_HOURS}) END AS at,
+           a.business_date <> ${date} AS overdue, a.detail->>'visitNo' AS visit_no, a.detail->>'tagCode' AS tag_code,
+           s.display_name AS staff_name, l.released_at, jsonb_typeof(a.detail->'deposit') IS DISTINCT FROM 'object' AS no_prepay
+    FROM audit_logs a JOIN visit_tag_locks l ON l.id = (a.detail->>'lockId')::bigint LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.action = 'tag_away_locked' AND a.store_id = ${sid()}
+      AND ((a.business_date = ${date} AND jsonb_typeof(a.detail->'deposit') IS DISTINCT FROM 'object')
+           OR (a.business_date = ${date}::date - 1
+               AND l.locked_at + make_interval(hours => ${AWAY_OVERDUE_HOURS}) <= now()
+               AND (l.released_at IS NULL OR l.released_at >= l.locked_at + make_interval(hours => ${AWAY_OVERDUE_HOURS}))))
+    ORDER BY 1, a.id`;
+  for (const a of aways) {
+    out.push(
+      a.overdue
+        ? {
+            kind: 'away_overdue',
+            at: a.at,
+            docNo: a.visitNo,
+            memberName: null,
+            amount: null,
+            staffName: a.staffName,
+            description: `手牌 ${a.tagCode} 锁牌外出满 ${AWAY_OVERDUE_HOURS} 小时${a.releasedAt ? '（之后解开了）' : '，还锁着'}${a.noPrepay ? ' · 没收预付' : ''} · 锁牌的人 ${a.staffName ?? ''}`,
+          }
+        : {
+            kind: 'away_no_prepay',
+            at: a.at,
+            docNo: a.visitNo,
+            memberName: null,
+            amount: null,
+            staffName: a.staffName,
+            description: `手牌 ${a.tagCode} 锁牌外出，没收预付 · ${a.staffName ?? ''}`,
+          },
+    );
+  }
+
+  // 扫码收款的退款：收款中没入账就整笔原路退回的；原路退失败、改成线下已退的
+  const payRefunds = await db<{ at: string; op: string; outTradeNo: string | null; amount: number | null; reason: string; staffName: string | null }[]>`
+    SELECT a.created_at AS at, a.detail->>'op' AS op,
+           coalesce(a.detail->>'outTradeNo', t.out_trade_no) AS out_trade_no,
+           coalesce((a.detail->>'amountCents')::bigint, r.amount_cents) AS amount,
+           coalesce(a.detail->>'reason', a.detail->>'note', '') AS reason, s.display_name AS staff_name
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    LEFT JOIN pay_refunds r ON a.target_type = 'pay_refund' AND r.id::text = a.target_id LEFT JOIN pay_transactions t ON t.id = r.tx_id
+    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline')
+    ORDER BY a.id`;
+  for (const p of payRefunds) {
+    const offline = p.op === 'offline';
+    out.push({
+      kind: offline ? 'pay_refund_offline' : 'pay_refund_back',
+      at: p.at,
+      docNo: p.outTradeNo,
+      memberName: null,
+      amount: p.amount === null ? null : Number(p.amount),
+      staffName: p.staffName,
+      description: `${offline ? '原路退款没退成，改成线下已退' : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
+    });
+  }
+  return out;
+}

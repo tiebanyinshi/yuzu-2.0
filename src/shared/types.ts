@@ -399,12 +399,26 @@ export interface SettlementAnomaly {
     // 8.3.32（I16）：门票打折 / 赠送 / 改价（含恢复原价）
     | 'ticket_discount'
     // 8.3.33（I16 敏感操作日报）：收银台的单项打折 / 赠送（含恢复原价）
-    | 'line_discount';
+    | 'line_discount'
+    // CX70（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 5 节）：日报加的几类，来源见 settlement-sensitive.ts
+    | 'group_buy'
+    | 'manual_epay'
+    | 'deposit_refund'
+    | 'ar_charge'
+    | 'round_off'
+    | 'wallet_bind'
+    | 'no_dispatch'
+    | 'away_overdue'
+    | 'away_no_prepay'
+    | 'pay_refund_back'
+    | 'pay_refund_offline';
   at: string | null;
   docNo: string | null;
   memberName: string | null;
   description: string;
   amount: number | null;
+  /** 经办人（CX71 日报按收银员分）；加这一项以前确认的日结快照里没有 */
+  staffName?: string | null;
 }
 
 export interface SettlementTotals {

@@ -93,7 +93,9 @@ export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfi
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 /** 小程序在手机上看：说明里手写的原因可能带手机号，打码 */
-const masked = (r: SensitiveOpsReport): SensitiveOpsReport => ({
+/** 员工小程序这一页的返回照旧是 date、groups、count 三项（CX71 按经办人分的 byStaff 只给日结页，员工小程序线要用再加） */
+type OaSensitiveReport = Omit<SensitiveOpsReport, 'byStaff'>;
+const masked = ({ byStaff: _byStaff, ...r }: SensitiveOpsReport): OaSensitiveReport => ({
   ...r,
   groups: r.groups.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, description: maskPhonesInText(i.description) })) })),
 });
@@ -121,7 +123,7 @@ export function registerDailySensitiveRoutes(app: FastifyInstance, deps: Pick<De
   };
   const reportOf = (day: string, now: string) => readSnapshot(sql, async (tx) => sensitiveOpsOf(day, (await computeSettlement(tx, day, now)).anomalies));
 
-  app.get('/api/oa/daily-sensitive', { preHandler: guard() }, async (req): Promise<SensitiveOpsReport> => {
+  app.get('/api/oa/daily-sensitive', { preHandler: guard() }, async (req): Promise<OaSensitiveReport> => {
     await check(req.actor);
     const { date } = parse(DayQuery, req.query);
     const now = await today();
