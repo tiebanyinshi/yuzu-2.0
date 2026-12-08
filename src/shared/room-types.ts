@@ -310,10 +310,11 @@ export function parseRoomTypeSheet(header: readonly string[], rows: readonly { r
 /** 两种写入方式：更替所有房型（停用现有的、只留文件里的）、覆盖房型（文件里的新建或更新，别的不动） */
 export const ROOM_TYPE_MODES = ['overlay', 'replace'] as const;
 export type RoomTypeMode = (typeof ROOM_TYPE_MODES)[number];
-export const ROOM_TYPE_MODE_LABELS: Record<RoomTypeMode, string> = { overlay: '覆盖房型', replace: '更替所有房型' };
+// 2026-12-08 店主：两种方式叫「覆盖房型」与「只用导入的房型」（原来的房型全部清空）；原名「更替所有房型」
+export const ROOM_TYPE_MODE_LABELS: Record<RoomTypeMode, string> = { overlay: '覆盖房型', replace: '只用导入的房型（清空原有）' };
 export const ROOM_TYPE_MODE_HINTS: Record<RoomTypeMode, string> = {
-  overlay: '文件里的房型：一样的不动，有变化的更新，没有的新建；文件里没写的房型与房间不动',
-  replace: '现有的房型与房间全部停用，只留文件里的（客房、大厅类房型不动）',
+  overlay: '保留原有房型：文件里的房型一样的不动，有变化的更新，没有的新建；文件里没写的房型与房间不动',
+  replace: '原有的房型与房间全部清空（停用，历史单据不受影响），只用文件里的；客房、大厅类房型不动',
 };
 
 /** 一间房在预览里的状态：新建、已有（同一房型）、要从别的房型挪过来、台账里有但停用了（会重新启用） */

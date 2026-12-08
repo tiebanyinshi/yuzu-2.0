@@ -74,7 +74,7 @@ const ApplyInput = z
     clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   })
   .refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['xlsxBase64'] })
-  .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「更替所有房型」要先二次确认', path: ['replaceCount'] });
+  .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「只用导入的房型」要先二次确认', path: ['replaceCount'] });
 
 /** 表头：第一行有「房型」「房间备注」的（模版的标题行之类在前面也认）；Excel 不只看第一张 */
 const readRoomTypeSheet = (f: { csv?: string; xlsxBase64?: string }) =>
@@ -403,7 +403,7 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'space_import', ${requestHash}, ${importId}, ${actor.id})`;
     const summary =
       f.mode === 'replace'
-        ? `更替所有房型「${f.fileName}」：停用 ${removeTypes.length} 个房型 / ${removeRooms.length} 间，新建 ${counts.createdTypes} 个房型 / ${counts.createdRooms} 间，更新 ${counts.updatedTypes} 个`
+        ? `只用导入的房型「${f.fileName}」：停用 ${removeTypes.length} 个房型 / ${removeRooms.length} 间，新建 ${counts.createdTypes} 个房型 / ${counts.createdRooms} 间，更新 ${counts.updatedTypes} 个`
         : `覆盖房型「${f.fileName}」：更新 ${counts.updatedTypes} / 新建 ${counts.createdTypes} / 未变 ${counts.unchangedTypes}（房间新建 ${counts.createdRooms}、更新 ${counts.updatedRooms}）`;
     await writeAudit(tx, {
       staffId: actor.id,
