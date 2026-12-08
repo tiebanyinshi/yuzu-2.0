@@ -5,7 +5,7 @@
 import { expect, request, test, type Page } from '@playwright/test';
 import { navItem } from './nav';
 import { passPortal } from './portal';
-import { addReceiptPhoto, fillReceiptShelves, receiptPhotoIds } from './receipt-photo';
+import { addReceiptPhoto, receiptPhotoIds } from './receipt-photo';
 
 const PASSWORD = 'yuzu2026';
 
@@ -210,8 +210,6 @@ test.describe('库存与采购流程', () => {
     await page.getByRole('button', { name: new RegExp(poNo) }).click();
     await page.getByRole('button', { name: '按单收货' }).click();
     await expect(page.getByText(`按采购单 ${poNo} 收货`)).toBeVisible();
-    // 库存入库优化（2026-12-07）：每行填货架位置
-    await fillReceiptShelves(page);
     // 验收拍照（8.3.13 FR-07）：演示库默认至少 1 张，没拍不能确认收货
     await expect(page.getByRole('button', { name: /确认收货/ })).toBeDisabled();
     await expect(page.getByText('请拍至少 1 张验收照片')).toBeVisible();

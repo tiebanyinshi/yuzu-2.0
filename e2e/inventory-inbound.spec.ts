@@ -1,8 +1,8 @@
 // 库存入库优化（店主 2026-12-07《库存入库功能优化需求说明》，docs/INBOUND.md）的浏览器验收：
 //   ① 收货不关联采购单（库管入库开着）：输入名称加一行，查不到时提示「物品未建档」；焦点在数量框时「扫」物料编号，
 //      扫进来的字不落在数量框里，而是另加一行（P01 扫码防串、P03 每扫一次一行）；
-//   ② 没填货架位置时整单不能提交，提示第几行；勾选两行批量填货架位置，再单独改第 2 行，确认入库；
-//      货架位置是一段说明文字（店主 2026-12-08：不建货架档案），单据详情上显示；
+//   ② 勾选两行批量填货架位置，再单独改第 2 行，确认入库；货架位置是一段选填的说明文字
+//      （店主 2026-12-08：不建货架档案、选填），单据详情上显示；
 //   ③ 库存 → 按货架筛：第 1 个位置上有这次入的数量。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。只收别的用例不用的棉签小包（M006）、一次性内裤（M007），
 // 不改别的用例要看的「上次价格」。会登记单据，只在门店电脑尺寸执行；货架位置带时间戳，重跑不撞。
@@ -60,9 +60,8 @@ test.describe('库存入库优化（2026-12-07）', () => {
       .fill('20');
     await addReceiptPhoto(page);
 
-    // ② 没填货架位置：整单不能提交，列出行号
-    await expect(page.getByText(/第 1、2 行需要修改：请填货架位置/)).toBeVisible();
-    await expect(page.getByRole('button', { name: /确认收货/ })).toBeDisabled();
+    // ② 货架位置选填：没填也能提交；勾选两行批量填，再单独改第 2 行
+    await expect(page.getByRole('button', { name: /确认收货/ })).toBeEnabled();
     await page.getByLabel('全选明细行').check();
     await page.getByTestId('batch-shelf-input').fill(places[0]!);
     await page.getByTestId('batch-shelf-apply').click();

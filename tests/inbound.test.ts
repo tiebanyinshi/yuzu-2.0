@@ -2,7 +2,7 @@
 //   · P02：不关联采购单手工添加物品入库；关联采购单后改数量、删一行、追加采购单以外的物品，按实际入库为准；
 //     每行记仓库 + 货架位置（一段说明文字，店主 2026-12-08：不建货架档案）；仓库要是这张单进的仓；收货页带的每行货架位置必填；
 //     按货架看库存（先进先出推算）
-//   · P03：一次保存多行；有一行没填货架或条码与档案不一致时整单不保存、列出行号、库存不变
+//   · P03：一次保存多行；有一行条码与档案不一致或仓库不对时整单不保存、列出行号、库存不变
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -84,17 +84,18 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
     expect(check).toEqual({ convalidated: true, def: expect.stringContaining('char_length(shelf) <= 40') });
   });
 
-  it('收货页带的每行货架位置必填（空白也算没填）；仓库与单据不一致拒收，整单不保存并列出行号；没带这一项的旧调用照旧能收', async () => {
+  it('货架位置选填（店主 2026-12-08）：空白记空；仓库与单据不一致拒收，整单不保存并列出行号；没带这一项的旧调用照旧能收', async () => {
+    const blank = await directReceipt([line(mats[0]!), line(mats[1]!, { shelf: '   ' })]);
+    expect(blank.status, JSON.stringify(blank.body)).toBe(201);
+    expect(blank.body.doc.lines.map((l: { shelf: string }) => l.shelf)).toEqual([shelfA, '']);
     const n = await docCount();
-    const missing = await directReceipt([line(mats[0]!), line(mats[1]!, { shelf: '   ' })]);
-    expect(missing.status).toBe(422);
-    expect(missing.body.error.code).toBe('RECEIPT_LINE_INVALID');
-    expect(missing.body.error.details.rows).toEqual([2]);
-    expect(missing.body.error.message).toContain('第 2 行没填货架位置');
-    const wrongWh = await directReceipt([line(mats[0]!, { warehouseId: deptWarehouseId })]);
-    expect(wrongWh.body.error.message).toContain('仓库与这张单进的仓不一致');
+    const wrongWh = await directReceipt([line(mats[0]!), line(mats[1]!, { warehouseId: deptWarehouseId })]);
+    expect(wrongWh.status).toBe(422);
+    expect(wrongWh.body.error.code).toBe('RECEIPT_LINE_INVALID');
+    expect(wrongWh.body.error.details.rows).toEqual([2]);
+    expect(wrongWh.body.error.message).toContain('第 2 行仓库与这张单进的仓不一致');
     expect(await docCount()).toBe(n);
-    // 台账导入、升级前的页面不带货架位置：不要求，记空
+    // 台账导入、升级前的页面不带货架位置：记空
     const legacy = await directReceipt([{ materialId: mats[0]!.id, deliveredMilli: q(1), acceptedMilli: q(1), priceCents: 300 }]);
     expect(legacy.status, JSON.stringify(legacy.body)).toBe(201);
     expect(legacy.body.doc.lines[0].shelf).toBe('');
@@ -154,19 +155,20 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
 });
 
 describe('P03 批量入库与逐行校验', () => {
-  it('连续录入 5 条一次保存：5 条明细、库存同步增加；其中 1 条没填货架时整单失败、库存不动；条码与档案不一致的列出行号', async () => {
+  it('连续录入 5 条一次保存：5 条明细、库存同步增加；其中 1 条条码与档案不一致时整单失败、库存不动；几行有问题一起列出行号', async () => {
     const five = mats.slice(0, 5);
     const before = await Promise.all(five.map((m) => stock(m.id)));
     const n = await docCount();
-    const bad = await directReceipt(five.map((m, i) => line(m, { shelf: i === 3 ? '' : shelfA, barcode: m.barcode })));
+    const bad = await directReceipt(five.map((m, i) => line(m, { barcode: i === 3 ? mats[5]!.barcode : m.barcode })));
     expect(bad.status).toBe(422);
     expect(bad.body.error.details.rows).toEqual([4]);
     expect(await docCount()).toBe(n);
     expect(await Promise.all(five.map((m) => stock(m.id)))).toEqual(before);
 
-    const wrongCode = await directReceipt(five.map((m, i) => line(m, { barcode: i === 1 ? mats[5]!.barcode : m.barcode, shelf: i === 4 ? '' : shelfA })));
+    const wrongCode = await directReceipt(five.map((m, i) => line(m, { barcode: i === 1 ? mats[5]!.barcode : m.barcode, ...(i === 4 ? { warehouseId: deptWarehouseId } : {}) })));
     expect(wrongCode.body.error.details.rows).toEqual([2, 5]);
     expect(wrongCode.body.error.message).toContain('与物料档案不一致');
+    expect(wrongCode.body.error.message).toContain('第 5 行仓库与这张单进的仓不一致');
     expect(await docCount()).toBe(n);
 
     // 同一物品扫两次：再增一行（可以放不同货架）

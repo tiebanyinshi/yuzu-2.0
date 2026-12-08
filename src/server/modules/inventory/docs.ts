@@ -112,7 +112,7 @@ const ReceiptLine = z.object({
   measure: z.enum(RECEIPT_MEASURES, '计量方式只能是按数量或按重量').nullable().default(null),
   /**
    * 入到哪个仓、放在哪个货架（2026-12-07 库存入库优化，docs/INBOUND.md，IB3–IB5）：仓库要是这张单进的仓（不填按这张单的仓）；
-   * 货架位置是一段说明文字（店主 2026-12-08：不建货架档案），收货页每行都带、必填；台账导入与旧接口调用不带这一项，不要求
+   * 货架位置是一段说明文字（店主 2026-12-08：不建货架档案），选填（店主 2026-12-08，IB5）；台账导入与旧接口调用不带这一项，记空
    */
   warehouseId: id.nullable().default(null),
   shelf: z.string().trim().max(SHELF_MAX, `货架位置最多 ${SHELF_MAX} 个字`).optional(),

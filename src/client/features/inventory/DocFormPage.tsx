@@ -545,7 +545,7 @@ function DocForm({
 
   // ── 入库的仓库与货架位置（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 2 节） ──
   // 每行的仓库就是这张单进的仓（IB4：收货进总仓，急采进给哪个部门买的那个小仓）；货架位置是一段说明（店主 2026-12-08：不建档案，IB3），
-  // 每行必填（IB5），默认带物料档案的库位；输入时提示这个仓入库时填过的位置
+  // 选填（店主 2026-12-08，IB5），默认带物料档案的库位；输入时提示这个仓入库时填过的位置
   const receiptForm = type === 'receipt';
   const location = useLocation();
   const warehouses = useWarehouses(receiptForm && urgent);
@@ -768,7 +768,6 @@ function DocForm({
           after = m.stockMilli + accepted.milli;
         }
         // 货架（P02、P03）：这个仓有货架档案时每行必选；选的货架停用了或不属于这个仓要重选（服务端同样逐行核对）
-        if (!(l.shelf ?? '').trim()) errorText = errorText ?? '请填货架位置';
         if (!pl && l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
         if (!pl && !l.price.trim()) errorText = errorText ?? `请填写单价（元/${m.purchaseUnit}）`;
         if (accepted.milli !== null && price !== null) amount = lineAmountCents(accepted.milli, price, pl ? pl.factorMilli : m.purchaseFactorMilli);
@@ -1847,7 +1846,6 @@ function ReceiptCells({
   const { line, m } = row;
   if (!m) return null;
   const caption = (text: string) => <span className="mb-1 block text-[12px] font-semibold text-ink-3 @5xl:hidden">{text}</span>;
-  const shelfMissing = !!place && !(line.shelf ?? '').trim();
   return (
     <>
       {place && (
@@ -1874,9 +1872,8 @@ function ReceiptCells({
             list={place.listId}
             maxLength={SHELF_MAX}
             disabled={locked}
-            invalid={shelfMissing}
             onChange={(e) => onPatch({ shelf: e.target.value })}
-            placeholder="货架位置，如 J-1、冷库二层"
+            placeholder="货架位置（选填），如 J-1、冷库二层"
             className="h-9 w-56 text-[13px]"
             aria-label="货架位置"
             data-testid="receipt-shelf"

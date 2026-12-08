@@ -20,15 +20,14 @@ const StockQuery = z.object({
 });
 
 /**
- * 收货单保存时逐行核对仓库与货架位置（IB4、IB5）：仓库要是这张单进的仓；收货页交上来的每一行（带了 shelf 这一项的）货架位置必填。
- * 台账导入与没带这一项的旧接口调用不要求。返回逐行的问题（行号从 1 起），调用方合在一起报，不只报第一行。
+ * 收货单保存时逐行核对仓库（IB4）：仓库要是这张单进的仓。货架位置选填（店主 2026-12-08，IB5），长度由请求格式核对。
+ * 返回逐行的问题（行号从 1 起），调用方与条码核对合在一起报，不只报第一行。
  */
-export function receiptLineProblems(warehouseId: number, lines: readonly { warehouseId: number | null; shelf?: string }[]): { row: number; message: string }[] {
+export function receiptLineProblems(warehouseId: number, lines: readonly { warehouseId: number | null }[]): { row: number; message: string }[] {
   const problems: { row: number; message: string }[] = [];
   lines.forEach((l, i) => {
     const row = i + 1;
     if (l.warehouseId !== null && l.warehouseId !== warehouseId) problems.push({ row, message: '仓库与这张单进的仓不一致' });
-    else if (l.shelf !== undefined && l.shelf === '') problems.push({ row, message: '没填货架位置' });
   });
   return problems;
 }
