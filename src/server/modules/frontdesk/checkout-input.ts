@@ -121,6 +121,8 @@ export const CheckoutInput = z.object({
   /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
   expectedTotal: cents('应收合计'),
   payments: z.array(Payment).max(10, '收款最多 10 笔').default([]),
+  /** 收银台改版 CX52：页面看到的多扫金额（收款里扫码到账的比要收的多出来的），与服务端算的一致才结，多出的原路退回。平时不带（不进请求摘要） */
+  scanRefund: z.number().int().positive().optional(),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
   /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间，门票按实际离店时间计算；平时不带 */
   backfill: BackfillInput,

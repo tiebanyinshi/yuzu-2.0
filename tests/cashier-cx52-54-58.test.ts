@@ -1,0 +1,159 @@
+// 收银台改版第 4 批 ④b（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 9 节）服务端的几条：
+//   · CX52 多扫了：结账时把多出的部分自动原路退回，小票与日报「收款中原路退回」写明（收银员搞错的不能让客人再付一次）。
+//   模拟的付款码（tests/helpers.ts 的配置）：尾号 3333 到账但退款失败，其余直接成功。
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let duty: string;
+let tagNo = 0;
+let seq = 0;
+
+const enter = async () => {
+  tagNo += 1;
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `Q${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  return r.body.visits[0].id as number;
+};
+const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
+const scan = async (amountCents: number, tail = '5200') => {
+  seq += 1;
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', {
+    clientKey: randomUUID(),
+    provider: 'wechat',
+    purpose: 'checkout',
+    authCode: `1345${String(Date.now() + seq).slice(-10)}${tail}`,
+    amountCents,
+  });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  expect(r.body.status).toBe('paid');
+  return r.body as { id: number; outTradeNo: string };
+};
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
+  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+const txOf = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${id}`)).body as { refundCents: number; consumed: { id: number } | null; refunds: { status: string; amountCents: number }[] };
+const openIds = async () => ((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/open')).body as { id: number }[]).map((t) => t.id);
+
+beforeAll(async () => {
+  ctx = await setup();
+  await createStaff(ctx.sql, { username: 'qduty', displayName: '值班老周', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
+  duty = await login(ctx.app, 'qduty');
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
+  expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
+  expect((await api(ctx.app, duty, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
+}, 60_000);
+afterAll(async () => ctx?.close());
+
+describe('多扫了自动原路退回（CX52）', () => {
+  it('页面带上多扫的金额、对得上才结；扫码那笔按要收的记，多出的原路退回；小票、日报写明；退款单只能退剩下的', async () => {
+    const v = await enter();
+    const amount = await total([v]);
+    const t = await scan(amount);
+    // 先扫了全款，又登记了一笔现金 5 元：多了 5 元，都在扫码那笔里
+    const payments = [
+      { method: 'cash', amount: 500, ref: '' },
+      { method: 'wechat', amount, ref: '', payTxId: t.id },
+    ];
+    // 不带：照旧按「收款合计多了」拒绝
+    const plain = await checkout([v], amount, payments);
+    expect(plain.status).toBe(422);
+    expect(plain.body.error.code).toBe('NOT_SETTLED');
+    // 带的对不上（页面过时）：拒绝
+    const stale = await checkout([v], amount, payments, { scanRefund: 400 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toMatchObject({ code: 'SCAN_REFUND_CHANGED', details: { over: 500 } });
+
+    const done = await checkout([v], amount, payments, { scanRefund: 500 });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.payments).toMatchObject([
+      { method: 'cash', amount: 500 },
+      { method: 'wechat', amount: amount - 500 },
+    ]);
+    expect(done.body.overScanRefunds).toEqual([{ method: 'wechat', amount: 500, status: 'done' }]);
+    const tx = await txOf(t.id);
+    expect(tx).toMatchObject({ refundCents: 500, consumed: { id: done.body.id }, refunds: [{ status: 'done', amountCents: 500 }] });
+    expect(await openIds()).not.toContain(t.id);
+
+    // 日报「收款中原路退回」
+    const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
+    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as { groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[] };
+    const back = report.groups.find((g) => g.kind === 'pay_refund_back')!.items.find((x) => x.docNo === t.outTradeNo)!;
+    expect(back.amount).toBe(500);
+    expect(back.description).toContain('结账多扫');
+    expect(back.description).toContain(done.body.checkoutNo);
+
+    // 退款单：扫码那笔只剩要收的那部分能原路退
+    const opts = (await api(ctx.app, duty, 'GET', `/api/frontdesk/checkouts/${done.body.id}/refund-options`)).body;
+    expect(opts.terminal).toEqual([{ method: 'wechat', refundable: amount - 500 }]);
+  });
+
+  it('一笔扫码整笔都多了：不记收款、整笔退回，照样算这张单用掉的（不再出现在待处理里）；多出的不是扫码收的不能自动退', async () => {
+    const v = await enter();
+    const amount = await total([v]);
+    const a = await scan(amount);
+    const b = await scan(300);
+    const payments = [
+      { method: 'wechat', amount, ref: '', payTxId: a.id },
+      { method: 'wechat', amount: 300, ref: '', payTxId: b.id },
+    ];
+    const done = await checkout([v], amount, payments, { scanRefund: 300 });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.payments).toMatchObject([{ method: 'wechat', amount }]);
+    expect(done.body.payments).toHaveLength(1);
+    expect(done.body.overScanRefunds).toEqual([{ method: 'wechat', amount: 300, status: 'done' }]);
+    expect(await txOf(b.id)).toMatchObject({ refundCents: 300, consumed: { id: done.body.id } });
+    expect(await openIds()).not.toContain(b.id);
+
+    // 多出的是现金（扫码那笔不够扣）：不能自动退
+    const v2 = await enter();
+    const amount2 = await total([v2]);
+    const c = await scan(100);
+    const bad = await checkout(
+      [v2],
+      amount2,
+      [
+        { method: 'wechat', amount: 100, ref: '', payTxId: c.id },
+        { method: 'cash', amount: amount2 + 200, ref: '' },
+      ],
+      { scanRefund: 300 },
+    );
+    expect(bad.status).toBe(422);
+    expect(bad.body.error.code).toBe('NOT_SETTLED');
+    expect((await txOf(c.id)).refundCents).toBe(0);
+  });
+
+  it('多扫的退款没退成：照样结账，小票写明、留在待处理；反结账以后剩下的那部分回到「没入账」，原路退回只退剩下的', async () => {
+    const v = await enter();
+    const amount = await total([v]);
+    const t = await scan(amount, '3333');
+    const done = await checkout(
+      [v],
+      amount,
+      [
+        { method: 'cash', amount: 800, ref: '' },
+        { method: 'wechat', amount, ref: '', payTxId: t.id },
+      ],
+      { scanRefund: 800 },
+    );
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.overScanRefunds).toEqual([{ method: 'wechat', amount: 800, status: 'failed' }]);
+    expect(await openIds()).toContain(t.id);
+
+    const voided = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${done.body.id}/void`, { clientKey: randomUUID(), reason: '结错了账', expectedTotal: amount });
+    expect(voided.status, JSON.stringify(voided.body)).toBe(200);
+    expect(await txOf(t.id)).toMatchObject({ consumed: null, refundCents: 800 });
+    // 交班前要处理的：剩下的那部分算没入账
+    const [gate] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pay_transactions WHERE id = ${t.id} AND status = 'paid' AND consumed_kind IS NULL AND refund_cents < amount_cents`;
+    expect(gate!.n).toBe(1);
+    // 剩下的不能再挂到结账上
+    const again = await checkout([v], amount, [{ method: 'wechat', amount, ref: '', payTxId: t.id }]);
+    expect(again.body.error.code).toBe('PAY_TX_REFUNDED');
+    // 原路退回：只退剩下的
+    const back = await api(ctx.app, duty, 'POST', `/api/pay/terminal/${t.id}/refund`, { clientKey: randomUUID(), reason: '反结账后退给客人' });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body.refundCents).toBe(amount);
+    expect(back.body.refunds.map((r: { amountCents: number }) => r.amountCents)).toEqual([800, amount - 800]);
+  });
+});

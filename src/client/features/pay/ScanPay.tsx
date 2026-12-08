@@ -456,7 +456,7 @@ export function UnsettledPayBanner() {
       </LoadFailed>
     );
   if (!on || !rows.length) return null;
-  const unconsumed = rows.filter((t) => t.status === 'paid' && !t.consumed && t.refundCents === 0).length;
+  const unconsumed = rows.filter((t) => t.status === 'paid' && !t.consumed && t.refundCents < t.amountCents).length;
   const paying = rows.filter((t) => t.status === 'paying').length;
   const failedRefunds = rows.flatMap((t) => t.refunds.filter((r) => r.status === 'failed' || r.status === 'pending')).length;
   return (
@@ -527,6 +527,12 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: bo
                 <span className="font-semibold">
                   {PAYMENT_METHOD_LABELS[t.provider]} {formatYuan(t.amountCents)}
                 </span>
+                {/* CX52：结账多扫已退回一部分、后来又反结账的，写明还剩多少没入账 */}
+                {t.refundCents > 0 && t.refundCents < t.amountCents && (
+                  <span className="text-ink-3">
+                    已退 {formatYuan(t.refundCents)}，还剩 {formatYuan(t.amountCents - t.refundCents)}
+                  </span>
+                )}
                 <span className="num text-ink-3">{t.providerTradeNo ?? t.outTradeNo}</span>
                 <span className="text-ink-3">
                   {t.staffName} · {formatDateTime(t.createdAt)}
@@ -537,7 +543,7 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: bo
                     查结果
                   </Button>
                 )}
-                {canRefundScan(t, meId, canRefund) && t.status === 'paid' && !t.consumed && t.refundCents === 0 && (
+                {canRefundScan(t, meId, canRefund) && t.status === 'paid' && !t.consumed && t.refundCents < t.amountCents && (
                   <Button size="sm" variant="secondary" onClick={() => setRefunding(t)} data-testid={`pay-refund-${t.id}`}>
                     原路退回
                   </Button>
@@ -582,7 +588,7 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: bo
       <ReasonDialog
         open={!!refunding}
         onClose={() => setRefunding(null)}
-        title={refunding ? `原路退回 ${formatYuan(refunding.amountCents)}` : ''}
+        title={refunding ? `原路退回 ${formatYuan(refunding.amountCents - refunding.refundCents)}` : ''}
         description="钱退回客人的微信 / 支付宝；退了以后这一笔不能再入账。"
         confirmLabel="原路退回"
         testId="pay-refund"

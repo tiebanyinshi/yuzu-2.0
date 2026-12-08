@@ -277,7 +277,7 @@ export function CashierDeskPage() {
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
   const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
   const block = open ? checkoutBlock({ p, picked: payIds.length, needsTicket, backfillBlocked: backfill.state.active && !backfill.request, canCheckout: can('frontdesk.checkout') }) : null;
-  const ready = paying && total !== null && pay.remaining === 0 && pay.ok && !preview.isFetching && shiftReady.ready && !block;
+  const ready = paying && total !== null && pay.settled && pay.ok && !preview.isFetching && shiftReady.ready && !block; // CX52：多扫的也能结
 
   const startPay = () => {
     if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
@@ -346,6 +346,7 @@ export function CashierDeskPage() {
         tickets: [],
         expectedTotal: total! + pay.serviceFee.amount, // 含这次的服务费（CX03 按收款里的优惠算，服务端同样算、对不上拒绝）
         payments,
+        ...(pay.overScan > 0 ? { scanRefund: pay.overScan } : {}), // CX52：多扫的结账时原路退回（服务端核对同一个数）
         ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
         note: payByNote(payByMap, codeOf),
         ...(waitingNos.length ? { confirmUnstarted: waitingNos } : {}),

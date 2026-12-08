@@ -17,6 +17,7 @@ import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './la
 import type { BackfillMark } from './backfill';
 import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
 import type { SpendQuota } from './spend-quota';
+import type { PayRefundStatus } from './integrations';
 import { TICKET_AUTH_ENABLED } from './grants';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
@@ -603,6 +604,8 @@ export interface CheckoutDetail {
   remainingMates: string[];
   /** 这张结账单的退款单（v0.7.20，含已作废的） */
   refunds: RefundSummary[];
+  /** 收银台改版 CX52：结账时多扫、自动原路退回的（分）；没有为空。8.4.44 以前的服务端不带 */
+  overScanRefunds?: { method: 'wechat' | 'alipay'; amount: number; status: PayRefundStatus }[];
 }
 
 export interface CheckoutSummary {

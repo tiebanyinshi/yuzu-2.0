@@ -254,6 +254,9 @@ export function usePayRows(opts: {
   const due = opts.total === null ? null : opts.total + serviceFee.amount;
   const roundOff = due === null ? 0 : checkoutRoundOff(due, benefitPays, withServiceFees(opts.roundOff, serviceFee.byVisit)).amount;
   const remaining = due === null ? null : due - roundOff - paid;
+  // 收银台改版 CX52：多收的不超过扫码到账的那几笔时，是「多扫」：照样能结，多出的结账时自动原路退回（服务端核对同一个数）
+  const scanPaid = rows.reduce((n, r, i) => (r.payTx ? n + Math.max(0, rowCents[i] ?? 0) : n), 0);
+  const overScan = remaining !== null && remaining < 0 && -remaining <= scanPaid ? -remaining : 0;
   const splitOf = (r: PayRow, cents: number | null) =>
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
@@ -411,6 +414,10 @@ export function usePayRows(opts: {
     rowCents,
     paid,
     remaining,
+    /** CX52：多扫的金额（分，没有为 0）；结账时带上 scanRefund，多出的原路退回 */
+    overScan,
+    /** 收齐了：正好收齐，或只是多扫（多扫的结账时原路退回） */
+    settled: remaining === 0 || overScan > 0,
     /** 这次自动抹掉的零头（分，没开或没抹为 0） */
     roundOff,
     /** 这次的服务费（按登记的优惠扣完以后算；没开为 0）与要收的（total + 服务费，没取到核对为 null） */

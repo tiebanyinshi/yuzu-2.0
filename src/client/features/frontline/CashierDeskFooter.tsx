@@ -534,6 +534,12 @@ export function CashierDeskCheckout({
                         <dd className="num">{formatYuan(pay.rowCents[i] ?? 0)}</dd>
                       </div>
                     ))}
+                    {pay.overScan > 0 && (
+                      <div className="flex justify-between gap-3 font-bold text-clay" data-testid="settle-overscan">
+                        <dt>多扫，结清后自动原路退回</dt>
+                        <dd className="num">{formatYuan(pay.overScan)}</dd>
+                      </div>
+                    )}
                     {change > 0 && (
                       <div className="flex justify-between gap-3 font-bold text-ink" data-testid="settle-change">
                         <dt>找零</dt>

@@ -124,7 +124,7 @@ export function TableCheckoutDialog({
     coupons: p?.storeCoupons ?? null,
   });
   const { remaining, problems } = pay;
-  const ready = total !== null && remaining === 0 && pay.ok && !preview.isFetching && shiftReady.ready && (short === 0 || topUp);
+  const ready = total !== null && pay.settled && pay.ok && !preview.isFetching && shiftReady.ready && (short === 0 || topUp);
   const names = (p?.sessions ?? []).map((s) => s.tableName);
 
   const toggle = (id: number) => {
@@ -139,7 +139,15 @@ export function TableCheckoutDialog({
     const tagCodes = p.sessions.map((s) => `桌 ${s.tableName}`);
     const detail = await op.submit((key) => ({
       url: '/api/dining/tables/checkout',
-      body: { clientKey: key, sessionIds: ids, expectedTotal: total!, payments: pay.payments(), note: note.trim(), ...(short > 0 && topUp ? { minSpendTopUp: true } : {}) },
+      body: {
+        clientKey: key,
+        sessionIds: ids,
+        expectedTotal: total!,
+        payments: pay.payments(),
+        ...(pay.overScan > 0 ? { scanRefund: pay.overScan } : {}),
+        note: note.trim(),
+        ...(short > 0 && topUp ? { minSpendTopUp: true } : {}),
+      },
       tagCodes,
       summary: `桌台结账 ${ids.length} 桌（${pay.methods.join(' + ') || '免收'}）`,
       amount: total!,
@@ -198,6 +206,11 @@ export function TableCheckoutDialog({
               <>
                 还差 <Money cents={remaining} className="font-bold text-clay" />
               </>
+            ) : pay.overScan > 0 ? (
+              <span data-testid="checkout-overscan">
+                多扫 <Money cents={pay.overScan} className="font-bold text-clay" />
+                ，结账后自动原路退回
+              </span>
             ) : remaining < 0 ? (
               <>
                 多收 <Money cents={-remaining} className="font-bold text-clay" />

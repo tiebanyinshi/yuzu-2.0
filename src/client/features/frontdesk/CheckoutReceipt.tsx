@@ -211,6 +211,16 @@ export function CheckoutReceipt({ detail, showLines = true, footer }: { detail: 
               )}
             </div>
           ))}
+          {(detail.overScanRefunds ?? []).map((r, i) => (
+            <p key={`overscan-${i}`} className="flex flex-wrap items-baseline gap-2 text-clay" data-testid="checkout-overscan-refund">
+              <span className="font-semibold">多扫退回</span>
+              <span className="min-w-0 flex-1 truncate text-[12px]">
+                {CHECKOUT_METHOD_LABELS[r.method]}原路退回
+                {r.status === 'done' ? '' : r.status === 'offline' ? '（改成线下已退）' : r.status === 'failed' ? '（没退成，去「扫码收款待处理」）' : '（退款中）'}
+              </span>
+              <Money cents={r.amount} className="font-bold" />
+            </p>
+          ))}
           <p className="flex items-baseline justify-between border-t border-dashed border-line pt-1.5">
             <span className="font-bold">合计</span>
             <span data-testid="checkout-receipt-total">

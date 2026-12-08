@@ -381,7 +381,7 @@ export async function releasePayTxs(tx: Tx, kind: PayPurpose, targetId: number, 
 /** 交班前：这个班次还有没入账、还在支付中的扫码收款 */
 export async function unsettledPayOfShift(db: Db, shiftId: number): Promise<{ unconsumed: number; paying: number }> {
   const [r] = await db<{ unconsumed: number; paying: number }[]>`
-    SELECT count(*) FILTER (WHERE status = 'paid' AND consumed_kind IS NULL AND refund_cents = 0)::int AS unconsumed,
+    SELECT count(*) FILTER (WHERE status = 'paid' AND consumed_kind IS NULL AND refund_cents < amount_cents)::int AS unconsumed,
            count(*) FILTER (WHERE status = 'paying')::int AS paying
     FROM pay_transactions WHERE shift_id = ${shiftId}`;
   return r!;
@@ -399,6 +399,24 @@ async function insertRefund(tx: Tx, a: { txId: number; amountCents: number; reas
     VALUES (${id}, ${a.txId}, ${refundNo(id)}, ${a.amountCents}, ${a.reason}, ${a.refundId}, ${a.clientKey}, ${a.staffId})`;
   await tx`UPDATE pay_transactions SET refund_cents = refund_cents + ${a.amountCents}, updated_at = now() WHERE id = ${a.txId}`;
   return Number(id);
+}
+
+/**
+ * 收银台改版 CX52：结账时多扫的部分原路退回（调用方在结账事务里、已用 lockPayTxForUse 锁好这笔交易）。
+ * 写待退与审计（日报「收款中原路退回」），返回待退的记录，结账提交以后 processRefunds 去支付方退。
+ */
+export async function refundOverScan(tx: Tx, a: { txId: number; amountCents: number; staffId: number; checkoutNo: string; date: string }): Promise<number> {
+  const id = await insertRefund(tx, { txId: a.txId, amountCents: a.amountCents, reason: `结账多扫，自动原路退回（${a.checkoutNo}）`, refundId: null, clientKey: null, staffId: a.staffId });
+  const [t] = await tx<{ outTradeNo: string }[]>`SELECT out_trade_no FROM pay_transactions WHERE id = ${a.txId}`;
+  await writeAudit(tx, {
+    staffId: a.staffId,
+    action: 'pay_terminal',
+    targetType: 'pay_transaction',
+    targetId: a.txId,
+    detail: { op: 'refund_overscan', outTradeNo: t!.outTradeNo, amountCents: a.amountCents, checkoutNo: a.checkoutNo },
+    businessDate: a.date,
+  });
+  return id;
 }
 
 /**
@@ -504,14 +522,16 @@ export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, a
     if (!can(actor, 'frontdesk.refund')) await assertSelfRefund(tx, t, actor);
     if (t.status !== 'paid') throw conflict('PAY_TX_NOT_PAID', '这笔没到账，不用退');
     if (t.consumedKind) throw conflict('PAY_TX_USED', '这笔已经入账了：要退请开退款单（原路退回）或反结账');
-    if (Number(t.refundCents) > 0) throw conflict('PAY_TX_REFUNDED', '这笔已经申请过原路退回');
-    const id = await insertRefund(tx, { txId, amountCents: Number(t.amountCents), reason: input.reason, refundId: null, clientKey: input.clientKey, staffId: actor.id });
+    // CX52：结账时多扫的部分已经原路退了、后来又反结账解开的，退剩下的
+    const left = Number(t.amountCents) - Number(t.refundCents);
+    if (left <= 0) throw conflict('PAY_TX_REFUNDED', '这笔已经申请过原路退回');
+    const id = await insertRefund(tx, { txId, amountCents: left, reason: input.reason, refundId: null, clientKey: input.clientKey, staffId: actor.id });
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'pay_terminal',
       targetType: 'pay_transaction',
       targetId: txId,
-      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: Number(t.amountCents), reason: input.reason },
+      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: left, reason: input.reason },
       ip,
       // CX70：进那一天的日报「收款中原路退回」
       businessDate: await refundDate(tx, deps),
@@ -607,7 +627,7 @@ export function registerPayTerminalRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/pay/terminal/open', { preHandler: payers }, async () =>
     views(
       sql,
-      sql`(t.status = 'paid' AND t.consumed_kind IS NULL AND t.refund_cents = 0) OR t.status = 'paying' OR EXISTS (SELECT 1 FROM pay_refunds r WHERE r.tx_id = t.id AND r.status IN ('pending', 'failed'))`,
+      sql`(t.status = 'paid' AND t.consumed_kind IS NULL AND t.refund_cents < t.amount_cents) OR t.status = 'paying' OR EXISTS (SELECT 1 FROM pay_refunds r WHERE r.tx_id = t.id AND r.status IN ('pending', 'failed'))`,
     ),
   );
   app.get('/api/pay/terminal/:id', { preHandler: payers }, async (req) => refreshPay(deps, parse(idParam, req.params).id));
