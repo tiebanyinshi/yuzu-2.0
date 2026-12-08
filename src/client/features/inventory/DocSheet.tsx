@@ -371,6 +371,12 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                         待判 / 待检 {formatQty(Number(l.holdMilli))} {l.inventoryUnit}（暂不入库；验完合格的再做一张收货单）
                       </p>
                     )}
+                    {/* 入库位置（2026-12-07 库存入库优化 P02）：仓库 + 货架 */}
+                    {doc.docType === 'receipt' && l.shelf && (
+                      <p className="col-span-full text-ink-2" data-testid="doc-line-shelf">
+                        入库位置：{doc.warehouse?.name ?? '总仓'} · 货架 {l.shelf}
+                      </p>
+                    )}
                     {doc.docType === 'receipt' && (
                       <p className="col-span-full text-ink-3" data-testid="doc-line-measure">
                         {RECEIPT_MEASURE_LABELS[measureOf(l, l.weighed)]}

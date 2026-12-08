@@ -1,0 +1,88 @@
+// 库存入库优化（店主 2026-12-07《库存入库功能优化需求说明》，docs/INBOUND.md）的浏览器验收：
+//   ① 收货不关联采购单（库管入库开着）：输入名称加一行，查不到时提示「物品未建档」；焦点在数量框时「扫」物料编号，
+//      扫进来的字不落在数量框里，而是另加一行（P01 扫码防串、P03 每扫一次一行）；
+//   ② 勾选两行批量填货架位置，再单独改第 2 行，确认入库；货架位置是一段选填的说明文字
+//      （店主 2026-12-08：不建货架档案、选填），单据详情上显示；
+//   ③ 库存 → 按货架筛：第 1 个位置上有这次入的数量。
+// 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。只收别的用例不用的棉签小包（M006）、一次性内裤（M007），
+// 不改别的用例要看的「上次价格」。会登记单据，只在门店电脑尺寸执行；货架位置带时间戳，重跑不撞。
+import { expect, test, type Page } from '@playwright/test';
+import { swipe } from './card-reader';
+import { passPortal } from './portal';
+import { addReceiptPhoto } from './receipt-photo';
+
+async function login(page: Page) {
+  await page.goto('/login');
+  await page.fill('#username', 'linlan');
+  await page.fill('#password', 'yuzu2026');
+  await page.getByRole('button', { name: '登录' }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
+}
+
+test.describe('库存入库优化（2026-12-07）', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
+
+  test('不关联采购单收货（查找、扫码加行、批量填货架位置）→ 按货架查库存', async ({ page }) => {
+    test.setTimeout(120_000);
+    const tag = String(Date.now()).slice(-5);
+    const places = [`E${tag} 干货架一层`, `E${tag} 冷库二层`];
+    await login(page);
+    // ① 收货：不关联采购单
+    await page.goto('/inventory/new/receipt');
+    await page.locator('#supplier').selectOption({ index: 2 });
+    await expect(page.getByTestId('receipt-po')).toHaveValue('');
+    await expect(page.getByTestId('receipt-po').locator('option').first()).toHaveText('不关联采购单');
+    const picker = page.getByLabel('添加物料');
+    await picker.fill(`没有这个物品${tag}`);
+    await expect(page.getByTestId('inbound-not-found')).toContainText('物品未建档，请先到物品档案建档');
+    await expect(page.getByTestId('inbound-create-material')).toBeVisible();
+    await picker.fill('棉签');
+    await expect(page.getByTestId('inbound-option').first()).toContainText('M006');
+    await page.keyboard.press('Enter');
+    // 焦点已经在第 1 行的送达数量（填数量用 fill：不发按键，不会和后面的扫码连成一串）
+    const qty = page.getByRole('textbox', { name: /^送达数量/ });
+    await expect(qty.first()).toBeFocused();
+    await qty.first().fill('3');
+    // 扫码枪：焦点在数量框里扫物料编号。扫进去的字要撤回，改成另加一行，焦点到新行的数量
+    await swipe(page, 'M007');
+    await expect(page.getByTestId('receipt-place')).toHaveCount(2);
+    await expect(qty.first()).toHaveValue('3');
+    await expect(qty.nth(1)).toBeFocused();
+    await qty.nth(1).fill('1');
+    await page
+      .getByLabel(/^单价（元\//)
+      .nth(0)
+      .fill('12.5');
+    await page
+      .getByLabel(/^单价（元\//)
+      .nth(1)
+      .fill('20');
+    await addReceiptPhoto(page);
+
+    // ② 货架位置选填：没填也能提交；勾选两行批量填，再单独改第 2 行
+    await expect(page.getByRole('button', { name: /确认收货/ })).toBeEnabled();
+    await page.getByLabel('全选明细行').check();
+    await page.getByTestId('batch-shelf-input').fill(places[0]!);
+    await page.getByTestId('batch-shelf-apply').click();
+    await expect(page.getByTestId('receipt-shelf').nth(0)).toHaveValue(places[0]!);
+    await expect(page.getByTestId('receipt-shelf').nth(1)).toHaveValue(places[0]!);
+    await page.getByTestId('receipt-shelf').nth(1).fill(places[1]!);
+    await expect(page.getByTestId('receipt-warehouse').first()).toContainText('总仓');
+    await page.getByRole('button', { name: /确认收货/ }).click();
+    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
+    await page.getByRole('button', { name: '查看单据' }).click();
+    await expect(page.getByTestId('doc-line-shelf').first()).toContainText(`货架 ${places[0]}`);
+    await expect(page.getByTestId('doc-line-shelf').nth(1)).toContainText(`货架 ${places[1]}`);
+
+    // ③ 库存 → 按货架
+    await page.goto(`/inventory/stock?shelf=${encodeURIComponent(places[0]!)}`);
+    await expect(page.getByTestId('shelf-select')).toHaveValue(places[0]!);
+    const list = page.getByRole('list', { name: '物料库存' });
+    await expect(list.getByRole('button')).toHaveCount(1);
+    await expect(list).toContainText('棉签小包');
+    await expect(list.getByTestId('shelf-qty')).toContainText('这个货架');
+    await page.getByTestId('shelf-select').selectOption(places[1]!);
+    await expect(list).toContainText('一次性内裤');
+  });
+});
