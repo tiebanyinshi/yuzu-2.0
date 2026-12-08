@@ -140,7 +140,8 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
     await page.goto(`/inventory/new/receipt?po=${po2.id}`);
     await expect(page.getByText(/称重的物料按实际称重填，可以比订购数量多出 10%/)).toBeVisible();
     await page.getByLabel('送达数量').fill('11.5');
-    await expect(page.getByText(/超出称重容差 10%/)).toBeVisible();
+    // 行上的提示（底部的「第 1 行需要修改：…」也带这句，库存入库优化 2026-12-07 P03 列行号）
+    await expect(page.getByText('超出称重容差 10%（最多还能收 11 斤）', { exact: true })).toBeVisible();
     await page.getByLabel('送达数量').fill('10.8');
     await expect(page.getByText(/超出称重容差/)).toHaveCount(0);
   });
