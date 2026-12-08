@@ -39,7 +39,8 @@ afterAll(async () => {
 describe('阈值（WB4）', () => {
   it('没改过的等于原来的常量（升级后行为不变），升级审核默认财总；员工能读到现在的阈值', async () => {
     const cfg = await config();
-    expect(cfg.rules).toEqual({ ...OLD, pettyEscalationRole: 'finance_chief' });
+    // 业财法 V2.0 第 1 批加的微信特批补登期限：预置 5 个工作日（原来写死 1 个）
+    expect(cfg.rules).toEqual({ ...OLD, pettyEscalationRole: 'finance_chief', specialBackfillWorkdays: 5 });
     expect(cfg.defaults).toEqual(cfg.rules);
     expect(cfg.rulesUpdatedBy).toBe(null);
     expect(cfg.flows.every((f: { active: unknown }) => f.active === null)).toBe(true);
@@ -96,7 +97,7 @@ describe('阈值（WB4）', () => {
     const over = await petty(c('gf_clerk'), d, { amountCents: 1 });
     expect(labels(await doc(over.body.docId)).at(-1)).toBe('财总＋CFO 合并特批');
     expect((await putRules({ ...OLD, pettyEscalationRole: 'finance_chief' })).status).toBe(200);
-    expect((await config()).rules).toEqual({ ...OLD, pettyEscalationRole: 'finance_chief' });
+    expect((await config()).rules).toEqual({ ...OLD, pettyEscalationRole: 'finance_chief', specialBackfillWorkdays: 5 });
   });
 });
 
