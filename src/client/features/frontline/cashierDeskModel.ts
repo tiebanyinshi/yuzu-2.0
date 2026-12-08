@@ -101,9 +101,11 @@ const SCAN_ON_COUNT = 7;
  * 这台店现在能用的收款方式，和每种不能用的原因（null = 能用）。
  * scan：通道开着是 'on'；没开 'off'；还在查 'loading'；没查到 'error'（后三种都不能扫码收）
  */
-export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true) {
+export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true, manual: { allowed: boolean; fault: string | null } = { allowed: false, fault: null }) {
   const accountOff = canOnAccount ? null : '挂账要「挂账」权限（店主、店总、值班经理），请他们来收';
-  const list: readonly PayMethod[] = scan === 'on' ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
+  // 收银台改版 CX74：通道开着时不列微信、支付宝；通道出故障（或后台关了「不许手工登记」）时服务端放开，这里也列出来
+  const list: readonly PayMethod[] = scan === 'on' && !manual.allowed ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
+  const faultNote = scan === 'on' && manual.fault ? `扫码通道${manual.fault}：客人付款码扫不了的，用收款机或扫码牌收，到账后选微信或支付宝登记（进日报）` : null;
   const scanOff =
     scan === 'on'
       ? null
@@ -122,6 +124,8 @@ export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAcco
     list,
     offOf,
     scanOff,
+    /** CX74：通道开着、但此刻有故障（自动放开了手工登记）时的提示；没有是 null */
+    faultNote,
     /** 还在查扫码通道开没开：这时没自己选过方式就不收（查到是开着的，默认会变成扫码支付） */
     loading: scan === 'loading',
     /** 选着的那一种（null = 还没自己选，用默认的：能用的第一种）；选着的那种不能用了也回到默认 */
@@ -311,8 +315,11 @@ export type StagedCoupon = {
 /** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
 export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };
 /** 收款时等扫码或等 POS 的那一步 */
-/** refRequired：第三方支付的交易号必填（1205-16，店主 2026-12-05：不能空着回车就结账）；POS 机的参考号照旧可以不输 */
-export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean };
+/**
+ * refRequired：交易号 / 参考号必填。第三方支付 1205-16（店主 2026-12-05）起必填；收银台改版 CX73（店主 2026-12-07）起 POS 机的参考号、
+ * 手工登记的微信 / 支付宝的单号也必填（每天导出对账）。method：这一步记成哪种收款（POS 机、第三方支付记银行卡；微信、支付宝照原样）
+ */
+export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay' };
 
 /** 次卡这次抵多少：权益里选的每张卡各抵几次，按柚子同一个算法分好；一张都没选上是 null */
 export function countCardOf(p: CheckoutPreview | undefined, activeUses: Record<number, number>) {

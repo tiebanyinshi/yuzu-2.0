@@ -58,6 +58,10 @@ export interface PayTxView {
 export interface PayTerminalStatus {
   mode: IntegrationMode;
   enabled: boolean;
+  /** 收银台改版 CX74：通道能用时此刻的故障（调用失败、支付中卡住）；没有是 null */
+  fault?: string | null;
+  /** 收银台改版 CX74：此刻能不能手工登记微信 / 支付宝（结账、充值；通道正常且后台开关开着时不能） */
+  manualAllowed?: boolean;
 }
 
 /** 付款码：微信 18 位（10–15 开头）、支付宝 16–24 位（25–30 开头）；这里只核对是数字、长度合理 */

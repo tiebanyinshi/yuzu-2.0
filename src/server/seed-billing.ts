@@ -125,7 +125,8 @@ async function seedBilling(sql: Sql, config: AppConfig, options: { now?: Date })
     const preview = await previewCheckout(deps, visitIds, ctx.at);
     const total = preview.totalAmount;
     const filled = payments!.map((p) => (p.amount === 0 ? { ...p, amount: total - payments!.reduce((s, x) => s + x.amount, 0) } : p));
-    return checkout(deps, { clientKey: randomUUID(), visitIds, expectedTotal: total, payments: filled, note: NOTE }, ctx);
+    // 演示补的是历史单：不受 CX74（模拟模式下扫码通道算正常）
+    return checkout(deps, { clientKey: randomUUID(), visitIds, expectedTotal: total, payments: filled, note: NOTE }, ctx, { history: true });
   };
 
   // 交班：陈茵 5 小时前开班（备用金 500 元）；张经理 1 小时前开班
@@ -154,7 +155,7 @@ async function seedBilling(sql: Sql, config: AppConfig, options: { now?: Date })
     [
       { method: 'wallet', memberId, amount: 120000, expectedSplit: { principal: split.principal, bonus: split.bonus } },
       { method: 'coupon', platform: 'meituan', code: 'MT2026102900001', dealName: '含餐门票 24 小时', amount: 89900 },
-      { method: 'wechat', amount: 0, ref: '尾号 6618' },
+      { method: 'wechat', amount: 0, ref: '4200002026106618' },
     ],
     as(cashier, 15),
   );
@@ -169,19 +170,19 @@ async function seedBilling(sql: Sql, config: AppConfig, options: { now?: Date })
     as(clerk, 150),
     TICKET_AUTH_ENABLED ? await grant('ticket_discount', clerk, { items: [{ tagCode: 'A8069', ticketTypeId: ticket.get('儿童免票（1 米以下）')! }], reason: '1 米以下儿童，与爸爸同行' }) : null,
   );
-  await pay(family, [{ method: 'alipay', amount: 0 }], as(cashier, 10));
+  await pay(family, [{ method: 'alipay', amount: 0, ref: '2026102922001' }], as(cashier, 10));
 
   // ④ 过夜客：在店 25 小时 52 分（24 小时档 + 12 小时档 = 599 + 499）+ 山野简餐 ×2 = 1194，银行卡
   const [s4] = await open([{ tagCode: 'A8070', zone: 'male', ticket: '不含餐', guestLabel: '过夜客' }], as(clerk, 1560));
   await charge(s4!, [['山野简餐', 2]], as(clerk, 900));
-  await pay([s4!], [{ method: 'bank_card', amount: 0 }], as(cashier, 8));
+  await pay([s4!], [{ method: 'bank_card', amount: 0, ref: '000123456789' }], as(cashier, 8));
 
   // ⑤ 现金结账后发现客人实际用微信付的：值班经理反结账，改为微信重新结账（不含餐 499 + 搓背 58 = 557；门票按第一次结账的时刻计算）
   const [s5] = await open([{ tagCode: 'A8071', zone: 'male', ticket: '不含餐', guestLabel: '散客乙' }], as(clerk, 100));
   await charge(s5!, [['搓背', 1]], as(clerk, 90));
   const wrong = await pay([s5!], [{ method: 'cash', amount: 0 }], as(cashier, 30));
   await voidCheckout(deps, wrong.id, { reason: '收款方式记错，客人实际用微信支付' }, as(duty, 25));
-  await pay([s5!], [{ method: 'wechat', amount: 0 }], as(cashier, 24));
+  await pay([s5!], [{ method: 'wechat', amount: 0, ref: '4200002026102900' }], as(cashier, 24));
 
   // ⑥ 抹零：不含餐 499 + 柚子气泡水 22 = 521，值班经理授权优惠 21 元，现金 500
   const [s6] = await open([{ tagCode: 'A8072', zone: 'male', ticket: '不含餐', guestLabel: '散客丙' }], as(clerk, 60));

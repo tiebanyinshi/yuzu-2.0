@@ -129,6 +129,8 @@ const RulesInput = z.object({
   bigChangeCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(1, '金额要大于 0').max(10_000_00, '最多 ¥10,000'),
   // 8.2.30 交班盲点：开了以后交班先填实点、再显示应有与差额
   shiftBlind: z.boolean('请选开或关'),
+  // 收银台改版 CX74：扫码通道正常时不许手工登记微信 / 支付宝（默认开）
+  manualScanPayBlock: z.boolean('请选开或关'),
   // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
   billUnlockRequireAuth: z.boolean('请选开或关'),
   ticketDowngradeRequireAuth: z.boolean('请选开或关'),

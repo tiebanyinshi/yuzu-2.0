@@ -9,6 +9,9 @@ import {
   COUPON_CODE_PATTERN,
   COUPON_PLATFORM_LABELS,
   COUPON_PLATFORMS,
+  isManualEpay,
+  isPosRef,
+  MANUAL_EPAY_REF_REQUIRED,
   normalizeCouponCode,
   type CheckoutMethod,
   type CouponPlatform,
@@ -33,7 +36,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, Input, Kbd, MoneyInput, Select } from '../../components/ui';
 import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
-import { ScanPayButton } from '../pay/ScanPay';
+import { ScanPayButton, usePayTerminalStatus } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
 import { AccountDialog } from '../receivables/AccountDialog';
 
@@ -228,6 +231,9 @@ export function usePayRows(opts: {
 }) {
   const session = useSession();
   const cashRules = useCashRules();
+  // 收银台改版 CX74：扫码通道正常、后台开关开着时不能手工登记微信 / 支付宝（服务端也拦；补录不管）
+  const terminal = usePayTerminalStatus(opts.open && !opts.backfill);
+  const manualScanBlocked = !opts.backfill && terminal.data?.manualAllowed === false;
   const [rows, setRows] = useState<PayRow[]>([]);
   useResetOnOpen(opts.open, () => setRows([]));
   // 储值那几笔记的是加上那一刻的会员快照；结账核对重取以后（例如收款途中「去充值」充完值）换成最新的余额与额度，
@@ -281,8 +287,9 @@ export function usePayRows(opts: {
       if (rows.filter((x) => x.method === 'on_account').length > 1) return '一张结账单只能挂一笔账，请合并金额';
     }
     if (r.method === 'other' && !r.ref.trim()) return '「其他」收款请在备注里写明收的是什么';
-    // 8.2.27：银行卡（POS）填了参考号的，要是 4–20 位字母或数字（敲成金额、多敲了空格的这里拦下）
-    if (r.method === 'bank_card' && r.ref.trim() && !POS_REF_PATTERN.test(normalizeTagCode(r.ref))) return 'POS 参考号要是 4–20 位字母或数字（小票上的「参考号」）';
+    // 收银台改版 CX73：手工登记的微信、支付宝、银行卡（没挂扫码收款的）必填参考号，4–32 位字母或数字（8.2.27 起敲成金额、多敲了空格的这里拦下）
+    if (manualScanBlocked && (r.method === 'wechat' || r.method === 'alipay') && !r.payTx) return '扫码收款通道正常：微信、支付宝请点「扫码收款」扫客人的付款码';
+    if (isManualEpay({ method: r.method, payTxId: r.payTx?.id }) && !isPosRef(r.ref)) return MANUAL_EPAY_REF_REQUIRED;
     if (r.method === 'cash' && r.hkd) {
       // 港元（8.2.30）：实给的港元要登记（交班按港元对实点），折成人民币要够这笔
       const rate = cashRules.hkdRatePpm;
@@ -719,7 +726,7 @@ function PayRowEditor({
             value={row.ref}
             onChange={(e) => onChange({ ref: e.target.value })}
             placeholder={
-              row.method === 'cash' ? '备注（选填）' : row.method === 'other' ? '写明收的是什么（必填）' : row.method === 'bank_card' ? 'POS 参考号（选填，填了能查重）' : '单号后几位（选填）'
+              row.method === 'cash' ? '备注（选填）' : row.method === 'other' ? '写明收的是什么（必填）' : row.method === 'bank_card' ? 'POS 参考号（必填，能查重）' : '支付单号后几位（必填）'
             }
             maxLength={64}
             disabled={locked}
@@ -1177,16 +1184,13 @@ function GiftTag({ gift }: { gift: NonNullable<CheckoutCouponOption['gift']> }) 
   return <span className="rounded bg-lake/10 px-1.5 py-px text-[12px] font-semibold whitespace-nowrap text-lake">签赠 · {gift.segment}</span>;
 }
 
-/** 8.2.27 POS 参考号：4–20 位字母或数字 */
-const POS_REF_PATTERN = /^[0-9A-Z]{4,20}$/;
-
 /**
  * 8.2.27（收银 demo「同一个交易号当天重复要确认」）：银行卡填了参考号，查今天有没有别的单用过——多半是同一笔刷了两次单、
  * 或者抄错了参考号。只提醒，不拦（同一张卡分两次刷，参考号也不同）
  */
 function PosRefCheck({ refText }: { refText: string }) {
   const ref = normalizeTagCode(refText);
-  const ok = POS_REF_PATTERN.test(ref);
+  const ok = isPosRef(ref);
   const q = useQuery({
     queryKey: ['frontdesk', 'payment-ref', ref],
     queryFn: () => api.get<{ count: number; checkoutNos: string[] }>(`/api/frontdesk/payment-ref-check?ref=${encodeURIComponent(ref)}`),

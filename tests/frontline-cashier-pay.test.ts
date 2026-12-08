@@ -52,6 +52,20 @@ describe('收款方式（payMethodsOf）', () => {
   it('通道从没开变成开着：选着的微信（第 8 种）不在了，回到默认扫码支付', () => {
     expect(payMethodsOf('on').resolve(7)).toBe(0);
   });
+
+  it('CX74：通道开着、服务端放开了手工登记（通道故障或后台关了开关）：9 种都列，默认还是扫码支付；故障时写明原因，后台关了开关的不写', () => {
+    const fault = payMethodsOf('on', true, { allowed: true, fault: '刚才调用支付方失败（10 分钟内最近一次）' });
+    expect(fault.list.map((m) => m.id)).toEqual(['scan', 'cash', 'wallet', 'hkd', 'pos1', 'pos2', 'account', 'wechat', 'alipay']);
+    expect(fault.resolve(null)).toBe(0);
+    expect(fault.resolve(7)).toBe(7);
+    expect(fault.faultNote).toMatch(/^扫码通道刚才调用支付方失败.*选微信或支付宝登记（进日报）$/);
+    const switchedOff = payMethodsOf('on', true, { allowed: true, fault: null });
+    expect(switchedOff.list).toHaveLength(9);
+    expect(switchedOff.faultNote).toBeNull();
+    // 默认（服务端拦着）照原来的 7 种、没有提示；通道没开时不看这一项
+    expect(payMethodsOf('on').faultNote).toBeNull();
+    expect(payMethodsOf('off', true, { allowed: false, fault: '有 1 笔扫码收款超过 2 分钟没有结果' }).faultNote).toBeNull();
+  });
 });
 
 describe('收款时的 ⌥ 键（payAltKey）', () => {

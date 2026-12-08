@@ -180,7 +180,7 @@ export function CashierDeskCommandBar({
                 : payStep
                   ? payStep.kind === 'scan'
                     ? '等待扫码：扫客人的付款码'
-                    : '收完直接回车；要记参考号的照 POS 小票输（6–20 位）'
+                    : '收完照 POS 小票或支付凭证输参考号 / 单号（6–32 位，必填），回车'
                   : payRemain <= 0
                     ? '已收齐，回车结清'
                     : payMethod.id === 'cash'
@@ -418,9 +418,11 @@ export function CashierDeskCheckout({
               </div>
               {payStep.kind === 'pos' ? (
                 <p className="mt-1.5 text-[12.5px] text-ink-2" data-testid="pay-pos-hint">
-                  {payStep.refRequired
-                    ? `${payStep.label}的交易号必填：照支付凭证在左边输入框输（6–20 位）再按 Enter；没输交易号不记这一笔、不结账`
-                    : '在 POS 机上刷卡或扫码。收完直接按 Enter；要记参考号的照 POS 小票在左边输入框输（6–20 位）再按 Enter'}
+                  {payStep.method === 'wechat' || payStep.method === 'alipay'
+                    ? `用收款机或扫码牌收${payStep.label}，到账后照支付凭证在左边输入框输单号（6–32 位）再按 Enter；没输单号不记这一笔、不结账`
+                    : payStep.refRequired
+                      ? `${payStep.label}的参考号 / 交易号必填：照 POS 小票或支付凭证在左边输入框输（6–32 位）再按 Enter；没输不记这一笔、不结账`
+                      : '在 POS 机上刷卡或扫码。收完照 POS 小票在左边输入框输参考号（6–32 位，必填）再按 Enter'}
                 </p>
               ) : scan.uncertain ? (
                 <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="scan-uncertain">
@@ -504,6 +506,12 @@ export function CashierDeskCheckout({
               {payMs.scanOff && (
                 <p className="mb-2 text-xs text-ink-3" data-testid="pay-scan-off">
                   {payMs.scanOff}
+                </p>
+              )}
+              {/* 收银台改版 CX74：通道开着但出了故障，服务端自动放开了手工登记微信 / 支付宝 */}
+              {payMs.faultNote && (
+                <p className="mb-2 text-xs font-semibold text-clay" data-testid="pay-scan-fault">
+                  {payMs.faultNote}
                 </p>
               )}
               {reviewing && (

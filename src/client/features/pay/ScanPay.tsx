@@ -13,6 +13,7 @@ import { AUTH_CODE_PATTERN, PAY_REFUND_STATUS_LABELS, PAY_TX_STATUS_LABELS, type
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useLivePoll } from '../../lib/livePoll';
 import { useCan } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -25,12 +26,22 @@ export const payKeys = { status: ['pay', 'status'] as const, open: ['pay', 'open
 
 export function usePayTerminalStatus(enabled = true) {
   const can = useCan();
-  return useQuery({
+  const active = enabled && (can('frontdesk.checkout') || can('recharge.create'));
+  const q = useQuery({
     queryKey: payKeys.status,
     queryFn: () => api.get<PayTerminalStatus>('/api/pay/terminal/status'),
-    enabled: enabled && (can('frontdesk.checkout') || can('recharge.create')),
+    enabled: active,
     staleTime: 60_000,
   });
+  // 收银台改版 CX74：通道出故障时手工登记微信 / 支付宝自动放开，页面在前台时半分钟看一次（第一次由上面的查询取）
+  useLivePoll(
+    async () => {
+      if (active) await q.refetch();
+    },
+    [active],
+    { intervalMs: 30_000, delayMs: 30_000 },
+  );
+  return q;
 }
 
 export const useOpenPayTxs = (enabled = true) => useQuery({ queryKey: payKeys.open, queryFn: () => api.get<PayTxView[]>('/api/pay/terminal/open'), enabled, refetchInterval: 30_000 });

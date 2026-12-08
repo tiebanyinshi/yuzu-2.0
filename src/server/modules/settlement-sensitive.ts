@@ -11,6 +11,23 @@ import type { SettlementAnomaly } from '@shared/types';
 import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
 
+/**
+ * 手工登记的电子支付每天的导出（收银台改版 CX73）：这一天结账时手工记的微信、支付宝、银行卡，一笔一行，和 POS、商户后台对账。
+ * 反结账了的照样列出（状态写「已反结账」）
+ */
+export async function manualEpayExport(db: Db, date: string, timezone: string): Promise<(string | number)[][]> {
+  const rows = await db<{ at: string; checkoutNo: string; method: PaymentMethod; amount: number; ref: string; staffName: string; status: string }[]>`
+    SELECT to_char(c.created_at AT TIME ZONE ${timezone}, 'YYYY-MM-DD HH24:MI:SS') AS at, c.checkout_no, p.method, p.amount, p.ref, s.display_name AS staff_name, c.status
+    FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id JOIN staff s ON s.id = c.operator_id
+    WHERE p.method IN ('wechat', 'alipay', 'bank_card') AND p.pay_tx_id IS NULL AND c.business_date = ${date} AND c.store_id = ${sid()}
+    ORDER BY c.created_at, p.id`;
+  const y = (c: number) => (c / 100).toFixed(2);
+  return [
+    ['营业日', '时间', '结账单号', '方式', '金额（元）', '参考号 / 单号', '收银员', '状态'],
+    ...rows.map((r) => [date, r.at, r.checkoutNo, PAYMENT_METHOD_LABELS[r.method], y(Number(r.amount)), r.ref || '没写单号', r.staffName, r.status === 'voided' ? '已反结账' : '有效']),
+  ];
+}
+
 /** 外出满多久进日报（CX70「外出满 24 小时」） */
 export const AWAY_OVERDUE_HOURS = 24;
 
