@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { ShiftRecord } from '../src/shared/checkout';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
 
@@ -28,8 +29,7 @@ async function offShift(req: APIRequestContext, leaveOnly = false) {
     expect((await req.post(`/api/shifts/${s.id}/leave`, { data: {} })).ok()).toBe(true);
     return;
   }
-  const expected = s.summary.cash.expected;
-  const res = await req.post(`/api/shifts/${s.id}/close`, { data: { countedCash: Math.max(0, expected), expectedCash: expected, note: 'E2E：清理未交的班' } });
+  const res = await closeShiftAtExpected(req, s, 'E2E：清理未交的班');
   expect(res.ok(), await res.text()).toBe(true);
 }
 
@@ -61,8 +61,7 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     const left = board.drawers.find((d) => d.key === k1.key)?.shift;
     if (left) {
       const s = (await (await page.request.get(`/api/shifts/${left.id}`)).json()) as ShiftRecord;
-      const e = s.summary.cash.expected;
-      expect((await page.request.post(`/api/shifts/${left.id}/close`, { data: { countedCash: Math.max(0, e), expectedCash: e } })).ok()).toBe(true);
+      expect((await closeShiftAtExpected(page.request, s, 'E2E：清理上次中断留下的钱箱班次')).ok()).toBe(true);
     }
 
     // ② 交班页：选钱箱、登记备用金、开班
@@ -89,16 +88,20 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     expect(r.ok(), await r.text()).toBe(true);
     await page.reload();
     await expect(page.getByTestId('shift-members')).toContainText('阿杰');
-    await expect(page.getByTestId('shift-operators')).toContainText('阿杰');
+    // 交班盲点默认开（CX72）：各人经办的金额在提交实点以后才显示（第 ④ 步再看）
+    await expect(page.getByTestId('shift-operators')).toHaveCount(0);
     // 阿杰离开钱箱：班次照常开着
     expect((await ajie.post(`/api/shifts/${shift.id}/leave`, { data: {} })).ok()).toBe(true);
     await page.reload();
     await expect(page.getByTestId('shift-members')).toContainText('阿杰');
     await expect(open).toContainText('当班中');
 
-    // ④ 交班：实点 = 应有（备用金 200 + 阿杰收的现金 5,000）
+    // ④ 交班：实点 = 应有（备用金 200 + 阿杰收的现金 5,000）。交班盲点默认开（CX72）：先提交实点，才显示差额
     await page.getByTestId('shift-counted-cash').fill('5200');
+    await expect(page.getByTestId('shift-blind')).toBeVisible();
+    await page.getByTestId('shift-reveal').click();
     await expect(page.getByTestId('shift-diff')).toContainText('与应有一致');
+    await expect(page.getByTestId('shift-operators')).toContainText('阿杰');
     await page.getByTestId('shift-close').click();
     await expect(page.getByText(/已交班 BC/)).toBeVisible();
     await expect(page.getByTestId('shift-list')).toContainText(`${k1.label}（林岚、阿杰）`);

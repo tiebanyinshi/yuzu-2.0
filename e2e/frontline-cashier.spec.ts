@@ -27,6 +27,7 @@ import { formatYuan } from '../src/shared/money';
 import { pinyinInitials } from '../src/shared/pinyin-initials';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
 /**
@@ -78,8 +79,7 @@ async function tempShift(page: Page, note: string) {
     if (!opened) return;
     const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
     if (!shift) return;
-    const expected = shift.summary.cash.expected;
-    const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note } });
+    const closed = await closeShiftAtExpected(page.request, shift, note);
     expect(closed.ok(), await closed.text()).toBe(true);
   };
 }
@@ -1058,8 +1058,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       if (opened) {
         const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
         if (shift) {
-          const expected = shift.summary.cash.expected;
-          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收银台临时开的班' } });
+          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收银台临时开的班');
           expect(closed.ok(), await closed.text()).toBe(true);
         }
       }
@@ -1485,8 +1484,7 @@ async function preparePayKeys(page: Page) {
     if (opened) {
       const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
       if (shift) {
-        const expected = shift.summary.cash.expected;
-        const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收款键临时开的班' } });
+        const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收款键临时开的班');
         expect(closed.ok(), await closed.text()).toBe(true);
       }
     }
@@ -1678,6 +1676,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       const code = `E${Date.now().toString().slice(-7)}`;
       await page.getByTestId('ar-code').fill(code);
       await page.getByTestId('ar-name').fill(`E2E 挂账单位 ${code}`);
+      // 收银台改版 CX75：收银台新建的协议单位要填挂账额度，没填不让存
+      await page.getByTestId('ar-account-save').click();
+      await expect(page.getByText('收银台新建的协议单位要填挂账额度')).toBeVisible();
+      await page.getByTestId('ar-limit').fill('5000');
       await page.getByTestId('ar-account-save').click();
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expect(row.getByTestId('on-account-unit').locator('option:checked')).toContainText(code);
@@ -2171,8 +2173,7 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       if (opened) {
         const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
         if (shift) {
-          const expected = shift.summary.cash.expected;
-          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收银台刷卡用例临时开的班' } });
+          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收银台刷卡用例临时开的班');
           expect(closed.ok(), await closed.text()).toBe(true);
         }
       }

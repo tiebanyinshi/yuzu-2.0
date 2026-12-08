@@ -27,6 +27,7 @@ import { formatYuan } from '../src/shared/money';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -524,8 +525,7 @@ async function tempShift(page: Page) {
     if (!opened) return;
     const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
     if (!shift) return;
-    const expected = shift.summary.cash.expected;
-    const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线桌台照旧版补的用例临时开的班' } });
+    const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线桌台照旧版补的用例临时开的班');
     expect(closed.ok(), await closed.text()).toBe(true);
   };
 }
