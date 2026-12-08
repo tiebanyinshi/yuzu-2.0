@@ -150,7 +150,7 @@ export function FaceReviewTab() {
                 data-testid={`face-row-${row.staffId}`}
               >
                 {tab === 'pending' && (
-                  <label className="tap relative -mt-2 -ml-2 flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                  <label className="-mt-2 -ml-2 flex size-11 shrink-0 cursor-pointer items-center justify-center">
                     <input
                       type="checkbox"
                       className="size-5 accent-[var(--color-pine)]"
@@ -325,7 +325,7 @@ function BatchBar({
   const tooMany = selected.length > FACE_BATCH_MAX;
   return (
     <div className="sticky top-0 z-10 mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-yuzu-soft bg-yuzu-tint px-3 py-2" data-testid="face-batch-bar">
-      <label className="tap relative flex min-h-11 cursor-pointer items-center gap-2 text-[14px] font-semibold text-ink">
+      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] font-semibold text-ink">
         <input
           type="checkbox"
           className="size-5 accent-[var(--color-pine)]"
