@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 544 张表、6505 列。
+共 544 张表、6510 列。
 
 ## 目录
 
@@ -8021,6 +8021,7 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | op_key | text |  |  |  |  |  |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| pool | text |  |  | 'normal'::text |  | 记在哪个池（业财法 V2.0 第 1 批）：normal 部门普通日 / 月额度；special 超额合并特批的一次性专项额度（只给本事项，不挤占普通额度）。金额列 amount_cents 单位：分 |
 
 ### gf_quota_specials
 
@@ -8054,6 +8055,10 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | revoked_at | timestamp with time zone |  | 是 |  |  |  |
 | replaces_id | bigint |  | 是 |  | gf_role_members | 修改映射时新的一条指回被替换的旧一条（8.2.14） |
 | revoke_reason | text |  |  | ''::text |  | 撤销或被修改替换的原因（8.2.14） |
+| department_id | bigint |  | 是 |  | departments | 授权只管哪个费用承担部门的单（业财法 V2.0 第 1 批）；空 = 所有部门 |
+| position | text |  | 是 |  |  | 授权要求的岗位（staff.position，业财法 V2.0 第 1 批）：这个人现在不在这个岗位时授权无效；空 = 不看岗位 |
+| valid_from | date |  | 是 |  |  | 授权从哪天起有效（门店日期，含当天）；空 = 立即 |
+| valid_until | date |  | 是 |  |  | 授权到哪天止（门店日期，含当天）；空 = 不到期。到期以后在途单里这一席也不能再审 |
 
 ### gf_settings
 

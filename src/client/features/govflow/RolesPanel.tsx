@@ -3,10 +3,13 @@
 //   · 能改：换人、改经营主体范围、改备注（角色本身不能改，要换角色就撤销后新加），改与撤都写原因；
 //   · 变更记录：每一条映射的加、改、撤，谁、什么时候、原因；
 //   · 改映射不影响已经提交的单（按提交时的快照审批），之后提交的按新的。
+// 业财法 V2.0 第 1 批：授权按 主体、部门、岗位、期限 解析——每条授权可以限定费用承担部门、要求的岗位、有效期；
+//   到期、换岗的授权当天起不算数（在途单里也不能再审），没有匹配的授权就拦着提交，不拿店主顶替。
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GF_ROLE_LABELS, type GfMeta, type GfRole, type GfRoleChange, type GfRoleMember } from '@shared/govflow';
+import { POSITIONS } from '@shared/positions';
 import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -14,6 +17,71 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../components/ui';
 
 const OP_LABELS: Record<GfRoleChange['op'], string> = { add: '新加', edit: '修改', revoke: '撤销' };
+
+/** 授权范围：部门、岗位、有效期（业财法 V2.0 第 1 批） */
+interface Scope {
+  scopeDepartmentId: number | '';
+  position: string;
+  validFrom: string;
+  validUntil: string;
+}
+const scopeBody = (s: Scope) => ({
+  scopeDepartmentId: s.scopeDepartmentId || null,
+  position: s.position || null,
+  validFrom: s.validFrom || null,
+  validUntil: s.validUntil || null,
+});
+const scopeOk = (s: Scope) => !s.validFrom || !s.validUntil || s.validUntil >= s.validFrom;
+
+function ScopeFields({ value, onChange, meta, idPrefix }: { value: Scope; onChange: (s: Scope) => void; meta: GfMeta | undefined; idPrefix: string }) {
+  return (
+    <>
+      <Field label="限定部门（只审这个部门的单）" htmlFor={`${idPrefix}-dept`}>
+        <Select
+          id={`${idPrefix}-dept`}
+          value={value.scopeDepartmentId}
+          onChange={(e) => onChange({ ...value, scopeDepartmentId: e.target.value ? Number(e.target.value) : '' })}
+          data-testid={`${idPrefix}-dept`}
+        >
+          <option value="">所有部门</option>
+          {meta?.departments.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="要求岗位（换岗即失效）" htmlFor={`${idPrefix}-position`}>
+        <Select id={`${idPrefix}-position`} value={value.position} onChange={(e) => onChange({ ...value, position: e.target.value })} data-testid={`${idPrefix}-position`}>
+          <option value="">不看岗位</option>
+          {value.position && !POSITIONS.some((p) => p.key === value.position) && <option value={value.position}>{value.position}</option>}
+          {POSITIONS.map((p) => (
+            <option key={p.key} value={p.key}>
+              {p.title}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="有效期从（含）" htmlFor={`${idPrefix}-from`}>
+        <Input id={`${idPrefix}-from`} type="date" value={value.validFrom} onChange={(e) => onChange({ ...value, validFrom: e.target.value })} data-testid={`${idPrefix}-from`} />
+      </Field>
+      <Field label="有效期到（含，空 = 不到期）" htmlFor={`${idPrefix}-until`}>
+        <Input id={`${idPrefix}-until`} type="date" value={value.validUntil} onChange={(e) => onChange({ ...value, validUntil: e.target.value })} data-testid={`${idPrefix}-until`} />
+      </Field>
+    </>
+  );
+}
+
+const EMPTY_SCOPE: Scope = { scopeDepartmentId: '', position: '', validFrom: '', validUntil: '' };
+
+/** 列表里的范围说明：限 某部门 · 要求岗位 · 有效期 */
+function scopeText(m: Pick<GfRoleMember, 'scopeDepartmentName' | 'positionLabel' | 'validFrom' | 'validUntil'>) {
+  const parts: string[] = [];
+  if (m.scopeDepartmentName) parts.push(`只审 ${m.scopeDepartmentName}`);
+  if (m.positionLabel) parts.push(`要求岗位 ${m.positionLabel}`);
+  if (m.validFrom || m.validUntil) parts.push(`${m.validFrom ?? '即日'} 至 ${m.validUntil ?? '不到期'}`);
+  return parts.join(' · ');
+}
 
 export function RolesPanel() {
   const qc = useQueryClient();
@@ -25,6 +93,7 @@ export function RolesPanel() {
   const [role, setRole] = useState<GfRole | ''>('');
   const [staffId, setStaffId] = useState<number | ''>('');
   const [entityId, setEntityId] = useState<number | ''>('');
+  const [scope, setScope] = useState<Scope>(EMPTY_SCOPE);
   const [editing, setEditing] = useState<GfRoleMember | null>(null);
   const [revoking, setRevoking] = useState<GfRoleMember | null>(null);
   const saved = (list: GfRoleMember[]) => {
@@ -33,17 +102,18 @@ export function RolesPanel() {
     void qc.invalidateQueries({ queryKey: ['gf', 'roles', 'changes'] });
   };
   const add = useMutation({
-    mutationFn: () => api.post<GfRoleMember[]>('/api/gf/roles', { role, staffId, entityId: entityId || null }),
+    mutationFn: () => api.post<GfRoleMember[]>('/api/gf/roles', { role, staffId, entityId: entityId || null, ...scopeBody(scope) }),
     onSuccess: (list) => {
       saved(list);
       setStaffId('');
+      setScope(EMPTY_SCOPE);
     },
     onError: (e) => toast({ tone: 'error', title: '没有加上', body: errorMessage(e) }),
   });
   return (
     <Card className="space-y-3 p-4" data-testid="gf-roles">
       <p className="text-[13px] text-ink-2">
-        把真实账号配成各个角色；店主不自动顶替这些角色。最高角色是董事长。按经营主体限定的只审那个主体的事项。改动只影响之后提交的单，已经提交的按提交时的审批人走。
+        把真实账号配成各个角色；店主和权限管理员不自动顶替这些角色，也不能代行。最高角色是董事长。授权按经营主体、部门、岗位、有效期解析：限定了的只审范围内的事项，到期或换岗当天起不再算数（在途的单也不能再审）；没有匹配的授权就拦着提交。改人改范围只影响之后提交的单，已经提交的按提交时的审批人走。
       </p>
       <div className="grid gap-2 sm:grid-cols-4">
         <Select value={role} onChange={(e) => setRole(e.target.value as GfRole | '')} data-testid="gf-role-role">
@@ -70,9 +140,12 @@ export function RolesPanel() {
             </option>
           ))}
         </Select>
-        <Button disabled={!role || !staffId} loading={add.isPending} onClick={() => add.mutate()} data-testid="gf-role-add">
+        <Button disabled={!role || !staffId || !scopeOk(scope)} loading={add.isPending} onClick={() => add.mutate()} data-testid="gf-role-add">
           加上
         </Button>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-4">
+        <ScopeFields value={scope} onChange={setScope} meta={meta.data} idPrefix="gf-role-scope" />
       </div>
       {q.isPending ? (
         <Skeleton className="h-24" />
@@ -88,6 +161,12 @@ export function RolesPanel() {
                   {m.departmentName ? ` · ${m.departmentName}` : ''}
                 </span>
                 {m.entityName ? ` · 限 ${m.entityName}` : ''}
+                {scopeText(m) ? <span className="ml-1.5 text-[12.5px] text-ink-3">· {scopeText(m)}</span> : null}
+                {!m.inForce && (
+                  <Badge tone="clay" className="ml-1.5">
+                    今天不生效
+                  </Badge>
+                )}
                 {m.note ? <span className="ml-1.5 text-[12.5px] text-ink-3">（{m.note}）</span> : null}
               </span>
               <Button size="sm" variant="ghost" onClick={() => setEditing(m)} data-testid={`gf-role-edit-${m.id}`}>
@@ -137,10 +216,16 @@ function EditDialog({ member, meta, onClose, onSaved }: { member: GfRoleMember; 
   const toast = useToast();
   const [staffId, setStaffId] = useState<number>(member.staffId);
   const [entityId, setEntityId] = useState<number | ''>(member.entityId ?? '');
+  const [scope, setScope] = useState<Scope>({
+    scopeDepartmentId: member.scopeDepartmentId ?? '',
+    position: member.position ?? '',
+    validFrom: member.validFrom ?? '',
+    validUntil: member.validUntil ?? '',
+  });
   const [note, setNote] = useState(member.note);
   const [reason, setReason] = useState('');
   const save = useMutation({
-    mutationFn: () => api.post<GfRoleMember[]>(`/api/gf/roles/${member.id}/edit`, { staffId, entityId: entityId || null, note, reason }),
+    mutationFn: () => api.post<GfRoleMember[]>(`/api/gf/roles/${member.id}/edit`, { staffId, entityId: entityId || null, ...scopeBody(scope), note, reason }),
     onSuccess: (list) => {
       onSaved(list);
       onClose();
@@ -170,6 +255,7 @@ function EditDialog({ member, meta, onClose, onSaved }: { member: GfRoleMember; 
             ))}
           </Select>
         </Field>
+        <ScopeFields value={scope} onChange={setScope} meta={meta} idPrefix="gf-edit-scope" />
         <Field label="备注" htmlFor="gf-edit-note">
           <Input id="gf-edit-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} />
         </Field>
@@ -180,7 +266,7 @@ function EditDialog({ member, meta, onClose, onSaved }: { member: GfRoleMember; 
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button disabled={reason.trim().length < 2} loading={save.isPending} onClick={() => save.mutate()} data-testid="gf-edit-save">
+          <Button disabled={reason.trim().length < 2 || !scopeOk(scope)} loading={save.isPending} onClick={() => save.mutate()} data-testid="gf-edit-save">
             保存
           </Button>
         </div>

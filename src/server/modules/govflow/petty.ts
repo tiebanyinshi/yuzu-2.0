@@ -43,7 +43,7 @@ import { nextDocNo, setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
 import { notify } from '../oa/notifications';
-import { addCc, deptHeadOf, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { addCc, deptHeadOf, docScope, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
 import { loadGfRules } from './rules';
 import { templateFor } from './types';
 
@@ -68,16 +68,31 @@ async function limitsOf(db: Db, deptId: number, day: string, rules?: GfRules) {
   return { dailyLimit: r.deptDailyCents, monthlyLimit: r.deptMonthlyCents };
 }
 
-/** 台账汇总：已实际占用（use − reverse）与冻结中（freeze − unfreeze），按天、按月 */
+type Pool = 'normal' | 'special';
+
+/**
+ * 台账汇总：部门普通额度上已实际占用（use − reverse）与冻结中（freeze − unfreeze），按天、按月。
+ * 只算普通额度池：超额合并特批的超出部分记在专项特批池（一次性专项额度只给本事项），不挤占部门普通额度
+ * （业财法 V2.0 第 1 批，必测反例 33「待批挤占普通额度」）。专项池另外给看（special*）。
+ */
 async function takenOf(db: Db, deptId: number, day: string) {
-  const [r] = await db<{ dayUsed: number; dayFrozen: number; monthUsed: number; monthFrozen: number }[]>`
+  const [r] = await db<{ dayUsed: number; dayFrozen: number; monthUsed: number; monthFrozen: number; specialDay: number; specialMonth: number }[]>`
     SELECT
-      coalesce(sum(CASE WHEN biz_date = ${day}::date AND kind = 'use' THEN amount_cents WHEN biz_date = ${day}::date AND kind = 'reverse' THEN -amount_cents END), 0)::bigint AS day_used,
-      coalesce(sum(CASE WHEN biz_date = ${day}::date AND kind = 'freeze' THEN amount_cents WHEN biz_date = ${day}::date AND kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS day_frozen,
-      coalesce(sum(CASE WHEN kind = 'use' THEN amount_cents WHEN kind = 'reverse' THEN -amount_cents END), 0)::bigint AS month_used,
-      coalesce(sum(CASE WHEN kind = 'freeze' THEN amount_cents WHEN kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS month_frozen
+      coalesce(sum(CASE WHEN pool = 'normal' AND biz_date = ${day}::date AND kind = 'use' THEN amount_cents WHEN pool = 'normal' AND biz_date = ${day}::date AND kind = 'reverse' THEN -amount_cents END), 0)::bigint AS day_used,
+      coalesce(sum(CASE WHEN pool = 'normal' AND biz_date = ${day}::date AND kind = 'freeze' THEN amount_cents WHEN pool = 'normal' AND biz_date = ${day}::date AND kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS day_frozen,
+      coalesce(sum(CASE WHEN pool = 'normal' AND kind = 'use' THEN amount_cents WHEN pool = 'normal' AND kind = 'reverse' THEN -amount_cents END), 0)::bigint AS month_used,
+      coalesce(sum(CASE WHEN pool = 'normal' AND kind = 'freeze' THEN amount_cents WHEN pool = 'normal' AND kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS month_frozen,
+      coalesce(sum(CASE WHEN pool = 'special' AND biz_date = ${day}::date AND kind IN ('freeze', 'use') THEN amount_cents WHEN pool = 'special' AND biz_date = ${day}::date THEN -amount_cents END), 0)::bigint AS special_day,
+      coalesce(sum(CASE WHEN pool = 'special' AND kind IN ('freeze', 'use') THEN amount_cents WHEN pool = 'special' THEN -amount_cents END), 0)::bigint AS special_month
     FROM gf_quota_ledger WHERE department_id = ${deptId} AND biz_date >= ${monthStart(day)}::date AND biz_date < (${monthStart(day)}::date + interval '1 month')`;
-  return { dayUsed: Number(r!.dayUsed), dayFrozen: Number(r!.dayFrozen), monthUsed: Number(r!.monthUsed), monthFrozen: Number(r!.monthFrozen) };
+  return {
+    dayUsed: Number(r!.dayUsed),
+    dayFrozen: Number(r!.dayFrozen),
+    monthUsed: Number(r!.monthUsed),
+    monthFrozen: Number(r!.monthFrozen),
+    specialDay: Number(r!.specialDay),
+    specialMonth: Number(r!.specialMonth),
+  };
 }
 
 /**
@@ -89,21 +104,42 @@ export async function deptDailyQuota(db: Db, deptId: number, day: string): Promi
   return { limit: limits.dailyLimit, taken: taken.dayUsed + taken.dayFrozen };
 }
 
-/** 这个事项在台账上还冻结着多少、实际占用多少 */
+/** 这个事项在台账上还冻结着多少、实际占用多少（合计，另按普通额度 / 专项特批两池分开） */
 async function docLedger(db: Db, docId: number) {
-  const [r] = await db<{ frozen: number; used: number; day: string | null; dept: number | null }[]>`
-    SELECT coalesce(sum(CASE WHEN kind = 'freeze' THEN amount_cents WHEN kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS frozen,
-           coalesce(sum(CASE WHEN kind = 'use' THEN amount_cents WHEN kind = 'reverse' THEN -amount_cents END), 0)::bigint AS used,
+  const [r] = await db<{ normalFrozen: number; specialFrozen: number; normalUsed: number; specialUsed: number; day: string | null; dept: number | null }[]>`
+    SELECT coalesce(sum(CASE WHEN pool = 'normal' AND kind = 'freeze' THEN amount_cents WHEN pool = 'normal' AND kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS normal_frozen,
+           coalesce(sum(CASE WHEN pool = 'special' AND kind = 'freeze' THEN amount_cents WHEN pool = 'special' AND kind = 'unfreeze' THEN -amount_cents END), 0)::bigint AS special_frozen,
+           coalesce(sum(CASE WHEN pool = 'normal' AND kind = 'use' THEN amount_cents WHEN pool = 'normal' AND kind = 'reverse' THEN -amount_cents END), 0)::bigint AS normal_used,
+           coalesce(sum(CASE WHEN pool = 'special' AND kind = 'use' THEN amount_cents WHEN pool = 'special' AND kind = 'reverse' THEN -amount_cents END), 0)::bigint AS special_used,
            min(biz_date)::text AS day, min(department_id) AS dept
     FROM gf_quota_ledger WHERE doc_id = ${docId}`;
-  return { frozen: Number(r!.frozen), used: Number(r!.used), day: r!.day, dept: r!.dept === null ? null : Number(r!.dept) };
+  const normalFrozen = Number(r!.normalFrozen);
+  const specialFrozen = Number(r!.specialFrozen);
+  const normalUsed = Number(r!.normalUsed);
+  const specialUsed = Number(r!.specialUsed);
+  return {
+    frozen: normalFrozen + specialFrozen,
+    used: normalUsed + specialUsed,
+    normalFrozen,
+    specialFrozen,
+    normalUsed,
+    specialUsed,
+    day: r!.day,
+    dept: r!.dept === null ? null : Number(r!.dept),
+  };
 }
 
-async function ledger(tx: Tx, e: { deptId: number; day: string; kind: 'freeze' | 'unfreeze' | 'use' | 'reverse'; amount: number; docId: number; opKey: string; note?: string; actorId: number }) {
+/** 记一条台账（只追加；同一操作编号只记一次）。专项特批池的操作编号带 :special，与普通额度那一条分开 */
+async function ledger(
+  tx: Tx,
+  e: { deptId: number; day: string; kind: 'freeze' | 'unfreeze' | 'use' | 'reverse'; amount: number; docId: number; opKey: string; note?: string; actorId: number; pool?: Pool },
+) {
   if (e.amount <= 0) return;
+  const pool = e.pool ?? 'normal';
+  const opKey = pool === 'special' ? `${e.opKey}:special` : e.opKey;
   await tx`
-    INSERT INTO gf_quota_ledger (department_id, biz_date, kind, amount_cents, doc_id, note, op_key, created_by)
-    VALUES (${e.deptId}, ${e.day}, ${e.kind}, ${e.amount}, ${e.docId}, ${e.note ?? ''}, ${e.opKey}, ${e.actorId})
+    INSERT INTO gf_quota_ledger (department_id, biz_date, kind, amount_cents, doc_id, note, op_key, created_by, pool)
+    VALUES (${e.deptId}, ${e.day}, ${e.kind}, ${e.amount}, ${e.docId}, ${e.note ?? ''}, ${opKey}, ${e.actorId}, ${pool})
     ON CONFLICT (op_key) DO NOTHING`;
 }
 
@@ -255,7 +291,10 @@ async function createPetty(deps: Deps, raw: unknown, actor: Actor, ip?: string):
         actor,
         today,
       );
-      await ledger(tx, { deptId: input.departmentId, day: today, kind: 'freeze', amount: input.amountCents, docId: id, opKey: `freeze:${id}`, note: '申请冻结', actorId: actor.id });
+      // 超出额度的那一部分冻结在专项特批池（特批通过 = 一次性专项额度只给本事项），其余占部门普通额度；待批期间两池都保留，驳回、撤回一起释放
+      const overCents = a.needSpecial ? a.preview.quota.overCents : 0;
+      await ledger(tx, { deptId: input.departmentId, day: today, kind: 'freeze', amount: input.amountCents - overCents, docId: id, opKey: `freeze:${id}`, note: '申请冻结', actorId: actor.id });
+      await ledger(tx, { deptId: input.departmentId, day: today, kind: 'freeze', amount: overCents, docId: id, opKey: `freeze:${id}`, note: '超额待特批冻结', actorId: actor.id, pool: 'special' });
       if (a.needSpecial) {
         const specialNo = await nextDocNo(tx, 'gf_quota_special', 'TE', today);
         await tx`
@@ -294,12 +333,12 @@ async function createPetty(deps: Deps, raw: unknown, actor: Actor, ip?: string):
   }
 }
 
-/** 释放冻结（驳回、撤回）：把还冻结着的全部解冻 */
+/** 释放冻结（驳回、撤回）：两池还冻结着的全部解冻 */
 async function releaseFrozen(tx: Tx, doc: DocRow, actorId: number, why: string) {
   const l = await docLedger(tx, doc.id);
-  if (l.frozen > 0 && l.dept !== null && l.day) {
-    await ledger(tx, { deptId: l.dept, day: l.day, kind: 'unfreeze', amount: l.frozen, docId: doc.id, opKey: `unfreeze:${doc.id}:${why}`, note: why, actorId });
-  }
+  if (l.dept === null || !l.day) return;
+  await ledger(tx, { deptId: l.dept, day: l.day, kind: 'unfreeze', amount: l.normalFrozen, docId: doc.id, opKey: `unfreeze:${doc.id}:${why}`, note: why, actorId });
+  await ledger(tx, { deptId: l.dept, day: l.day, kind: 'unfreeze', amount: l.specialFrozen, docId: doc.id, opKey: `unfreeze:${doc.id}:${why}`, note: why, actorId, pool: 'special' });
 }
 
 registerHooks('petty_purchase', {
@@ -344,9 +383,13 @@ async function accept(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: s
     await lockDepts(tx, [doc.departmentId!]);
     const l = await docLedger(tx, id);
     if (input.actualCents > l.frozen) throw unprocessable('GF_OVER_APPROVED', `实际金额 ${yuan(input.actualCents)} 超过审批冻结的 ${yuan(l.frozen)}：超出部分要重新申请`);
-    // 冻结转实际占用、差额释放（台账按原申请那天记）
-    await ledger(tx, { deptId: l.dept!, day: l.day!, kind: 'unfreeze', amount: l.frozen, docId: id, opKey: `accept-unfreeze:${id}`, note: '验收转出', actorId: actor.id });
-    await ledger(tx, { deptId: l.dept!, day: l.day!, kind: 'use', amount: input.actualCents, docId: id, opKey: `accept-use:${id}`, note: '验收实际占用', actorId: actor.id });
+    // 冻结转实际占用、差额释放（台账按原申请那天记）：先占普通额度里冻结的那部分，超出的才算专项特批
+    const normalUse = Math.min(input.actualCents, l.normalFrozen);
+    const base = { deptId: l.dept!, day: l.day!, docId: id, actorId: actor.id };
+    await ledger(tx, { ...base, kind: 'unfreeze', amount: l.normalFrozen, opKey: `accept-unfreeze:${id}`, note: '验收转出' });
+    await ledger(tx, { ...base, kind: 'unfreeze', amount: l.specialFrozen, opKey: `accept-unfreeze:${id}`, note: '验收转出', pool: 'special' });
+    await ledger(tx, { ...base, kind: 'use', amount: normalUse, opKey: `accept-use:${id}`, note: '验收实际占用' });
+    await ledger(tx, { ...base, kind: 'use', amount: input.actualCents - normalUse, opKey: `accept-use:${id}`, note: '验收实际占用（专项特批）', pool: 'special' });
     const acceptance = { clientKey: input.clientKey, acceptorId: actor.id, actualCents: input.actualCents, invoiceNo: input.invoiceNo, stockIn: true, note: input.note, at: new Date().toISOString() };
     await tx`
       UPDATE gf_docs SET payload = payload || ${tx.json({ acceptance } as never)}, completed_at = now(), completed_by = ${actor.id},
@@ -406,7 +449,12 @@ async function quotaView(db: Db, deptId: number, name: string, day: string): Pro
     day,
     month: day.slice(0, 7),
     ...limits,
-    ...t,
+    dayUsed: t.dayUsed,
+    dayFrozen: t.dayFrozen,
+    monthUsed: t.monthUsed,
+    monthFrozen: t.monthFrozen,
+    specialDay: t.specialDay,
+    specialMonth: t.specialMonth,
     dayRemaining: limits.dailyLimit - t.dayUsed - t.dayFrozen,
     monthRemaining: limits.monthlyLimit - t.monthUsed - t.monthFrozen,
     warn: q.warn,
@@ -427,7 +475,12 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     await signedIn.call(this, req, reply);
     if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
   };
-  const hasRole = async (actor: Actor, roles: readonly GfRole[]) => can(actor, 'gf.roles') || (await rolesOf(sql, actor.id)).some((r) => roles.includes(r));
+  // 办事（冲正、逾期复核、补发票、提额度建议）只认真实有效的角色授权：权限管理员（gf.roles）不能代行财总、内控、财务（业财法 V2.0 第 1 批）；
+  // 只是看（额度公示、某部门额度）的，权限管理员照旧看得到
+  // scope：办某一张单 / 某个部门的事时只认管得到的授权；不给是全局的事（只认不限部门的授权）
+  const hasRole = async (actor: Actor, roles: readonly GfRole[], scope?: { entityId?: number | null; departmentId: number | null }) =>
+    (await rolesOf(sql, actor.id, undefined, scope)).some((r) => roles.includes(r));
+  const canOversee = async (actor: Actor, roles: readonly GfRole[]) => can(actor, 'gf.roles') || (await hasRole(actor, roles));
 
   app.post('/api/gf/petty/preview', { preHandler: staffOnly }, async (req) => (await assess(sql, req.actor, parse(PettyFields, req.body), todayIn(tz))).preview);
   app.post('/api/gf/petty', { preHandler: staffOnly }, async (req) => ({ docId: await createPetty(deps, req.body, req.actor, req.ip) }));
@@ -442,7 +495,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'petty_purchase' || !doc.payload.acceptance) throw conflict('GF_STEP', '验收以后才能补发票');
-      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer', 'finance_chief']))) throw forbidden('只有经办人或财务能补发票');
+      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer', 'finance_chief'], docScope(doc)))) throw forbidden('只有经办人或财务能补发票');
       await tx`UPDATE gf_docs SET payload = jsonb_set(payload, '{acceptance,invoiceNo}', to_jsonb(${invoiceNo}::text)), backfill_open = false, version = version + 1 WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'gf_petty', targetType: 'gf_doc', targetId: id, detail: { op: 'invoice', invoiceNo }, ip: req.ip });
     });
@@ -451,13 +504,26 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/petty/:id/reverse', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(z.object({ clientKey: uuid, amountCents: z.number().int().positive(), reason: z.string().trim().min(2).max(200) }), req.body);
-    if (!(await hasRole(req.actor, ['finance_chief']))) throw forbidden('冲正要财总来做');
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
+      if (doc.docType !== 'petty_purchase') throw notFound('不是零星采购');
+      if (!(await hasRole(req.actor, ['finance_chief'], docScope(doc)))) throw forbidden('冲正要财总来做');
       await lockDepts(tx, [doc.departmentId!]);
+      // 同一操作编号原样重提：两池各记一条，任一条已在就是做过了（只认原样的金额），不按剩下的占用再冲一遍
+      const [prior] = await tx<{ n: number; s: number; docId: number }[]>`
+        SELECT count(*)::int AS n, coalesce(sum(amount_cents), 0)::bigint AS s, min(doc_id) AS doc_id FROM gf_quota_ledger
+        WHERE op_key IN (${`reverse:${input.clientKey}`}, ${`reverse:${input.clientKey}:special`})`;
+      if (prior!.n > 0) {
+        if (Number(prior!.docId) !== id || Number(prior!.s) !== input.amountCents) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用于另一笔冲正，请刷新页面后重试');
+        return;
+      }
       const l = await docLedger(tx, id);
       if (input.amountCents > l.used) throw unprocessable('GF_REVERSE', `冲正金额超过实际占用 ${yuan(l.used)}`);
-      await ledger(tx, { deptId: l.dept!, day: l.day!, kind: 'reverse', amount: input.amountCents, docId: id, opKey: `reverse:${input.clientKey}`, note: input.reason, actorId: req.actor.id });
+      // 先冲专项特批那部分（超额是最后花出去的），冲完再冲普通额度
+      const fromSpecial = Math.min(input.amountCents, l.specialUsed);
+      const base = { deptId: l.dept!, day: l.day!, kind: 'reverse' as const, docId: id, opKey: `reverse:${input.clientKey}`, note: input.reason, actorId: req.actor.id };
+      await ledger(tx, { ...base, amount: fromSpecial, pool: 'special' });
+      await ledger(tx, { ...base, amount: input.amountCents - fromSpecial });
       await writeAudit(tx, { staffId: req.actor.id, action: 'gf_petty', targetType: 'gf_doc', targetId: id, detail: { op: 'reverse', amountCents: input.amountCents }, ip: req.ip });
     });
     return docLedger(sql, id);
@@ -471,7 +537,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     return { ok: true };
   });
   app.get('/api/gf/petty/board', { preHandler: staffOnly }, async (req) => {
-    if (!(await hasRole(req.actor, OVERSIGHT))) throw forbidden('额度公示给内控、财务、CFO、董事长看');
+    if (!(await canOversee(req.actor, OVERSIGHT))) throw forbidden('额度公示给内控、财务、CFO、董事长看');
     const day = todayIn(tz);
     const depts = await sql<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY sort_order, id`;
     return Promise.all(depts.map((d) => quotaView(sql, Number(d.id), d.name, day)));
@@ -481,12 +547,12 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     const [d] = await sql<{ name: string; headId: number | null }[]>`SELECT name, head_id FROM departments WHERE id = ${id}`;
     if (!d) throw notFound('没有这个部门');
     const [me] = await sql<{ departmentId: number | null }[]>`SELECT department_id FROM staff WHERE id = ${req.actor.id}`;
-    if (Number(d.headId) !== req.actor.id && Number(me?.departmentId) !== id && !(await hasRole(req.actor, OVERSIGHT))) throw forbidden('只能看本部门的额度');
+    if (Number(d.headId) !== req.actor.id && Number(me?.departmentId) !== id && !(await canOversee(req.actor, OVERSIGHT))) throw forbidden('只能看本部门的额度');
     return quotaView(sql, id, d.name, todayIn(tz));
   });
   app.post('/api/gf/quota-adjust', { preHandler: staffOnly }, async (req) => {
     const input = parse(AdjustInput, req.body);
-    if (!(await hasRole(req.actor, ['internal_control']))) throw forbidden('月度额度建议由内控提出');
+    if (!(await hasRole(req.actor, ['internal_control'], { departmentId: input.departmentId }))) throw forbidden('月度额度建议由内控提出');
     if (input.monthlyCents < input.dailyCents) throw unprocessable('GF_QUOTA', '月额度不能小于日额度');
     const requestHash = hashRequest({ ...input, clientKey: undefined });
     const docId = await sql.begin(async (tx) => {

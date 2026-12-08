@@ -115,6 +115,8 @@ export interface PlanContext {
   submittedBy: number;
   /** 事项是谁的（报销人、收款员工……）：终审、特批也要回避 */
   subjectStaffId: number | null;
+  /** 事项发起人（代发起时与提交人不同，例如财务审核人代发起付款的重新授权）：同样回避（业财法 V2.0 第 1 批） */
+  initiatorId?: number | null;
   flags: readonly string[];
 }
 
@@ -124,8 +126,15 @@ export interface PlannedFlow {
   notes: string[];
 }
 
-/** 回避的人：提交人与事项本人 */
-export const recusedOf = (ctx: Pick<PlanContext, 'submittedBy' | 'subjectStaffId'>) => new Set([ctx.submittedBy, ...(ctx.subjectStaffId ? [ctx.subjectStaffId] : [])]);
+/** 回避的人：提交人、事项发起人与事项本人 */
+export const recusedOf = (ctx: Pick<PlanContext, 'submittedBy' | 'subjectStaffId' | 'initiatorId'>) =>
+  new Set([ctx.submittedBy, ...(ctx.initiatorId ? [ctx.initiatorId] : []), ...(ctx.subjectStaffId ? [ctx.subjectStaffId] : [])]);
+
+/** 部门负责人 / 履约执行人这一席是不是本人发起的（视同已确认）：提交人或事项发起人就是这一席的人 */
+export const selfSeat = (seat: string, ctx: Pick<PlanContext, 'deptHeadId' | 'performerId' | 'submittedBy' | 'initiatorId'>) => {
+  const holder = seat === 'dept_head' ? ctx.deptHeadId : seat === 'performer' ? ctx.performerId : null;
+  return holder !== null && (holder === ctx.submittedBy || holder === ctx.initiatorId);
+};
 
 /** 这个角色里除了回避的人还有没有人 */
 const hasOther = (ctx: PlanContext, role: GfRole, recused: Set<number>) => (ctx.members[role] ?? []).some((id) => !recused.has(id));
@@ -213,6 +222,7 @@ export interface SeatContext {
   performerId: number | null;
   submittedBy: number;
   subjectStaffId: number | null;
+  initiatorId?: number | null;
 }
 
 /**
@@ -386,8 +396,11 @@ export function ccTargets(candidates: readonly { staffId: number; role: GfRole }
 
 // ───────────────────────── 微信特批（P01-08） ─────────────────────────
 
-/** 两人微信确认后 1 个工作日内补登需求说明与 OK 截图 */
-export const GF_SPECIAL_BACKFILL_WORKDAYS = 1;
+/**
+ * 两人微信确认后几个工作日内补登需求说明与 OK 截图：从确认日起算（业财法 V2.0 第 1 批改成 5 个工作日，
+ * 「流程与阈值」里可改，这是预置值）。补登期限已过才来登记的不收（事后倒签）。
+ */
+export const GF_SPECIAL_BACKFILL_WORKDAYS = 5;
 export const GF_FILE_MAX_BYTES = 5 * 1024 * 1024;
 export const GF_FILE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'] as const;
 export const GF_FILE_PURPOSES = ['need', 'ok_screenshot', 'attachment'] as const;
@@ -409,6 +422,17 @@ export interface GfRoleMember {
   /** 工号（登录账号）、所在部门（8.2.14，A1：同名的人分得清） */
   staffNo: string;
   departmentName: string | null;
+  /** 授权只管哪个费用承担部门的单（业财法 V2.0 第 1 批）；空 = 所有部门 */
+  scopeDepartmentId: number | null;
+  scopeDepartmentName: string | null;
+  /** 授权要求的岗位（这个人不在这个岗位时无效）；空 = 不看岗位 */
+  position: string | null;
+  positionLabel: string | null;
+  /** 有效期（门店日期，两头都含）；空 = 立即 / 不到期 */
+  validFrom: string | null;
+  validUntil: string | null;
+  /** 今天算不算数（没到开始日、已到期、换了岗位、账号停用的为 false） */
+  inForce: boolean;
 }
 
 /** 角色映射的变更记录（8.2.14，A1）：每一条映射的加、改、撤 */

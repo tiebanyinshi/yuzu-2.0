@@ -33,7 +33,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { nextDocNo, setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
-import { insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
 import { inLibrary } from './supply';
 import { templateFor } from './types';
 
@@ -95,7 +95,7 @@ async function prepare(tx: Tx, input: ContractInputT) {
   if (cls.splitAdvice && input.cannotSplitReason.length < 4) throw unprocessable('GF_SPLIT', `${cls.splitAdvice}；不能拆的写明原因`, { advice: cls.splitAdvice });
   const approvalCents = amountOf(input.type, input);
   if (input.type !== 'no_amount' && approvalCents === 0) throw unprocessable('GF_AMOUNT', '请填不含税金额（无金额的选「无金额」）');
-  const members = await loadMembers(tx, input.entityId);
+  const members = await loadMembers(tx, input.entityId, input.departmentId);
   if (!(members.performer ?? []).includes(input.performerId)) throw unprocessable('GF_PERFORMER_ROLE', '选的人不在「内部履约执行人」角色里');
   const flags = new Set<string>(input.flags);
   let lib = false;
@@ -299,10 +299,11 @@ export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/contracts/:id/confirm-type', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { type } = parse(z.object({ type: z.enum(CONTRACT_TYPES.filter((t) => t !== 'other') as [ContractType, ...ContractType[]]) }), req.body);
-    const roles = await rolesOf(sql, req.actor.id);
-    if (!roles.includes('legal') && !roles.includes('finance_reviewer')) throw forbidden('「其他」类的归属由财务或法务确认');
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
+      // 只认管得到这份合同的主体与部门的授权
+      const roles = await rolesOf(tx, req.actor.id, undefined, docScope(doc));
+      if (!roles.includes('legal') && !roles.includes('finance_reviewer')) throw forbidden('「其他」类的归属由财务或法务确认');
       if (doc.docType !== 'contract' || doc.payload.type !== 'other') throw conflict('GF_STEP', '只有「其他」类合同要确认归属');
       if (doc.payload.confirmedType) throw conflict('GF_STEP', '已经确认过归属了');
       if (doc.createdBy === req.actor.id) throw forbidden('发起人不能自己确认归属');

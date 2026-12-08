@@ -606,6 +606,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '951_inbound_shelf_validate.sql',
   '960_face_review_batch_op.sql',
   '961_face_review_batch_op_validate.sql',
+  '962_gf_authz_v2.sql',
+  '963_gf_authz_v2_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

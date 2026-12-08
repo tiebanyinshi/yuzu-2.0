@@ -60,6 +60,7 @@ export function PettyPanel({ meta }: { meta: GfMeta }) {
             },
             { key: 'used', header: '今天已用', numeric: true, cell: (q) => <Money cents={q.dayUsed} /> },
             { key: 'frozen', header: '冻结', numeric: true, cell: (q) => <Money cents={q.dayFrozen} /> },
+            { key: 'special', header: '专项特批', numeric: true, cell: (q) => (q.specialDay ? <Money cents={q.specialDay} /> : '—') },
             { key: 'dayLeft', header: '今天剩余', numeric: true, cell: (q) => <Money cents={q.dayRemaining} className={cn(q.dayRemaining < 0 && 'text-clay')} /> },
             { key: 'monthLeft', header: '本月剩余', numeric: true, cell: (q) => <Money cents={q.monthRemaining} /> },
             { key: 'overdue', header: '逾期', numeric: true, cell: (q) => q.overdue || '—' },

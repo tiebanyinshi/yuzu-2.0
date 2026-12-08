@@ -1,6 +1,6 @@
 // 业财法 P05 付款与紧急特批（docs/APPROVAL_V4.md 第 9 节，合成数据、测试库）：
 // 正常付款简化（场景 11）、无合同付款拦截与高额链（场景 13、24）、紧急特批（场景 14–16）、发票先票后款与后补（场景 21）、
-// 重复支付校验（剩余应付、同一发票号、银行流水号）、收款账户变更后重新确认、出纳独立核验。
+// 重复支付校验（剩余应付、同一发票号、银行流水号）、收款账户变更后三岗重新授权（业财法 V2.0 第 1 批）、出纳独立核验。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -211,7 +211,7 @@ describe('紧急特批（场景 14–16）', () => {
 });
 
 describe('收款账户变更', () => {
-  it('账户变更在审时不能发起；通过后已批付款要财务重新确认才能付', async () => {
+  it('账户变更在审时不能发起；通过后已批付款的旧授权失效，要部门负责人 → 财总 → CFO 重新授权才能付（业财法 V2.0 第 1 批，财务一人重新确认已停用）', async () => {
     const sid = await activeSupplier('合成换账户公司', '6222444455556666');
     const cid = await approvedContract(sid, yuan(2_000), yuan(2_000));
     const r = await pay({ contractDocId: cid, amountCents: yuan(1_000), invoiceNo: 'FP-77' });
@@ -230,13 +230,20 @@ describe('收款账户变更', () => {
     expect(done.body.cc.map((x: { role: string }) => x.role)).toContain('finance_reviewer');
     const v = (await api(ctx.app, c('gf_clerk'), 'GET', `/api/gf/payments/${r.body.docId}`)).body;
     expect(v.needsReconfirm).toBe(true);
+    expect(v.canReauthorize).toBe(true);
     expect(
       (await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: randomUUID(), amountCents: yuan(1_000), bankRef: 'YH-77', accountConfirm: '6222444455550000' }))
         .body.error.code,
     ).toBe('GF_ACCOUNT_CHANGED');
-    expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reconfirm`, {})).status).toBe(403);
-    const rc = await api(ctx.app, c('gf_fin'), 'POST', `/api/gf/payments/${r.body.docId}/reconfirm`, {});
-    expect(rc.body.needsReconfirm).toBe(false);
+    // 原来的「财务一人重新确认」停用
+    expect((await api(ctx.app, c('gf_fin'), 'POST', `/api/gf/payments/${r.body.docId}/reconfirm`, {})).body.error.code).toBe('GF_REAUTH_REQUIRED');
+    expect((await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '换户' })).status).toBe(403);
+    const ra = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '供应商换开户行' });
+    expect(ra.status, JSON.stringify(ra.body)).toBe(200);
+    expect(labels(await doc(r.body.docId))).toEqual(['部门负责人', '财总', 'CFO']);
+    await act(ctx, c('gf_head'), r.body.docId, 1);
+    await act(ctx, c('gf_chief'), r.body.docId, 2);
+    await act(ctx, c('gf_cfo'), r.body.docId, 3);
     const ok = await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, {
       clientKey: randomUUID(),
       amountCents: yuan(1_000),
