@@ -21,6 +21,11 @@ const CashPayment = z.object({
   /** 收银台改版 CX54：这笔扫码原来是别的手牌（桌）的，挪来结这一次的当场授权（值班经理以上）。只能和 payTxId 一起带；不带时不进入请求摘要 */
   reuseGrantId: z.uuid('挪用扫码收款的授权编号不对，请重新授权').optional(),
   /**
+   * 收银台改版 CX13：这一笔是哪笔押金 / 预付的抵扣（押金编号）。服务端按它算每笔预付用掉多少、多出多少（扫码先付的多出的原路退回付款人）；
+   * 抵扣行不是新收的钱，不要参考号、不受「扫码通道正常时不能手工登记」管。不带时不进入请求摘要
+   */
+  depositNo: z.string().trim().min(1).max(32).optional(),
+  /**
    * 港元现金（8.2.30，docs/V8230_CASHIER.md 第 1 节）：只有「现金」能带。客人实给的港元（港仙）与页面上看到的汇率；
    * 折成人民币不能少于这笔收款，多出来的找人民币。不带时不进入请求摘要
    */
@@ -140,6 +145,17 @@ export const CheckoutInput = z.object({
    * 收款合计 = 应收合计 − 单项折扣。不带时不核对（升级前发出的请求，摘要不变）
    */
   expectedLineDiscount: cents('单项折扣').optional(),
+  /**
+   * 收银台改版 CX12（买单不离场按手牌）：同组里「留下 · 先付到现在」的几张手牌与页面看到的各自此刻的全额；同一次收款里一起收，
+   * 每张各记一笔「预付当前消费」（写付款人）。不带时不进请求摘要
+   */
+  stays: z
+    .array(z.object({ visitId: z.number().int().positive(), amount: positiveCents('先付的金额') }))
+    .min(1)
+    .max(30, '一次最多替 30 张手牌先付')
+    .optional(),
+  /** CX13：这次抵扣的押金 / 预付是别人付的、多出的当面退现金时，写一句退给了谁（记在审计与结账单备注上）。不带时不进请求摘要 */
+  depositReturnNote: z.string().trim().min(2, '请写多出的预付退给了谁（至少 2 个字）').max(64, '最多 64 字').optional(),
 });
 export type CheckoutInputData = z.input<typeof CheckoutInput>;
 

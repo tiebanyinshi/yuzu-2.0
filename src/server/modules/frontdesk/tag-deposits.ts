@@ -14,7 +14,9 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHODS, type TagDeposit, type TagDepositRefundKind } from '@shared/tag-deposit';
+import { GRANT_APPROVER_PERMISSION } from '@shared/grants';
+import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type TagDeposit, type TagDepositRefundKind } from '@shared/tag-deposit';
+import { consumePrepayRefundGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
@@ -22,6 +24,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { nextDocNo } from '../../lib/tx';
 import { cents, parse } from '../../lib/validate';
+import { processRefunds, refundLinkedDeposit } from '../pay-terminal';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { consumeForDeposit, reverseForCheckout } from '../wallet';
 import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
@@ -73,12 +76,13 @@ export const SplitDepositInput = z
   })
   .refine((v) => new Set(v.items.map((i) => i.visitId)).size === v.items.length, '同一张手牌只能写一次');
 
-/** 拆开的几笔各自的编号（押金一行一个）：第一笔用操作编号，其余由它推出来（重提时算得一样） */
-const splitKey = (key: string, i: number) => {
-  if (i === 0) return key;
-  const h = createHash('sha256').update(`${key}:${i}`).digest('hex');
+/** 由一个操作编号推出来的另一个编号（押金一行一个；重提时算得一样） */
+export const derivedKey = (key: string, salt: string) => {
+  const h = createHash('sha256').update(`${key}:${salt}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
+/** 拆开的几笔各自的编号（押金一行一个）：第一笔用操作编号，其余由它推出来 */
+const splitKey = (key: string, i: number) => (i === 0 ? key : derivedKey(key, String(i)));
 
 /** 几张手牌一起收、按张拆开记（CX58）；加锁顺序同收押金：班次（共享锁）→ 这几张来访（id 升序）。返回第一张手牌的来访 */
 export async function collectSplitDeposits(deps: Deps, raw: unknown, ctx: OpContext) {
@@ -114,7 +118,11 @@ export async function collectSplitDeposits(deps: Deps, raw: unknown, ctx: OpCont
   return getVisit(deps.sql, input.items[0]!.visitId, deps.config.timezone);
 }
 
-export const RefundDepositInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
+export const RefundDepositInput = z.object({
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+  /** 收银台改版 CX09：手牌还在店时退预付要值班经理当场授权（经理退自己收的除外）；固定押金不用。不带时不进入请求摘要 */
+  grantId: z.uuid('授权编号不对，请重新授权').optional(),
+});
 
 interface DepositRow {
   id: number;
@@ -125,6 +133,8 @@ interface DepositRow {
   memberId: number | null;
   consumptionId: number | null;
   status: 'held' | 'refunded';
+  /** CX12：扫码先付的预付是哪笔扫码的钱（退钱原路退回付款人） */
+  payTxId: number | null;
 }
 
 /** 收押金 */
@@ -161,9 +171,18 @@ async function assertTeamMaster(tx: Tx, visitId: number) {
 export async function insertDeposit(
   tx: Tx,
   deps: Deps,
-  a: { visit: { id: number; visitNo: string; tagId: number; memberId: number | null }; input: z.output<typeof CollectDepositInput>; key: string; shiftId: number | null; at: Date; ctx: OpContext },
+  a: {
+    visit: { id: number; visitNo: string; tagId: number; memberId: number | null };
+    input: z.output<typeof CollectDepositInput>;
+    key: string;
+    shiftId: number | null;
+    at: Date;
+    ctx: OpContext;
+    /** CX12：结账时替留下的手牌先付的——在哪张结账单里收的、用的是哪笔扫码的钱 */
+    link?: { checkoutId: number; payTxId: number | null };
+  },
 ): Promise<number> {
-  const { visit, input, key, shiftId, at, ctx } = a;
+  const { visit, input, key, shiftId, at, ctx, link } = a;
   // 门店设的单笔上限（8.3.28 I05：默认 ¥100,000，后台「收银台」可调低）
   const max = Math.min(MAX_TAG_DEPOSIT, (await loadFrontdeskRules(tx)).tagDepositMaxCents);
   if (input.amount > max) throw unprocessable('DEPOSIT_TOO_LARGE', `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）`);
@@ -178,9 +197,10 @@ export async function insertDeposit(
     wallet = { memberId: visit.memberId, consumptionId: r.consumptionId, split: r.split };
   }
   const [row] = await tx<{ id: number }[]>`
-      INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at, kind, payer_note)
+      INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at, kind, payer_note,
+                                pay_tx_id, paid_in_checkout_id)
       VALUES (${depositNo}, ${visit.id}, ${input.method}, ${input.amount}, ${wallet?.memberId ?? null}, ${wallet?.consumptionId ?? null}, ${input.reason}, ${input.ref},
-              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at}, ${input.kind}, ${input.payerNote})
+              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at}, ${input.kind}, ${input.payerNote}, ${link?.payTxId ?? null}, ${link?.checkoutId ?? null})
       RETURNING id`;
   await writeAudit(tx, {
     staffId: ctx.actor.id,
@@ -196,6 +216,7 @@ export async function insertDeposit(
       reason: input.reason,
       kind: input.kind,
       ...(input.payerNote ? { payerNote: input.payerNote } : {}),
+      ...(link ? { paidInCheckoutId: link.checkoutId, ...(link.payTxId ? { payTxId: link.payTxId } : {}) } : {}),
       ...(wallet ? { memberId: wallet.memberId, split: wallet.split } : {}),
     },
     ip: ctx.ip,
@@ -206,18 +227,20 @@ export async function insertDeposit(
 
 /** 一键退押金 */
 export async function refundDeposit(deps: Deps, depositId: number, raw: unknown, ctx: OpContext) {
-  const { clientKey: key } = parse(RefundDepositInput, raw);
+  const { clientKey: key, grantId } = parse(RefundDepositInput, raw);
   const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM tag_deposits WHERE id = ${depositId} AND store_id = ${currentStoreId()}`;
   if (!peek) throw notFound('押金记录不存在');
-  const requestHash = hashRequest({ depositId });
+  const requestHash = hashRequest({ depositId, ...(grantId ? { grantId } : {}) });
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
+  const payRefunds: number[] = [];
   await runIdempotent(deps, { key, opType: 'tag_deposit_refund', requestHash }, async (tx) => {
+    payRefunds.length = 0; // 只认最后提交的那次
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
-    const [d] = await tx<(DepositRow & { kind: string })[]>`
-      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
+    const [d] = await tx<(DepositRow & { kind: string; staffId: number })[]>`
+      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind, staff_id, pay_tx_id FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
     if (d!.status !== 'held') throw conflict('DEPOSIT_REFUNDED', `押金 ${d!.depositNo} 已经退过了，不会重复退`);
     // 团队先离场（8.3.39，Codex 审查与安全审查 0fc9eca）：放行用的现金类预付离场以后不能单独退，最后一起结账时照押金抵扣（结账的自动退照常）；
     //   · 这张手牌离场了：它押着的预付是它放行时收的；
@@ -234,20 +257,43 @@ export async function refundDeposit(deps: Deps, depositId: number, raw: unknown,
     // 锁牌外出的预售（8.2.7）：牌还锁着不能单独退
     await assertDepositNotLocking(tx, d!.id, d!.depositNo);
     const date = await businessDate(tx, deps, at);
-    await refundOne(tx, deps, d!, { kind: 'manual', shiftId, checkoutId: null, date, at, ctx, visitNo: visit.visitNo });
+    // 收银台改版 CX09（店主 2026-12-07）：手牌还在店时退预付要值班经理当场授权，值班经理以上退自己收的除外；固定押金照旧一键退
+    let approval: { approverId: number; approverName: string } | null = null;
+    if (d!.kind !== 'deposit') {
+      const own = Number(d!.staffId) === ctx.actor.id && can(ctx.actor, GRANT_APPROVER_PERMISSION.prepay_refund);
+      if (!own) {
+        if (!grantId) throw unprocessable('GRANT_REQUIRED', `手牌还在店，退预付 ${d!.depositNo} 要值班经理、店总或店主授权`, { depositId: d!.id });
+        approval = await consumePrepayRefundGrant(tx, { grantId, actor: ctx.actor, depositId: d!.id, usedRef: `tag_deposit:${d!.depositNo}` });
+      }
+    }
+    const pr = await refundOne(tx, deps, d!, { kind: 'manual', shiftId, checkoutId: null, date, at, ctx, visitNo: visit.visitNo, approval });
+    if (pr) payRefunds.push(pr);
     await saveKey(tx, key, 'tag_deposit_refund', requestHash, d!.id, ctx.actor.id);
     return d!.id;
   });
+  // CX13：扫码先付的预付原路退回付款人，提交以后去支付方退（没退成的每分钟再退）
+  if (payRefunds.length) await processRefunds(deps, payRefunds);
   return getVisit(deps.sql, peek.visitId, deps.config.timezone);
 }
 
+/** 退一笔押金；扫码先付的预付单独退时原路退回付款人（CX13），返回待退记录（结账时退的由 settleDepositsAtCheckout 按用掉多少另算） */
 async function refundOne(
   tx: Tx,
   deps: Deps,
   d: DepositRow,
-  o: { kind: TagDepositRefundKind; shiftId: number | null; checkoutId: number | null; date: string; at: Date; ctx: OpContext; visitNo: string },
-) {
+  o: {
+    kind: TagDepositRefundKind;
+    shiftId: number | null;
+    checkoutId: number | null;
+    date: string;
+    at: Date;
+    ctx: OpContext;
+    visitNo: string;
+    approval?: { approverId: number; approverName: string } | null;
+  },
+): Promise<number | null> {
   let reversalId: number | null = null;
+  let payRefund: number | null = null;
   if (d.method === 'wallet') {
     const r = await reverseForCheckout(tx, deps, {
       consumptionId: d.consumptionId!,
@@ -259,6 +305,9 @@ async function refundOne(
     });
     reversalId = r.reversalId;
   }
+  if (d.payTxId && o.kind !== 'checkout') {
+    payRefund = await refundLinkedDeposit(tx, { txId: Number(d.payTxId), amountCents: Number(d.amount), staffId: o.ctx.actor.id, depositNo: d.depositNo, why: '退预付', date: o.date });
+  }
   await tx`
     UPDATE tag_deposits SET status = 'refunded', refund_kind = ${o.kind}, refund_shift_id = ${o.shiftId}, refund_business_date = ${o.date},
                             refunded_by = ${o.ctx.actor.id}, refunded_at = ${o.at}, refund_reversal_id = ${reversalId}, checkout_id = ${o.checkoutId}
@@ -268,21 +317,72 @@ async function refundOne(
     action: 'tag_deposit_refunded',
     targetType: 'visit',
     targetId: d.visitId,
-    detail: { depositNo: d.depositNo, visitNo: o.visitNo, method: d.method, amount: Number(d.amount), kind: o.kind, ...(o.checkoutId ? { checkoutId: o.checkoutId } : {}) },
+    detail: {
+      depositNo: d.depositNo,
+      visitNo: o.visitNo,
+      method: d.method,
+      amount: Number(d.amount),
+      kind: o.kind,
+      ...(o.checkoutId ? { checkoutId: o.checkoutId } : {}),
+      ...(payRefund ? { originalRoute: true } : {}),
+      ...(o.approval ? { approverId: o.approval.approverId, approverName: o.approval.approverName } : {}),
+    },
     ip: o.ctx.ip,
     businessDate: o.date,
   });
+  return payRefund;
 }
 
 /**
  * 结账时把这几位客人押着的押金一起退掉（在结账的事务里：来访、账单、会员都已锁住，记收款之前调用；押金按 id 升序锁）。
  * 储值扣的先退回原卡，之后的储值支付按退回以后的余额扣（与结账核对给的余额一致）。返回退了哪几笔
  */
-export async function settleDepositsAtCheckout(tx: Tx, deps: Deps, o: { visitIds: number[]; checkoutId: number; shiftId: number | null; date: string; at: Date; ctx: OpContext }) {
-  const rows = await tx<(DepositRow & { visitNo: string })[]>`
-    SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, d.consumption_id, d.status, v.visit_no
+export async function settleDepositsAtCheckout(
+  tx: Tx,
+  deps: Deps,
+  o: {
+    visitIds: number[];
+    checkoutId: number;
+    shiftId: number | null;
+    date: string;
+    at: Date;
+    ctx: OpContext;
+    /** CX13：收款里的押金抵扣行（押金编号 → 方式、金额）；没带的押金按整笔没用上算 */
+    offsets?: readonly { depositNo: string; method: string; amount: number }[];
+    /** CX13：别人付的预付多出来、当面退现金时写的「退给谁」 */
+    returnNote?: string;
+  },
+) {
+  const rows = await tx<(DepositRow & { visitNo: string; payerNote: string })[]>`
+    SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, d.consumption_id, d.status, d.pay_tx_id, d.payer_note, v.visit_no
     FROM tag_deposits d JOIN visits v ON v.id = d.visit_id
     WHERE d.visit_id IN ${tx(o.visitIds)} AND d.status = 'held' ORDER BY d.id FOR UPDATE OF d`;
-  for (const d of rows) await refundOne(tx, deps, d, { kind: 'checkout', shiftId: o.shiftId, checkoutId: o.checkoutId, date: o.date, at: o.at, ctx: o.ctx, visitNo: d.visitNo });
-  return rows.map((d) => ({ depositNo: d.depositNo, method: d.method, amount: Number(d.amount) }));
+  // 抵扣行要是这几张手牌押着的押金、方式一样、不超过押金
+  const offsets = o.offsets ?? [];
+  for (const f of offsets) {
+    const d = rows.find((r) => r.depositNo === f.depositNo);
+    if (!d) throw conflict('DEPOSIT_CHANGED', `押金 ${f.depositNo} 不在这次结账的手牌上，或已经退了，请刷新后重新核对`);
+    if (d.method !== f.method) throw unprocessable('DEPOSIT_CHANGED', `押金 ${f.depositNo} 是${TAG_DEPOSIT_METHOD_LABELS[d.method]}收的，抵扣要用同样的方式`);
+    if (f.amount > Number(d.amount)) throw unprocessable('DEPOSIT_CHANGED', `押金 ${f.depositNo} 只有 ${formatYuan(Number(d.amount))}，抵扣不能比它多`);
+  }
+  const payRefunds: number[] = [];
+  const returned: { depositNo: string; amount: number; to: 'payer' | 'cash' }[] = [];
+  for (const d of rows) {
+    await refundOne(tx, deps, d, { kind: 'checkout', shiftId: o.shiftId, checkoutId: o.checkoutId, date: o.date, at: o.at, ctx: o.ctx, visitNo: d.visitNo });
+    if (d.method === 'wallet') continue;
+    const used = offsets.find((f) => f.depositNo === d.depositNo)?.amount ?? 0;
+    const surplus = Number(d.amount) - used;
+    if (surplus <= 0) continue;
+    // CX13：扫码先付的，多出的原路退回付款人；别人付的现金类多出的当面退，要写退给谁
+    if (d.payTxId) {
+      payRefunds.push(await refundLinkedDeposit(tx, { txId: Number(d.payTxId), amountCents: surplus, staffId: o.ctx.actor.id, depositNo: d.depositNo, why: '预付比应收多', date: o.date }));
+      returned.push({ depositNo: d.depositNo, amount: surplus, to: 'payer' });
+    } else if (d.payerNote && offsets.length) {
+      if (!o.returnNote) {
+        throw unprocessable('DEPOSIT_RETURN_NOTE', `预付 ${d.depositNo}（${d.payerNote}）多出 ${formatYuan(surplus)} 要当面退，请写一句退给了谁`, { depositNo: d.depositNo, surplus });
+      }
+      returned.push({ depositNo: d.depositNo, amount: surplus, to: 'cash' });
+    }
+  }
+  return { deposits: rows.map((d) => ({ depositNo: d.depositNo, method: d.method, amount: Number(d.amount) })), payRefunds, returned };
 }

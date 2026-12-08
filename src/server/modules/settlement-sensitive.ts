@@ -238,15 +238,17 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       checkoutNo: string | null;
       fromScope: string | null;
       approverName: string | null;
+      depositNo: string | null;
     }[]
   >`
     SELECT a.created_at AS at, a.detail->>'op' AS op, a.detail->>'method' AS method, a.detail->>'checkoutNo' AS checkout_no, a.detail->>'from' AS from_scope, a.detail->>'approverName' AS approver_name,
+           a.detail->>'depositNo' AS deposit_no,
            coalesce(a.detail->>'outTradeNo', t.out_trade_no) AS out_trade_no,
            coalesce((a.detail->>'amountCents')::bigint, r.amount_cents) AS amount,
            coalesce(a.detail->>'reason', a.detail->>'note', '') AS reason, s.display_name AS staff_name
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
     LEFT JOIN pay_refunds r ON a.target_type = 'pay_refund' AND r.id::text = a.target_id LEFT JOIN pay_transactions t ON t.id = r.tx_id
-    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan', 'reuse')
+    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan', 'reuse', 'refund_stay_prepay')
     ORDER BY a.id`;
   for (const p of payRefunds) {
     const offline = p.op === 'offline';
@@ -272,10 +274,13 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       staffName: p.staffName,
       // CX56：线下已退写实际怎么退的（8.4 以前的没有）
       description:
-        p.op === 'refund_overscan'
-          ? // CX52：结账时多扫的部分，结账后自动原路退回
-            `结账多扫${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`}，自动原路退回（结账单 ${p.checkoutNo ?? ''}） · ${p.staffName ?? ''}`
-          : `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
+        p.op === 'refund_stay_prepay'
+          ? // CX13：扫码替别的手牌先付的预付，多出来的或单独退的，原路退回付款人
+            `扫码先付的预付 ${p.depositNo ?? ''}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} 原路退回付款人 · ${p.reason} · ${p.staffName ?? ''}`
+          : p.op === 'refund_overscan'
+            ? // CX52：结账时多扫的部分，结账后自动原路退回
+              `结账多扫${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`}，自动原路退回（结账单 ${p.checkoutNo ?? ''}） · ${p.staffName ?? ''}`
+            : `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
     });
   }
   return out;

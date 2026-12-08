@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 545 张表、6523 列。
+共 545 张表、6525 列。
 
 ## 目录
 
@@ -6956,6 +6956,8 @@ v0.7.32（主线）付款流 第二部分（docs/PAYMENTS.md 第 4 节，默认 
 | checkout_id | bigint |  | 是 |  | checkouts | 结账时退的：那张结账单 |
 | kind | text |  |  | 'deposit'::text |  | 8.3.28 I05：deposit 押金 / current_bill_prepay 预付当前消费（防逃单，按此刻应收收）/ group_master_prepay 团队主牌先离场的预付（I09）；结账时都照押金抵扣 |
 | payer_note | text |  |  | ''::text |  | 8.3.28 I05：谁付的（例如「由 A8075 代付当前消费」），打在预付确认单上；不填为空串 |
+| pay_tx_id | bigint |  | 是 |  | pay_transactions | 收银台改版 CX12：这笔预付用的是哪笔扫码的钱（结账时替留下的手牌先付）；多出的、单独退的原路退回付款人（CX13）。空 = 不是扫码的钱 |
+| paid_in_checkout_id | bigint |  | 是 |  | checkouts | 收银台改版 CX12：在哪张结账单里和离场的手牌一起收的（买单不离场）；空 = 单独收的 |
 
 ### technician_announcer
 

@@ -410,6 +410,8 @@ export async function lockPayTxForUse(
     target?: {
       visitIds: readonly number[];
       tableSessionIds: readonly number[];
+      /** CX12：这次一起先付的留下的几张手牌（扫码时为它们收的也算这次的，不用授权；挪用授权照旧只绑结的那几张） */
+      alsoVisitIds?: readonly number[];
       docNo: string;
       date: string;
       actor: Actor;
@@ -456,7 +458,7 @@ export async function lockPayTxForUse(
   const scopeTables = t.tableSessionIds?.map(Number) ?? null;
   if (scopeVisits || scopeTables) {
     const target = expect.target;
-    const own = !!target && (scopeVisits ? scopeVisits.some((x) => target.visitIds.includes(x)) : scopeTables!.some((x) => target.tableSessionIds.includes(x)));
+    const own = !!target && (scopeVisits ? scopeVisits.some((x) => target.visitIds.includes(x) || !!target.alsoVisitIds?.includes(x)) : scopeTables!.some((x) => target.tableSessionIds.includes(x)));
     if (!own) {
       const [from] = await tx<{ names: string[] | null }[]>`
         SELECT CASE WHEN ${scopeVisits !== null}
@@ -554,17 +556,48 @@ export async function refundOverScan(tx: Tx, a: { txId: number; amountCents: num
 }
 
 /**
+ * 收银台改版 CX13：扫码先付的预付（tag_deposits.pay_tx_id）退钱都原路退回付款人——留下的那张结账时多出来的部分，或单独退掉 / 撤销来访时整笔。
+ * 在押金一行锁之后锁交易一行（insertRefund 更新它）；返回待退记录，提交以后由调用方 processRefunds 去支付方退
+ */
+export async function refundLinkedDeposit(tx: Tx, a: { txId: number; amountCents: number; staffId: number; depositNo: string; why: string; date: string }): Promise<number> {
+  await tx`SELECT id FROM pay_transactions WHERE id = ${a.txId} FOR UPDATE`;
+  const id = await insertRefund(tx, {
+    txId: a.txId,
+    amountCents: a.amountCents,
+    reason: `${a.why}，原路退回付款人（${a.depositNo}）`.slice(0, 200),
+    refundId: null,
+    clientKey: null,
+    staffId: a.staffId,
+  });
+  const [t] = await tx<{ outTradeNo: string }[]>`SELECT out_trade_no FROM pay_transactions WHERE id = ${a.txId}`;
+  await writeAudit(tx, {
+    staffId: a.staffId,
+    action: 'pay_terminal',
+    targetType: 'pay_transaction',
+    targetId: a.txId,
+    detail: { op: 'refund_stay_prepay', outTradeNo: t!.outTradeNo, amountCents: a.amountCents, depositNo: a.depositNo, reason: a.why },
+    businessDate: a.date,
+  });
+  return id;
+}
+
+/**
  * 退款单（refunds.ts）上原路退回的部分：在结账单之后按交易 id 升序锁这张结账单用这种方式扫码收的交易，按还能退的分配，写待退。
  * 返回待退的记录（事务提交以后由调用方 processRefunds 去支付方退）；扫码收的不够退的抛错。
  */
 export async function queueCheckoutRefund(tx: Tx, a: { checkoutId: number; provider: string; amountCents: number; reason: string; refundId: number; staffId: number }): Promise<number[]> {
-  const txs = await tx<{ id: number; amountCents: number; refundCents: number }[]>`
-    SELECT id, amount_cents, refund_cents FROM pay_transactions
-    WHERE consumed_kind = 'checkout' AND consumed_id = ${a.checkoutId} AND provider = ${a.provider} ORDER BY id FOR UPDATE`;
+  // CX12：替留下的手牌先付的那部分（押着的、或已在那张手牌结账时抵掉的）不是这张结账单的钱，不能从这里退；
+  // 单独退掉的预付已经算进 refund_cents，不再扣（多出的原路退回也算进了 refund_cents，这里照旧扣着：少退不多退）
+  const txs = await tx<{ id: number; amountCents: number; refundCents: number; stayCents: number }[]>`
+    SELECT t.id, t.amount_cents, t.refund_cents,
+           (SELECT COALESCE(sum(d.amount), 0) FROM tag_deposits d
+            WHERE d.pay_tx_id = t.id AND (d.status = 'held' OR d.refund_kind = 'checkout'))::bigint AS stay_cents
+    FROM pay_transactions t
+    WHERE t.consumed_kind = 'checkout' AND t.consumed_id = ${a.checkoutId} AND t.provider = ${a.provider} ORDER BY t.id FOR UPDATE OF t`;
   let left = a.amountCents;
   const ids: number[] = [];
   for (const t of txs) {
-    const can = Number(t.amountCents) - Number(t.refundCents);
+    const can = Number(t.amountCents) - Number(t.refundCents) - Number(t.stayCents);
     if (can <= 0 || left <= 0) continue;
     const take = Math.min(can, left);
     ids.push(await insertRefund(tx, { txId: Number(t.id), amountCents: take, reason: a.reason, refundId: a.refundId, clientKey: null, staffId: a.staffId }));

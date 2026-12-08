@@ -233,11 +233,12 @@ export function cashierDeskCommands({
    * F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单。
    * stay = ⇧空格 买单不离场（店主 2026-12-05 定简化版）：同一套，但要收全额；牌照旧在客人手上，离场结账时押金抵扣，只补后来的消费
    */
-  const cmdPrepay = async (x: VisitDetail, stay = false) => {
+  /** alsoIds：只有「留下 · 先付到现在」、没有离场的那几张（CX11，F12 一起收）；不带时按勾了一起结的几张（收银需求 07） */
+  const cmdPrepay = async (x: VisitDetail, stay = false, alsoIds?: readonly number[]) => {
     const title = stay ? '买单不离场' : '预付当前消费';
     if (depositStop()) return;
     // 2026-12-04 收银需求 07：勾了一起结的几张手牌，预付按它们此刻应收的合计（记在这张手牌上，结账时照押金抵扣）
-    const also = mates.filter((m) => m.visitId !== x.id && !m.merged && payIds.includes(m.visitId)).map((m) => ({ id: m.visitId, code: m.tagCode }));
+    const also = mates.filter((m) => m.visitId !== x.id && !m.merged && (alsoIds ? alsoIds.includes(m.visitId) : payIds.includes(m.visitId))).map((m) => ({ id: m.visitId, code: m.tagCode }));
     const pay = await askPrepay({
       x,
       also,

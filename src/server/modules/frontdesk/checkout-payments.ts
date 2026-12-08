@@ -53,7 +53,11 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   if (countCards.length && (storeCoupons.length || discounts.length || memberDiscounts.length)) throw badRequest('次卡不能和券、会员折扣、优惠 / 免单同时用，请二选一');
   if (payments.some((p) => p.method === 'other' && !p.ref)) throw badRequest('「其他」收款请在备注里写明收的是什么');
   // 收银台改版 CX73：手工登记的微信、支付宝、银行卡（没挂扫码收款的）必填参考号，日报与每天的导出按它对账
-  if (payments.some((p) => 'ref' in p && isManualEpay(p) && !isPosRef(p.ref))) throw badRequest(MANUAL_EPAY_REF_REQUIRED, { field: 'ref' });
+  // CX13：押金 / 预付的抵扣行（带押金编号）不是新收的钱，不要参考号
+  if (payments.some((p) => 'ref' in p && isManualEpay(p) && !isDepositOffset(p) && !isPosRef(p.ref))) throw badRequest(MANUAL_EPAY_REF_REQUIRED, { field: 'ref' });
+  const offsets = payments.flatMap((p) => (isDepositOffset(p) ? [p] : []));
+  if (offsets.some((p) => p.method === 'other' || p.payTxId || p.hkd)) throw badRequest('押金抵扣只能是现金、微信、支付宝、银行卡，不能带扫码收款或港元');
+  if (new Set(offsets.map((p) => p.depositNo)).size !== offsets.length) throw badRequest('同一笔押金的抵扣请合并为一笔');
   // 公司承担（8.2.4）：一张结账单最多一笔；选「其他」要写说明
   const companies = payments.filter((p) => p.method === 'company');
   if (companies.length > 1) throw badRequest('公司承担一张结账单只能登记一笔，请合并金额后重新授权');
@@ -95,6 +99,63 @@ export function absorbOverScan<P extends CheckoutPaymentInput>(payments: P[], du
   }
   if (left > 0) throw unprocessable('NOT_SETTLED', `多出的 ${formatYuan(left)} 不是扫码收的，不能自动原路退：请核对现金、刷卡这几笔`, { total: due, paid: due + over });
   return { payments: out, scanOver };
+}
+
+/** CX13：押金 / 预付的抵扣行（收银台按押着的押金先填好的同样方式的收款，带押金编号） */
+export const isDepositOffset = (p: CheckoutPaymentInput): p is Extract<CheckoutPaymentInput, { depositNo?: string }> & { depositNo: string } =>
+  'depositNo' in p && typeof p.depositNo === 'string' && p.depositNo.length > 0;
+
+/** 能替留下的手牌先付的收款方式（CX12）：现金、银行卡、微信、支付宝（手工登记或扫码）；储值、团购券、挂账这些不能替别人先付 */
+const STAY_METHODS = ['cash', 'bank_card', 'wechat', 'alipay'] as const;
+type StayMethod = (typeof STAY_METHODS)[number];
+export interface StayPart {
+  method: StayMethod;
+  amount: number;
+  ref: string;
+  payTxId: number | null;
+}
+
+/**
+ * 收银台改版 CX12（买单不离场按手牌）：留下的几张手牌此刻的全额从收款里取出来——按「从后往前」取现金、银行卡、微信、支付宝那几笔
+ * （押金抵扣、港元现金不取：抵扣不是新收的钱），每张取到几种方式就记几笔预付。取完以后剩下的收款按离场的应收核对。
+ * 取不够的拒绝（STAY_NOT_COVERED）。扫码那一笔取到 0 也留着（照样记成这张结账单用掉的），别的取到 0 的去掉。
+ * scanExtra：每笔扫码替留下的先付了多少（入账核对的金额要加上它）
+ */
+export function peelStays<P extends CheckoutPaymentInput>(
+  payments: P[],
+  stays: readonly { visitId: number; amount: number }[],
+): { payments: P[]; parts: Map<number, StayPart[]>; scanExtra: Map<number, number> } {
+  const parts = new Map<number, StayPart[]>();
+  const scanExtra = new Map<number, number>();
+  if (!stays.length) return { payments, parts, scanExtra };
+  const out = [...payments];
+  let i = out.length - 1;
+  for (const s of stays) {
+    let left = s.amount;
+    const mine: StayPart[] = [];
+    while (left > 0 && i >= 0) {
+      const p = out[i]!;
+      const ok = (STAY_METHODS as readonly string[]).includes(p.method) && !isDepositOffset(p) && !('hkd' in p && p.hkd);
+      if (!ok || p.amount <= 0) {
+        i--;
+        continue;
+      }
+      const take = Math.min(left, p.amount);
+      const payTxId = 'payTxId' in p && p.payTxId ? p.payTxId : null;
+      mine.push({ method: p.method as StayMethod, amount: take, ref: 'ref' in p && typeof p.ref === 'string' ? p.ref : '', payTxId });
+      if (payTxId) scanExtra.set(payTxId, (scanExtra.get(payTxId) ?? 0) + take);
+      out[i] = { ...p, amount: p.amount - take };
+      left -= take;
+    }
+    if (left > 0) {
+      throw unprocessable('STAY_NOT_COVERED', `替留下的手牌先付还差 ${formatYuan(left)}：先付只能收现金、银行卡、微信、支付宝（储值、团购券、挂账不能替别人先付），请核对收款`, {
+        visitId: s.visitId,
+        short: left,
+      });
+    }
+    parts.set(s.visitId, mine);
+  }
+  return { payments: out.filter((p) => p.amount > 0 || ('payTxId' in p && p.payTxId)), parts, scanExtra };
 }
 
 /** 收款合计必须等于应收（手牌结账与桌台结账共用） */
@@ -149,6 +210,9 @@ export async function recordCheckoutPayments(
     /** CX52：多扫的部分（交易编号 → 原路退回多少，absorbOverScan 算的）；写好的待退记录放进 overScanRefunds，提交以后去支付方退 */
     scanOver?: ReadonlyMap<number, number>;
     overScanRefunds?: number[];
+    /** CX12：每笔扫码替留下的手牌先付了多少（peelStays 算的；入账核对的金额要加上）与留下的那几张（扫码的手牌范围算上它们，CX54） */
+    stayScan?: ReadonlyMap<number, number>;
+    stayVisitIds?: readonly number[];
   },
 ) {
   // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开；通道故障时自动放开）。在结账的事务里、操作编号核对之后：
@@ -157,7 +221,7 @@ export async function recordCheckoutPayments(
     await assertManualScanPayAllowed(
       tx,
       deps,
-      a.payments.filter((p) => isManualEpay(p)).map((p) => p.method),
+      a.payments.filter((p) => isManualEpay(p) && !isDepositOffset(p)).map((p) => p.method),
     );
   const wallets = a.payments.filter((p) => p.method === 'wallet');
   const coupons = a.payments.filter((p) => p.method === 'coupon');
@@ -306,13 +370,14 @@ export async function recordCheckoutPayments(
     }
     if (p.payTxId) {
       const over = a.scanOver?.get(p.payTxId) ?? 0;
-      // CX54：结账扫的只回原来的手牌（桌），挪去结别的要带当场授权
+      // CX54：结账扫的只回原来的手牌（桌），挪去结别的要带当场授权；CX12 替留下的先付的那部分也是这笔扫码的
       const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, {
         provider: p.method,
-        amountCents: p.amount + over,
+        amountCents: p.amount + over + (a.stayScan?.get(p.payTxId) ?? 0),
         kind: 'checkout',
         target: {
           visitIds: a.companyScope?.visitIds ?? [],
+          alsoVisitIds: a.stayVisitIds ?? [],
           tableSessionIds: a.companyScope?.tableSessionIds ?? [],
           docNo: a.checkoutNo,
           date: a.date,
