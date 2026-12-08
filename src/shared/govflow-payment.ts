@@ -94,6 +94,29 @@ export function routePayment(f: PaymentFacts): PaymentRoute {
   return { blockers, path: 'no_contract', nodes: NORMAL };
 }
 
+/**
+ * 换户、用途变化以后旧授权失效（业财法 V2.0 第 1 批，问题 2、必测反例 15）：出纳不能再按原来的审批付款，
+ * 要重新取得 部门负责人 → 财总 → CFO 三岗授权（在同一张付款申请上开新一轮），通过以后才按新账户付。
+ * 财总、CFO 两级按终审 / 特批回避：发起重新授权的人、付款发起人不能坐这两席。
+ */
+export const PAYMENT_REAUTH_NODES: GfNode[] = [
+  { kind: 'dept_head', stage: 'review' },
+  { kind: 'role', role: 'finance_chief', stage: 'final' },
+  { kind: 'role', role: 'cfo', stage: 'special' },
+];
+
+/** 重新授权的进度（付款要点里给页面看） */
+export interface PaymentReauthView {
+  status: 'pending' | 'approved';
+  reason: string;
+  /** 新账户（尾号） */
+  accountMasked: string;
+  /** 原来的账户（尾号） */
+  previousMasked: string;
+  requestedByName: string;
+  at: string;
+}
+
 export interface PayoutView {
   id: number;
   amountCents: number;
@@ -115,7 +138,14 @@ export interface PaymentView {
   paidCents: number;
   invoice: InvoiceState;
   invoiceNo: string;
+  /** 旧授权已失效、要三岗重新授权才能付（收款账户变更以后） */
   needsReconfirm: boolean;
+  /** 现在不能按原授权付的原因（收款账户变了、合同已变更作废……）；为空 = 授权有效 */
+  authStale: string | null;
+  /** 最近一次重新授权 */
+  reauth: PaymentReauthView | null;
+  /** 我能不能发起重新授权（付款经办人或财务审核人，旧授权失效且能靠重新授权补上时） */
+  canReauthorize: boolean;
   specialId: number | null;
   specialNo: string | null;
   specialRemainingCents: number | null;

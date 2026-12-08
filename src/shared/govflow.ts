@@ -386,8 +386,11 @@ export function ccTargets(candidates: readonly { staffId: number; role: GfRole }
 
 // ───────────────────────── 微信特批（P01-08） ─────────────────────────
 
-/** 两人微信确认后 1 个工作日内补登需求说明与 OK 截图 */
-export const GF_SPECIAL_BACKFILL_WORKDAYS = 1;
+/**
+ * 两人微信确认后几个工作日内补登需求说明与 OK 截图：从确认日起算（业财法 V2.0 第 1 批改成 5 个工作日，
+ * 「流程与阈值」里可改，这是预置值）。补登期限已过才来登记的不收（事后倒签）。
+ */
+export const GF_SPECIAL_BACKFILL_WORKDAYS = 5;
 export const GF_FILE_MAX_BYTES = 5 * 1024 * 1024;
 export const GF_FILE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'] as const;
 export const GF_FILE_PURPOSES = ['need', 'ok_screenshot', 'attachment'] as const;
@@ -409,6 +412,17 @@ export interface GfRoleMember {
   /** 工号（登录账号）、所在部门（8.2.14，A1：同名的人分得清） */
   staffNo: string;
   departmentName: string | null;
+  /** 授权只管哪个费用承担部门的单（业财法 V2.0 第 1 批）；空 = 所有部门 */
+  scopeDepartmentId: number | null;
+  scopeDepartmentName: string | null;
+  /** 授权要求的岗位（这个人不在这个岗位时无效）；空 = 不看岗位 */
+  position: string | null;
+  positionLabel: string | null;
+  /** 有效期（门店日期，两头都含）；空 = 立即 / 不到期 */
+  validFrom: string | null;
+  validUntil: string | null;
+  /** 今天算不算数（没到开始日、已到期、换了岗位、账号停用的为 false） */
+  inForce: boolean;
 }
 
 /** 角色映射的变更记录（8.2.14，A1）：每一条映射的加、改、撤 */

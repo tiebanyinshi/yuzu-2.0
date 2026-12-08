@@ -11,7 +11,7 @@
 // 8.2.15（WB4）：上面这些数后台可改（「业财法 → 流程与阈值」，存在 gf_settings 的 rules 一行），没存过的按下面的默认值，升级后行为不变；
 //   超出基础审核（超 3,000 元或 50 件）的那一级由「升级审核角色」审，默认财总（财务负责人），可改回财务审核人（不加层级）。
 
-import { GF_ROLE_SHORT, WAN, YUAN, type GfNode, type GfRole } from './govflow';
+import { GF_ROLE_SHORT, GF_SPECIAL_BACKFILL_WORKDAYS, WAN, YUAN, type GfNode, type GfRole } from './govflow';
 import { formatAmount } from './money';
 
 /** 业财法的阈值（8.2.15 起后台可改；金额都是分） */
@@ -30,6 +30,8 @@ export interface GfRules {
   pettyAcceptDays: number;
   /** 超出基础审核时这一级由谁审（WB4：默认财务负责人 = 财总）；null = 不升级，照旧财务审核人 */
   pettyEscalationRole: GfRole | null;
+  /** 微信特批补登期限：从确认日起几个工作日（业财法 V2.0 第 1 批：预置 5；原来是 1） */
+  specialBackfillWorkdays: number;
 }
 
 export const DEFAULT_GF_RULES: GfRules = {
@@ -40,6 +42,7 @@ export const DEFAULT_GF_RULES: GfRules = {
   purchaseDeptDailyCents: 1 * WAN,
   pettyAcceptDays: 7,
   pettyEscalationRole: 'finance_chief',
+  specialBackfillWorkdays: GF_SPECIAL_BACKFILL_WORKDAYS,
 };
 
 /** 写在提示里的金额：「3,000 元」「10,000 元」「2,999.50 元」 */
@@ -89,7 +92,8 @@ export function quotaCheck(f: QuotaFacts): QuotaCheck {
   const month = f.monthTaken + f.amount;
   const overDaily = day > f.dailyLimit;
   const overMonthly = month > f.monthlyLimit;
-  const overCents = Math.max(0, day - f.dailyLimit, month - f.monthlyLimit);
+  // 超出部分最多是这一笔本身（之前已经超了的不算到这一笔头上：别的事项的超额由它们自己的专项特批承担）
+  const overCents = Math.min(f.amount, Math.max(0, day - f.dailyLimit, month - f.monthlyLimit));
   const pct = Math.max(f.dailyLimit ? (day * 100) / f.dailyLimit : 0, f.monthlyLimit ? (month * 100) / f.monthlyLimit : 0);
   const warn = pct >= 90 ? 90 : pct >= 80 ? 80 : null;
   return { overDaily, overMonthly, needSpecial: overDaily || overMonthly, overCents, warn };
@@ -135,6 +139,9 @@ export interface PettyQuotaView {
   dayFrozen: number;
   monthUsed: number;
   monthFrozen: number;
+  /** 超额合并特批的专项额度（只给那一笔，不占普通额度）：今天、本月冻结中 + 已用（业财法 V2.0 第 1 批） */
+  specialDay: number;
+  specialMonth: number;
   dayRemaining: number;
   monthRemaining: number;
   warn: 80 | 90 | null;

@@ -21,6 +21,8 @@ export const RulesInput = z
     purchaseDeptDailyCents: z.number().int().min(100, '采购部门日累计至少 1 元').max(YUAN_MAX, '采购部门日累计最多 100 万元'),
     pettyAcceptDays: z.number().int().min(1, '验收期限至少 1 天').max(90, '验收期限最多 90 天'),
     pettyEscalationRole: z.enum(GF_ROLES, '升级审核角色不对').nullable(),
+    // 业财法 V2.0 第 1 批：旧页面、旧存的设置没有这一项时按预置（5 个工作日）
+    specialBackfillWorkdays: z.number().int().min(1, '补登期限至少 1 个工作日').max(30, '补登期限最多 30 个工作日').default(DEFAULT_GF_RULES.specialBackfillWorkdays),
   })
   .refine((r) => r.deptMonthlyCents >= r.deptDailyCents, { message: '月额度不能小于日额度', path: ['deptMonthlyCents'] });
 

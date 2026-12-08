@@ -120,6 +120,7 @@
 - [`FRONTLINE_TABLET_API.md`](FRONTLINE_TABLET_API.md)：前端线：平板点餐与上菜要主线补的接口（第三波第 2–4 组，11 项）
 - [`FUTIAN_1126.md`](FUTIAN_1126.md)：福田店餐饮与房态中心整改（2026-11-26）
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
+- [`GF_V2_BATCH1.md`](GF_V2_BATCH1.md)：业财法 V2.0 第 1 批：授权回避、付款换户（A、B）
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）

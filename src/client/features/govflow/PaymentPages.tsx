@@ -200,6 +200,8 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
   const [bankRef, setBankRef] = useState('');
   const [account, setAccount] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
+  const [reauthReason, setReauthReason] = useState('');
+  const [newAccount, setNewAccount] = useState('');
   const done = () => {
     setClientKey(uuid());
     setAmount('');
@@ -214,12 +216,20 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
     onSuccess: done,
     onError,
   });
-  const reM = useMutation({ mutationFn: () => api.post(`/api/gf/payments/${doc.id}/reconfirm`, {}), onSuccess: done, onError });
+  // 换户以后旧授权失效：发起 部门负责人 → 财总 → CFO 三岗重新授权（业财法 V2.0 第 1 批，原来的「财务一人重新确认」已停用）
+  const reM = useMutation({
+    mutationFn: () => api.post(`/api/gf/payments/${doc.id}/reauthorize`, { reason: reauthReason, payeeAccount: q.data?.supplierId ? null : newAccount || null }),
+    onSuccess: () => {
+      setReauthReason('');
+      setNewAccount('');
+      done();
+    },
+    onError,
+  });
   const invM = useMutation({ mutationFn: () => api.post(`/api/gf/payments/${doc.id}/invoice`, { invoiceNo }), onSuccess: done, onError });
-  if (!q.data) return null;
   const v = q.data;
+  if (!v) return null;
   const cashier = !!meta?.myRoles.includes('cashier');
-  const finance = !!meta?.myRoles.some((r) => r === 'finance_reviewer' || r === 'finance_chief');
   const left = v.amountCents - v.paidCents;
   return (
     <Card className="space-y-2 p-4" data-testid="gf-payment-panel">
@@ -227,8 +237,20 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
         <Badge tone="lake">{PATH_LABELS[v.path]}</Badge>
         {v.contractNo && <span className="num text-ink-2">合同 {v.contractNo}</span>}
         {v.specialNo && <Badge tone="clay">特批 {v.specialNo}</Badge>}
-        {v.needsReconfirm && <Badge tone="clay">收款账户变更，待财务重新确认</Badge>}
+        {v.reauth?.status === 'pending' ? <Badge tone="clay">重新授权中（部门负责人 → 财总 → CFO）</Badge> : v.authStale && <Badge tone="clay">旧授权已失效</Badge>}
+        {v.reauth?.status === 'approved' && <Badge tone="moss">已重新授权</Badge>}
       </p>
+      {v.authStale && (
+        <p className="text-[13px] text-clay" data-testid="gf-payment-stale">
+          {v.authStale}
+        </p>
+      )}
+      {v.reauth && (
+        <p className="text-[12.5px] text-ink-3">
+          重新授权：尾号 <span className="num">{v.reauth.previousMasked}</span> → <span className="num">{v.reauth.accountMasked}</span> · {v.reauth.reason} · {v.reauth.requestedByName}{' '}
+          {formatDateTime(v.reauth.at)}
+        </p>
+      )}
       <p className="text-[13px] text-ink-2">
         收款方 {v.payeeName} · 账号 <span className="num">{v.payeeAccountMasked}</span> · 申请 <Money cents={v.amountCents} className="text-[13px]" /> · 已付{' '}
         <Money cents={v.paidCents} className="text-[13px]" />
@@ -247,7 +269,7 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
           付 <Money cents={o.amountCents} className="text-[13px]" /> · 流水 {o.bankRef} · {o.paidByName} {formatDateTime(o.paidAt)}
         </p>
       ))}
-      {cashier && left > 0 && !v.needsReconfirm && (doc.status === 'to_execute' || doc.status === 'executing' || doc.status === 'special_backfill') && (
+      {cashier && left > 0 && !v.needsReconfirm && !v.authStale && (doc.status === 'to_execute' || doc.status === 'executing' || doc.status === 'special_backfill') && (
         <div className="grid gap-2 sm:grid-cols-4" data-testid="gf-pay-form">
           <Input inputMode="decimal" placeholder={`金额（最多 ¥${(left / 100).toFixed(2)}）`} value={amount} onChange={(e) => setAmount(e.target.value)} />
           <Input placeholder="银行流水号" value={bankRef} onChange={(e) => setBankRef(e.target.value)} />
@@ -257,10 +279,14 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
           </Button>
         </div>
       )}
-      {finance && v.needsReconfirm && (
-        <Button size="sm" loading={reM.isPending} onClick={() => reM.mutate()}>
-          按新账户重新确认
-        </Button>
+      {v.canReauthorize && (
+        <div className="grid gap-2 sm:grid-cols-3" data-testid="gf-reauth-form">
+          <Input placeholder="重新授权的原因（例如：供应商换开户行）" value={reauthReason} maxLength={200} onChange={(e) => setReauthReason(e.target.value)} />
+          {!v.supplierId && <Input className="num" placeholder="新的收款账号" value={newAccount} onChange={(e) => setNewAccount(e.target.value.replace(/\D/g, ''))} />}
+          <Button size="sm" loading={reM.isPending} disabled={reauthReason.trim().length < 2 || (!v.supplierId && newAccount.length < 6)} onClick={() => reM.mutate()} data-testid="gf-reauth-submit">
+            发起重新授权
+          </Button>
+        </div>
       )}
       {v.invoice !== 'received' && (
         <div className="flex gap-2">

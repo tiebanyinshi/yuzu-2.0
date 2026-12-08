@@ -18,7 +18,6 @@ import {
   GF_FLAGS,
   GF_ROLE_LABELS,
   GF_ROLES,
-  GF_SPECIAL_BACKFILL_WORKDAYS,
   addWorkdays,
   nodeLabel,
   seatsFor,
@@ -37,6 +36,8 @@ import {
   type GfStage,
 } from '@shared/govflow';
 import { can } from '@shared/permissions';
+import { maskAccount } from '@shared/mask';
+import { isPositionKey, positionLabel, type PositionKey } from '@shared/positions';
 import type { Db, Fragment, Sql, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
 import { guard } from '../../auth/guard';
@@ -52,8 +53,28 @@ import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
 import { notify } from '../oa/notifications';
 import { registerGovflowExport } from './export';
-import { actFlow, addCc, docOf, hooksOf, insertDoc, latestFlow, loadDoc, loadMembers, rolesOf, seatContext, seatLabel, statusOf, submitFlow, waitingSeats, type DocRow, type FlowRow } from './engine';
+import {
+  actFlow,
+  addCc,
+  docOf,
+  gfToday,
+  setGfTimezone,
+  hooksOf,
+  insertDoc,
+  latestFlow,
+  loadDoc,
+  loadMembers,
+  rolesOf,
+  seatContext,
+  seatLabel,
+  statusOf,
+  submitFlow,
+  waitingSeats,
+  type DocRow,
+  type FlowRow,
+} from './engine';
 import { registerGfConfigRoutes } from './config';
+import { loadGfRules } from './rules';
 import { templateFor } from './types';
 
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
@@ -81,16 +102,49 @@ async function canView(db: Db, actor: Actor, doc: DocRow): Promise<boolean> {
   return flow.nodes.some((n) => seatsFor(n, actor.id, ctx).length > 0);
 }
 
+/**
+ * 事项详情里的业务字段：付款申请的收款账号只给尾号（业财法 V2.0 第 1 批起付款上多记了授权时、重新授权前后的账号，一并脱敏；
+ * 出纳核验要重新输入，完整账号不需要在页面上）。
+ */
+function payloadForView(doc: DocRow): Record<string, unknown> {
+  if (doc.docType !== 'payment') return doc.payload;
+  const p = { ...doc.payload };
+  const mask = (v: unknown) => (typeof v === 'string' && v ? maskAccount(v) : v);
+  p.payeeAccount = mask(p.payeeAccount);
+  if (p.reauth && typeof p.reauth === 'object') {
+    const r = p.reauth as Record<string, unknown>;
+    p.reauth = { ...r, account: mask(r.account), previous: mask(r.previous) };
+  }
+  if (p.authorized && typeof p.authorized === 'object') {
+    const a = p.authorized as Record<string, unknown>;
+    p.authorized = { ...a, payeeAccount: mask(a.payeeAccount) };
+  }
+  return p;
+}
+
 // ───────────────────────── 角色映射 ─────────────────────────
 
 async function listMembers(db: Db): Promise<GfRoleMember[]> {
-  const rows = await db<(Omit<GfRoleMember, 'createdAt'> & { createdAt: Date })[]>`
+  const day = gfToday();
+  const rows = await db<(Omit<GfRoleMember, 'createdAt' | 'positionLabel' | 'validFrom' | 'validUntil'> & { createdAt: Date; validFrom: string | null; validUntil: string | null })[]>`
     SELECT m.id, m.role, m.staff_id, s.display_name AS staff_name, s.username AS staff_no, d.name AS department_name,
-           m.entity_id, e.name AS entity_name, m.note, c.display_name AS created_by_name, m.created_at
+           m.entity_id, e.name AS entity_name, m.note, c.display_name AS created_by_name, m.created_at,
+           m.department_id AS scope_department_id, sd.name AS scope_department_name, m.position,
+           m.valid_from::text AS valid_from, m.valid_until::text AS valid_until,
+           (s.active AND (m.valid_from IS NULL OR m.valid_from <= ${day}::date) AND (m.valid_until IS NULL OR m.valid_until >= ${day}::date)
+             AND (m.position IS NULL OR m.position = s.position)) AS in_force
     FROM gf_role_members m JOIN staff s ON s.id = m.staff_id JOIN staff c ON c.id = m.created_by LEFT JOIN legal_entities e ON e.id = m.entity_id
-         LEFT JOIN departments d ON d.id = s.department_id
-    WHERE m.revoked_at IS NULL ORDER BY array_position(${GF_ROLES as unknown as string[]}::text[], m.role), s.display_name`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), staffId: Number(r.staffId), entityId: r.entityId === null ? null : Number(r.entityId), createdAt: iso(r.createdAt)! }));
+         LEFT JOIN departments d ON d.id = s.department_id LEFT JOIN departments sd ON sd.id = m.department_id
+    WHERE m.revoked_at IS NULL ORDER BY array_position(${GF_ROLES as unknown as string[]}::text[], m.role), s.display_name, m.id`;
+  return rows.map((r) => ({
+    ...r,
+    id: Number(r.id),
+    staffId: Number(r.staffId),
+    entityId: r.entityId === null ? null : Number(r.entityId),
+    scopeDepartmentId: r.scopeDepartmentId === null ? null : Number(r.scopeDepartmentId),
+    positionLabel: r.position ? positionLabel(r.position as PositionKey) || r.position : null,
+    createdAt: iso(r.createdAt)!,
+  }));
 }
 
 /** 变更记录（8.2.14，A1）：加（不是替换别的）、改（替换了旧的一条）、撤（撤销且没有被替换），新的在前 */
@@ -117,20 +171,51 @@ async function assertRoleStaff(tx: Tx, staffId: number) {
   if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(s.role)) throw unprocessable('GF_STAFF', '专用账号不能配业财法角色');
 }
 
-const EditInput = z.object({
-  staffId: z.number().int().positive('请选员工'),
+/**
+ * 授权范围（业财法 V2.0 第 1 批：授权按 主体、部门、岗位、期限 解析）：经营主体、费用承担部门、岗位都可以不限；
+ * 有效期两头都含，按门店日期，可以只填一头。
+ */
+const isoDay = z.iso.date('日期写成 2026-12-08');
+const ScopeFields = {
   entityId: z.number().int().positive().nullable().default(null),
-  note: z.string().trim().max(100, '备注最多 100 个字').default(''),
-  reason: z.string().trim().min(2, '请写修改原因（至少 2 个字）').max(200, '原因最多 200 个字'),
-});
+  scopeDepartmentId: z.number().int().positive().nullable().default(null),
+  position: z
+    .string()
+    .trim()
+    .refine((v) => isPositionKey(v), '岗位不对')
+    .nullable()
+    .default(null),
+  validFrom: isoDay.nullable().default(null),
+  validUntil: isoDay.nullable().default(null),
+};
+const validRange = (v: { validFrom: string | null; validUntil: string | null }) => !v.validFrom || !v.validUntil || v.validUntil >= v.validFrom;
+const RANGE_MSG = { message: '到期日不能早于开始日', path: ['validUntil'] };
+
+const EditInput = z
+  .object({
+    staffId: z.number().int().positive('请选员工'),
+    ...ScopeFields,
+    note: z.string().trim().max(100, '备注最多 100 个字').default(''),
+    reason: z.string().trim().min(2, '请写修改原因（至少 2 个字）').max(200, '原因最多 200 个字'),
+  })
+  .refine(validRange, RANGE_MSG);
 const RevokeInput = z.object({ reason: z.string().trim().max(200, '原因最多 200 个字').default('') });
 
-const MemberInput = z.object({
-  role: z.enum(GF_ROLES, '请选角色'),
-  staffId: z.number().int().positive('请选员工'),
-  entityId: z.number().int().positive().nullable().default(null),
-  note: z.string().trim().max(100, '备注最多 100 个字').default(''),
-});
+const MemberInput = z
+  .object({
+    role: z.enum(GF_ROLES, '请选角色'),
+    staffId: z.number().int().positive('请选员工'),
+    ...ScopeFields,
+    note: z.string().trim().max(100, '备注最多 100 个字').default(''),
+  })
+  .refine(validRange, RANGE_MSG);
+
+/** 限定的部门要在用 */
+async function assertScopeDept(tx: Tx, departmentId: number | null) {
+  if (departmentId === null) return;
+  const [d] = await tx`SELECT 1 FROM departments WHERE id = ${departmentId} AND active`;
+  if (!d) throw unprocessable('GF_DEPT', '限定的部门不存在或已停用');
+}
 
 // ───────────────────────── 事项 ─────────────────────────
 
@@ -178,7 +263,7 @@ async function createDoc(deps: Deps, raw: unknown, actor: Actor, ip?: string): P
         if (!s) throw unprocessable('GF_STAFF', `${label}不存在或已停用`);
       }
       if (input.performerId !== null) {
-        const members = await loadMembers(tx, input.entityId);
+        const members = await loadMembers(tx, input.entityId, input.departmentId);
         if (!(members.performer ?? []).includes(input.performerId)) throw unprocessable('GF_PERFORMER_ROLE', '选的人不在「内部履约执行人」角色里，请店主先在角色映射里配上');
       }
       if (input.payload.contractLike && input.performerId === null) throw unprocessable('GF_NO_PERFORMER', '合同类事项要选内部履约执行人');
@@ -324,7 +409,7 @@ async function detail(deps: Deps, actor: Actor, id: number): Promise<GfDocDetail
   const approved = flow?.status === 'approved';
   return {
     ...card!,
-    payload: doc.payload,
+    payload: payloadForView(doc),
     departmentId: doc.departmentId,
     entityId: doc.entityId,
     performerId: doc.performerId,
@@ -508,9 +593,18 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
         const doc = await loadDoc(tx, input.docId, true);
         if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '关联的事项已撤回');
         if (!(await canView(tx, actor, doc))) throw forbidden('你看不到要关联的事项');
+        // 本人不得特批（业财法 V2.0 第 1 批）：事项的发起人、事项本人不能当确认人
+        if (input.confirmerIds.some((id) => id === doc.createdBy || id === doc.subjectStaffId)) {
+          throw unprocessable('GF_SPECIAL_SELF', '事项的发起人或事项本人不能是特批确认人（本人不得特批）');
+        }
       }
+      // 补登期限从微信确认日起算 N 个工作日（「流程与阈值」里可改，预置 5）；期限已过才来登记的不收（事后倒签）
       const day = dateIn(confirmed, deps.config.timezone);
-      const dueOn = addWorkdays(day, GF_SPECIAL_BACKFILL_WORKDAYS, await holidays(tx));
+      const { specialBackfillWorkdays } = await loadGfRules(tx);
+      const dueOn = addWorkdays(day, specialBackfillWorkdays, await holidays(tx));
+      if (dueOn < todayIn(deps.config.timezone)) {
+        throw unprocessable('GF_SPECIAL_LATE', `微信确认日 ${day} 起 ${specialBackfillWorkdays} 个工作日的补登期限（${dueOn}）已经过了：不能事后倒签登记，请走正常审批`);
+      }
       const specialNo = await nextDocNo(tx, 'gf_special', 'TP', todayIn(deps.config.timezone));
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO gf_specials (special_no, doc_id, title, amount_cents, reason, confirmer_ids, confirmed_at, due_on, registered_by, client_key, request_hash, payee_account)
@@ -677,6 +771,8 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
     if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
   };
   const manage = guard('gf.roles');
+  // 授权有效期按门店日期算（业财法 V2.0 第 1 批）
+  setGfTimezone(deps.config.timezone);
   // 流程与阈值（8.2.15）：在这里挂，不另占 app.ts 一行
   registerGfConfigRoutes(app, deps);
 
@@ -704,12 +800,15 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
     const input = parse(MemberInput, req.body);
     await sql.begin(async (tx) => {
       await assertRoleStaff(tx, input.staffId);
+      await assertScopeDept(tx, input.scopeDepartmentId);
       try {
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO gf_role_members (role, staff_id, entity_id, note, created_by) VALUES (${input.role}, ${input.staffId}, ${input.entityId}, ${input.note}, ${req.actor.id}) RETURNING id`;
+          INSERT INTO gf_role_members (role, staff_id, entity_id, department_id, position, valid_from, valid_until, note, created_by)
+          VALUES (${input.role}, ${input.staffId}, ${input.entityId}, ${input.scopeDepartmentId}, ${input.position}, ${input.validFrom}, ${input.validUntil}, ${input.note}, ${req.actor.id})
+          RETURNING id`;
         await writeAudit(tx, { staffId: req.actor.id, action: 'gf_role', targetType: 'gf_role_member', targetId: Number(row!.id), detail: { op: 'add', ...input }, ip: req.ip });
       } catch (error) {
-        if (isUniqueViolation(error, 'gf_role_members_active_uq')) throw conflict('GF_ROLE_DUP', '这个人已经是这个角色了');
+        if (isUniqueViolation(error, 'gf_role_members_active_uq')) throw conflict('GF_ROLE_DUP', '这个人在这个经营主体、部门范围里已经是这个角色了（要改期限或岗位请用「修改」）');
         throw error;
       }
     });
@@ -734,24 +833,60 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const input = parse(EditInput, req.body);
     await sql.begin(async (tx) => {
-      const [old] = await tx<{ role: string; staffId: number; entityId: number | null; note: string }[]>`
-        SELECT role, staff_id, entity_id, note FROM gf_role_members WHERE id = ${id} AND revoked_at IS NULL FOR UPDATE`;
+      const [old] = await tx<
+        {
+          role: string;
+          staffId: number;
+          entityId: number | null;
+          departmentId: number | null;
+          position: string | null;
+          validFrom: string | null;
+          validUntil: string | null;
+          note: string;
+        }[]
+      >`
+        SELECT role, staff_id, entity_id, department_id, position, valid_from::text AS valid_from, valid_until::text AS valid_until, note
+        FROM gf_role_members WHERE id = ${id} AND revoked_at IS NULL FOR UPDATE`;
       if (!old) throw notFound('没有这条角色映射（或已撤销），请刷新后再看');
-      if (Number(old.staffId) === input.staffId && (old.entityId === null ? null : Number(old.entityId)) === input.entityId && old.note === input.note) {
+      const n = (v: number | null) => (v === null ? null : Number(v));
+      if (
+        Number(old.staffId) === input.staffId &&
+        n(old.entityId) === input.entityId &&
+        n(old.departmentId) === input.scopeDepartmentId &&
+        old.position === input.position &&
+        old.validFrom === input.validFrom &&
+        old.validUntil === input.validUntil &&
+        old.note === input.note
+      ) {
         throw unprocessable('GF_ROLE_SAME', '没有改动');
       }
       await assertRoleStaff(tx, input.staffId);
+      await assertScopeDept(tx, input.scopeDepartmentId);
       await tx`UPDATE gf_role_members SET revoked_at = now(), revoked_by = ${req.actor.id}, revoke_reason = ${input.reason} WHERE id = ${id}`;
       try {
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO gf_role_members (role, staff_id, entity_id, note, created_by, replaces_id)
-          VALUES (${old.role}, ${input.staffId}, ${input.entityId}, ${input.note}, ${req.actor.id}, ${id}) RETURNING id`;
+          INSERT INTO gf_role_members (role, staff_id, entity_id, department_id, position, valid_from, valid_until, note, created_by, replaces_id)
+          VALUES (${old.role}, ${input.staffId}, ${input.entityId}, ${input.scopeDepartmentId}, ${input.position}, ${input.validFrom}, ${input.validUntil}, ${input.note}, ${req.actor.id}, ${id})
+          RETURNING id`;
         await writeAudit(tx, {
           staffId: req.actor.id,
           action: 'gf_role',
           targetType: 'gf_role_member',
           targetId: Number(row!.id),
-          detail: { op: 'edit', replaces: id, before: { staffId: Number(old.staffId), entityId: old.entityId, note: old.note }, after: input },
+          detail: {
+            op: 'edit',
+            replaces: id,
+            before: {
+              staffId: Number(old.staffId),
+              entityId: old.entityId,
+              departmentId: old.departmentId,
+              position: old.position,
+              validFrom: old.validFrom,
+              validUntil: old.validUntil,
+              note: old.note,
+            },
+            after: input,
+          },
           ip: req.ip,
         });
       } catch (error) {

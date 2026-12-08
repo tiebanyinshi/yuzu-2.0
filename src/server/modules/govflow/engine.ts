@@ -157,20 +157,59 @@ export async function ccRolesFor(db: Db, doc: DocRow): Promise<readonly GfRole[]
 
 // ───────────────────────── 角色与部门负责人 ─────────────────────────
 
-/** 各角色现在映射的在用账号；entityId 有值时只要「所有经营主体」与这个经营主体的 */
-export async function loadMembers(db: Db, entityId: number | null): Promise<Partial<Record<GfRole, number[]>>> {
+// ───────────────────────── 授权按 主体、部门、岗位、期限 解析（业财法 V2.0 第 1 批，问题 1） ─────────────────────────
+
+/** 门店时区（注册路由时设）：授权有效期按门店日期算 */
+let GF_TZ = 'Asia/Shanghai';
+export const setGfTimezone = (tz: string) => {
+  GF_TZ = tz;
+};
+export const gfToday = () => todayIn(GF_TZ);
+
+/**
+ * 一条授权今天算不算数（m = gf_role_members，s = staff）：账号在用；在有效期内（门店日期，两头都含）；
+ * 限定了岗位的，这个人现在还在这个岗位（换岗自动失效）。撤销另外看（在途单按快照，见 seatContext）。
+ */
+const grantInForce = (db: Db, day: string) =>
+  db`s.active AND (m.valid_from IS NULL OR m.valid_from <= ${day}::date) AND (m.valid_until IS NULL OR m.valid_until >= ${day}::date)
+     AND (m.position IS NULL OR m.position = s.position)`;
+/** 授权管不管这张单：经营主体、费用承担部门对得上（授权上空 = 全部） */
+const grantCovers = (db: Db, entityId: number | null, departmentId: number | null) =>
+  db`(m.entity_id IS NULL OR m.entity_id = ${entityId}) AND (m.department_id IS NULL OR m.department_id = ${departmentId})`;
+
+/**
+ * 各角色现在有效授权的账号：没撤销、今天在有效期内、岗位对得上，并且管得到这张单的经营主体与费用承担部门。
+ * 没有匹配的就是没有（排链时报 GF_NO_APPROVER 拦下），不拿店主或管理员顶替。
+ */
+export async function loadMembers(db: Db, entityId: number | null, departmentId: number | null = null, day = gfToday()): Promise<Partial<Record<GfRole, number[]>>> {
   const rows = await db<{ role: GfRole; staffId: number }[]>`
-    SELECT m.role, m.staff_id FROM gf_role_members m JOIN staff s ON s.id = m.staff_id
-    WHERE m.revoked_at IS NULL AND s.active AND (m.entity_id IS NULL OR m.entity_id = ${entityId})
+    SELECT DISTINCT m.role, m.staff_id FROM gf_role_members m JOIN staff s ON s.id = m.staff_id
+    WHERE m.revoked_at IS NULL AND ${grantInForce(db, day)} AND ${grantCovers(db, entityId, departmentId)}
     ORDER BY m.role, m.staff_id`;
   const out: Partial<Record<GfRole, number[]>> = {};
   for (const r of rows) (out[r.role] ??= []).push(Number(r.staffId));
   return out;
 }
 
-export async function rolesOf(db: Db, staffId: number): Promise<GfRole[]> {
-  const rows = await db<{ role: GfRole }[]>`SELECT DISTINCT role FROM gf_role_members WHERE staff_id = ${staffId} AND revoked_at IS NULL ORDER BY role`;
+/** 这个人今天有效的角色（不看单据范围：出纳付款、章证管理员用印这类按角色办的事） */
+export async function rolesOf(db: Db, staffId: number, day = gfToday()): Promise<GfRole[]> {
+  const rows = await db<{ role: GfRole }[]>`
+    SELECT DISTINCT m.role FROM gf_role_members m JOIN staff s ON s.id = m.staff_id
+    WHERE m.staff_id = ${staffId} AND m.revoked_at IS NULL AND ${grantInForce(db, day)} ORDER BY m.role`;
   return rows.map((r) => r.role);
+}
+
+/**
+ * 快照里的人今天还有没有这个角色的有效授权（在途单用）：提交以后撤销、被替换的照旧算（WB2，改映射不影响在途单），
+ * 但授权到期了、换了岗位的不再算（授权按期限、岗位解析）。返回「角色:人」的集合。
+ */
+async function snapshotStillInForce(db: Db, flowId: number, ids: number[], entityId: number | null, departmentId: number | null, day: string): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const rows = await db<{ role: GfRole; staffId: number }[]>`
+    SELECT DISTINCT m.role, m.staff_id FROM gf_role_members m JOIN staff s ON s.id = m.staff_id
+    WHERE m.staff_id IN ${db(ids)} AND ${grantInForce(db, day)} AND ${grantCovers(db, entityId, departmentId)}
+      AND (m.revoked_at IS NULL OR m.revoked_at > (SELECT submitted_at FROM gf_flows WHERE id = ${flowId}))`;
+  return new Set(rows.map((r) => `${r.role}:${Number(r.staffId)}`));
 }
 
 export async function deptHeadOf(db: Db, departmentId: number | null): Promise<number | null> {
@@ -185,7 +224,8 @@ export async function deptHeadOf(db: Db, departmentId: number | null): Promise<n
  * 快照里的人停用了（离职）：这一席没有在用的人时，改按现在的映射取，免得单子卡死；旧单没有快照的照旧实时取。
  */
 export async function seatContext(db: Db, doc: DocRow, flow: FlowRow): Promise<SeatContext> {
-  const live = await loadMembers(db, doc.entityId);
+  const day = gfToday();
+  const live = await loadMembers(db, doc.entityId, doc.departmentId, day);
   const liveHead = await deptHeadOf(db, doc.departmentId);
   const snap = flow.seatSnapshot;
   let members = live;
@@ -193,9 +233,11 @@ export async function seatContext(db: Db, doc: DocRow, flow: FlowRow): Promise<S
   if (snap) {
     const ids = [...new Set([...Object.values(snap.members).flat(), ...(snap.deptHeadId ? [snap.deptHeadId] : [])])].map(Number);
     const active = new Set(ids.length ? (await db<{ id: number }[]>`SELECT id FROM staff WHERE id IN ${db(ids)} AND active`).map((r) => Number(r.id)) : []);
+    // 授权到期、换了岗位的（业财法 V2.0 第 1 批）：快照里也不再算
+    const inForce = await snapshotStillInForce(db, flow.id, [...active], doc.entityId, doc.departmentId, day);
     members = {};
     for (const role of new Set([...Object.keys(snap.members), ...Object.keys(live)]) as Set<GfRole>) {
-      const kept = (snap.members[role] ?? []).map(Number).filter((id) => active.has(id));
+      const kept = (snap.members[role] ?? []).map(Number).filter((id) => active.has(id) && inForce.has(`${role}:${id}`));
       members[role] = kept.length ? kept : (live[role] ?? []);
     }
     deptHeadId = snap.deptHeadId && active.has(Number(snap.deptHeadId)) ? Number(snap.deptHeadId) : liveHead;
@@ -373,14 +415,16 @@ export function approverProblems(nodes: readonly GfNode[], ctx: SeatContext): Ap
  * 提交（或退回后再提交）：按模板排链、开新一轮。调用方已锁住事项一行、核对过是提交人本人。
  * 驳回的不能再提交（驳回 = 不通过，要重新发起）；撤回的不能再提交；在审的不能重复提交。
  */
-export async function submitFlow(tx: Tx, doc: DocRow, template: GfNode[], actor: Actor): Promise<FlowRow> {
+export async function submitFlow(tx: Tx, doc: DocRow, template: GfNode[], actor: Actor, opts: { reauthorize?: boolean } = {}): Promise<FlowRow> {
   if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '这个事项已撤回，不能再提交');
   const last = await latestFlow(tx, doc.id, true);
   if (last?.status === 'pending') throw conflict('GF_PENDING', '这个事项正在审批，不用重复提交');
-  if (last?.status === 'approved') throw conflict('GF_APPROVED', '这个事项已经审批通过');
+  // 重新授权（业财法 V2.0 第 1 批：付款换户以后旧授权失效）：在审批通过的事项上开新一轮，只给调用方在核对过原因以后用
+  if (last?.status === 'approved' && !opts.reauthorize) throw conflict('GF_APPROVED', '这个事项已经审批通过');
+  if (opts.reauthorize && last?.status !== 'approved') throw conflict('GF_STEP', '审批通过以后才需要重新授权');
   if (last?.status === 'rejected') throw conflict('GF_REJECTED', '这个事项已被驳回（不通过），要重新发起一个事项');
   await hooksOf(doc.docType).beforeSubmit?.(tx, doc, actor);
-  const members = await loadMembers(tx, doc.entityId);
+  const members = await loadMembers(tx, doc.entityId, doc.departmentId);
   const deptHeadId = await deptHeadOf(tx, doc.departmentId);
   if (template.some((n) => n.kind === 'dept_head') && deptHeadId === null) {
     throw unprocessable('GF_NO_DEPT_HEAD', '费用承担部门还没有设负责人（或负责人已停用），请先在组织架构里设好部门负责人');
@@ -494,7 +538,7 @@ async function onApproved(tx: Tx, doc: DocRow, flow: FlowRow, actor: Actor) {
 
 /** 写知会（同一事项同一人只一次）；即时的马上发站内信，其他的等日报 */
 export async function addCc(tx: Tx, doc: DocRow, opts: { reason: string; special: boolean; actorId: number; roles?: readonly GfRole[] }) {
-  const members = await loadMembers(tx, doc.entityId);
+  const members = await loadMembers(tx, doc.entityId, doc.departmentId);
   const candidates = (opts.roles ?? GF_CC_ROLES).flatMap((role) => (members[role] ?? []).map((staffId) => ({ staffId, role })));
   const acted = await tx<{ actorId: number }[]>`
     SELECT DISTINCT a.actor_id FROM gf_flow_actions a JOIN gf_flows f ON f.id = a.flow_id WHERE f.doc_id = ${doc.id} AND a.action <> 'skip'`;

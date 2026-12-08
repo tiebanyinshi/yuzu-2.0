@@ -280,7 +280,10 @@ export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
     await signedIn.call(this, req, reply);
     if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
   };
-  const hasRole = async (actor: Actor, roles: readonly GfRole[]) => can(actor, 'gf.roles') || (await rolesOf(sql, actor.id)).some((r) => roles.includes(r));
+  // 办事（设差旅额度、维护证照台账）只认真实有效的角色授权：权限管理员（gf.roles）不能代行（业财法 V2.0 第 1 批）；
+  // 只是看（内控公示类的汇总）的，权限管理员照旧看得到
+  const hasRole = async (actor: Actor, roles: readonly GfRole[]) => (await rolesOf(sql, actor.id)).some((r) => roles.includes(r));
+  const canOversee = async (actor: Actor, roles: readonly GfRole[]) => can(actor, 'gf.roles') || (await hasRole(actor, roles));
 
   app.post('/api/gf/expenses', { preHandler: staffOnly }, async (req) => {
     const input = parse(ExpenseInput, req.body);
@@ -378,7 +381,7 @@ export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
       req.query ?? {},
     );
     const m = month ? `${month}-01` : monthOf(todayIn(TZ));
-    const oversight = await hasRole(req.actor, ['internal_control', 'finance_chief', 'cfo', 'finance_reviewer', 'chairman']);
+    const oversight = await canOversee(req.actor, ['internal_control', 'finance_chief', 'cfo', 'finance_reviewer', 'chairman']);
     const [me] = await sql<{ departmentId: number | null }[]>`SELECT department_id FROM staff WHERE id = ${req.actor.id}`;
     const depts = await sql<{ id: number; name: string }[]>`
       SELECT id, name FROM departments WHERE active AND (${oversight} OR id = ${me?.departmentId ?? 0} OR head_id = ${req.actor.id}) ORDER BY sort_order, id`;

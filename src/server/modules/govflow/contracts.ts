@@ -95,7 +95,7 @@ async function prepare(tx: Tx, input: ContractInputT) {
   if (cls.splitAdvice && input.cannotSplitReason.length < 4) throw unprocessable('GF_SPLIT', `${cls.splitAdvice}；不能拆的写明原因`, { advice: cls.splitAdvice });
   const approvalCents = amountOf(input.type, input);
   if (input.type !== 'no_amount' && approvalCents === 0) throw unprocessable('GF_AMOUNT', '请填不含税金额（无金额的选「无金额」）');
-  const members = await loadMembers(tx, input.entityId);
+  const members = await loadMembers(tx, input.entityId, input.departmentId);
   if (!(members.performer ?? []).includes(input.performerId)) throw unprocessable('GF_PERFORMER_ROLE', '选的人不在「内部履约执行人」角色里');
   const flags = new Set<string>(input.flags);
   let lib = false;

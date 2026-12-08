@@ -78,10 +78,11 @@ function RulesCard({ data }: { data: GfConfigOverview }) {
   }));
   const [qty, setQty] = useState(String(r.pettyBasicQty));
   const [days, setDays] = useState(String(r.pettyAcceptDays));
+  const [backfill, setBackfill] = useState(String(r.specialBackfillWorkdays));
   const [role, setRole] = useState<GfRole | ''>(r.pettyEscalationRole ?? '');
   const [reason, setReason] = useState('');
   const cents = Object.fromEntries(CENTS_FIELDS.map((f) => [f.key, yuanToCents(money[f.key])])) as Record<CentsKey, number | null>;
-  const valid = CENTS_FIELDS.every((f) => cents[f.key] !== null) && /^\d+$/.test(qty) && /^\d+$/.test(days);
+  const valid = CENTS_FIELDS.every((f) => cents[f.key] !== null) && /^\d+$/.test(qty) && /^\d+$/.test(days) && /^\d+$/.test(backfill);
   const save = useMutation({
     mutationFn: () =>
       api.put<GfConfigOverview>('/api/gf/config/rules', {
@@ -89,6 +90,7 @@ function RulesCard({ data }: { data: GfConfigOverview }) {
         pettyBasicQty: Number(qty),
         pettyAcceptDays: Number(days),
         pettyEscalationRole: role || null,
+        specialBackfillWorkdays: Number(backfill),
         reason,
       } satisfies GfRules & { reason: string }),
     onSuccess: (d) => {
@@ -120,6 +122,9 @@ function RulesCard({ data }: { data: GfConfigOverview }) {
         </Field>
         <Field label="审批通过后几天内验收" hint={`预置 ${d.pettyAcceptDays} 天`} htmlFor="gf-rule-days">
           <Input id="gf-rule-days" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+        </Field>
+        <Field label="微信特批补登期限（从确认日起几个工作日）" hint={`预置 ${d.specialBackfillWorkdays} 个工作日；期限过了才来登记的不收`} htmlFor="gf-rule-backfill">
+          <Input id="gf-rule-backfill" inputMode="numeric" value={backfill} onChange={(e) => setBackfill(e.target.value)} data-testid="gf-rule-specialBackfillWorkdays" />
         </Field>
         <Field label="超出基础审核时由谁审（升级审核）" hint="预置财总（财务负责人）；不升级就照旧财务审核人" htmlFor="gf-rule-escalation">
           <Select id="gf-rule-escalation" value={role} onChange={(e) => setRole(e.target.value as GfRole | '')} data-testid="gf-rule-escalation">
