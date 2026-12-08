@@ -1,11 +1,11 @@
 // 8.3.26 收银台：团队手牌（I06 / I22）与会员卡收款（I14 / I15）的纯函数。秒级，不连数据库。
 // - resolveTeam：Tab 切到扫码加进来的别组手牌时，这次结账的组不变（原来 teamKey 跟着焦点变，加进来的手牌、勾选、减免、券都被清掉）；
-// - skipAll / remainingAfter：全选 / 全不选、结清以后同组还没结的；
+// - choiceOf / chooseAll / remainingAfter：每张三种（CX10，滴过的默认离场）、全组离场 / 全部不管、结清以后同组还没结的；
 // - walletPick：手输部分金额、余额不足先扣到上限并报还差、扣满了不再插行、¥0 / 额度用完 / 停用直接说原因（6 处缺陷见 docs/CASHIER_V8326.md 第 4 节）；
 // - memberPayState：会员条首屏「可一次扣清」/「储值不足，还差 ¥x」。
 
 import { describe, expect, it } from 'vitest';
-import { remainingAfter, resolveTeam, skipAll } from '../src/client/features/frontline/cashierDeskTeam';
+import { choiceOf, chooseAll, remainingAfter, resolveTeam } from '../src/client/features/frontline/cashierDeskTeam';
 import { memberPayState, walletBlockReason, walletLeftOf, walletPick } from '../src/client/features/frontline/cashierDeskPay';
 import type { Mate } from '../src/client/features/frontline/cashierDeskModel';
 import type { PayMember, PayRow } from '../src/client/features/frontdesk/payments';
@@ -36,10 +36,19 @@ describe('resolveTeam：焦点切到加进来的手牌，组不变', () => {
   });
 });
 
-describe('skipAll / remainingAfter', () => {
-  it('全选清空不结名单；全不选只记付钱的那几张（代付的跟着走）', () => {
-    expect(skipAll(A, {}, true)).toEqual([]);
-    expect(skipAll(A, { 3: 1 }, false)).toEqual([1, 2]);
+describe('choiceOf / chooseAll / remainingAfter', () => {
+  it('CX10（店主 2026-12-07）：没手选的，滴过的结账离场、其余这次不管；手选的照手选的', () => {
+    expect([1, 2, 3].map((id) => choiceOf(id, {}, [1], {}))).toEqual(['leave', 'skip', 'skip']);
+    expect([1, 2, 3].map((id) => choiceOf(id, { 2: 'stay', 1: 'skip' }, [1], {}))).toEqual(['skip', 'stay', 'skip']);
+  });
+  it('代付的跟着付钱的那张走：付钱的离场它就结；付钱的留下或不管，它这次不结', () => {
+    expect(choiceOf(3, {}, [1], { 3: 1 })).toBe('leave');
+    expect(choiceOf(3, { 1: 'stay' }, [1], { 3: 1 })).toBe('skip');
+    expect(choiceOf(3, { 3: 'stay' }, [1], { 3: 1 })).toBe('leave');
+  });
+  it('全组离场 / 全部不管（CX11）：只记付钱的那几张（代付的跟着走）', () => {
+    expect(chooseAll(A, {}, 'leave')).toEqual({ 1: 'leave', 2: 'leave', 3: 'leave' });
+    expect(chooseAll(A, { 3: 1 }, 'skip')).toEqual({ 1: 'skip', 2: 'skip' });
   });
   it('结清 A1、A2 后同组还没结的是 A3；加进来的别组手牌不算', () => {
     expect(remainingAfter([...A, B9], [1, 2, null]).map((m) => m.tagCode)).toEqual(['A3']);

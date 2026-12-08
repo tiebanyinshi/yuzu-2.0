@@ -289,7 +289,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
   });
 
-  test('结账中不会意外退出：删字、敲数字、敲项目都还在；滴别组的在店手牌加进这次结账；门票那一行能选中、单项优惠有提示；⇧空格买单不离场问全额', async ({ page }) => {
+  test('结账中不会意外退出：删字、敲数字、敲项目都还在；滴别组的在店手牌加进这次结账；门票那一行能选中、单项优惠有提示；⇧空格标「留下 · 先付到现在」', async ({ page }) => {
     await login(page, 'linlan');
     const all = (await boardTags(page)).filter((t) => t.visit);
     const tag = all.find((t) => !t.visit!.groupNo) ?? all[0];
@@ -339,21 +339,16 @@ test.describe('前端线 · 收银台（新版）', () => {
       await page.keyboard.press('Delete');
       await expect(page.getByText('门票按票种和在店时长算，不能退项')).toBeVisible();
     }
-    // 买单不离场（店主 2026-12-05 定简化版）：⇧空格 = 收此刻应收的全额预付（同 F8，要先开班）；此刻没有要收的只提示。
-    // 这里只看接上了（不再说暂未开放），问到了就 Esc 不收
+    // 买单不离场（CX11，店主 2026-12-07）：⇧空格把焦点这张标成「留下 · 先付到现在」，再按一次回到「这次不管」；
+    // 不当场收，F12 / 回车和离场的一起收（下面「⇧空格 买单不离场」那条看收全额）
+    const count = page.getByTestId('team-count');
     await page.keyboard.press('Shift+Space');
-    const ask = page.getByTestId('ask-panel');
-    await expect(
-      ask
-        .getByText('买单不离场收全额')
-        .or(page.getByText('此刻没有要收的'))
-        .or(page.getByText('还没开班', { exact: true })),
-    ).toBeVisible();
+    await expect(count).toHaveAttribute('data-stay', '1');
+    await expect(count).toContainText('留下先付 1');
+    await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+    await page.keyboard.press('Shift+Space');
+    await expect(count).toHaveAttribute('data-stay', '0');
     await expect(page.getByText('「买单不离场」暂未开放')).toHaveCount(0);
-    if (await ask.count()) {
-      await page.keyboard.press('Escape');
-      await expect(ask).toHaveCount(0);
-    }
 
     // 左栏「放下这组」：清空，回到敲牌号开始
     await page.getByTestId('team-drop').click();
@@ -845,7 +840,7 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     await expect(page.getByTestId('issue-desk')).toBeVisible();
   });
 
-  test('⇧空格 买单不离场（店主 2026-12-05 定简化版）：问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
+  test('⇧空格 买单不离场（CX11）：标「留下 · 先付到现在」，F12 问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌');
@@ -855,6 +850,8 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
       await openTag(page, tag!.code);
       const ask = page.getByTestId('ask-panel');
       await page.keyboard.press('Shift+Space');
+      await expect(page.getByTestId('team-count')).toHaveAttribute('data-stay', '1');
+      await page.keyboard.press('F12');
       await expect(ask.getByText('买单不离场收全额').or(page.getByText('此刻没有要收的'))).toBeVisible();
       test.skip(!(await ask.count()), '这张手牌此刻没有要收的');
       await expect(ask).toContainText('此刻应收');
@@ -1711,6 +1708,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       const sum = (await getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${ids[0]}/prepay-quote?also=${ids[1]}`)).currentDueCents;
       await openDesk(page);
       await openTag(page, pair[0]!);
+      // CX10：只有滴过的那张默认结账离场，同组另一张默认「这次不管」；Ctrl+A 全组离场（CX11）
+      await expect(page.getByTestId(`mate-head-${pair[1]}`)).toContainText('这次不管');
+      await page.keyboard.press('Control+a');
+      await expect(page.getByTestId(`mate-head-${pair[1]}`)).not.toContainText('这次不管');
       const ask = page.getByTestId('ask-panel');
       await page.keyboard.press('F8');
       await expect(ask).toContainText('这次结账 2 张手牌');
@@ -1741,7 +1742,12 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(slip).toContainText('在客人手上，离场时交回');
       await expect(slip).toContainText('发票离场结账时开');
     } finally {
-      if (depositId) await page.request.post(`/api/frontdesk/deposits/${depositId}/refund`, { data: { clientKey: randomUUID() } });
+      // 退预付要值班经理授权（CX09）
+      if (depositId) {
+        const g = await page.request.post('/api/auth/authorize', { data: { username: 'linlan', password: PASSWORD, purpose: 'prepay_refund', scope: { depositId } } });
+        const grantId = g.ok() ? ((await g.json()) as { grantId: string }).grantId : undefined;
+        await page.request.post(`/api/frontdesk/deposits/${depositId}/refund`, { data: { clientKey: randomUUID(), grantId } });
+      }
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：预付两张收尾' } });
       await closeShift();
     }
