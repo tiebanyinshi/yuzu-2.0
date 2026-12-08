@@ -112,7 +112,10 @@ export function CashierDeskPage() {
   const terminal = usePayTerminalStatus();
   const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
   /** 能用的收款方式：通道没开（还在查、没查到也算）时「扫码支付」不能选，加上微信、支付宝手动登记（cashierDeskModel 的 payMethodsOf） */
-  const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off', can('frontdesk.onAccount'));
+  const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off', can('frontdesk.onAccount'), {
+    allowed: terminal.data?.manualAllowed === true,
+    fault: terminal.data?.fault ?? null,
+  });
   /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
   const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
   const remarkTags = useReasons('remarkTags');
@@ -616,15 +619,15 @@ export function CashierDeskPage() {
         setPayText('');
         return toast({ tone: 'error', title: '扫码通道没开，这一笔没有收', body: payMs.scanOff ?? undefined });
       }
-      // 2026-12-04 收银需求 01：POS机收完直接回车就记下（参考号可以不输）；输了的照旧要 6–20 位。
-      // 1205-16（店主 2026-12-05）：第三方支付的交易号必填，空着回车不记、不结账
-      if (!code && payStep.refRequired) return toast({ tone: 'error', title: `先输${payStep.label}的交易号`, body: '照支付凭证上的交易号输（6–20 位字母数字），输完再按 Enter' });
-      if (code && !/^[0-9A-Za-z]{6,20}$/.test(code))
-        return toast({ tone: 'error', title: '交易号要 6–20 位', body: payStep.refRequired ? '照支付凭证上的输' : '照 POS 小票上的输；不记参考号的清空输入框再按 Enter' });
+      // 2026-12-04 收银需求 01：输了的至少 6 位。1205-16（店主 2026-12-05）：第三方支付的交易号必填；
+      // 收银台改版 CX73（店主 2026-12-07）：POS 机的参考号、手工登记的微信 / 支付宝的单号也必填，空着回车不记、不结账（每天导出对账）；
+      // 微信、支付宝的完整单号 28–32 位，最多放到 32 位（服务端认 4–32 位，@shared/checkout 的 POS_REF_PATTERN）
+      if (!code && payStep.refRequired) return toast({ tone: 'error', title: `先输${payStep.label}的交易号`, body: '照 POS 小票或支付凭证上的参考号 / 交易号输（6–32 位字母数字），输完再按 Enter' });
+      if (code && !/^[0-9A-Za-z]{6,32}$/.test(code)) return toast({ tone: 'error', title: '交易号要 6–32 位字母数字', body: '照 POS 小票或支付凭证上的输' });
       // 参考号栏只放参考号本身（原来写成「星POS 123456」，收款明细的校验只认 4–20 位字母数字、当天查重也按原样比，带了名字就结不了账）
       const step = payStep;
       return arrived(step.label, step.amount, () => {
-        pay.addPreset('bank_card', step.amount, { ref: code.toUpperCase() });
+        pay.addPreset(step.method ?? 'bank_card', step.amount, { ref: code.toUpperCase() });
         autoSubmit.current = step.amount >= payRemain;
         setPayStep(null);
         setPayText('');
@@ -649,17 +652,15 @@ export function CashierDeskPage() {
       pay.addPreset('cash', amount, { hkd: true, tendered: centsToInput(payTyped) });
       autoSubmit.current = amount >= payRemain;
     } else if (m === 'scan' || m === 'pos1' || m === 'pos2') {
-      setPayStep({ kind: m === 'scan' ? 'scan' : 'pos', label: payMethod.label, amount: payThis, ...(m === 'pos2' ? { refRequired: true } : {}) });
+      setPayStep({ kind: m === 'scan' ? 'scan' : 'pos', label: payMethod.label, amount: payThis, ...(m === 'scan' ? {} : { refRequired: true }) });
       setPayText('');
       if (m === 'scan') setScan({ busy: false, error: null, tx: null, uncertain: scanOn ? loadPending() : null, pollUntil: 0 });
       return;
     } else if (m === 'wechat' || m === 'alipay') {
-      // 通道没开时用收款机或扫码牌收：到账以后登记一笔（同旧版手动选微信 / 支付宝）
-      return arrived(payMethod.label, payThis, () => {
-        pay.addPreset(m, payThis, {});
-        autoSubmit.current = payThis >= payRemain;
-        setPayText('');
-      });
+      // 通道没开（或出了故障，CX74）时用收款机或扫码牌收：先输支付单号（CX73 必填），到账确认以后登记一笔
+      setPayStep({ kind: 'pos', label: payMethod.label, amount: payThis, refRequired: true, method: m });
+      setPayText('');
+      return;
     } else if (m === 'wallet') {
       if (backfill.state.active) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
       if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });

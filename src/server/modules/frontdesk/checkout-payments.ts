@@ -2,7 +2,7 @@
 // 加锁顺序见 checkout.ts 开头与 docs/LOCKING.md。
 
 import { formatHkd, hkdDue, rateText as hkdRateText, hkdWorth } from '@shared/cashier-v8230';
-import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
+import { COUPON_PLATFORM_LABELS, isManualEpay, isPosRef, MANUAL_EPAY_REF_REQUIRED, type CouponPlatform } from '@shared/checkout';
 import { MAX_COUNT_CARDS_PER_CHECKOUT } from '@shared/count-cards';
 import { companyReasonText } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
@@ -15,7 +15,7 @@ import { badRequest, conflict, forbidden, unprocessable } from '../../lib/errors
 import { redeemCountCards } from '../count-cards';
 import { couponLines, redeemCoupon } from '../coupon-checkout';
 import type { MemberDiscountEntry } from '../member-discounts';
-import { lockPayTxForUse, markPayTxUsed } from '../pay-terminal';
+import { assertManualScanPayAllowed, lockPayTxForUse, markPayTxUsed } from '../pay-terminal';
 import { lockPlatformCode, redemptionOfCode } from '../platform-redemptions';
 import { assertNotVerified, lockVerificationForUse, markVerificationUsed } from '../platform-verify';
 import { chargeOnAccount } from '../receivables';
@@ -52,6 +52,8 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   if (new Set(countCards.map((c) => c.cardId)).size !== countCards.length) throw badRequest('同一张次卡请合并为一笔（抵几次写在一起）');
   if (countCards.length && (storeCoupons.length || discounts.length || memberDiscounts.length)) throw badRequest('次卡不能和券、会员折扣、优惠 / 免单同时用，请二选一');
   if (payments.some((p) => p.method === 'other' && !p.ref)) throw badRequest('「其他」收款请在备注里写明收的是什么');
+  // 收银台改版 CX73：手工登记的微信、支付宝、银行卡（没挂扫码收款的）必填参考号，日报与每天的导出按它对账
+  if (payments.some((p) => 'ref' in p && isManualEpay(p) && !isPosRef(p.ref))) throw badRequest(MANUAL_EPAY_REF_REQUIRED, { field: 'ref' });
   // 公司承担（8.2.4）：一张结账单最多一笔；选「其他」要写说明
   const companies = payments.filter((p) => p.method === 'company');
   if (companies.length > 1) throw badRequest('公司承担一张结账单只能登记一笔，请合并金额后重新授权');
@@ -114,8 +116,18 @@ export async function recordCheckoutPayments(
     companyScope?: { visitIds: number[]; tableSessionIds: number[] };
     /** 收款前登记的团购券（8.3.34，手牌结账已写成团购券记录）：登记 → 团购券记录；桌台结账没有 */
     heldCoupons?: ReadonlyMap<number, number>;
+    /** 补录纸质单、演示数据补的历史单：不管扫码通道此刻正不正常（CX74 只管当场收款） */
+    skipScanGate?: boolean;
   },
 ) {
+  // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开；通道故障时自动放开）。在结账的事务里、操作编号核对之后：
+  // 已经提交过的那一笔原样重提照旧认
+  if (!a.skipScanGate)
+    await assertManualScanPayAllowed(
+      tx,
+      deps,
+      a.payments.filter((p) => isManualEpay(p)).map((p) => p.method),
+    );
   const wallets = a.payments.filter((p) => p.method === 'wallet');
   const coupons = a.payments.filter((p) => p.method === 'coupon');
   const discounts = a.payments.filter((p) => p.method === 'discount');

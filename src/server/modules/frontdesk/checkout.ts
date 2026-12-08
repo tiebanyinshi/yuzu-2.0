@@ -101,7 +101,10 @@ async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (numbe
   }
 }
 
-export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext): Promise<CheckoutDetail> {
+/**
+ * options.history：演示数据补的历史单（只由 seed 传，接口不传），和钱包充值的 history 一样，不受「扫码通道正常时不能手工登记微信 / 支付宝」（CX74）
+ */
+export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext, options: { history?: boolean } = {}): Promise<CheckoutDetail> {
   const input = parse(CheckoutInput, raw);
   const ids = [...new Set(input.visitIds)];
   if (ids.length !== input.visitIds.length) throw badRequest('同一张手牌不能重复结账');
@@ -377,6 +380,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       memberDiscount,
       companyScope: { visitIds: ids, tableSessionIds: [] },
       heldCoupons,
+      skipScanGate: !!backfill || !!options.history,
     });
     // 自动抹零记在那一行上（会员折扣、券、次卡、团购券都已记好），随单项打折记进同一笔「单项折扣」
     const roundLine = await applyAutoRoundOff(tx, round, { ticketLineOf, feeLineOf, staffId: ctx.actor.id, opKey: key, date, at });

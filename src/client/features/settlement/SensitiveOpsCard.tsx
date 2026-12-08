@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Download } from 'lucide-react';
 import type { SettlementSummary } from '@shared/types';
 import { sensitiveGroupText, sensitiveOpsOf, SENSITIVE_NO_AMOUNT, type SensitiveOpGroup, type SensitiveOpKind } from '@shared/sensitive-ops';
-import { cn, formatTime } from '../../lib/utils';
+import { cn, downloadUrl, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Card, SectionTitle } from '../../components/ui';
 
@@ -31,7 +31,7 @@ export function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
         <>
           <ul className="mt-3 divide-y divide-line/70">
             {r.groups.map((g) => (
-              <GroupRow key={g.kind} g={g} open={open.has(g.kind)} onToggle={() => toggle(g.kind)} />
+              <GroupRow key={g.kind} g={g} date={s.businessDate} open={open.has(g.kind)} onToggle={() => toggle(g.kind)} />
             ))}
           </ul>
           <div className="mt-4 border-t border-line pt-3" data-testid="sensitive-staff">
@@ -52,7 +52,7 @@ export function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
   );
 }
 
-function GroupRow({ g, open, onToggle }: { g: SensitiveOpGroup; open: boolean; onToggle: () => void }) {
+function GroupRow({ g, date, open, onToggle }: { g: SensitiveOpGroup; date: string; open: boolean; onToggle: () => void }) {
   const noAmount = SENSITIVE_NO_AMOUNT.has(g.kind);
   return (
     <li className="py-1.5" data-testid={`sensitive-group-${g.kind}`}>
@@ -83,6 +83,20 @@ function GroupRow({ g, open, onToggle }: { g: SensitiveOpGroup; open: boolean; o
               {!noAmount && i.amount !== null && <Money cents={i.amount} className="shrink-0 text-ink" />}
             </li>
           ))}
+          {/* 收银台改版 CX73：手工登记的电子支付每天导出（参考号、金额、收银员），和 POS、商户后台对账 */}
+          {g.kind === 'manual_epay' && (
+            <li>
+              <button
+                type="button"
+                onClick={() => downloadUrl(`/api/reports/manual-epay/export?date=${date}`)}
+                className="mt-1 inline-flex items-center gap-1 rounded-sm text-[12.5px] font-semibold text-pine hover:underline focus-visible:outline-2 focus-visible:outline-pine"
+                data-testid="manual-epay-export"
+              >
+                <Download className="size-3.5" />
+                导出这一天的手工电子支付（对账用）
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </li>

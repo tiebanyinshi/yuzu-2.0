@@ -36,7 +36,7 @@ afterAll(async () => ctx.close());
 
 describe('扫码收款', () => {
   it('模拟模式、门店开关默认开；扫码到账 → 结账带交易编号入账（参考号记支付方单号）→ 同一笔不能再用；方式、金额对不上拒绝', async () => {
-    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body).toEqual({ mode: 'mock', enabled: true });
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body).toEqual({ mode: 'mock', enabled: true, fault: null, manualAllowed: true });
     const v1 = await enter();
     const amount = await total([v1]);
     const key = randomUUID();

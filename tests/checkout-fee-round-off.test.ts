@@ -146,7 +146,7 @@ describe('自动抹零（1205-18）', () => {
     expect(bill!.amount).toBe(1255);
     const p = await preview([visitId]);
     expect(p.totalAmount).toBe(51155);
-    const again = await checkout([visitId], 51155, [{ method: 'wechat', amount: 51100, ref: '尾号 0001' }]);
+    const again = await checkout([visitId], 51155, [{ method: 'wechat', amount: 51100, ref: 'WX0001' }]);
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect((await roundOffRows(visitId)).map((r) => r.status)).toEqual(['revoked', 'active']);
     await checks();

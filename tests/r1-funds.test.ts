@@ -345,7 +345,7 @@ describe('撤销与反结账时限、反结账后重结、跳档宽限', () => {
     const detail = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v}`)).body;
     expect(detail.ticket).toMatchObject({ amount: 49900, endAt: preview.visits[0].ticket.endAt });
     await expect(ctx.sql`UPDATE visits SET ticket_end_at = now() WHERE id = ${v}`).rejects.toThrow(/门票计到的时间/);
-    const second = await pay(ctx.clerk, [v], 49900, [{ method: 'wechat', amount: 49900 }]);
+    const second = await pay(ctx.clerk, [v], 49900, [{ method: 'wechat', amount: 49900, ref: 'POS0001' }]);
     expect(second.status).toBe(200);
     expect((await voidCheckout(duty, second.body.id, '再次更正')).status).toBe(200);
     const [row] = await ctx.sql<{ ticketEndAt: string }[]>`SELECT ticket_end_at FROM visits WHERE id = ${v}`;
@@ -366,7 +366,7 @@ describe('反结账退款的交班口径与结账记录', () => {
     const v = await visitOf('R070');
     const c = await pay(ctx.clerk, [v], 49900, [
       { method: 'cash', amount: 9900 },
-      { method: 'wechat', amount: 40000, ref: '尾号 1234' },
+      { method: 'wechat', amount: 40000, ref: 'WX1234' },
     ]);
     expect(c.status).toBe(200);
     const mineBefore = (await currentShift(ctx.clerk)).summary;

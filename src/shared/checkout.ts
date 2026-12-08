@@ -349,6 +349,15 @@ export const COUPON_PLATFORM_LABELS: Record<CouponPlatform, string> = {
 export const normalizeCouponCode = (input: string) => input.replace(/[\s-]/g, '').toUpperCase();
 export const COUPON_CODE_PATTERN = /^[0-9A-Z]{6,64}$/;
 
+/** 手工登记的电子支付（不是扫码收款自动记的）：微信、支付宝、银行卡（POS） */
+export const MANUAL_EPAY_METHODS = ['wechat', 'alipay', 'bank_card'] as const satisfies readonly PaymentMethod[];
+/** POS 参考号 / 支付单号后几位（8.2.27）：4–32 位字母或数字（微信、支付宝的完整单号 28–32 位）；全角、小写、空格按 normalizeTagCode 收拾 */
+export const POS_REF_PATTERN = /^[0-9A-Z]{4,32}$/;
+export const isPosRef = (ref: string) => POS_REF_PATTERN.test(normalizeTagCode(ref));
+/** 收银台改版 CX73（店主 2026-12-07）：结账时手工登记的微信、支付宝、银行卡必填参考号，每天能导出来对账 */
+export const MANUAL_EPAY_REF_REQUIRED = '手工登记的微信、支付宝、银行卡要填参考号：POS 小票上的「参考号」或支付单号（4–32 位字母或数字）';
+export const isManualEpay = (p: { method: string; payTxId?: number | null }) => (MANUAL_EPAY_METHODS as readonly string[]).includes(p.method) && !p.payTxId;
+
 // ───────────── 接口返回 ─────────────
 
 /** 结账前核对：所选手牌的账单与按当前时刻计算的门票 */

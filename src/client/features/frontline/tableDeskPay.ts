@@ -38,7 +38,8 @@ async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly
       POS_REF_RE.test(v.trim()) ? null : '交易参考号要 6–20 位，照 POS 小票上的输',
     );
     if (ref === null) return null;
-    return { payments: [{ method: 'bank_card', amount, ref: `POS机 ${ref.trim()}` }], how: `POS机（参考号 ${ref.trim()}）` };
+    // 参考号栏只放参考号本身（CX73 起服务端按 4–32 位字母数字核对，带「POS机」字样结不了账；收银台那边早就这样）
+    return { payments: [{ method: 'bank_card', amount, ref: ref.trim().toUpperCase() }], how: `POS机（参考号 ${ref.trim()}）` };
   }
   const m = members.find((x) => `wallet:${x.id}` === pick);
   if (!m) return null;

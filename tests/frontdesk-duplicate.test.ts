@@ -138,7 +138,7 @@ describe('同一编号同时提交两次：后到的那次返回第一次的结�
     const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', checkinBody('D006'));
     const visitId = v.body.visits[0].id as number;
     const pre = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-    const body = { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: pre.totalAmount, payments: [{ method: 'wechat', amount: pre.totalAmount }] };
+    const body = { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: pre.totalAmount, payments: [{ method: 'wechat', amount: pre.totalAmount, ref: 'POS0001' }] };
     const [a, b] = await race(await holdCounter('checkout'), () => api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', body));
     expect(a.status, JSON.stringify(a.body)).toBe(200);
     expect(b.status, JSON.stringify(b.body)).toBe(200);
@@ -173,7 +173,7 @@ describe('同一编号同时提交两次：后到的那次返回第一次的结�
       SELECT count(*)::int AS n FROM bill_lines l JOIN table_sessions s ON s.bill_id = l.bill_id WHERE s.id = ${s.id}`;
     expect(lines!.n).toBe(1);
 
-    const payBody = { clientKey: randomUUID(), sessionIds: [s.id], expectedTotal: 4800, payments: [{ method: 'wechat', amount: 4800 }] };
+    const payBody = { clientKey: randomUUID(), sessionIds: [s.id], expectedTotal: 4800, payments: [{ method: 'wechat', amount: 4800, ref: 'POS0001' }] };
     const [c, d] = await race(await holdCounter('checkout'), () => api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/checkout', payBody));
     expect(c.status, JSON.stringify(c.body)).toBe(200);
     expect(d.status, JSON.stringify(d.body)).toBe(200);

@@ -1609,7 +1609,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
       await page.keyboard.type('12', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
-      await expect(page.getByText('交易号要 6–20 位').first()).toBeVisible();
+      await expect(page.getByText('交易号要 6–32 位').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
       // 1205-16：第三方支付的交易号必填——清空以后直接回车不记、不结账
       await page.keyboard.press('Backspace');
@@ -1825,6 +1825,13 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(pickedPay(page)).toContainText('微信');
       await expect(page.getByTestId('pay-go')).toContainText(/微信 到账登记 ¥[\d,]+\.\d{2}/);
       await page.keyboard.type('1', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      // CX73：手工登记的微信先输支付单号，空着回车不记
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 微信 收款');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('先输微信的交易号').first()).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      await page.keyboard.type('4200002026120801', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
       // 人工登记先问一句到账了没有（CX48）：直接回车 = 还没到账，不记
       const ask = page.getByTestId('ask-panel');

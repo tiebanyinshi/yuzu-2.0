@@ -68,7 +68,7 @@ describe('结账单开票码', () => {
   });
 
   it('打结账单：已结清、能开的金额大于 0、填了对外地址才出码；小票机打一个二维码，内容是对外地址 + /p/invoice/令牌', async () => {
-    const done = await enterAndPay([{ method: 'wechat', amount: 49_900, ref: '尾号 1111' }]);
+    const done = await enterAndPay([{ method: 'wechat', amount: 49_900, ref: 'WX1111' }]);
     const token = await tokenOf(done.id);
     expect(token).toMatch(/^[0-9a-f]{32}$/);
     // 没填对外地址：不出码，小票上也没有
@@ -106,7 +106,7 @@ describe('结账单开票码', () => {
   it('客人扫码（不用登录）：看到门店、单号、能开多少；填抬头与邮箱申请，进开票申请（客人扫码、经办人系统账号）；开好有文件的能下载', async () => {
     await setBase(BASE);
     const m = await createMember(ctx, '扫码会员');
-    const done = await enterAndPay([{ method: 'alipay', amount: 49_900, ref: '尾号 2222' }], m.id);
+    const done = await enterAndPay([{ method: 'alipay', amount: 49_900, ref: 'WX2222' }], m.id);
     const token = await tokenOf(done.id);
     const url = `/api/public/invoice-qr/${token}`;
     const view = await pub('GET', url);
@@ -159,7 +159,7 @@ describe('结账单开票码', () => {
   });
 
   it('驳回以后页面上看到原因、能重新申请；反结账的不能申请', async () => {
-    const done = await enterAndPay([{ method: 'bank_card', amount: 49_900, ref: '尾号 3333' }]);
+    const done = await enterAndPay([{ method: 'bank_card', amount: 49_900, ref: 'WX3333' }]);
     const url = `/api/public/invoice-qr/${await tokenOf(done.id)}`;
     const first = await pub('POST', `${url}/request`, { clientKey: randomUUID(), amountCents: 49_900, titleType: 'personal', title: '李女士', email: 'li@example.com' });
     expect(first.status, JSON.stringify(first.body)).toBe(201);

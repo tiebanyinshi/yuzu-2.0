@@ -47,7 +47,7 @@ describe('开票申请', () => {
     const done = await enterAndPay(
       [
         { method: 'wallet', memberId: m.id, amount: 20_000, expectedSplit: { principal: 20_000, bonus: 0 } },
-        { method: 'wechat', amount: 29_900, ref: '尾号 8888' },
+        { method: 'wechat', amount: 29_900, ref: 'WX8888' },
       ],
       m.id,
     );
@@ -111,7 +111,7 @@ describe('开票申请', () => {
   });
 
   it('申请以后结账单退了款：处理时按现在的可开金额再核对，超了开不了（驳回后重申）；开票以后退了款的标「要红冲」', async () => {
-    const done = await enterAndPay([{ method: 'wechat', amount: 49_900, ref: '尾号 1234' }]);
+    const done = await enterAndPay([{ method: 'wechat', amount: 49_900, ref: 'WX1234' }]);
     const refundSome = async (amount: number) => {
       const opts = (await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkouts/${done.id}/refund-options`)).body;
       const item = (opts.items as { category: string; name: string; remainingAmount: number }[]).find((i) => i.remainingAmount >= amount)!;
@@ -119,7 +119,7 @@ describe('开票申请', () => {
         clientKey: randomUUID(),
         reason: '客人提前离店',
         items: [{ category: item.category, name: item.name, quantity: 0, amount }],
-        payments: [{ method: 'wechat', amount, ref: '退 1234' }],
+        payments: [{ method: 'wechat', amount, ref: 'WX1234' }],
       });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
     };
@@ -159,7 +159,7 @@ describe('开票申请', () => {
     const [call] = await ctx.sql<{ ok: boolean; mode: string; action: string }[]>`SELECT ok, mode, action FROM integration_calls WHERE ref_type = 'invoice_request' AND ref_id = ${req.id}`;
     expect(call).toMatchObject({ ok: true, mode: 'mock', action: 'issue' });
     // 驳回
-    const done2 = await enterAndPay([{ method: 'alipay', amount: 49_900, ref: '尾号 1' }]);
+    const done2 = await enterAndPay([{ method: 'alipay', amount: 49_900, ref: 'WX1000' }]);
     const r2 = (await ask({ sourceType: 'checkout', sourceId: done2.id, amountCents: 10_000 })).body.request;
     const rej = await api(ctx.app, payer, 'POST', `/api/erp/sales-invoices/${r2.id}/reject`, { version: 1, reason: '抬头不对，请重新申请' });
     expect(rej.body).toMatchObject({ status: 'rejected' });

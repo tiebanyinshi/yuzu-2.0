@@ -15,7 +15,7 @@ import { writeAudit } from '../lib/audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import type { Deps } from '../lib/context';
 import { unprocessable } from '../lib/errors';
-import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
+import { toCsv, CSV_TYPE, attachment, csvReply } from '../lib/csv';
 import { dateSchema, parse } from '../lib/validate';
 import { resolveReadableDate } from './ledger';
 import { loadFrontdeskRules } from './frontdesk/common';
@@ -27,7 +27,7 @@ import { platformDayTotals } from './platform-redemptions';
 import { EMPTY_PLATFORM_DAY_TOTALS } from '@shared/platform';
 import { EMPTY_CARD_DEPOSIT_TOTALS } from '@shared/member-form';
 import { blindRestricted, shiftBlindError } from './shifts';
-import { cashierSensitiveAnomalies } from './settlement-sensitive';
+import { cashierSensitiveAnomalies, manualEpayExport } from './settlement-sensitive';
 
 type Pair = { principal: number; bonus: number };
 
@@ -952,6 +952,14 @@ export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
     if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
     const today = await todayNow();
     return readSnapshot(sql, async (tx) => sensitiveOpsOf(target, (await computeSettlement(tx, target, today)).anomalies));
+  });
+
+  // 收银台改版 CX73：手工登记的电子支付每天导出（权限、交班盲点同日结）
+  app.get('/api/reports/manual-epay/export', { preHandler: guard('ledger.readToday') }, async (req, reply) => {
+    const { date } = parse(DateParam, req.query);
+    const target = await resolveReadableDate(deps, req, date);
+    if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
+    return csvReply(reply, `手工登记的电子支付_${target}.csv`, toCsv(await readSnapshot(sql, (tx) => manualEpayExport(tx, target, deps.config.timezone))));
   });
 
   app.post('/api/settlements/:date/close', { preHandler: guard('settlement.close') }, async (req) => {

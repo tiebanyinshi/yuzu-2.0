@@ -41,6 +41,8 @@ import { idParam, parse } from '../lib/validate';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { loadSettings } from './settings';
 import { businessDateOf } from '@shared/business-date';
+import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
+import { settingRow } from '../lib/store-settings';
 
 /** 支付中超过这么久没结果的去支付方撤单 */
 export const PAYING_CLOSE_AFTER_MS = 5 * 60_000;
@@ -56,7 +58,59 @@ export async function loadIntegrationSwitches(db: Db): Promise<IntegrationSwitch
 }
 
 export async function payTerminalStatus(deps: Deps): Promise<PayTerminalStatus> {
-  return { mode: modeOf(deps.config.integrations, 'pay_terminal'), enabled: (await loadIntegrationSwitches(deps.sql)).payTerminal };
+  const gate = await manualScanPayGate(deps.sql, deps);
+  return { mode: modeOf(deps.config.integrations, 'pay_terminal'), enabled: gate.enabled, fault: gate.fault, manualAllowed: !gate.blocked };
+}
+
+// ───────────────────────── 手工登记微信 / 支付宝（收银台改版 CX74） ─────────────────────────
+// 店主 2026-12-07：扫码通道正常时不能手工登记微信 / 支付宝（后台开关，默认开），服务端也拦；通道故障时自动放开，这几笔进日报（「手工登记的电子支付」一类）。
+//   · 只管有扫码收款可用的两处：结账（手牌、桌台）与充值；补录不管；押金这类没有扫码收款的照旧手工登记。
+//   · 「故障」是待确认的默认（docs/PENDING_DECISIONS.md CX74 的补充）：10 分钟内最近一次调支付方（收款、查单）抛了错（断网、超时、
+//     对方系统出错），或者有一笔扫码收款发出去超过 2 分钟还在支付中。客人余额不足、输错密码这类支付方明确回了「没付成」的不算故障。
+
+/** 多久以内的调用失败算「刚出故障」 */
+export const SCAN_FAULT_WINDOW_MINUTES = 10;
+/** 一笔扫码收款支付中超过多久算通道卡住 */
+export const SCAN_STUCK_MINUTES = 2;
+
+/** 通道能用（配好了、门店没关）时，此刻有没有故障；null = 没有 */
+async function scanChannelFault(db: Db): Promise<string | null> {
+  const [last] = await db<{ ok: boolean; createdAt: Date }[]>`
+    SELECT ok, created_at FROM integration_calls
+    WHERE kind = 'pay_terminal' AND action IN ('pay', 'query') AND created_at > now() - make_interval(mins => ${SCAN_FAULT_WINDOW_MINUTES})
+    ORDER BY created_at DESC, id DESC LIMIT 1`;
+  if (last && !last.ok) return `刚才调用支付方失败（${SCAN_FAULT_WINDOW_MINUTES} 分钟内最近一次）`;
+  const [stuck] = await db<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM pay_transactions WHERE status = 'paying' AND created_at < now() - make_interval(mins => ${SCAN_STUCK_MINUTES})`;
+  if (stuck && stuck.n > 0) return `有 ${stuck.n} 笔扫码收款超过 ${SCAN_STUCK_MINUTES} 分钟没有结果`;
+  return null;
+}
+
+export interface ManualScanPayGate {
+  /** 门店开着扫码收款（后台「对外接口」） */
+  enabled: boolean;
+  /** 通道能用时的故障；没配置、门店关了、正常都是 null */
+  fault: string | null;
+  /** 此刻手工登记微信 / 支付宝要不要拦 */
+  blocked: boolean;
+}
+
+export async function manualScanPayGate(db: Db, deps: Deps): Promise<ManualScanPayGate> {
+  const enabled = (await loadIntegrationSwitches(db)).payTerminal;
+  const usable = enabled && payTerminalAdapter(deps.config.integrations) !== null;
+  if (!usable) return { enabled, fault: null, blocked: false };
+  const fault = await scanChannelFault(db);
+  const row = await settingRow<{ manualScanPayBlock?: boolean }>(db, 'frontdesk_rules');
+  const on = row?.value?.manualScanPayBlock ?? DEFAULT_FRONTDESK_RULES.manualScanPayBlock;
+  return { enabled, fault, blocked: on && fault === null };
+}
+
+/** 结账、充值里手工登记了微信 / 支付宝（没挂扫码收款）时调用：通道正常、开关开着就拒绝 */
+export async function assertManualScanPayAllowed(db: Db, deps: Deps, methods: readonly string[]): Promise<void> {
+  const manual = methods.filter((m) => m === 'wechat' || m === 'alipay');
+  if (!manual.length) return;
+  if (!(await manualScanPayGate(db, deps)).blocked) return;
+  throw conflict('MANUAL_SCAN_PAY_BLOCKED', '扫码收款通道正常：微信、支付宝请扫客人的付款码收（通道出故障时这里会自动放开）', { methods: manual });
 }
 
 /** 现在能用的付款码支付；没配置、门店关了的拒绝 */

@@ -78,8 +78,10 @@ export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Pr
   // 押金的行为由 tests/member-card-types.test.ts 单独验证（那里改回 20 元）
   await sql`INSERT INTO settings (key, value) VALUES ('member_form_rules', ${sql.json({ cardDeposit: 0 })})`;
   // 交班盲点（收银台改版 CX72，迁移 930）默认开：之前的用例按交班直接看应有现金的口径编写，这里关上，
-  // 默认开由 tests/cashier-cx72-75.test.ts（那里去掉这一项再看默认）、迁移 930 由 tests/upgrade-shift-blind.test.ts 单独验证
-  await sql`UPDATE settings SET value = value || '{"shiftBlind": false}'::jsonb WHERE key = 'frontdesk_rules'`;
+  // 默认开由 tests/cashier-cx72-75.test.ts（那里去掉这一项再看默认）、迁移 930 由 tests/upgrade-shift-blind.test.ts 单独验证。
+  // 扫码通道正常时不许手工登记微信 / 支付宝（CX74）默认开：用例里的扫码收款是模拟的、一直「正常」，之前的用例按手工登记微信的口径编写，
+  // 这里一起关上，开着时的行为由 tests/cashier-cx73-74.test.ts 单独验证
+  await sql`UPDATE settings SET value = value || '{"shiftBlind": false, "manualScanPayBlock": false}'::jsonb WHERE key = 'frontdesk_rules'`;
   // 8.0.20 起功能开关都默认开（店主 2026-11-14，迁移 126）；之前的用例按「默认关、用到时自己打开」的口径编写，这里都关上，
   // 默认开与迁移 126 的行为由 tests/switches-default.test.ts 单独验证（那里不经这一段）
   if (!options.keepDefaultSwitches) await legacySwitchesOff(sql);

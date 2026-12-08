@@ -456,7 +456,7 @@ describe('结账用券', () => {
       expectedTotal: 5600,
       payments: [
         { method: 'store_coupon', code, amount: 2000 },
-        { method: 'wechat', amount: 3600 },
+        { method: 'wechat', amount: 3600, ref: 'POS0001' },
       ],
     });
     expect(done.status, JSON.stringify(done.body)).toBe(200);

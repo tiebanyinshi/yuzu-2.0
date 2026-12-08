@@ -40,7 +40,7 @@ describe('对外接口', () => {
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/integrations/switches', { voucherReconcileAt: '25:00' })).status).toBe(400);
     const saved = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/integrations/switches', { payTerminal: false });
     expect(saved.body).toEqual({ payTerminal: false, platformVoucher: true, voucherReconcileAt: '06:10' });
-    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body).toEqual({ mode: 'mock', enabled: false });
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body).toEqual({ mode: 'mock', enabled: false, fault: null, manualAllowed: true });
     await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 });
     const blocked = await api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', { clientKey: randomUUID(), provider: 'wechat', purpose: 'checkout', amountCents: 100, authCode: '134500000000008888' });
     expect(blocked.body.error.code).toBe('PAY_TERMINAL_OFF');

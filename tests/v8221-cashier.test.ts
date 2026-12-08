@@ -218,7 +218,7 @@ describe('单项打折', () => {
       clientKey: randomUUID(),
       visitIds: [v.id],
       expectedTotal: p2.totalAmount,
-      payments: [{ method: 'wechat', amount: p2.totalAmount - 5990 }],
+      payments: [{ method: 'wechat', amount: p2.totalAmount - 5990, ref: 'POS0001' }],
       expectedLineDiscount: 5990,
     });
     expect(again.status, JSON.stringify(again.body)).toBe(200);
