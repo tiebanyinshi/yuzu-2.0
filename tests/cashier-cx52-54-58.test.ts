@@ -1,10 +1,11 @@
 // 收银台改版第 4 批 ④b（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 9 节）服务端的几条：
-//   · CX52 多扫了：结账时把多出的部分自动原路退回，小票与日报「收款中原路退回」写明（收银员搞错的不能让客人再付一次）。
+//   · CX52 多扫了：结账时把多出的部分自动原路退回，小票与日报「收款中原路退回」写明（收银员搞错的不能让客人再付一次）；
+//   · CX54 没入账的扫码钱只能回原来的手牌（桌）；结账的钱与充值的钱不能互挪；挪去别的手牌要值班经理当场授权，进日报。
 //   模拟的付款码（tests/helpers.ts 的配置）：尾号 3333 到账但退款失败，其余直接成功。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 let duty: string;
@@ -18,7 +19,7 @@ const enter = async () => {
   return r.body.visits[0].id as number;
 };
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
-const scan = async (amountCents: number, tail = '5200') => {
+const scan = async (amountCents: number, tail = '5200', extra: Record<string, unknown> = {}) => {
   seq += 1;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', {
     clientKey: randomUUID(),
@@ -26,6 +27,7 @@ const scan = async (amountCents: number, tail = '5200') => {
     purpose: 'checkout',
     authCode: `1345${String(Date.now() + seq).slice(-10)}${tail}`,
     amountCents,
+    ...extra,
   });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   expect(r.body.status).toBe('paid');
@@ -155,5 +157,77 @@ describe('多扫了自动原路退回（CX52）', () => {
     expect(back.status, JSON.stringify(back.body)).toBe(200);
     expect(back.body.refundCents).toBe(amount);
     expect(back.body.refunds.map((r: { amountCents: number }) => r.amountCents)).toEqual([800, amount - 800]);
+  });
+});
+
+describe('没入账的扫码钱只回原来的手牌（CX54）', () => {
+  const authorize = (scope: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: 'qduty', password: PASSWORD, purpose: 'pay_tx_reuse', scope });
+
+  it('扫码记下为哪张手牌收的；结别的手牌要值班经理授权，授权要对得上这一笔与这几张，用过一次作废；进日报', async () => {
+    const a = await enter();
+    const b = await enter();
+    const amount = await total([b]);
+    const t = await scan(amount, '5400', { visitIds: [a] });
+    const view = (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${t.id}`)).body;
+    expect(view.scope).toMatchObject({ visitIds: [a], tagCodes: [expect.stringMatching(/^Q/)] });
+    const tagA = view.scope.tagCodes[0] as string;
+
+    const pays = [{ method: 'wechat', amount, ref: '', payTxId: t.id }];
+    const no = await checkout([b], amount, pays);
+    expect(no.status).toBe(409);
+    expect(no.body.error).toMatchObject({ code: 'PAY_TX_OTHER_TAG', message: expect.stringContaining(tagA) });
+
+    // 为自己这一张收的不用授权
+    expect((await authorize({ txId: t.id, visitIds: [a], reason: '本来就是这张' })).body.error.code).toBe('GRANT_NOT_NEEDED');
+    const g = await authorize({ txId: t.id, visitIds: [b], reason: '扫错了牌' });
+    expect(g.status, JSON.stringify(g.body)).toBe(200);
+    // 授权的是别的手牌：对不上
+    const c = await enter();
+    const wrong = await checkout([c], await total([c]), [{ method: 'wechat', amount, ref: '', payTxId: t.id, reuseGrantId: g.body.grantId }]);
+    expect(wrong.body.error.code).toBe('GRANT_SCOPE');
+    const ok = await checkout([b], amount, [{ ...pays[0], reuseGrantId: g.body.grantId }]);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect((await txOf(t.id)).consumed).toMatchObject({ id: ok.body.id });
+
+    const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
+    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as { groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[] };
+    const item = report.groups.find((x) => x.kind === 'pay_tx_reuse')!.items.find((x) => x.docNo === t.outTradeNo)!;
+    expect(item.amount).toBe(amount);
+    expect(item.description).toContain(tagA);
+    expect(item.description).toContain('扫错了牌');
+    expect(item.description).toContain('值班老周');
+
+    // 为自己这张收的照常结
+    const own = await scan(await total([a]), '5401', { visitIds: [a] });
+    const mine = await checkout([a], await total([a]), [{ method: 'wechat', amount: await total([a]), ref: '', payTxId: own.id }]);
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    // 结过账的手牌不能再为它扫码
+    seq += 1;
+    const closed = await api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', {
+      clientKey: randomUUID(),
+      provider: 'wechat',
+      purpose: 'checkout',
+      authCode: `1345${String(Date.now() + seq).slice(-10)}5402`,
+      amountCents: 100,
+      visitIds: [a],
+    });
+    expect(closed.body.error.code).toBe('VISIT_CLOSED');
+  });
+
+  it('结账收的与充值收的不能互挪（授权也不行）', async () => {
+    const m = await createMember(ctx, '挪用测试');
+    const v = await enter();
+    const amount = await total([v]);
+    const r = await scan(amount, '5410', { purpose: 'recharge' });
+    const asCheckout = await checkout([v], amount, [{ method: 'wechat', amount, ref: '', payTxId: r.id }]);
+    expect(asCheckout.body.error.code).toBe('PAY_TX_PURPOSE');
+    expect((await authorize({ txId: r.id, visitIds: [v], reason: '想挪来结账' })).body.error.code).toBe('PAY_TX_PURPOSE');
+
+    const k = await scan(50_000, '5411', { visitIds: [v] });
+    const asRecharge = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', rechargeBody(m.id, 50_000, 0, { payTxId: k.id }));
+    expect(asRecharge.body.error.code).toBe('PAY_TX_PURPOSE');
+    // 充值扫的照常充值
+    const ok = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', rechargeBody(m.id, amount, 0, { payTxId: r.id }));
+    expect(ok.status, JSON.stringify(ok.body)).toBeLessThan(300);
   });
 });

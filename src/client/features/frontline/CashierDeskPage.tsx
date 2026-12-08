@@ -608,7 +608,7 @@ export function CashierDeskPage() {
     }
   };
   // 扫码支付那一组（扫到付款码、到账、查回、撤销这次扫码、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
-  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
+  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText, visitIds });
   // 通道变成没开时退回能用的收款方式（换走了扫码支付的，第一次回车先确认：payHold）；收款时 ⌥数字 选第几种收款方式、不跳页（cashierDeskActions.ts）
   const { payHold } = useCashierDeskPayKeys({ paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast });
   const arrived = (label: string, amount: number, add: () => void) => void confirmArrived(askFor, toast, label, formatYuan(amount), add); // CX48，cashierDeskSettle.ts

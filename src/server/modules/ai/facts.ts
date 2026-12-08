@@ -43,6 +43,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   away_no_prepay: '外出没收预付',
   pay_refund_back: '收款中原路退回',
   pay_refund_offline: '线下已退',
+  pay_tx_reuse: '扫码收款挪用',
   ar_unit_new: '新建协议单位',
 };
 

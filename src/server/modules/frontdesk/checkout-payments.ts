@@ -62,6 +62,7 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   if (payments.some((p) => 'hkd' in p && p.hkd && (p.method !== 'cash' || p.payTxId))) throw badRequest('只有现金能收港元');
   const payTxIds = payments.flatMap((p) => ('payTxId' in p && p.payTxId ? [{ method: p.method, id: p.payTxId }] : []));
   if (payTxIds.some((x) => x.method !== 'wechat' && x.method !== 'alipay')) throw badRequest('只有微信、支付宝能用扫码收款');
+  if (payments.some((p) => 'reuseGrantId' in p && p.reuseGrantId && !p.payTxId)) throw badRequest('挪用的授权只能跟扫码收款一起带');
   if (new Set(payTxIds.map((x) => x.id)).size !== payTxIds.length) throw badRequest('同一笔扫码收款不能登记两次');
   if (wallets.length && !can(actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收款');
   if (new Set(wallets.map((w) => w.memberId)).size !== wallets.length) throw badRequest('同一位会员的储值支付请合并为一笔');
@@ -305,7 +306,20 @@ export async function recordCheckoutPayments(
     }
     if (p.payTxId) {
       const over = a.scanOver?.get(p.payTxId) ?? 0;
-      const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, { provider: p.method, amountCents: p.amount + over });
+      // CX54：结账扫的只回原来的手牌（桌），挪去结别的要带当场授权
+      const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, {
+        provider: p.method,
+        amountCents: p.amount + over,
+        kind: 'checkout',
+        target: {
+          visitIds: a.companyScope?.visitIds ?? [],
+          tableSessionIds: a.companyScope?.tableSessionIds ?? [],
+          docNo: a.checkoutNo,
+          date: a.date,
+          actor: a.ctx.actor,
+          reuseGrantId: p.reuseGrantId,
+        },
+      });
       // CX52：整笔都多了的不记收款、整笔原路退回；照样记成这张结账单用掉的（不再出现在「扫码到账未结」里）
       if (p.amount > 0) {
         await tx`

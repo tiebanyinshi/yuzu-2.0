@@ -227,18 +227,42 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
 
   // 扫码收款的退款：收款中没入账就整笔原路退回的；结账多扫自动退回的（CX52）；原路退失败、改成线下已退的
   const payRefunds = await db<
-    { at: string; op: string; outTradeNo: string | null; amount: number | null; reason: string; staffName: string | null; method: PaymentMethod | null; checkoutNo: string | null }[]
+    {
+      at: string;
+      op: string;
+      outTradeNo: string | null;
+      amount: number | null;
+      reason: string;
+      staffName: string | null;
+      method: PaymentMethod | null;
+      checkoutNo: string | null;
+      fromScope: string | null;
+      approverName: string | null;
+    }[]
   >`
-    SELECT a.created_at AS at, a.detail->>'op' AS op, a.detail->>'method' AS method, a.detail->>'checkoutNo' AS checkout_no,
+    SELECT a.created_at AS at, a.detail->>'op' AS op, a.detail->>'method' AS method, a.detail->>'checkoutNo' AS checkout_no, a.detail->>'from' AS from_scope, a.detail->>'approverName' AS approver_name,
            coalesce(a.detail->>'outTradeNo', t.out_trade_no) AS out_trade_no,
            coalesce((a.detail->>'amountCents')::bigint, r.amount_cents) AS amount,
            coalesce(a.detail->>'reason', a.detail->>'note', '') AS reason, s.display_name AS staff_name
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
     LEFT JOIN pay_refunds r ON a.target_type = 'pay_refund' AND r.id::text = a.target_id LEFT JOIN pay_transactions t ON t.id = r.tx_id
-    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan')
+    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan', 'reuse')
     ORDER BY a.id`;
   for (const p of payRefunds) {
     const offline = p.op === 'offline';
+    if (p.op === 'reuse') {
+      // CX54：没入账的扫码钱经值班经理授权挪到别的手牌（桌）结账
+      out.push({
+        kind: 'pay_tx_reuse',
+        at: p.at,
+        docNo: p.outTradeNo,
+        memberName: null,
+        amount: p.amount === null ? null : Number(p.amount),
+        staffName: p.staffName,
+        description: `${p.fromScope ?? ''}的扫码钱挪去结账单 ${p.checkoutNo ?? ''}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · 授权 ${p.approverName ?? ''} · ${p.staffName ?? ''}`,
+      });
+      continue;
+    }
     out.push({
       kind: offline ? 'pay_refund_offline' : 'pay_refund_back',
       at: p.at,

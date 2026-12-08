@@ -877,6 +877,7 @@ export function useCashierDeskScan({
   autoSubmit,
   setPayStep,
   setPayText,
+  visitIds,
 }: {
   qc: QueryClient;
   toast: ReturnType<typeof useToast>;
@@ -885,6 +886,8 @@ export function useCashierDeskScan({
   autoSubmit: RefObject<boolean>;
   setPayStep: (x: PayStep | null) => void;
   setPayText: (x: string) => void;
+  /** CX54：这次结的手牌（来访）；扫码时记下，没入账的钱只回这几张 */
+  visitIds: readonly number[];
 }) {
   const [scan, setScan] = useState<{ busy: boolean; error: string | null; tx: PayTxView | null; uncertain: PendingScan | null; pollUntil: number }>({
     busy: false,
@@ -921,7 +924,8 @@ export function useCashierDeskScan({
     setPayText('');
     setScan({ busy: true, error: null, tx: null, uncertain: null, pollUntil: 0 });
     try {
-      scanSettle(await api.post<PayTxView>('/api/pay/terminal', { clientKey: pending.key, provider, purpose: 'checkout', amountCents, authCode: code }, { timeoutMs: 30_000 }));
+      const scope = visitIds.length ? { visitIds: [...visitIds] } : {};
+      scanSettle(await api.post<PayTxView>('/api/pay/terminal', { clientKey: pending.key, provider, purpose: 'checkout', amountCents, authCode: code, ...scope }, { timeoutMs: 30_000 }));
     } catch (e) {
       if (e instanceof UncertainError) setScan({ busy: false, error: null, tx: null, uncertain: pending, pollUntil: 0 });
       else {

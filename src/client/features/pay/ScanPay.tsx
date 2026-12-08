@@ -30,6 +30,7 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useCan, useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
+import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -86,6 +87,17 @@ export function loadPending(): PendingScan | null {
   }
 }
 
+/** 收银台改版 CX54：结账扫码是为哪几张手牌（来访）或哪几桌（开台）收的；没入账的钱只回这几张，挪去别的要值班经理授权 */
+export interface PayScope {
+  visitIds?: readonly number[];
+  tableSessionIds?: readonly number[];
+}
+const scopeBody = (s?: PayScope) => (s?.visitIds?.length ? { visitIds: [...s.visitIds] } : s?.tableSessionIds?.length ? { tableSessionIds: [...s.tableSessionIds] } : {});
+/** 这笔扫码是不是为这次结账收的（没记范围的旧交易不限） */
+export const ownScan = (t: PayTxView, s?: PayScope) =>
+  !t.scope || (t.scope.visitIds.length > 0 ? t.scope.visitIds.some((x) => s?.visitIds?.includes(x)) : t.scope.tableSessionIds.some((x) => s?.tableSessionIds?.includes(x)));
+const scopeText = (t: PayTxView) => (t.scope ? (t.scope.tagCodes.length ? `手牌 ${t.scope.tagCodes.join('、')}` : `桌台 ${t.scope.tableNames.join('、')}`) : '');
+
 /** 结账、充值那一笔旁边的按钮：配置了扫码收款、门店开着才显示 */
 export function ScanPayButton({
   provider,
@@ -93,6 +105,7 @@ export function ScanPayButton({
   purpose,
   disabled,
   maxCents,
+  scope,
   onPaid,
 }: {
   provider: PayProvider;
@@ -101,7 +114,10 @@ export function ScanPayButton({
   disabled?: boolean;
   /** CX51：扫码金额不能超过「还差」（结账时传这一笔最多能收多少） */
   maxCents?: number | null;
-  onPaid: (tx: PayTxView) => void;
+  /** CX54：结账时这次结的手牌或桌台 */
+  scope?: PayScope;
+  /** 到账（或用了没入账的那一笔）；挪用别的手牌的带上当场授权 */
+  onPaid: (tx: PayTxView, reuseGrantId?: string) => void;
 }) {
   const status = usePayTerminalStatus();
   const [open, setOpen] = useState(false);
@@ -126,9 +142,10 @@ export function ScanPayButton({
         provider={provider}
         amountCents={amountCents ?? 0}
         purpose={purpose}
-        onPaid={(tx) => {
+        scope={scope}
+        onPaid={(tx, grantId) => {
           setOpen(false);
-          onPaid(tx);
+          onPaid(tx, grantId);
         }}
       />
     </>
@@ -141,6 +158,7 @@ export function ScanPayDialog({
   provider,
   amountCents,
   purpose,
+  scope,
   onPaid,
 }: {
   open: boolean;
@@ -148,7 +166,8 @@ export function ScanPayDialog({
   provider: PayProvider;
   amountCents: number;
   purpose: PayPurpose;
-  onPaid: (tx: PayTxView) => void;
+  scope?: PayScope;
+  onPaid: (tx: PayTxView, reuseGrantId?: string) => void;
 }) {
   const qc = useQueryClient();
   const [authCode, setAuthCode] = useState('');
@@ -159,7 +178,12 @@ export function ScanPayDialog({
   const [pollUntil, setPollUntil] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const openTxs = useOpenPayTxs(open);
-  const reusable = (openTxs.data ?? []).filter((t) => t.status === 'paid' && !t.consumed && t.refundCents === 0 && t.provider === provider && t.amountCents === amountCents);
+  // CX54：结账的钱与充值的钱不能互挪；别的手牌（桌）的要值班经理授权才能挪来
+  const free = (openTxs.data ?? []).filter((t) => t.status === 'paid' && !t.consumed && t.refundCents === 0 && t.provider === provider && t.amountCents === amountCents && t.purpose === purpose);
+  const reusable = free.filter((t) => purpose !== 'checkout' || ownScan(t, scope));
+  const others = purpose === 'checkout' && (scope?.visitIds?.length || scope?.tableSessionIds?.length) ? free.filter((t) => !ownScan(t, scope)) : [];
+  const [reuseFor, setReuseFor] = useState<PayTxView | null>(null);
+  const [reuseReason, setReuseReason] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -198,7 +222,11 @@ export function ScanPayDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<PayTxView>('/api/pay/terminal', { clientKey: pending.key, provider, purpose, amountCents, authCode: authCode.trim() }, { timeoutMs: 30_000 });
+      const r = await api.post<PayTxView>(
+        '/api/pay/terminal',
+        { clientKey: pending.key, provider, purpose, amountCents, authCode: authCode.trim(), ...(purpose === 'checkout' ? scopeBody(scope) : {}) },
+        { timeoutMs: 30_000 },
+      );
       setTx(r);
       setAuthCode('');
       if (r.status === 'paying') setPollUntil(Date.now() + 60_000);
@@ -356,7 +384,53 @@ export function ScanPayDialog({
             ))}
           </div>
         )}
+        {others.length > 0 && !tx && (
+          <div className="rounded-lg border border-line p-2 text-[13px]" data-testid="scan-pay-others">
+            <p className="mb-1 font-semibold text-ink-2">别的手牌收了钱还没入账的（同方式、同金额）：只能回原来的手牌，挪来要值班经理授权</p>
+            {others.map((t) => (
+              <div key={t.id} className="flex items-center gap-2">
+                <span className="num">{t.providerTradeNo}</span>
+                <span className="text-ink-3">
+                  {scopeText(t)} · {t.staffName} · {formatDateTime(t.paidAt ?? t.createdAt)}
+                </span>
+                <span className="flex-1" />
+                <Button size="sm" variant="ghost" onClick={() => setReuseFor(t)} data-testid={`scan-pay-reuse-${t.id}`}>
+                  挪来用（要授权）
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+      <ReasonDialog
+        open={!!reuseFor && reuseReason === null}
+        title={reuseFor ? `把${scopeText(reuseFor)}的扫码钱挪来结这一次` : ''}
+        description="没入账的扫码钱只能回原来的手牌；确实要挪（例如扫错了牌、同行的人替付），写清原因，再请值班经理授权。会记进日报。"
+        confirmLabel="去授权"
+        testId="scan-pay-reuse"
+        onClose={() => setReuseFor(null)}
+        onConfirm={(reason) => setReuseReason(reason)}
+      />
+      {reuseFor && reuseReason !== null && (
+        <AuthorizeDialog
+          open
+          request={{
+            purpose: 'pay_tx_reuse',
+            scope: { txId: reuseFor.id, visitIds: [...(scope?.visitIds ?? [])].sort((a, b) => a - b), tableSessionIds: [...(scope?.tableSessionIds ?? [])].sort((a, b) => a - b), reason: reuseReason },
+          }}
+          lines={[`${scopeText(reuseFor)} 的${label}扫码 ${formatYuan(reuseFor.amountCents)}（${reuseFor.providerTradeNo ?? reuseFor.outTradeNo}）`, `挪来结这一次 · 原因：${reuseReason}`]}
+          onClose={() => {
+            setReuseFor(null);
+            setReuseReason(null);
+          }}
+          onGranted={(g) => {
+            const t = reuseFor;
+            setReuseFor(null);
+            setReuseReason(null);
+            onPaid(t, g.grantId);
+          }}
+        />
+      )}
     </Dialog>
   );
 }
@@ -527,6 +601,7 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: bo
                 <span className="font-semibold">
                   {PAYMENT_METHOD_LABELS[t.provider]} {formatYuan(t.amountCents)}
                 </span>
+                {t.scope && <span className="text-ink-2">{scopeText(t)}</span>}
                 {/* CX52：结账多扫已退回一部分、后来又反结账的，写明还剩多少没入账 */}
                 {t.refundCents > 0 && t.refundCents < t.amountCents && (
                   <span className="text-ink-3">

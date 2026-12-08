@@ -300,6 +300,7 @@ export function TableCheckoutDialog({
           members={p?.members ?? []}
           canWallet={can('consume.create')}
           walletHint={TABLE_WALLET_HINT}
+          scanScope={{ tableSessionIds: sessionIds }}
           coupons={{
             options: p?.storeCoupons ?? [],
             check: async (code) => {

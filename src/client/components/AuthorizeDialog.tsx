@@ -23,6 +23,7 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   bill_unlock: { title: '解开结账锁单', who: '请值班经理、店总或店主看过手牌与原因后授权' },
   ticket_downgrade: { title: '门票降档', who: '请值班经理、店总或店主看过手牌、档数与原因后授权' },
   ticket_line_discount: { title: '门票打折', who: '请岗位够打到这个价的人看过手牌、门票与原因后授权' },
+  pay_tx_reuse: { title: '扫码收款挪到别的手牌', who: '请值班经理、店总或店主看过这笔扫码原来是哪张手牌的、原因后授权' },
 };
 
 /**

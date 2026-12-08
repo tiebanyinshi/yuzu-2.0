@@ -36,7 +36,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, Input, Kbd, MoneyInput, Select } from '../../components/ui';
 import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
-import { ScanPayButton, ScanRefundButton, usePayTerminalStatus } from '../pay/ScanPay';
+import { ScanPayButton, ScanRefundButton, usePayTerminalStatus, type PayScope } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
 import { AccountDialog } from '../receivables/AccountDialog';
 
@@ -97,6 +97,8 @@ export interface PayRow {
   signer: string;
   /** 扫码收款（8.0.21）：到账的那笔交易；有了以后金额、参考号锁定 */
   payTx: PayTxView | null;
+  /** 收银台改版 CX54：这笔扫码原来是别的手牌（桌）的，挪来用的当场授权 */
+  reuseGrantId?: string;
   /** 平台验券（8.0.21）：验过的那一次；有了以后平台、券码、项目、金额锁定 */
   verification: VerificationView | null;
   /** 优惠 / 免单（8.3.30 I17）：结账前记好的整单调整（记的时候已经授权）；有了以后金额锁定、不再要授权 */
@@ -158,6 +160,7 @@ export type PaymentBody =
       amount: number;
       ref: string;
       payTxId?: number;
+      reuseGrantId?: string;
       hkd?: { tendered: number; ratePpm: number };
     };
 
@@ -403,7 +406,7 @@ export function usePayRows(opts: {
       if (r.method === 'store_coupon') return { method: 'store_coupon' as const, code: r.coupon!.code, amount };
       if (r.method === 'on_account') return { method: 'on_account' as const, accountId: r.accountId!, signer: r.signer.trim(), amount };
       const method = r.method as Exclude<CheckoutMethod, 'wallet' | 'coupon' | 'discount' | 'store_coupon' | 'member_discount' | 'count_card' | 'on_account' | 'company'>;
-      if (r.payTx) return { method, amount, ref: r.payTx.providerTradeNo ?? '', payTxId: r.payTx.id };
+      if (r.payTx) return { method, amount, ref: r.payTx.providerTradeNo ?? '', payTxId: r.payTx.id, ...(r.reuseGrantId ? { reuseGrantId: r.reuseGrantId } : {}) };
       if (r.method === 'cash' && r.hkd && cashRules.hkdRatePpm !== null) return { method, amount, ref: r.ref.trim(), hkd: { tendered: parseYuan(r.tendered)!, ratePpm: cashRules.hkdRatePpm } };
       return { method, amount, ref: r.ref.trim() };
     }),
@@ -464,9 +467,12 @@ export function PaymentsSection({
   walletHint,
   authorize,
   coupons,
+  scanScope,
 }: {
   pay: ReturnType<typeof usePayRows>;
   total: number | null;
+  /** CX54：这次结的手牌或桌台（扫码时记下，没入账的钱只回这几张） */
+  scanScope?: PayScope;
   members: PayMember[];
   /** 可以用储值支付（有会员消费权限、不是补录） */
   canWallet: boolean;
@@ -566,6 +572,7 @@ export function PaymentsSection({
               onRemove={() => pay.remove(r.id)}
               onDropRefunded={() => pay.dropRefunded(r.id)}
               scanCap={pay.remaining === null ? null : (pay.rowCents[i] ?? 0) + pay.remaining}
+              scanScope={scanScope}
               onFill={fillable(r, pay.rowCents[i] ?? null, pay.remaining) ? () => pay.fill(r.id) : undefined}
               walletHint={walletHint}
               coupons={coupons}
@@ -639,6 +646,7 @@ function PayRowEditor({
   onRemove,
   onDropRefunded,
   scanCap,
+  scanScope,
   onFill,
   walletHint = VISIT_WALLET_HINT,
   coupons,
@@ -659,6 +667,7 @@ function PayRowEditor({
   onDropRefunded: () => void;
   /** CX51：这一笔扫码最多能收多少（这一笔 + 还差） */
   scanCap: number | null;
+  scanScope?: PayScope;
   /** 收款合计还不等于应收时：把这一笔补齐（加上还差的或减去多收的）；不能补的不传 */
   onFill?: () => void;
   /** 选储值会员时的说明（手牌结账与桌台结账不同） */
@@ -731,7 +740,8 @@ function PayRowEditor({
               purpose="checkout"
               disabled={locked}
               maxCents={scanCap}
-              onPaid={(tx) => onChange({ payTx: tx, amount: centsToInput(tx.amountCents), ref: tx.providerTradeNo ?? '' })}
+              scope={scanScope}
+              onPaid={(tx, reuseGrantId) => onChange({ payTx: tx, reuseGrantId, amount: centsToInput(tx.amountCents), ref: tx.providerTradeNo ?? '' })}
             />
           ))}
         {(PAYMENT_METHODS as readonly string[]).includes(row.method) && (
