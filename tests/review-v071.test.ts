@@ -102,7 +102,7 @@ describe('测试会话问题 2：跨营业日反结账时看板与日结同一�
         expectedTotal: total,
         payments: [
           { method: 'wallet', memberId: m.id, amount: 30000, expectedSplit: { principal: 30000, bonus: 0 } },
-          { method: 'wechat', amount: total - 30000, ref: '尾号 0001' },
+          { method: 'wechat', amount: total - 30000, ref: 'WX0001' },
         ],
       },
       { actor: clerk, at },

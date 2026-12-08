@@ -364,7 +364,7 @@ describe('技师业绩', () => {
       clientKey: randomUUID(),
       visitIds: [v],
       expectedTotal: preview.totalAmount,
-      payments: [{ method: 'wechat', amount: preview.totalAmount }],
+      payments: [{ method: 'wechat', amount: preview.totalAmount, ref: 'POS0001' }],
     });
     expect(pay.status).toBe(200);
     const r = (await report()).body;
