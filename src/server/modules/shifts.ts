@@ -197,6 +197,7 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
       cardDepositRefunded: NonNullable<ShiftSummary['cardDeposits']>['refunded'];
       byOperator: NonNullable<ShiftSummary['byOperator']>;
       hkdTotals: { count: number; expected: number; worth: number };
+      scanRefunds: NonNullable<ShiftSummary['scanRefunds']>;
     })[]
   >`
     WITH co AS (
@@ -325,7 +326,13 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
        FROM ops JOIN staff st ON st.id = ops.operator_id) AS by_operator,
       -- 港元现金（8.2.30）：本班次结账收的港元（进钱箱）与折成的人民币（收款 + 找零，不在钱箱里）
       (SELECT json_build_object('count', count(*), 'expected', coalesce(sum(p.fx_tendered), 0), 'worth', coalesce(sum(p.fx_worth), 0))
-       FROM checkout_payments p JOIN co ON co.id = p.checkout_id WHERE p.fx_currency = 'HKD') AS hkd_totals`;
+       FROM checkout_payments p JOIN co ON co.id = p.checkout_id WHERE p.fx_currency = 'HKD') AS hkd_totals,
+      -- 收银台改版 CX56：扫码原路退回失败、线下用现金退的，记在所选钱箱的班次
+      (SELECT json_build_object('count', count(*), 'total', coalesce(sum(r.amount_cents), 0),
+                                'list', coalesce(json_agg(json_build_object('outRefundNo', r.out_refund_no, 'amount', r.amount_cents, 'note', r.offline_note,
+                                                                            'createdAt', r.updated_at, 'operatorName', ob.display_name) ORDER BY r.updated_at, r.id), '[]'::json))
+       FROM pay_refunds r JOIN staff ob ON ob.id = r.staff_id
+       WHERE r.offline_shift_id = ${s.id} AND r.status = 'offline' AND r.offline_method = 'cash') AS scan_refunds`;
   const { checkouts, checkoutByMethod, recharges, rechargeByMethod, walletConsumes, coupons, refunds, refundByMethod, depositReceived, depositRefunded } = row!;
   const { refundSlipTotals, refundSlipByMethod, refundSlipList, memberRefundTotals, memberRefundByMethod, memberRefundList, countCardSales, countCardRefunds } = row!;
   const cashCheckout = checkoutByMethod.find((m) => m.method === 'cash')?.amount ?? 0;
@@ -342,6 +349,10 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
   // 储值退回（v0.7.26）：现金从本班钱箱退，扣减应有现金；本班次没有退储值时不列这一项
   const hasMemberRefunds = memberRefundTotals.count > 0;
   const cashMemberRefund = Number(memberRefundByMethod.find((m) => m.method === 'cash')?.amount ?? 0);
+  // 收银台改版 CX56：扫码线下已退的现金从本班钱箱拿，扣减应有现金；本班次没有时不列这一项
+  const scanRefunds = row!.scanRefunds;
+  const hasScanRefunds = Number(scanRefunds.count) > 0;
+  const cashScanRefund = Number(scanRefunds.total);
   // 次卡（v0.7.28）：卖卡收的现金计入、退卡退的现金扣减；本班次没有次卡往来时不列这一项
   const hasCountCards = countCardSales.length > 0 || countCardRefunds.length > 0;
   const cashCountCard = Number(countCardSales.find((m) => m.method === 'cash')?.amount ?? 0) - Number(countCardRefunds.find((m) => m.method === 'cash')?.amount ?? 0);
@@ -420,6 +431,15 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
         }
       : {}),
     ...(hasHkd ? { hkd } : {}),
+    ...(hasScanRefunds
+      ? {
+          scanRefunds: {
+            count: Number(scanRefunds.count),
+            total: cashScanRefund,
+            list: scanRefunds.list.map((x) => ({ ...x, amount: Number(x.amount) })),
+          },
+        }
+      : {}),
     cash: {
       opening: s.openingCash,
       checkout: cashCheckout,
@@ -431,7 +451,8 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
       ...(hasCountCards ? { countCard: cashCountCard } : {}),
       ...(hasCashCardDeposit ? { cardDeposit: cashCardDeposit } : {}),
       ...(hasHkd ? { hkd: hkd.worth } : {}),
-      expected: s.openingCash + cashCheckout + cashRecharge - cashRefund + cashDeposit - cashSlip - cashMemberRefund + cashCountCard + cashCardDeposit - hkd.worth,
+      ...(hasScanRefunds ? { scanRefund: cashScanRefund } : {}),
+      expected: s.openingCash + cashCheckout + cashRecharge - cashRefund + cashDeposit - cashSlip - cashMemberRefund + cashCountCard + cashCardDeposit - hkd.worth - cashScanRefund,
     },
   };
 }

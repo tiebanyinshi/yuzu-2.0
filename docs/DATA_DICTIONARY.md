@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 544 张表、6508 列。
+共 544 张表、6510 列。
 
 ## 目录
 
@@ -4469,6 +4469,8 @@ Batch 2.4d：旧系统（EBC）会员余额期初导入（店主 2026-10-27 #5 #
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | done_at | timestamp with time zone |  | 是 |  |  |  |
+| offline_method | text |  | 是 |  |  | 线下已退时实际怎么退的：cash / wechat / alipay / bank_card / other（CX56）；8.4 以前的线下已退为空 |
+| offline_shift_id | bigint |  | 是 |  | shifts | 线下已退用现金退时从哪个钱箱的班次拿的钱（交班应有现金扣掉 amount_cents，单位分） |
 
 ### pay_transactions
 

@@ -226,8 +226,8 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
   }
 
   // 扫码收款的退款：收款中没入账就整笔原路退回的；原路退失败、改成线下已退的
-  const payRefunds = await db<{ at: string; op: string; outTradeNo: string | null; amount: number | null; reason: string; staffName: string | null }[]>`
-    SELECT a.created_at AS at, a.detail->>'op' AS op,
+  const payRefunds = await db<{ at: string; op: string; outTradeNo: string | null; amount: number | null; reason: string; staffName: string | null; method: PaymentMethod | null }[]>`
+    SELECT a.created_at AS at, a.detail->>'op' AS op, a.detail->>'method' AS method,
            coalesce(a.detail->>'outTradeNo', t.out_trade_no) AS out_trade_no,
            coalesce((a.detail->>'amountCents')::bigint, r.amount_cents) AS amount,
            coalesce(a.detail->>'reason', a.detail->>'note', '') AS reason, s.display_name AS staff_name
@@ -244,7 +244,8 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       memberName: null,
       amount: p.amount === null ? null : Number(p.amount),
       staffName: p.staffName,
-      description: `${offline ? '原路退款没退成，改成线下已退' : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
+      // CX56：线下已退写实际怎么退的（8.4 以前的没有）
+      description: `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
     });
   }
   return out;
