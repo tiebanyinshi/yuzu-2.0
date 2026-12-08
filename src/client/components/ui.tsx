@@ -219,10 +219,12 @@ export function Segmented<T extends string>({
 export function ConfirmCheck({ checked, onChange, children, tone = 'pine' }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; tone?: 'pine' | 'clay' }) {
   const id = useId();
   return (
+    // relative：隐藏的勾选框（sr-only 是绝对定位）要以这一格为准；没有它就以整页为准，长页面往下滚以后一勾，
+    // 浏览器为了让勾选框获得焦点把整页外壳滚走，屏幕只剩底色（2026-12-08 房型台账「确定创建」）
     <label
       htmlFor={id}
       className={cn(
-        'flex cursor-pointer items-start gap-3 rounded-lg border px-4 py-3.5 transition-colors',
+        'relative flex cursor-pointer items-start gap-3 rounded-lg border px-4 py-3.5 transition-colors',
         checked ? (tone === 'pine' ? 'border-pine bg-pine-tint' : 'border-clay bg-clay-soft/50') : 'border-line-strong bg-card hover:border-ink-4',
       )}
     >

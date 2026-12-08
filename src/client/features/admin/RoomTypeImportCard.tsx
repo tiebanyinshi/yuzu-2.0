@@ -1,8 +1,10 @@
 // 空间台账的新导入模版「房型台账」（店主 2026-12-07，docs/SPACES.md 第 13 节）：一行一个房型，房间备注里逐行写几人房与房号。
 // 下载模版 → 选文件 → 预览（每个房型的间数、区域 / 板块、房号清单、新 / 旧标记，逐行的问题）→ 选写入方式 → 写入；按新模版导出现有房型。
 //   · 覆盖房型：一样的不动、有变化的更新、没有的新建，写明「更新 N / 新建 M / 未变 K」；
-//   · 更替所有房型：二次确认「将删除现有全部 N 个房型 / M 个房间，替换为导入的 X 个房型」；有人用着的房间拦下、列出房型；
-//   · 系统里没有的房型「该房型系统中不存在，是否确定创建？」逐个或全部确认，没确认的不建、不挡别的行。
+//   · 只用导入的房型（清空原有，原名「更替所有房型」）：二次确认「将删除现有全部 N 个房型 / M 个房间，替换为导入的 X 个房型」；有人用着的房间拦下、列出房型；
+//   · 系统里没有的房型「该房型系统中不存在，是否确定创建？」：预览结果最上面的「新房型」清单里多选（全选 / 全不选），一键写入；
+//     每行下面也能单个勾，两处是同一份勾选。没勾的不建、不挡别的行。
+// 2026-12-08 店主：写入方式与新房型清单挪到预览结果最上面（原来在逐行明细之后，房型一多要滚到底才看得到）。
 // 写入带操作编号：先存本机再发，结果不明时在页面上方查回、按原内容重新提交或作废（与空间清单导入同一套）。
 
 import { useRef, useState } from 'react';
@@ -23,7 +25,7 @@ import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
@@ -148,6 +150,13 @@ export function RoomTypeImportCard() {
   };
 
   const newRows = preview?.rows.filter((r) => r.isNew) ?? [];
+  const toggleNew = (name: string, on: boolean) =>
+    setConfirmNew((cur) => {
+      const next = new Set(cur);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
   const kept = preview?.rows.filter((r) => !r.isNew || confirmNew.has(r.name)) ?? [];
   const replace = preview?.replace;
   const blocked = mode === 'replace' && !!replace?.blockers.length;
@@ -275,34 +284,6 @@ export function RoomTypeImportCard() {
               ))}
             </ul>
           )}
-          {newRows.length > 0 && preview.issues.length === 0 && (
-            <div className="flex flex-wrap items-center gap-3 text-[13px]">
-              <span>
-                {newRows.length} 个房型系统中不存在，已确认创建 <b className="num">{confirmedNew}</b> 个；没确认的不建、它的房间不动
-              </span>
-              <Button size="sm" variant="ghost" onClick={() => setConfirmNew(new Set(newRows.map((r) => r.name)))} data-testid="room-type-confirm-all">
-                全部确认创建
-              </Button>
-            </div>
-          )}
-          <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="room-type-rows">
-            {preview.rows.map((r) => (
-              <RoomTypeRowView
-                key={r.row}
-                row={r}
-                confirmed={confirmNew.has(r.name)}
-                onConfirm={(v) =>
-                  setConfirmNew((cur) => {
-                    const next = new Set(cur);
-                    if (v) next.add(r.name);
-                    else next.delete(r.name);
-                    return next;
-                  })
-                }
-              />
-            ))}
-          </ul>
-
           {preview.issues.length === 0 && (
             <Card className="space-y-3 p-5" data-testid="room-type-apply-card">
               <SectionTitle>写入</SectionTitle>
@@ -314,6 +295,47 @@ export function RoomTypeImportCard() {
                 options={ROOM_TYPE_MODES.map((m) => ({ value: m, label: ROOM_TYPE_MODE_LABELS[m], disabled: busy !== null }))}
               />
               <p className="text-[12.5px] text-ink-3">{ROOM_TYPE_MODE_HINTS[mode]}</p>
+
+              {newRows.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-line bg-paper-2/40 p-3" data-testid="room-type-new-picker">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+                    <span className="font-semibold">
+                      新房型 <span className="num">{newRows.length}</span> 个：系统中不存在，勾选要创建的
+                    </span>
+                    <span className="text-ink-3">
+                      已选 <b className="num text-ink">{confirmedNew}</b> 个；没勾的不建、它的房间不动
+                    </span>
+                    <span className="ml-auto flex gap-1">
+                      <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmNew(new Set(newRows.map((r) => r.name)))} data-testid="room-type-confirm-all">
+                        全选
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy !== null || confirmedNew === 0} onClick={() => setConfirmNew(new Set())} data-testid="room-type-confirm-none">
+                        全不选
+                      </Button>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {newRows.map((r) => {
+                      const on = confirmNew.has(r.name);
+                      return (
+                        <label
+                          key={r.row}
+                          className={cn(
+                            'relative flex min-h-9 cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-[13px] transition-colors',
+                            on ? 'border-pine bg-pine-tint' : 'border-line-strong bg-card hover:border-ink-4',
+                          )}
+                          data-testid={`room-type-pick-${r.name}`}
+                        >
+                          <input type="checkbox" className="size-4 accent-pine" checked={on} disabled={busy !== null} onChange={(e) => toggleNew(r.name, e.target.checked)} />
+                          <span className="font-semibold">{r.name}</span>
+                          <span className="num text-[12px] text-ink-3">{r.total} 间</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {mode === 'overlay' ? (
                 <p className="text-[13px]" data-testid="room-type-overlay-summary">
                   更新 <b className="num">{kept.filter((r) => r.change === 'updated').length}</b> / 新建 <b className="num">{confirmedNew}</b> / 未变{' '}
@@ -327,7 +349,7 @@ export function RoomTypeImportCard() {
                     </p>
                     {replace.removeTypes.length > 0 && <p className="text-ink-3">文件里没有、会停用的房型：{replace.removeTypes.join('、')}</p>}
                     {replace.blockers.length > 0 && (
-                      <Notice tone="error" title="有人用着的房间不能停用，请先处理再更替" data-testid="room-type-blockers">
+                      <Notice tone="error" title="有人用着的房间不能停用，请先处理再清空" data-testid="room-type-blockers">
                         {replace.blockers.map((b) => `${b.type}（${b.rooms.join('、')}）`).join('；')}
                       </Notice>
                     )}
@@ -347,11 +369,17 @@ export function RoomTypeImportCard() {
                 }}
                 data-testid="room-type-apply"
               >
-                {mode === 'replace' ? '更替所有房型…' : '写入（覆盖房型）'}
+                {mode === 'replace' ? '清空原有，只用导入的…' : confirmedNew > 0 ? `写入（覆盖房型，新建 ${confirmedNew} 个）` : '写入（覆盖房型）'}
               </Button>
-              {kept.length === 0 && <p className="text-[12.5px] text-ink-3">文件里都是新房型，至少确认创建一个才能写入。</p>}
+              {kept.length === 0 && <p className="text-[12.5px] text-ink-3">文件里都是新房型，至少勾选创建一个才能写入。</p>}
             </Card>
           )}
+
+          <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="room-type-rows">
+            {preview.rows.map((r) => (
+              <RoomTypeRowView key={r.row} row={r} confirmed={confirmNew.has(r.name)} onConfirm={(v) => toggleNew(r.name, v)} />
+            ))}
+          </ul>
         </section>
       )}
 
@@ -359,7 +387,7 @@ export function RoomTypeImportCard() {
         <Dialog
           open={replaceOpen}
           onClose={() => busy !== 'apply' && setReplaceOpen(false)}
-          title="更替所有房型"
+          title="清空原有房型，只用导入的"
           description="停用以后房型与房间不再出现在房态中心；历史单据不受影响"
           footer={
             <>
@@ -367,7 +395,7 @@ export function RoomTypeImportCard() {
                 取消
               </Button>
               <Button variant="danger" disabled={!replaceChecked} loading={busy === 'apply'} onClick={() => void apply()} data-testid="room-type-replace-confirm">
-                确认更替
+                确认清空并导入
               </Button>
             </>
           }

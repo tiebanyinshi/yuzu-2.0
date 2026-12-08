@@ -58,9 +58,9 @@ test.describe('空间台账：房型台账写入', () => {
     // 没确认新房型不能写
     await expect(page.getByTestId('room-type-apply')).toBeDisabled();
 
-    // 更替：二次确认的文字，勾选才能确认；取消
+    // 只用导入的房型（清空原有，原名「更替所有房型」）：二次确认的文字，勾选才能确认；取消
     await page.getByTestId(`room-type-confirm-${name}`).getByText('该房型系统中不存在，是否确定创建？').click();
-    await page.getByRole('radio', { name: '更替所有房型' }).click();
+    await page.getByRole('radio', { name: '只用导入的房型（清空原有）' }).click();
     await expect(page.getByTestId('room-type-replace-summary')).toContainText('将删除（停用）现有全部');
     await page.getByTestId('room-type-apply').click();
     const dialog = page.getByTestId('room-type-replace-dialog');
@@ -76,5 +76,47 @@ test.describe('空间台账：房型台账写入', () => {
     await expect(page.getByTestId('room-type-history')).toContainText(`e2e-${stamp}.csv`);
     const spaces = (await (await page.request.get('/api/admin/spaces')).json()) as { spaces: { code: string; active: boolean }[] };
     expect(spaces.spaces.find((s) => s.code === a)?.active).toBe(true);
+  });
+});
+
+test.describe('空间台账：房型台账新房型多选', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  // 2026-12-08 店主：房型一多，滚到下面勾「确定创建」屏幕只剩底色（隐藏的勾选框以整页为准定位，获得焦点时整页外壳被滚走）；
+  // 预览以后新房型要能多选、一键创建。只预览不写库，可重复执行。
+  test('十几个新房型：最上面多选、全选 / 全不选；滚到下面逐行勾，页面外壳不被滚走', async ({ page }) => {
+    const stamp = String(Date.now()).slice(-4);
+    await page.goto('/login');
+    await page.fill('#username', 'linlan');
+    await page.fill('#password', 'yuzu2026');
+    await page.getByRole('button', { name: '登录' }).click();
+    await passPortal(page);
+    await page.goto('/admin/spaces/import');
+    const lines = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注'];
+    const names = Array.from({ length: 14 }, (_, i) => `多选房${stamp}${String.fromCharCode(65 + i)}`);
+    names.forEach((n, i) => lines.push(`${n},1间,99/H,,SPA,房态中心,"单人间：Q3${stamp}${String(i).padStart(2, '0')}（1间）"`));
+    await page.getByTestId('room-type-file').setInputFiles({ name: `multi-${stamp}.csv`, mimeType: 'text/csv', buffer: Buffer.from(`\ufeff${lines.join('\r\n')}`, 'utf8') });
+    await page.getByTestId('room-type-preview').click();
+    const picker = page.getByTestId('room-type-new-picker');
+    await expect(picker).toContainText('新房型 14 个');
+    await expect(page.getByTestId('room-type-apply')).toBeDisabled();
+
+    await page.getByTestId('room-type-confirm-all').click();
+    await expect(page.getByTestId('room-type-overlay-summary')).toContainText('更新 0 / 新建 14 / 未变 0');
+    await expect(page.getByTestId('room-type-apply')).toContainText('新建 14 个');
+    await page.getByTestId('room-type-confirm-none').click();
+    await expect(page.getByTestId('room-type-overlay-summary')).toContainText('新建 0');
+    await page.getByTestId(`room-type-pick-${names[0]}`).click();
+    await page.getByTestId(`room-type-pick-${names[1]}`).click();
+    await expect(page.getByTestId('room-type-overlay-summary')).toContainText('新建 2');
+    await expect(page.getByTestId('room-type-apply')).toBeEnabled();
+
+    // 滚到下面逐行勾：整页（html）不滚动，导航栏还在屏幕上，两处勾选同步
+    const last = names[names.length - 1]!;
+    await page.getByTestId(`room-type-confirm-${last}`).getByText('该房型系统中不存在，是否确定创建？').click();
+    expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0);
+    await expect(page.locator('header[data-surface="rail"]')).toBeInViewport();
+    await expect(page.getByTestId('room-type-overlay-summary')).toContainText('新建 3');
+    await expect(page.getByTestId(`room-type-pick-${last}`).locator('input')).toBeChecked();
   });
 });
