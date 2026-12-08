@@ -5,6 +5,8 @@
 //   · 系统里没有的房型「该房型系统中不存在，是否确定创建？」：预览结果最上面的「新房型」清单里多选（全选 / 全不选），一键写入；
 //     每行下面也能单个勾，两处是同一份勾选。没勾的不建、不挡别的行。
 // 2026-12-08 店主：写入方式与新房型清单挪到预览结果最上面（原来在逐行明细之后，房型一多要滚到底才看得到）。
+// 2026-12-08 店主（第二次）：预览里有问题时「写入」也一直显示，按钮旁写明为什么不能点；有问题的行在自己下面列出问题、不给勾创建；
+//   「覆盖房型」可以勾「跳过有问题的行」先写其余的（服务端 skipInvalid；表头缺列这类整份的问题、「只用导入的房型」照旧要整份没有问题）。
 // 写入带操作编号：先存本机再发，结果不明时在页面上方查回、按原内容重新提交或作废（与空间清单导入同一套）。
 
 import { useRef, useState } from 'react';
@@ -36,9 +38,9 @@ const CHANGE_LABEL = { new: '新建', updated: '更新', unchanged: '未变' } a
 const CHANGE_TONE = { new: 'pine', updated: 'yuzu', unchanged: 'neutral' } as const;
 const importsKey = ['admin', 'spaces', 'room-type-imports'] as const;
 
-function RoomTypeRowView({ row, confirmed, onConfirm }: { row: RoomTypePreviewRow; confirmed: boolean; onConfirm: (v: boolean) => void }) {
+function RoomTypeRowView({ row, issues, confirmed, onConfirm }: { row: RoomTypePreviewRow; issues: string[]; confirmed: boolean; onConfirm: (v: boolean) => void }) {
   return (
-    <li className="space-y-2 px-4 py-3" data-testid={`room-type-row-${row.name}`}>
+    <li className={cn('space-y-2 px-4 py-3', issues.length > 0 && 'bg-clay-soft/20')} data-testid={`room-type-row-${row.name}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
         <span className="num text-[12px] text-ink-3">第 {row.row} 行</span>
         <span className="text-[14px] font-semibold text-ink">{row.name || '（房型没填）'}</span>
@@ -78,7 +80,15 @@ function RoomTypeRowView({ row, confirmed, onConfirm }: { row: RoomTypePreviewRo
           </div>
         ))}
       </div>
-      {row.isNew && (
+      {issues.length > 0 && (
+        <ul className="space-y-0.5 text-[12.5px] text-clay" data-testid={`room-type-row-issues-${row.name}`}>
+          {issues.map((m) => (
+            <li key={m}>· {m}</li>
+          ))}
+          <li className="text-ink-3">这一行改好文件再导入；「覆盖房型」可以先跳过它、写其余的</li>
+        </ul>
+      )}
+      {row.isNew && issues.length === 0 && (
         <div className="max-w-md" data-testid={`room-type-confirm-${row.name}`}>
           <ConfirmCheck checked={confirmed} onChange={onConfirm}>
             该房型系统中不存在，是否确定创建？
@@ -100,6 +110,7 @@ export function RoomTypeImportCard() {
   const [preview, setPreview] = useState<RoomTypePreview | null>(null);
   const [mode, setMode] = useState<RoomTypeMode>('overlay');
   const [confirmNew, setConfirmNew] = useState<Set<string>>(new Set());
+  const [skipInvalid, setSkipInvalid] = useState(false);
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [replaceChecked, setReplaceChecked] = useState(false);
   const selection = useRef(0);
@@ -111,6 +122,7 @@ export function RoomTypeImportCard() {
     setFile(null);
     setPreview(null);
     setConfirmNew(new Set());
+    setSkipInvalid(false);
     setReplaceOpen(false);
     setReplaceChecked(false);
     setError(null);
@@ -141,6 +153,7 @@ export function RoomTypeImportCard() {
       if (selection.current === ticket) {
         setPreview(result);
         setConfirmNew(new Set());
+        setSkipInvalid(false);
       }
     } catch (e) {
       if (selection.current === ticket) setError(errorMessage(e));
@@ -149,7 +162,13 @@ export function RoomTypeImportCard() {
     }
   };
 
-  const newRows = preview?.rows.filter((r) => r.isNew) ?? [];
+  // 有问题的行（问题记在第几行）不写；不在任何一行上的问题（表头缺列、空文件）整份拦
+  const issuesByRow = new Map<number, string[]>();
+  for (const i of preview?.issues ?? []) issuesByRow.set(i.row, [...(issuesByRow.get(i.row) ?? []), i.message]);
+  const badRows = preview?.rows.filter((r) => issuesByRow.has(r.row)) ?? [];
+  const fileIssues = preview?.issues.filter((i) => !preview.rows.some((r) => r.row === i.row)) ?? [];
+  const validRows = preview?.rows.filter((r) => !issuesByRow.has(r.row)) ?? [];
+  const newRows = validRows.filter((r) => r.isNew);
   const toggleNew = (name: string, on: boolean) =>
     setConfirmNew((cur) => {
       const next = new Set(cur);
@@ -157,10 +176,30 @@ export function RoomTypeImportCard() {
       else next.delete(name);
       return next;
     });
-  const kept = preview?.rows.filter((r) => !r.isNew || confirmNew.has(r.name)) ?? [];
+  const kept = validRows.filter((r) => !r.isNew || confirmNew.has(r.name));
   const replace = preview?.replace;
   const blocked = mode === 'replace' && !!replace?.blockers.length;
-  const canApply = !!preview && preview.issues.length === 0 && kept.length > 0 && pending.length === 0 && !blocked;
+  const hasIssues = !!preview && preview.issues.length > 0;
+  const issuesBlock = hasIssues && (fileIssues.length > 0 || mode === 'replace' || !skipInvalid);
+  const canApply = !!preview && !issuesBlock && kept.length > 0 && pending.length === 0 && !blocked;
+  /** 写入按钮为什么不能点：写在按钮旁边（原来有问题时整块写入不显示，勾了新房型找不到保存，店主 2026-12-08） */
+  const whyNot = !preview
+    ? ''
+    : fileIssues.length > 0
+      ? '文件本身有问题（见上面的问题清单），改好再预览'
+      : hasIssues && mode === 'replace'
+        ? `「只用导入的房型」要整份文件没有问题：先改好上面 ${badRows.length} 行，或者改用「覆盖房型」跳过它们`
+        : hasIssues && !skipInvalid
+          ? `有 ${badRows.length} 行有问题：改好文件再预览，或者勾上面「跳过有问题的行」先写其余的`
+          : kept.length === 0
+            ? newRows.length > 0
+              ? '还没勾选要创建的新房型：至少勾一个才能写入'
+              : '没有能写入的行'
+            : pending.length > 0
+              ? '上一次导入结果待确认：先在页面上方处理'
+              : blocked
+                ? '有人用着的房间不能停用，先处理再清空'
+                : '';
 
   const apply = async () => {
     if (!file || !preview) return;
@@ -179,6 +218,7 @@ export function RoomTypeImportCard() {
           xlsxBase64: file.xlsxBase64,
           mode,
           confirmNew: [...confirmNew],
+          skipInvalid: mode === 'overlay' && hasIssues && skipInvalid,
           replaceCount: mode === 'replace' ? { types: preview.replace.types, rooms: preview.replace.rooms } : null,
           clientKey,
         },
@@ -190,7 +230,7 @@ export function RoomTypeImportCard() {
       toast({
         tone: 'success',
         title: r.replayed ? '这次导入之前已经写过了' : i.mode === 'replace' ? `已更替：现在 ${i.typeCount} 个房型` : `更新 ${i.updatedTypes} / 新建 ${i.createdTypes} / 未变 ${i.unchangedTypes}`,
-        body: `${i.fileName}${i.removedTypes || i.removedRooms ? `；停用 ${i.removedTypes} 个房型 / ${i.removedRooms} 间` : ''}${i.skippedTypes.length ? `；没确认、没建：${i.skippedTypes.join('、')}` : ''}`,
+        body: `${i.fileName}${i.removedTypes || i.removedRooms ? `；停用 ${i.removedTypes} 个房型 / ${i.removedRooms} 间` : ''}${i.skippedTypes.length ? `；没写入：${i.skippedTypes.join('、')}` : ''}`,
       });
       reset();
     } catch (e) {
@@ -272,10 +312,16 @@ export function RoomTypeImportCard() {
             <span className="text-ink-3">
               系统里现在 {preview.current.types} 个房型 / {preview.current.rooms} 间
             </span>
-            {preview.issues.length === 0 ? <Badge tone="pine">校验通过</Badge> : <Badge tone="clay">{preview.issues.length} 处要先改好</Badge>}
+            {preview.issues.length === 0 ? (
+              <Badge tone="pine">校验通过</Badge>
+            ) : (
+              <Badge tone="clay">
+                {preview.issues.length} 处问题{badRows.length > 0 ? ` · ${badRows.length} 行` : ''}
+              </Badge>
+            )}
           </div>
           {preview.issues.length > 0 && (
-            <ul className="divide-y divide-line/70 rounded-lg border border-clay/40 bg-clay-soft/30 text-[13px]" data-testid="room-type-issues">
+            <ul className="scroll-thin max-h-56 divide-y divide-line/70 overflow-y-auto rounded-lg border border-clay/40 bg-clay-soft/30 text-[13px]" data-testid="room-type-issues">
               {preview.issues.map((i) => (
                 <li key={`${i.row}${i.message}`} className="px-4 py-2">
                   <span className="num font-bold">第 {i.row} 行</span>
@@ -284,7 +330,7 @@ export function RoomTypeImportCard() {
               ))}
             </ul>
           )}
-          {preview.issues.length === 0 && (
+          {preview.rows.length > 0 && (
             <Card className="space-y-3 p-5" data-testid="room-type-apply-card">
               <SectionTitle>写入</SectionTitle>
               <Segmented<RoomTypeMode>
@@ -295,6 +341,14 @@ export function RoomTypeImportCard() {
                 options={ROOM_TYPE_MODES.map((m) => ({ value: m, label: ROOM_TYPE_MODE_LABELS[m], disabled: busy !== null }))}
               />
               <p className="text-[12.5px] text-ink-3">{ROOM_TYPE_MODE_HINTS[mode]}</p>
+
+              {hasIssues && fileIssues.length === 0 && mode === 'overlay' && (
+                <div className="max-w-xl" data-testid="room-type-skip-invalid">
+                  <ConfirmCheck checked={skipInvalid} onChange={setSkipInvalid} tone="clay">
+                    跳过有问题的 {badRows.length} 行（{badRows.map((r) => r.name || `第 ${r.row} 行`).join('、')}），先写其余的 {validRows.length} 行
+                  </ConfirmCheck>
+                </div>
+              )}
 
               {newRows.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-line bg-paper-2/40 p-3" data-testid="room-type-new-picker">
@@ -340,6 +394,7 @@ export function RoomTypeImportCard() {
                 <p className="text-[13px]" data-testid="room-type-overlay-summary">
                   更新 <b className="num">{kept.filter((r) => r.change === 'updated').length}</b> / 新建 <b className="num">{confirmedNew}</b> / 未变{' '}
                   <b className="num">{kept.filter((r) => r.change === 'unchanged').length}</b>
+                  {hasIssues && skipInvalid && badRows.length > 0 && <span className="text-ink-3"> · 跳过有问题的 {badRows.length} 行</span>}
                 </p>
               ) : (
                 replace && (
@@ -371,13 +426,17 @@ export function RoomTypeImportCard() {
               >
                 {mode === 'replace' ? '清空原有，只用导入的…' : confirmedNew > 0 ? `写入（覆盖房型，新建 ${confirmedNew} 个）` : '写入（覆盖房型）'}
               </Button>
-              {kept.length === 0 && <p className="text-[12.5px] text-ink-3">文件里都是新房型，至少勾选创建一个才能写入。</p>}
+              {whyNot && (
+                <p className="text-[12.5px] text-clay" data-testid="room-type-why-not">
+                  {whyNot}
+                </p>
+              )}
             </Card>
           )}
 
           <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="room-type-rows">
             {preview.rows.map((r) => (
-              <RoomTypeRowView key={r.row} row={r} confirmed={confirmNew.has(r.name)} onConfirm={(v) => toggleNew(r.name, v)} />
+              <RoomTypeRowView key={r.row} row={r} issues={issuesByRow.get(r.row) ?? []} confirmed={confirmNew.has(r.name)} onConfirm={(v) => toggleNew(r.name, v)} />
             ))}
           </ul>
         </section>
