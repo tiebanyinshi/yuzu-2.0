@@ -17,6 +17,7 @@ import {
   type WarehouseSel,
   type WarehouseStockRow,
 } from '@shared/inventory';
+import type { ShelfStockRow } from '@shared/inbound';
 import { api } from '../../lib/api';
 
 export const ik = {
@@ -139,3 +140,11 @@ export const useUsual = (departmentId: number | null) =>
 export function usePendingReissues(enabled = true) {
   return useQuery({ queryKey: ['inv', 'reissue'], queryFn: () => api.get<{ lines: ReissueLine[] }>('/api/inventory/reissue'), enabled });
 }
+
+/** 按货架看库存（只读推算，IB6，docs/INBOUND.md 第 5 节）：这个仓每样物料在各个货架位置上的数量，未填货架的 shelf 为空字符串 */
+export const useShelfStock = (warehouseId: number | null, enabled = true) =>
+  useQuery({
+    queryKey: ['inv', 'shelf-stock', warehouseId ?? 0] as const,
+    queryFn: () => api.get<ShelfStockRow[]>(`/api/inventory/shelf-stock?warehouseId=${warehouseId}`),
+    enabled: enabled && !!warehouseId,
+  });
