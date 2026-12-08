@@ -9,15 +9,58 @@ import { parseYuan } from '@shared/money';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
-import { EmptyState } from '../../components/EmptyState';
-import { LoadFailed } from '../../components/LoadFailed';
+import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice } from '../../components/ui';
 
 const listKey = (from: string, to: string) => ['admin', 'commission-calls', from, to] as const;
 
-function ConfirmRow({ row, canConfirm, onDone }: { row: CommissionCallRow; canConfirm: boolean; onDone: () => void }) {
+function StatusCell({ row }: { row: CommissionCallRow }) {
+  const [history, setHistory] = useState<CommissionCallHistory[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const loadHistory = async () => {
+    try {
+      setHistory(await api.get<CommissionCallHistory[]>(`/api/admin/technicians/commission/calls/${row.lineId}/history`));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  return (
+    <div>
+      {row.status === 'confirmed' ? (
+        <Badge tone="moss">已确认 ¥{((row.confirmed ?? 0) / 100).toFixed(2)}</Badge>
+      ) : (
+        <Badge tone="ember" data-testid="call-pending">
+          待确认
+        </Badge>
+      )}
+      {row.reviewedBy && (
+        <div className="mt-1 text-[12px] text-ink-4">
+          {row.reviewedBy} · {row.reviewedAt && formatDateTime(row.reviewedAt)}
+          {row.reason && ` · ${row.reason}`}
+        </div>
+      )}
+      {row.reviewId && !history && (
+        <button type="button" className="mt-1 min-h-8 text-[12px] font-semibold text-lake underline-offset-2 hover:underline" onClick={() => void loadHistory()}>
+          历次确认
+        </button>
+      )}
+      {history && (
+        <ul className="mt-1 space-y-0.5 text-[12px] text-ink-3">
+          {history.map((h) => (
+            <li key={h.id}>
+              {formatDateTime(h.createdAt)} {h.createdByName} 确认 ¥{(h.confirmed / 100).toFixed(2)}（建议 ¥{(h.suggested / 100).toFixed(2)}）{h.reason && ` · ${h.reason}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="mt-1 text-[12px] text-clay">{error}</p>}
+    </div>
+  );
+}
+
+function ConfirmCell({ row, onDone }: { row: CommissionCallRow; onDone: () => void }) {
   const toast = useToast();
   const [amount, setAmount] = useState(((row.confirmed ?? row.suggested) / 100).toFixed(2));
   const [reason, setReason] = useState(row.reason);
@@ -25,7 +68,6 @@ function ConfirmRow({ row, canConfirm, onDone }: { row: CommissionCallRow; canCo
   const [clientKey, setClientKey] = useState(uuid);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<CommissionCallHistory[] | null>(null);
   const cents = parseYuan(amount);
   const needsReason = cents !== null && cents !== row.suggested && !reason.trim();
   const edit = (patch: { amount?: string; reason?: string }) => {
@@ -50,92 +92,36 @@ function ConfirmRow({ row, canConfirm, onDone }: { row: CommissionCallRow; canCo
       setBusy(false);
     }
   };
-  const loadHistory = async () => {
-    try {
-      setHistory(await api.get<CommissionCallHistory[]>(`/api/admin/technicians/commission/calls/${row.lineId}/history`));
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  };
   return (
-    <tr className="align-top" data-testid={`call-row-${row.lineId}`}>
-      <td className="px-3 py-2 whitespace-nowrap">
-        <div>{formatDateTime(row.checkoutAt)}</div>
-        <div className="text-[11.5px] text-ink-4">
-          {row.checkoutNo} · 手牌 {row.tagCode}
-        </div>
-      </td>
-      <td className="px-3 py-2 whitespace-nowrap">
-        {row.techNo} 号 {row.technicianName}
-      </td>
-      <td className="px-3 py-2">{row.itemName}</td>
-      <td className="px-3 py-2 text-[12px] text-ink-3" data-testid="call-formula">
-        {row.formula}
-      </td>
-      <td className="num px-3 py-2 text-right">
-        <Money cents={row.suggested} />
-      </td>
-      <td className="px-3 py-2">
-        {row.status === 'confirmed' ? (
-          <Badge tone="moss">已确认 ¥{((row.confirmed ?? 0) / 100).toFixed(2)}</Badge>
-        ) : (
-          <Badge tone="ember" data-testid="call-pending">
-            待确认
-          </Badge>
-        )}
-        {row.reviewedBy && (
-          <div className="mt-1 text-[11.5px] text-ink-4">
-            {row.reviewedBy} · {row.reviewedAt && formatDateTime(row.reviewedAt)}
-            {row.reason && ` · ${row.reason}`}
-          </div>
-        )}
-        {row.reviewId && (
-          <button type="button" className="mt-1 text-[11.5px] font-semibold text-lake underline-offset-2 hover:underline" onClick={() => void loadHistory()}>
-            历次确认
-          </button>
-        )}
-        {history && (
-          <ul className="mt-1 space-y-0.5 text-[11.5px] text-ink-3">
-            {history.map((h) => (
-              <li key={h.id}>
-                {formatDateTime(h.createdAt)} {h.createdByName} 确认 ¥{(h.confirmed / 100).toFixed(2)}（建议 ¥{(h.suggested / 100).toFixed(2)}）{h.reason && ` · ${h.reason}`}
-              </li>
-            ))}
-          </ul>
-        )}
-      </td>
-      {canConfirm && (
-        <td className="px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[12.5px] text-ink-3">¥</span>
-            <Input
-              value={amount}
-              inputMode="decimal"
-              onChange={(e) => edit({ amount: e.target.value })}
-              fullWidth={false}
-              className="num h-8 w-24"
-              aria-label={`${row.techNo} 号 ${row.itemName} 确认金额`}
-              data-testid="call-amount"
-            />
-            <Input
-              value={reason}
-              maxLength={100}
-              placeholder={needsReason ? '与建议不同，写原因' : '原因（选填）'}
-              onChange={(e) => edit({ reason: e.target.value })}
-              fullWidth={false}
-              className="h-8 w-40"
-              aria-label={`${row.techNo} 号 ${row.itemName} 原因`}
-              data-testid="call-reason"
-            />
-            <Button size="sm" variant="primary" loading={busy} disabled={cents === null || needsReason} onClick={() => void confirm()} data-testid="call-confirm">
-              确认
-            </Button>
-          </div>
-          {cents === null && <p className="mt-1 text-[11.5px] text-clay">金额不正确</p>}
-          {error && <p className="mt-1 text-[11.5px] text-clay">{error}</p>}
-        </td>
-      )}
-    </tr>
+    <div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[12.5px] text-ink-3">¥</span>
+        <Input
+          value={amount}
+          inputMode="decimal"
+          onChange={(e) => edit({ amount: e.target.value })}
+          fullWidth={false}
+          className="num h-8 w-24"
+          aria-label={`${row.techNo} 号 ${row.itemName} 确认金额`}
+          data-testid="call-amount"
+        />
+        <Input
+          value={reason}
+          maxLength={100}
+          placeholder={needsReason ? '与建议不同，写原因' : '原因（选填）'}
+          onChange={(e) => edit({ reason: e.target.value })}
+          fullWidth={false}
+          className="h-8 w-40"
+          aria-label={`${row.techNo} 号 ${row.itemName} 原因`}
+          data-testid="call-reason"
+        />
+        <Button size="sm" variant="primary" loading={busy} disabled={cents === null || needsReason} onClick={() => void confirm()} data-testid="call-confirm">
+          确认
+        </Button>
+      </div>
+      {cents === null && <p className="mt-1 text-[12px] text-clay">金额不正确</p>}
+      {error && <p className="mt-1 text-[12px] text-clay">{error}</p>}
+    </div>
   );
 }
 
@@ -151,6 +137,28 @@ export function CallCommissionTab() {
     enabled: !!from && !!to,
   });
   const rows = (q.data?.rows ?? []).filter((r) => !onlyPending || r.status === 'pending');
+  const refresh = () => void qc.invalidateQueries({ queryKey: ['admin', 'commission-calls'] });
+  const columns: DataColumn<CommissionCallRow>[] = [
+    {
+      key: 'checkout',
+      header: '结账',
+      className: 'whitespace-nowrap',
+      cell: (r) => (
+        <>
+          <div>{formatDateTime(r.checkoutAt)}</div>
+          <div className="text-[12px] text-ink-4">
+            {r.checkoutNo} · 手牌 {r.tagCode}
+          </div>
+        </>
+      ),
+    },
+    { key: 'tech', header: '技师', className: 'whitespace-nowrap', cell: (r) => `${r.techNo} 号 ${r.technicianName}` },
+    { key: 'item', header: '项目', cell: (r) => r.itemName },
+    { key: 'formula', header: '计算式', cellClassName: 'text-[12px] text-ink-3', cellTestId: () => 'call-formula', cell: (r) => r.formula },
+    { key: 'suggested', header: '建议金额', numeric: true, cell: (r) => <Money cents={r.suggested} /> },
+    { key: 'status', header: '状态', cell: (r) => <StatusCell row={r} /> },
+    ...(q.data?.canConfirm ? [{ key: 'confirm', header: '确认金额', cell: (r: CommissionCallRow) => <ConfirmCell key={`${r.lineId}:${r.reviewId ?? 0}`} row={r} onDone={refresh} /> }] : []),
+  ];
   return (
     <Card className="p-5" data-testid="call-commission">
       <div className="flex flex-wrap items-center gap-2">
@@ -177,36 +185,21 @@ export function CallCommissionTab() {
         </div>
       )}
       {q.data && !q.data.canConfirm && <Notice tone="info" title="只能看：确认扩钟提成要「修改经营规则设置」权限（默认店主）" className="mt-3" />}
-      <div className="mt-3">
-        {q.isPending ? (
-          <Skeleton className="h-40" />
-        ) : q.isError ? (
-          <LoadFailed title="扩钟提成没取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="call-commission-failed" />
-        ) : rows.length === 0 ? (
-          <EmptyState title={onlyPending ? '没有待确认的扩钟' : '这段时间没有按分钟算的扩钟'} />
-        ) : (
-          <div className="scroll-thin overflow-x-auto rounded-lg border border-line">
-            <table className="w-full min-w-[900px] text-[13px]">
-              <thead className="bg-paper-2/70 text-left text-[12px] font-bold text-ink-3">
-                <tr>
-                  <th className="px-3 py-1.5">结账</th>
-                  <th className="px-3 py-1.5">技师</th>
-                  <th className="px-3 py-1.5">项目</th>
-                  <th className="px-3 py-1.5">计算式</th>
-                  <th className="px-3 py-1.5 text-right">建议金额</th>
-                  <th className="px-3 py-1.5">状态</th>
-                  {q.data!.canConfirm && <th className="px-3 py-1.5">确认金额</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line/70">
-                {rows.map((r) => (
-                  <ConfirmRow key={`${r.lineId}:${r.reviewId ?? 0}`} row={r} canConfirm={q.data!.canConfirm} onDone={() => void qc.invalidateQueries({ queryKey: ['admin', 'commission-calls'] })} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <DataTable
+        className="mt-3"
+        testId="call-table"
+        caption="扩钟提成"
+        tableClassName="min-w-[900px]"
+        rows={q.isError ? [] : q.data ? rows : undefined}
+        failed={q.isError}
+        onRetry={() => void q.refetch()}
+        retrying={q.isFetching}
+        failedTitle="扩钟提成没取回来"
+        empty={onlyPending ? '没有待确认的扩钟' : '这段时间没有按分钟算的扩钟'}
+        rowKey={(r) => `${r.lineId}:${r.reviewId ?? 0}`}
+        rowTestId={(r) => `call-row-${r.lineId}`}
+        columns={columns}
+      />
     </Card>
   );
 }

@@ -2,7 +2,7 @@
 // 项目按分类整类归板块、个别项目单独归；「按正式表填好」一键带出正式表的三个板块与归法，店里核对后保存。
 
 import { Plus, Trash2 } from 'lucide-react';
-import { minuteBoardOf, tangqiMinutePreset, unboardedItems, type PerMinuteRules } from '@shared/clockroom';
+import { tangqiMinutePreset, unboardedItems, type PerMinuteRules } from '@shared/clockroom';
 import { parseYuan } from '@shared/money';
 import type { ServiceItem } from '@shared/types';
 import { Button, Field, Input, Notice } from '../../components/ui';
@@ -215,6 +215,3 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
     </div>
   );
 }
-
-/** 一钟（按项目时长）的提成试算用：这个项目归的板块 */
-export const boardNameOf = (rules: PerMinuteRules, item: ServiceItem) => minuteBoardOf(rules, { itemId: item.id, category: item.category })?.name ?? null;

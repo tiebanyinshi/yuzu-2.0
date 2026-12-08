@@ -13,17 +13,8 @@ import { z } from 'zod';
 import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
 import type { PriceTier } from '@shared/catalog';
 import { ZONE_LABELS } from '@shared/frontdesk';
-import {
-  DEFAULT_CLOCKROOM_RULES,
-  designatedToEndAt,
-  type BoardSession,
-  type BoardTechnician,
-  type ClockEventKind,
-  type ClockroomBoard,
-  type ClockroomRules,
-  type PendingLine,
-  type TechState,
-} from '@shared/clockroom';
+import { DEFAULT_CLOCKROOM_RULES, designatedToEndAt } from '@shared/clockroom';
+import type { BoardSession, BoardTechnician, ClockEventKind, ClockroomBoard, ClockroomRules, PendingLine, TechState } from '@shared/clockroom';
 import type { ClockSpace } from '@shared/floormap';
 import { isTechnicianBusinessType, spaceLabel, TECHNICIAN_BUSINESS_TYPES } from '@shared/spaces';
 import { isUniqueViolation, type Db, type Tx } from '../db';
@@ -1436,7 +1427,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
       clocks: clocks.reduce((n, c) => n + c.clocks, 0),
       designated: clocks.filter((c) => c.callType === 'designated').reduce((n, c) => n + c.clocks, 0),
       rotation: clocks.filter((c) => c.callType === 'rotation').reduce((n, c) => n + c.clocks, 0),
-      // 扩钟数不含加钟（与扩钟统计同一口径）：12.08 起加钟不记为点钟，扩钟上的加钟跟着记扩钟（TK9）
+      // 不含加钟（与扩钟统计同一口径，12.08 TK9）
       call: clocks.filter((c) => c.callType === 'call' && !c.extension).reduce((n, c) => n + c.clocks, 0),
     },
     kinds: await loadTechnicianKinds(db),
