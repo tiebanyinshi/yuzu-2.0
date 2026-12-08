@@ -13,6 +13,8 @@ import { api, login, setup, type TestContext } from './helpers';
 let ctx: TestContext;
 beforeAll(async () => {
   ctx = await setup();
+  // 演示库按程序默认（交班盲点默认开，CX72），不是 setup 给旧用例关上的那样：固定预期结果照演示库写
+  await ctx.sql`UPDATE settings SET value = value - 'shiftBlind' WHERE key = 'frontdesk_rules'`;
 });
 afterAll(async () => ctx.close());
 

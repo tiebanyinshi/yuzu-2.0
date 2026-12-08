@@ -77,6 +77,9 @@ export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Pr
   // 8.1.15 的实体卡押金默认 20 元：之前的用例发卡不收押金（也不开班），这里设成不收，
   // 押金的行为由 tests/member-card-types.test.ts 单独验证（那里改回 20 元）
   await sql`INSERT INTO settings (key, value) VALUES ('member_form_rules', ${sql.json({ cardDeposit: 0 })})`;
+  // 交班盲点（收银台改版 CX72，迁移 930）默认开：之前的用例按交班直接看应有现金的口径编写，这里关上，
+  // 默认开与迁移 930 的行为由 tests/cashier-cx72-75.test.ts 单独验证（那里去掉这一项再看默认）
+  await sql`UPDATE settings SET value = value || '{"shiftBlind": false}'::jsonb WHERE key = 'frontdesk_rules'`;
   // 8.0.20 起功能开关都默认开（店主 2026-11-14，迁移 126）；之前的用例按「默认关、用到时自己打开」的口径编写，这里都关上，
   // 默认开与迁移 126 的行为由 tests/switches-default.test.ts 单独验证（那里不经这一段）
   if (!options.keepDefaultSwitches) await legacySwitchesOff(sql);
