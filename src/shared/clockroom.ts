@@ -16,9 +16,10 @@ export interface ClockroomRules {
   afterRotation: 'dispatch' | 'finish';
   /**
    * 点钟之后的位置：下钟后排到队尾（默认，8.1.38 店主 2026-11-25「客人指定挑选的技师下钟后直接排至队列末尾」）/ 不动牌 /
-   * 轮到时在上点钟就排到队尾 / 派点钟时就排到队尾。加钟（技师给自己的客人扩钟）记在原钟单上，不算新的点钟，排位不动
+   * 轮到时在上点钟就排到队尾 / 派点钟时就排到队尾。加钟（技师给自己的客人扩钟）记在原钟单上，不算新的点钟，排位不动。
+   * 12.08（店主「取消点钟」只取消奖励与排位特殊规则，TK9）：多一项「与轮钟相同」（rotation），点钟按轮钟的时机排到队尾，新默认值
    */
-  afterDesignated: 'finish' | 'keep' | 'passed' | 'end';
+  afterDesignated: 'rotation' | 'finish' | 'keep' | 'passed' | 'end';
   /** 被客人退钟、取消派钟后回到原来的位置（默认是） */
   rejectKeepsPlace: boolean;
   /** 连续被退钟几次排到队尾（默认 3，0 为不排） */
@@ -31,7 +32,7 @@ export interface ClockroomRules {
   defaultMinutes: number;
   /** 快到钟提前几分钟提醒（默认 5） */
   remindMinutes: number;
-  /** 加钟记为点钟（默认是） */
+  /** 加钟记为点钟（12.08 起默认否：加钟不是点钟，TK9） */
   extensionAsDesignated: boolean;
   /** 上钟后多少分钟内可以换项目（8.2.2，默认 15；还没上钟的随时可以换） */
   changeItemMinutes: number;
@@ -45,25 +46,30 @@ export interface ClockroomRules {
 
 export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
   afterRotation: 'dispatch',
-  afterDesignated: 'finish',
+  afterDesignated: 'rotation',
   rejectKeepsPlace: true,
   rejectEndAfter: 3,
   backToEnd: true,
   skipNeedsReason: true,
   defaultMinutes: 60,
   remindMinutes: 5,
-  extensionAsDesignated: true,
+  extensionAsDesignated: false,
   changeItemMinutes: 15,
   leaveAutoReturn: true,
   callLateMinutes: 5,
   overrunMinutes: 10,
 };
 
+/** 点钟按哪个时机排到队尾：「与轮钟相同」跟着轮钟的设置（12.08） */
+export const designatedToEndAt = (r: Pick<ClockroomRules, 'afterRotation' | 'afterDesignated'>): 'dispatch' | 'finish' | null =>
+  r.afterDesignated === 'rotation' ? r.afterRotation : r.afterDesignated === 'end' ? 'dispatch' : r.afterDesignated === 'finish' ? 'finish' : null;
+
 export const AFTER_ROTATION_LABELS: Record<ClockroomRules['afterRotation'], string> = {
   dispatch: '派钟时排到队尾（上钟后牌退到最后）',
   finish: '下钟后排到队尾',
 };
 export const AFTER_DESIGNATED_LABELS: Record<ClockroomRules['afterDesignated'], string> = {
+  rotation: '与轮钟相同（点钟不另排）',
   finish: '点钟下钟后排到队尾（不保留原位）',
   keep: '点钟不动牌（回来仍在原位）',
   passed: '点钟期间轮到了就排到队尾',
@@ -539,4 +545,61 @@ export interface CommissionVersion {
 export interface CommissionSettings {
   current: CommissionVersion;
   history: CommissionVersion[];
+}
+
+/** 扩钟提成的一条（12.08，后台「技师 → 扩钟提成」）：按分钟的版本里结账了的扩钟明细 */
+export interface CommissionCallRow {
+  lineId: number;
+  businessDate: string;
+  checkoutNo: string;
+  checkoutAt: string;
+  tagCode: string;
+  technicianId: number;
+  techNo: string;
+  technicianName: string;
+  itemName: string;
+  quantity: number;
+  amount: number;
+  minutes: number | null;
+  formula: string;
+  /** 建议金额（分，按规则算） */
+  suggested: number;
+  status: 'pending' | 'confirmed';
+  confirmed: number | null;
+  /** 最后一次确认的编号：再确认时带上，期间别人确认过的拒绝 */
+  reviewId: number | null;
+  reason: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+}
+
+export interface CommissionCallList {
+  from: string;
+  to: string;
+  rows: CommissionCallRow[];
+  totals: { pending: number; pendingAmount: number; confirmed: number; confirmedAmount: number };
+  /** 能不能确认（门店设置） */
+  canConfirm: boolean;
+}
+
+/** 一条扩钟明细的历次确认 */
+export interface CommissionCallHistory {
+  id: number;
+  suggested: number;
+  confirmed: number;
+  reason: string;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+/** 结账单里每条技师明细的提成与计算式（12.08，订单详情里只给有「看提成」的人看，打印的结账单不显示） */
+export interface CheckoutCommissionLine {
+  lineId: number;
+  technician: string;
+  itemName: string;
+  minutes: number | null;
+  formula: string;
+  /** 这一条的提成（分）：基本 + 奖励；扩钟已确认的按确认金额 */
+  amount: number;
+  callStatus: 'pending' | 'confirmed' | null;
 }

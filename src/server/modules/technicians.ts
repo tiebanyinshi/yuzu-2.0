@@ -227,7 +227,7 @@ const RulesInput = z.object({
 
 const ClockroomRulesInput = z.object({
   afterRotation: z.enum(['dispatch', 'finish'], '轮钟排尾的时机不正确'),
-  afterDesignated: z.enum(['finish', 'keep', 'passed', 'end'], '点钟后的排位规则不正确'),
+  afterDesignated: z.enum(['rotation', 'finish', 'keep', 'passed', 'end'], '点钟后的排位规则不正确'),
   rejectKeepsPlace: z.boolean(),
   rejectEndAfter: z.number().int().min(0, '次数不能为负').max(20, '次数最多 20'),
   backToEnd: z.boolean(),
@@ -294,6 +294,8 @@ export async function technicianReport(db: Db, from: string, to: string): Promis
     x.commission!.base += l.base;
     x.commission!.bonus += l.bonus;
     x.commission!.total += l.base + l.bonus;
+    // 12.08：还没确认的扩钟按建议金额算进合计，另列「其中待确认」
+    if (l.call?.status === 'pending') x.commission!.pending = (x.commission!.pending ?? 0) + l.base;
     byTech.set(l.technicianId, x);
   }
   // 在职技师都列出（没有钟的也列，排轮钟时看得出谁少）；停用的只在有业绩时列出
@@ -308,9 +310,14 @@ export async function technicianReport(db: Db, from: string, to: string): Promis
       call: s.call + r.call,
       extension: s.extension + r.extension,
       amount: s.amount + r.amount,
-      commission: { base: s.commission.base + r.commission!.base, bonus: s.commission.bonus + r.commission!.bonus, total: s.commission.total + r.commission!.total },
+      commission: {
+        base: s.commission.base + r.commission!.base,
+        bonus: s.commission.bonus + r.commission!.bonus,
+        total: s.commission.total + r.commission!.total,
+        ...(s.commission.pending || r.commission!.pending ? { pending: (s.commission.pending ?? 0) + (r.commission!.pending ?? 0) } : {}),
+      },
     }),
-    { clocks: 0, designated: 0, rotation: 0, call: 0, extension: 0, amount: 0, commission: { base: 0, bonus: 0, total: 0 } },
+    { clocks: 0, designated: 0, rotation: 0, call: 0, extension: 0, amount: 0, commission: { base: 0, bonus: 0, total: 0 } as { base: number; bonus: number; total: number; pending?: number } },
   );
   return { from, to, rows: list, totals, unassigned: { clocks: un!.clocks, amount: un!.amount } };
 }
@@ -425,7 +432,8 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // 批量改等级（技师项目与提成 12.08，TK1）：把还没迁的「标准」（或勾选的任意几位）一次改成专业 / 资深。
-  // 技师按编号升序锁行（与名册保存同一把行锁），核对原等级没被别人改过，逐位记审计
+  // 技师按编号升序锁行（与名册保存同一把行锁），核对原等级没被别人改过，逐位记审计。
+  // 已经是目标等级的不动、不报错：超时以后原样重提（或别人刚好也改成这一档）结果一样，不会把成功的那次说成「被别人改过」
   app.put('/api/admin/technicians/grades', { preHandler: guard('technician.manage') }, async (req) => {
     const { grade, technicians: picked } = parse(GradesInput, req.body);
     const ids = [...new Set(picked.map((p) => p.id))].sort((a, b) => a - b);
@@ -434,7 +442,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
       const rows = await tx<{ id: number; techNo: string; name: string; grade: PriceTier }[]>`
         SELECT id, tech_no, name, grade FROM technicians WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
       if (rows.length !== ids.length) throw notFound('勾选的技师里有不在本店的，请刷新后重试');
-      const stale = rows.filter((r) => r.grade !== expect.get(Number(r.id)));
+      const stale = rows.filter((r) => r.grade !== grade && r.grade !== expect.get(Number(r.id)));
       if (stale.length) {
         throw conflict('TECH_GRADE_STALE', `${stale.map((r) => `${r.techNo} 号 ${r.name}`).join('、')} 的等级刚被别人改过，请刷新后重新勾选`);
       }

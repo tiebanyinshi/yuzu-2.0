@@ -1445,6 +1445,7 @@ const CHANGE_ACTIONS = [
   'opening_imported',
   'opening_voided',
   'technician_saved',
+  'commission_call_confirmed',
   'technicians_imported',
   'items_technician_updated',
   'kitchen_station_saved',
@@ -1546,6 +1547,8 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return '作废了期初余额';
     case 'technician_saved':
       return typeof detail.summary === 'string' ? detail.summary : `保存了技师${name ? `「${name}」` : ''}`;
+    case 'commission_call_confirmed':
+      return typeof detail.summary === 'string' ? detail.summary : '确认了扩钟提成';
     case 'technicians_imported':
       return typeof detail.summary === 'string' ? detail.summary : '导入了技师名册';
     case 'items_technician_updated':

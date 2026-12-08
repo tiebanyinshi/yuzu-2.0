@@ -117,7 +117,8 @@ describe('扩钟单独一类', () => {
       SELECT call_type, clock_extension, tech_star FROM bill_lines WHERE session_id = ${s!.id} ORDER BY id`;
     expect(lines).toEqual([
       { callType: 'call', clockExtension: false, techStar: 5 },
-      { callType: 'designated', clockExtension: true, techStar: 5 },
+      // 12.08 起加钟不记为点钟（TK9）：跟着原钟单的叫法
+      { callType: 'call', clockExtension: true, techStar: 5 },
     ]);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s!.id}/finish`)).status).toBe(200);
     expect(await queue()).toEqual(['01', '02', '03']);

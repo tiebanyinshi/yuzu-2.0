@@ -54,6 +54,8 @@ const png = (buf: Buffer, version: number) => ({ mime: 'image/png', data: buf.to
 beforeAll(async () => {
   ctx = await setup();
   await createStaff(ctx.sql, { username: 'trhq', displayName: '后勤', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+  // 人气值数「加钟记为点钟」的加钟：12.08 起默认不记为点钟（TK9），这里按保存过原设置的门店
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { extensionAsDesignated: true })).status).toBe(200);
   backoffice = await login(ctx.app, 'trhq');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'R', from: 1, to: 20, width: 3, zone: 'female' })).status).toBe(200);
   const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });

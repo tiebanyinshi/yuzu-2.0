@@ -1,11 +1,12 @@
 // 技师等级两档（技师项目与提成 12.08，TK1，docs/TECH_COMMISSION_1208.md 第 3 节）：名册顶上列出还是旧等级「标准」的技师，
-// 门店勾选后一次改成专业或资深。服务端按编号升序锁行、核对原等级没被别人改过（TECH_GRADE_STALE），逐位记审计。
+// 门店勾选后一次改成专业或资深。服务端按编号升序锁行、核对原等级没被别人改过（TECH_GRADE_STALE），逐位记审计；
+// 已经是目标等级的不动，原样重提结果一样。
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { RosterTechnician } from '@shared/technician-admin';
 import { isTechGrade, TECH_GRADE_LABELS, TECH_GRADES, type TechGrade } from '@shared/technicians';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, isRejected } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { Button, Notice } from '../../components/ui';
 import { techViewKey, useTechAdminRefresh } from './queries';
@@ -31,7 +32,8 @@ export function GradeMigration({ technicians }: { technicians: RosterTechnician[
       setOff(new Set());
       toast({ tone: 'success', title: `${picked.length} 位技师改成了${TECH_GRADE_LABELS[grade]}` });
     } catch (e) {
-      setError(errorMessage(e));
+      // 超时、断网、服务器出错：结果不确定；原样再点一次不会改错（已经是这一档的不动），刷新以后看名册
+      setError(isRejected(e) ? errorMessage(e) : `结果待确认：${errorMessage(e)}。原样再点一次，或刷新名册核对`);
     } finally {
       setSaving(null);
     }

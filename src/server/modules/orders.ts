@@ -36,6 +36,7 @@ import { getRefund } from './frontdesk/refunds';
 import { resolveReadableDate } from './ledger';
 import { checkoutForPrint } from './print';
 import { technicianTextSql } from './technicians';
+import { checkoutCommission } from './commission-calls';
 import { currentStoreId } from '../lib/store-context';
 
 // ───────────────────────── 查询 ─────────────────────────
@@ -327,6 +328,17 @@ export function registerOrderRoutes(app: FastifyInstance, deps: Deps) {
     if (!c) throw notFound('结账单不存在');
     await needReadable(req, [c.businessDate, c.voidBusinessDate]);
     return readSnapshot(sql, (tx) => checkoutOrderDetail(tx, id));
+  });
+
+  // 12.08：结账单里每条技师明细的提成与计算式（只给「看提成」的人，打印的结账单不显示，docs/TECH_COMMISSION_1208.md 第 4.5 节）
+  app.get('/api/ledger/orders/checkouts/:id/commission', { preHandler: guard('report.commission') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const [c] = await sql<{ businessDate: string; voidBusinessDate: string | null }[]>`
+      SELECT to_char(business_date, 'YYYY-MM-DD') AS business_date, to_char(void_business_date, 'YYYY-MM-DD') AS void_business_date
+      FROM checkouts WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+    if (!c) throw notFound('结账单不存在');
+    await needReadable(req, [c.businessDate, c.voidBusinessDate]);
+    return readSnapshot(sql, (tx) => checkoutCommission(tx, id, c.businessDate));
   });
 
   app.get('/api/ledger/orders/refunds/:id', { preHandler: guard('ledger.readToday') }, async (req): Promise<RefundOrderDetail> => {

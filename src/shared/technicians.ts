@@ -249,10 +249,10 @@ export interface TechnicianReport {
     call: number;
     extension: number;
     amount: number;
-    /** 提成（v0.7.1；有「看技师提成」权限才返回）：基本提成、点钟奖励、合计 */
-    commission?: { base: number; bonus: number; total: number };
+    /** 提成（v0.7.1；有「看技师提成」权限才返回）：基本提成、点钟奖励、合计；pending 其中待确认的扩钟（12.08，按建议金额算进合计，没有时不给） */
+    commission?: { base: number; bonus: number; total: number; pending?: number };
   }[];
-  totals: { clocks: number; designated: number; rotation: number; call: number; extension: number; amount: number; commission?: { base: number; bonus: number; total: number } };
+  totals: { clocks: number; designated: number; rotation: number; call: number; extension: number; amount: number; commission?: { base: number; bonus: number; total: number; pending?: number } };
   /** 需要技师、但挂账时没有指定技师的明细（规则不要求必须选技师时会有） */
   unassigned: { clocks: number; amount: number };
 }

@@ -13,7 +13,17 @@ import { z } from 'zod';
 import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
 import type { PriceTier } from '@shared/catalog';
 import { ZONE_LABELS } from '@shared/frontdesk';
-import { DEFAULT_CLOCKROOM_RULES, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type ClockroomRules, type PendingLine, type TechState } from '@shared/clockroom';
+import {
+  DEFAULT_CLOCKROOM_RULES,
+  designatedToEndAt,
+  type BoardSession,
+  type BoardTechnician,
+  type ClockEventKind,
+  type ClockroomBoard,
+  type ClockroomRules,
+  type PendingLine,
+  type TechState,
+} from '@shared/clockroom';
 import type { ClockSpace } from '@shared/floormap';
 import { isTechnicianBusinessType, spaceLabel, TECHNICIAN_BUSINESS_TYPES } from '@shared/spaces';
 import { isUniqueViolation, type Db, type Tx } from '../db';
@@ -451,7 +461,7 @@ export async function attachSessions(
     // 排位：轮钟派钟时排到队尾（默认）；点钟按规则不动牌 / 算一轮；「点钟期间轮到就排尾」在派轮钟时处理排在前面、正在上点钟的技师
     const before = status.queueKey;
     if (status.state === 'on') {
-      const toEnd = (l.callType === 'rotation' && rules.afterRotation === 'dispatch') || (l.callType === 'designated' && rules.afterDesignated === 'end');
+      const toEnd = (l.callType === 'rotation' && rules.afterRotation === 'dispatch') || (l.callType === 'designated' && designatedToEndAt(rules) === 'dispatch');
       if (toEnd) statuses.set(t.id, { ...status, queueKey: at });
       if (toEnd) await writeStatus(tx, t.id, today, { ...status, queueKey: at }, actor.id, at);
       if (l.callType === 'rotation' && rules.afterDesignated === 'passed' && before) {
@@ -681,7 +691,7 @@ async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at:
   const status = (await statusMap(tx, today)).get(s.technicianId) ?? offStatus;
   if (status.state !== 'off') {
     // 8.1.38：客人指定挑选（点钟）的下钟后排到队尾；加钟记在同一张钟单上，跟着这张钟单的叫法走，不另算
-    const toEnd = (s.callType === 'rotation' && rules.afterRotation === 'finish') || (s.callType === 'designated' && rules.afterDesignated === 'finish');
+    const toEnd = (s.callType === 'rotation' && rules.afterRotation === 'finish') || (s.callType === 'designated' && designatedToEndAt(rules) === 'finish');
     await writeStatus(tx, s.technicianId, today, { ...status, queueKey: toEnd ? at : status.queueKey, rejectStreak: 0 }, actor.id, at);
   }
   // 技师 12.02：整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌
@@ -1362,9 +1372,9 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
     LEFT JOIN spaces sp ON sp.id = s.space_id
     WHERE s.status IN ('waiting', 'serving') AND v.status = 'open' AND v.store_id = ${currentStoreId()}
     ORDER BY (s.status = 'serving') DESC, coalesce(s.started_at, s.created_at), s.id`;
-  const clocks = await db<{ technicianId: number; callType: CallType; clocks: number }[]>`
-    SELECT technician_id, call_type, sum(quantity)::int AS clocks FROM bill_lines
-    WHERE technician_id IS NOT NULL AND status = 'active' AND business_date = ${today} GROUP BY 1, 2`;
+  const clocks = await db<{ technicianId: number; callType: CallType; extension: boolean; clocks: number }[]>`
+    SELECT technician_id, call_type, clock_extension AS extension, sum(quantity)::int AS clocks FROM bill_lines
+    WHERE technician_id IS NOT NULL AND status = 'active' AND business_date = ${today} GROUP BY 1, 2, 3`;
   const todayOf = (id: number) => clocks.filter((c) => c.technicianId === id).reduce((n, c) => n + c.clocks, 0);
   // 待派钟（8.0.8，A01）：客人在店、还没有技师的技师明细，按点单先后；收银台补单「只记账、不派钟」的不列（1206-01）
   const pending = await db<(Omit<PendingLine, 'guest' | 'postedAt'> & { memberName: string | null; guestLabel: string; postedAt: string })[]>`
@@ -1426,7 +1436,8 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
       clocks: clocks.reduce((n, c) => n + c.clocks, 0),
       designated: clocks.filter((c) => c.callType === 'designated').reduce((n, c) => n + c.clocks, 0),
       rotation: clocks.filter((c) => c.callType === 'rotation').reduce((n, c) => n + c.clocks, 0),
-      call: clocks.filter((c) => c.callType === 'call').reduce((n, c) => n + c.clocks, 0),
+      // 扩钟数不含加钟（与扩钟统计同一口径）：12.08 起加钟不记为点钟，扩钟上的加钟跟着记扩钟（TK9）
+      call: clocks.filter((c) => c.callType === 'call' && !c.extension).reduce((n, c) => n + c.clocks, 0),
     },
     kinds: await loadTechnicianKinds(db),
     categories: categories.map((c) => c.category),

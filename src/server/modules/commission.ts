@@ -7,7 +7,17 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
-import { DEFAULT_COMMISSION_RULES, lineCommission, MAX_RATE_BP, type CommissionRules, type CommissionSettings, type CommissionVersion } from '@shared/clockroom';
+import {
+  DEFAULT_COMMISSION_RULES,
+  lineCommission,
+  MAX_MINUTE_BOARDS,
+  MAX_MINUTE_RATE,
+  MAX_RATE_BP,
+  splitMinutes,
+  type CommissionRules,
+  type CommissionSettings,
+  type CommissionVersion,
+} from '@shared/clockroom';
 import type { CallType } from '@shared/technicians';
 import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -93,6 +103,17 @@ export interface CommissionLine {
   star: number | null;
   /** 结账单的门店（8.2.2：提成按各店自己的规则） */
   storeId: number;
+  /** 明细编号（12.08：扩钟确认按明细） */
+  lineId: number;
+  /** 钟单（12.08：实际分钟按钟单算）；补单台只记账不派钟的、升级前的旧明细为空 */
+  sessionId: number | null;
+  /** 项目分类（12.08：按分钟的规则按分类归板块） */
+  category: string | null;
+  /** 项目每钟时长（分钟）；没设为空 */
+  duration: number | null;
+  /** 钟单的上下钟时刻（没上钟为空） */
+  startedAt: string | null;
+  endedAt: string | null;
 }
 
 /** 时段内结账（计正数）与反结账（计负数）的技师明细，结账那一刻账单上的（与部门构成同一口径） */
@@ -105,23 +126,131 @@ export async function settledTechnicianLines(db: Db, from: string, to: string): 
     )
     SELECT k.sign, k.id AS checkout_id, k.checkout_no, k.created_at AS checkout_at, k.business_date::text AS business_date,
            h.code AS tag_code, l.technician_id, l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type,
-           l.clock_extension AS extension, l.tech_star AS star, k.store_id::int AS store_id
+           l.clock_extension AS extension, l.tech_star AS star, k.store_id::int AS store_id,
+           l.id AS line_id, l.session_id, i.category, i.duration_minutes AS duration, s.started_at, s.ended_at
     FROM k JOIN checkout_bills cb ON cb.checkout_id = k.id
     JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= k.created_at AND (l.voided_at IS NULL OR l.voided_at > k.created_at)
     JOIN visits v ON v.id = cb.visit_id JOIN hand_tags h ON h.id = v.tag_id
+    LEFT JOIN service_items i ON i.id = l.item_id
+    LEFT JOIN technician_sessions s ON s.id = l.session_id
     WHERE l.technician_id IS NOT NULL
     ORDER BY k.created_at, k.id, l.id`;
 }
 
-/** 每条明细的提成（按结账时刻的规则；冲回的取同一规则再取负数） */
+/** 钟单的实际分钟：下钟 − 上钟，四舍五入到分钟（与下钟日志同一算法）；没上钟的 0（TK6）；结账时还没下钟的算到结账那一刻 */
+export function sessionMinutes(startedAt: string | null, endedAt: string | null, checkoutAt: string): number {
+  if (!startedAt) return 0;
+  const end = new Date(endedAt ?? checkoutAt).getTime();
+  return Math.max(0, Math.round((end - new Date(startedAt).getTime()) / 60_000));
+}
+
+/** 计划分钟：项目时长 × 钟数；没设时长的为空 */
+const plannedOf = (l: CommissionLine) => (l.duration ? l.duration * l.quantity : null);
+
+/**
+ * 每条明细的实际分钟（12.08，docs/TECH_COMMISSION_1208.md 第 4.2 节）：同一次结账（或冲回）、同一张钟单的几条明细按计划分钟分钟单的实际分钟（TK6）；
+ * 没有钟单的按计划分钟（TK7）；冲回与结账用同一份分钟数（同一张钟单、同样的几条明细）
+ */
+export function lineMinutes(lines: readonly CommissionLine[]): (number | null)[] {
+  const out: (number | null)[] = lines.map((l) => (l.sessionId === null ? plannedOf(l) : null));
+  const groups = new Map<string, number[]>();
+  lines.forEach((l, i) => {
+    if (l.sessionId === null) return;
+    const key = `${l.sign}:${l.checkoutId}:${l.sessionId}`;
+    const g = groups.get(key) ?? groups.set(key, []).get(key)!;
+    g.push(i);
+  });
+  for (const idx of groups.values()) {
+    const first = lines[idx[0]!]!;
+    const actual = sessionMinutes(first.startedAt, first.endedAt, first.checkoutAt);
+    const split = splitMinutes(
+      actual,
+      idx.map((i) => plannedOf(lines[i]!) ?? 0),
+    );
+    idx.forEach((i, k) => (out[i] = split[k]!));
+  }
+  return out;
+}
+
+export interface CallReview {
+  id: number;
+  billLineId: number;
+  suggestedAmount: number;
+  confirmedAmount: number;
+  reason: string;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+/** 每条明细最后一次扩钟确认（同一条以编号最大的为准） */
+export async function latestCallReviews(db: Db, lineIds: number[]): Promise<Map<number, CallReview>> {
+  if (lineIds.length === 0) return new Map();
+  const rows = await db<CallReview[]>`
+    SELECT DISTINCT ON (r.bill_line_id) r.id, r.bill_line_id, r.suggested_amount::int AS suggested_amount, r.confirmed_amount::int AS confirmed_amount,
+           r.reason, s.display_name AS created_by_name, r.created_at
+    FROM commission_call_reviews r LEFT JOIN staff s ON s.id = r.created_by
+    WHERE r.bill_line_id IN ${db(lineIds)}
+    ORDER BY r.bill_line_id, r.id DESC`;
+  return new Map(rows.map((r) => [Number(r.billLineId), { ...r, id: Number(r.id), billLineId: Number(r.billLineId) }]));
+}
+
+/** 扩钟的确认状态（12.08，按分钟的版本里的扩钟才有）：pending 待确认（按建议金额算）、confirmed 已确认（按确认金额算） */
+export interface CallCommission {
+  status: 'pending' | 'confirmed';
+  suggested: number;
+  confirmed: number | null;
+  reviewId: number | null;
+  reason: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+}
+
+/** 每条明细的提成（按结账时刻的规则；冲回的取同一规则再取负数）；12.08 起带实际分钟、计算式，扩钟带确认状态 */
 export async function withCommission(db: Db, lines: CommissionLine[]) {
   const all = await versions(db);
   const byStore = new Map<number, VersionRow[]>();
   const listOf = (store: number) => byStore.get(store) ?? byStore.set(store, storeVersions(all, store)).get(store)!;
-  return lines.map((l) => {
+  const minutes = lineMinutes(lines);
+  const computed = lines.map((l, i) => {
     const { rules, versionId } = rulesAt(listOf(Number(l.storeId)), new Date(l.checkoutAt));
-    const c = lineCommission(rules, { itemId: l.itemId, tier: l.tier, quantity: l.quantity, amount: l.amount, callType: l.callType, star: l.star });
-    return { ...l, versionId, base: l.sign * c.base, bonus: l.sign * c.bonus };
+    const c = lineCommission(rules, {
+      itemId: l.itemId,
+      tier: l.tier,
+      quantity: l.quantity,
+      amount: l.amount,
+      callType: l.callType,
+      star: l.star,
+      category: l.category,
+      minutes: minutes[i],
+    });
+    return { l, versionId, c, perMinute: !!rules.perMinute, minutes: minutes[i] ?? null };
+  });
+  // 按分钟的版本里的扩钟：建议金额待确认，确认了按确认金额（TK11）
+  const reviews = await latestCallReviews(
+    db,
+    computed.filter((x) => x.perMinute && x.l.callType === 'call').map((x) => Number(x.l.lineId)),
+  );
+  return computed.map(({ l, versionId, c, perMinute, minutes: m }) => {
+    let base = c.base;
+    let formula = c.formula;
+    let call: CallCommission | null = null;
+    if (perMinute && l.callType === 'call') {
+      const r = reviews.get(Number(l.lineId));
+      call = {
+        status: r ? 'confirmed' : 'pending',
+        suggested: c.base,
+        confirmed: r ? r.confirmedAmount : null,
+        reviewId: r ? r.id : null,
+        reason: r?.reason ?? '',
+        reviewedBy: r?.createdByName ?? null,
+        reviewedAt: r ? new Date(r.createdAt).toISOString() : null,
+      };
+      if (r) {
+        base = r.confirmedAmount;
+        if (r.confirmedAmount !== c.base) formula = `${formula}；扩钟确认为 ¥${(r.confirmedAmount / 100).toFixed(2)}`;
+      } else formula = `${formula}（扩钟待确认）`;
+    }
+    return { ...l, versionId, minutes: m, formula, board: c.board, call, base: l.sign * base, bonus: l.sign * c.bonus };
   });
 }
 
@@ -135,6 +264,24 @@ const baseInput = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const minuteRate = (label: string) => z.number().int(`${label}请填到分`).min(0, `${label}不能为负`).max(MAX_MINUTE_RATE, `${label}过大`);
+const boardKey = z.string().regex(/^[a-z0-9_]{1,20}$/, '板块编号不正确');
+const perMinuteInput = z
+  .object({
+    boards: z
+      .array(z.object({ key: boardKey, name: z.string().trim().min(1, '板块请写名称').max(20, '板块名称最多 20 字'), professional: minuteRate('专业每分钟'), premium: minuteRate('资深每分钟') }))
+      .min(1, '按分钟至少要一个板块')
+      .max(MAX_MINUTE_BOARDS, `板块最多 ${MAX_MINUTE_BOARDS} 个`),
+    categories: z.record(z.string().trim().min(1).max(40), boardKey).default({}),
+    items: z.record(z.string().regex(/^\d+$/, '项目编号不正确'), boardKey).default({}),
+  })
+  .superRefine((p, ctx) => {
+    const keys = new Set(p.boards.map((b) => b.key));
+    if (keys.size !== p.boards.length) ctx.addIssue({ code: 'custom', message: '板块编号重复' });
+    if (new Set(p.boards.map((b) => b.name)).size !== p.boards.length) ctx.addIssue({ code: 'custom', message: '板块名称重复' });
+    for (const k of [...Object.values(p.categories), ...Object.values(p.items)]) if (!keys.has(k)) ctx.addIssue({ code: 'custom', message: `归到了不存在的板块「${k}」` });
+  });
+
 export const CommissionInput = z.object({
   rules: z.object({
     base: baseInput,
@@ -143,6 +290,8 @@ export const CommissionInput = z.object({
     // 8.2.2：扩钟奖励（不填与点钟一样）、按星级的提成
     callBonus: cents('扩钟奖励').max(1_000_000, '扩钟奖励过大').nullable().default(null),
     stars: z.record(z.string().regex(/^([1-9]|10)$/, '星级应为 1–10'), baseInput).default({}),
+    // 12.08：按分钟（实际分钟 × 板块单价）；不填照原来的规则
+    perMinute: perMinuteInput.nullable().default(null),
   }),
   note: z.string().trim().max(100, '说明最多 100 字').default(''),
 });
@@ -154,7 +303,7 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
   // 保存即新增一个版本，立即生效（之后结账的钟按新规则）；旧版本保留，可在历史里看
   app.put('/api/admin/technicians/commission', { preHandler: guard('settings.manage') }, async (req) => {
     const { rules, note } = parse(CommissionInput, req.body);
-    const itemIds = Object.keys(rules.items).map(Number);
+    const itemIds = [...new Set([...Object.keys(rules.items), ...Object.keys(rules.perMinute?.items ?? {})])].map(Number);
     if (itemIds.length) {
       const found = await sql<{ id: number }[]>`SELECT id FROM service_items WHERE id IN ${sql(itemIds)}`;
       if (found.length !== itemIds.length) throw badRequest('有项目不存在，请刷新后重试');

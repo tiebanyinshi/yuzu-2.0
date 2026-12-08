@@ -180,11 +180,16 @@ describe('泡池 · 项目与价钱（需求方 5 C；合并前改成「需要�
 describe('泡池 · 排位照钟房规则（需求方 3 C：页面不改设置）', () => {
   it('派完怎么动', () => {
     expect(afterDispatchText('rotation', rules())).toBe('轮钟，排到末尾');
-    expect(afterDispatchText('designated', rules())).toBe('点钟，下钟后排到末尾');
+    // 12.08 起默认「与轮钟相同」（TK9）；原来的「下钟后排到队尾」照旧能选
+    expect(afterDispatchText('designated', rules())).toBe('点钟，与轮钟一样排到末尾');
+    expect(afterDispatchText('designated', rules({ afterRotation: 'finish' }))).toBe('点钟，与轮钟一样下钟后排到末尾');
+    expect(afterDispatchText('designated', rules({ afterDesignated: 'finish' }))).toBe('点钟，下钟后排到末尾');
     expect(afterDispatchText('designated', rules({ afterDesignated: 'keep' }))).toBe('点钟，排位不动');
   });
   it('下钟怎么动', () => {
-    expect(afterFinishText('designated', rules())).toBe('点钟下钟，排到末尾');
+    expect(afterFinishText('designated', rules())).toBe('排位照旧（派钟时已经排到末尾）');
+    expect(afterFinishText('designated', rules({ afterRotation: 'finish' }))).toBe('点钟下钟，排到末尾');
+    expect(afterFinishText('designated', rules({ afterDesignated: 'finish' }))).toBe('点钟下钟，排到末尾');
     expect(afterFinishText('designated', rules({ afterDesignated: 'keep' }))).toBe('排位按钟房规则不动');
     expect(afterFinishText('rotation', rules({ afterRotation: 'finish' }))).toBe('排到末尾');
   });
