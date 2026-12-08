@@ -34,6 +34,7 @@ import {
 } from '@shared/room-center';
 import { CALL_TYPE_LABELS, CALL_TYPES } from '@shared/technicians';
 import type { UsageDetail } from '@shared/usages';
+import type { RoomCenterRules } from '@shared/room-center-rules';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
@@ -107,6 +108,24 @@ export function assertOpenable(x: { room: RoomFacts; st: RoomStatusFacts; label:
 }
 
 const tagsOf = (guests: GuestFact[]) => guests.map((g) => g.visit.tagCode);
+
+/**
+ * CRM 房态 P01 需求 3（店主 2026-12-08）：按房间的核定人数（空间台账的容量）拦——这几位客人进来以后超过容量的拒绝（ROOM_FULL）。
+ * 已经在这间房里的不重复算；没填容量的房间、后台「房态中心规则」关了「按核定人数拦」的不拦。登记、同房加人、换房（整间、单独一位）都走这里
+ */
+export function assertRoomCapacity(x: { room: RoomFacts; label: string }, visitIds: number[], rules: Pick<RoomCenterRules, 'capacityCheck'>) {
+  const cap = x.room.space.capacity === null ? 0 : Number(x.room.space.capacity);
+  if (!rules.capacityCheck || cap <= 0) return;
+  const here = new Set(x.room.guests.map((g) => Number(g.visit.id)));
+  const after = new Set([...here, ...visitIds]).size;
+  if (after > cap) {
+    const who = tagsOf(x.room.guests);
+    throw conflict(
+      'ROOM_FULL',
+      `已达房间人数上限：${x.label} 核定 ${cap} 人，现在 ${here.size} 位${who.length ? `（手牌 ${who.join('、')}）` : ''}，再进 ${after - here.size} 位就超了；请换一间${cap > 1 ? '人数够的' : ''}房间`,
+    );
+  }
+}
 
 /**
  * 这间房归在哪个房型（启用的房态中心房型；没归房型的按业态本身算一类）：换房只能换同类型的（福田店 FT-11）。
@@ -269,6 +288,7 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
     const visitId = Number(guest.id);
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+    assertRoomCapacity(x, [visitId], rules);
     // 1206-05：项目的可用房型、房间；房间留给了排队的别人不能用；登记进留给自己的房间（或排队时要做的项目）这一位的排队结束
     await claimRoomForItem(tx, {
       spaceId,
@@ -604,6 +624,11 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
       throw unprocessable('MOVE_OTHER_TYPE', `${from.label} 是「${fromCat.name}」，${to.label} 是「${toCat.name}」：换房只能换同类型的房间，请换一间「${fromCat.name}」`);
     }
     assertOpenable(to, false);
+    assertRoomCapacity(
+      to,
+      from.room.guests.map((g) => Number(g.visit.id)),
+      await loadRoomCenterRules(tx),
+    );
     // 1206-05：还没做完的项目（在钟上、派了没上、候排的）都要能在换去的房间做；换去的房间留给了排队的别的客人的不能换（留给的就是这几位客人的，这一位的排队结束）
     const itemIds = from.room.guests.flatMap((g) => [
       ...g.sessions.filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done').map((s) => Number(s.itemId)),

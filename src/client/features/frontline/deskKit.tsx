@@ -3,7 +3,7 @@
  * 照 demo 的做法：流程里缺什么就在命令栏上面出一块问一句——选一项（数字键 / ↑↓ + 回车）或敲一句，回车确定，Esc 取消，不弹窗。
  * 发卡台先用；收银台里那一份等这一页稳定后换成这里的。
  */
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 
@@ -15,6 +15,8 @@ export type Ask = {
   confirmDigit?: boolean;
   placeholder?: string;
   /** 什么都没敲就回车时用的值 */ fallback?: string;
+  /** 一问出来输入框里先填好的字（全选着，直接回车就用它，敲字就换掉；CRM 房态 P01 需求 5：自动排房把推荐的房号填进输入框） */
+  initial?: string;
   /**
    * off = 这一句可能要扫别的码（会员码），页面认刷卡（deskCard.ts）这时不收，扫码盒打的字照常进框（同收银台 cashierDeskModel 的 Ask.swipe）；
    * 不写照页面平时的规矩
@@ -29,16 +31,27 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const [text, setText] = useState('');
   const live = useRef<Ask | null>(null);
   live.current = ask;
+  /** 先填好的字（Ask.initial）还没动过：焦点不在输入框时敲的第一个字换掉它，不接在后面 */
+  const fresh = useRef(false);
+  // 先填好的字：输入框本来就有焦点（刚在里面敲过字）时，画出来马上全选，不等下面的定时器——不然紧接着敲的字接在后面
+  useLayoutEffect(() => {
+    if (ask?.initial && fresh.current && document.activeElement === inputRef.current) inputRef.current?.select();
+  }, [ask, inputRef]);
   /** 弹出后稍等一下再聚焦输入框的定时器：问答先一步关掉（刚弹出就按 Esc）就取消，不把焦点留在输入框里 */
   const focusTimer = useRef(0);
 
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       setCur(0);
-      setText('');
+      setText(a.initial ?? '');
+      fresh.current = !!a.initial;
       setAsk({ ...a, resolve });
       window.clearTimeout(focusTimer.current);
-      focusTimer.current = window.setTimeout(() => inputRef.current?.focus(), 30);
+      focusTimer.current = window.setTimeout(() => {
+        inputRef.current?.focus();
+        // 已经敲了字（读卡器、手快的人在聚焦之前敲的）就不再全选，免得下一个字把敲了的换掉
+        if (a.initial && fresh.current) inputRef.current?.select();
+      }, 30);
     });
   const done = (value: string | null) => {
     const a = live.current;
@@ -67,7 +80,18 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     const a = live.current;
     if (!a) return;
     if (!a.confirmDigit && a.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) return done(a.options[Number(value) - 1]!.value);
+    // 先填好的字还没动过、敲的字接在了它后面（光标在末尾）：当作换掉
+    const typed = fresh.current && a.initial && value.length > a.initial.length && value.startsWith(a.initial) ? value.slice(a.initial.length) : value;
+    fresh.current = false;
+    setText(typed.slice(0, 200));
+  };
+  /** 把输入框放回原来的字（刷卡没读时页面放回去，deskCard.ts）：放回的是先填好的字时照样全选着，敲字就换掉 */
+  const restore = (value: string) => {
+    const a = live.current;
+    if (!a) return;
+    fresh.current = !!a.initial && value === a.initial;
     setText(value.slice(0, 200));
+    if (fresh.current) window.setTimeout(() => document.activeElement === inputRef.current && fresh.current && inputRef.current?.select(), 0);
   };
   /** 输入框里的按键；处理了返回 true */
   const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>): boolean => {
@@ -93,12 +117,14 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     else if (!a.confirmDigit && /^[1-9]$/.test(e.key) && a.options?.[Number(e.key) - 1]) done(a.options[Number(e.key) - 1]!.value);
     else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
       inputRef.current?.focus();
-      setText((t) => (t + e.key).slice(0, 200));
+      const first = fresh.current;
+      fresh.current = false;
+      setText((t) => (first ? e.key : t + e.key).slice(0, 200));
     } else return true;
     e.preventDefault();
     return true;
   };
-  return { ask, cur, text, askFor, done, enter, onInput, onInputKey, onWindowKey };
+  return { ask, cur, text, askFor, done, enter, onInput, restore, onInputKey, onWindowKey };
 }
 
 /** 问一句的那一块：标题、一句说明、带序号的选项 */

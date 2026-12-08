@@ -990,6 +990,7 @@ const rcCounts = (list: RoomCard[]) => ({
 const RC_BOARD: RoomCenterBoard = {
   limits: { swapTechMinutes: 15, revokeMinutes: 15, freeAfterClockOffMinutes: 15 },
   tagCheck: true,
+  capacityCheck: true,
   waits: [],
   awaitTechAlertMinutes: 30,
   tagAlerts: [],

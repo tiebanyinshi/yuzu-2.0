@@ -532,16 +532,20 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       await expect(page.getByText('没有找到「12345678」')).toBeVisible();
       await expect(message).toContainText('这张卡没绑手牌');
 
-      // 敲项目 → 问房间（不是问手牌）：滴卡不读，框里也没有卡号
+      // 敲项目：选中的这间空房就是这一单的房间（CRM 房态 P01 需求 5）；F8 自动排房问房间（不是问手牌），
+      // 推荐的房号先填在框里：滴卡不读，框里还是推荐的房号、没有卡号
       await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-order-房间')).toContainText(ROOM);
+      await page.keyboard.press('F8');
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await expect(input).toHaveValue(ROOM);
       await swipe(page, CARD.guest);
       await expect(message).toContainText('刷卡没有读');
-      await expect(input).toHaveValue('');
+      await expect(input).toHaveValue(ROOM);
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
       // 以 1 开头的卡号、慢的读卡器（字间隔 80 毫秒，刚好在认得出的范围里）：数字键不会把第 1 项按下去
       await swipe(page, '1357924680', 80);
-      await expect(input).toHaveValue('');
+      await expect(input).toHaveValue(ROOM);
       await page.waitForTimeout(400);
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
       // 第一位后停顿，焦点起初在输入框外。慢刷仍须留在选房，不留下卡号。
@@ -550,7 +554,7 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
         gapMs: 180,
         beforeSecondKey: () => expect(page.getByTestId('room-ask')).toContainText('选房间'),
       });
-      await expect(input).toHaveValue('');
+      await expect(input).toHaveValue(ROOM);
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
 
       // 这次人为选择推荐的专用房间，完整流程用例另测直接输入房号。
@@ -1250,6 +1254,113 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
       if (booking && (booking.status === 'pending' || booking.status === 'confirmed'))
         await send(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
       if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（店主 2026-12-08，docs/CRM_ROOM_FLOW.md）', () => {
+  /** 这条用例专用的两间双人房（与 ROOM 同一房型 SPA）、第二位技师 */
+  const PAIR = ['Q382', 'Q383'] as const;
+  const TECH2 = { techNo: 'R97', name: 'E2E 前端线技师二' };
+
+  test('点房默认该房、F10 两位、Esc 上一步留着已填的、F8 自动排房先填房号回车确认、派完接着刷第二位、卡片 2/2 人、满了不让加人、F7 只换一位', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、换房，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await ensureRoom(page);
+    let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+    const missing = PAIR.filter((c) => !ledger.spaces.some((x) => x.code === c));
+    if (missing.length) {
+      const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', ...missing.map((c) => `L3,Q,${c},SPA,2,E2E 前端线双人 ${c},,E2E ${c},E2E`)].join('\r\n');
+      await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-crm-room-flow.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+      ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+    }
+    const ids = PAIR.map((c) => ledger.spaces.find((x) => x.code === c)!.id);
+    await ensureService(page);
+    const admin = await getJson<{ technicians: { id: number; techNo: string; active: boolean; name: string; gender: string }[] }>(page, '/api/admin/technicians');
+    const t2 = admin.technicians.find((x) => x.techNo === TECH2.techNo);
+    if (!t2) await send(page, 'post', '/api/admin/technicians', { ...TECH2, gender: 'female', grade: 'standard' });
+    else if (!t2.active) await send(page, 'put', `/api/admin/technicians/${t2.id}`, { name: t2.name, gender: t2.gender, grade: 'standard', kind: '', active: true });
+    const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
+    const c2 = clock.technicians.find((x) => x.techNo === TECH2.techNo)!;
+    if (c2.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${c2.id}/state`, { action: 'sign_in' });
+    const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+    if (!rules.capacityCheck) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, capacityCheck: true });
+    for (const id of ids) await clearRoom(page, id);
+    const a = await checkin(page, 'E2E 房态 P01 甲');
+    const b = await checkin(page, 'E2E 房态 P01 乙');
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const input = page.getByTestId('room-input');
+      const order = page.getByTestId('room-order');
+      // 需求 5：选中一间空房再刷手牌，这一单的房间就是这间
+      await typeEnter(page, PAIR[0]);
+      await typeEnter(page, a);
+      await expect(order).toContainText(a);
+      await expect(page.getByTestId('room-order-房间')).toContainText(PAIR[0]);
+      // 需求 3：F10 这间房安排两位
+      await page.keyboard.press('F10');
+      await expect(ask).toContainText('人数');
+      await expect(input).toHaveValue('1');
+      await typeEnter(page, '2');
+      await expect(page.getByTestId('room-order-人数')).toContainText('2 位');
+      await typeEnter(page, '前端线房态');
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${PAIR[0]}`);
+      // 需求 7：Esc 一步步回到「项目」，填过的都留着；回车保留往下走，回到确认
+      for (let i = 0; i < 3; i += 1) await page.keyboard.press('Escape');
+      await expect(page.getByTestId('room-order-项目')).toHaveAttribute('aria-current', 'step');
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      await expect(page.getByTestId('room-order-房间')).toContainText(PAIR[0]);
+      await expect(page.getByTestId('room-order-技师')).toContainText(`${TECH.techNo} 号`);
+      await expect((await cardBySpace(page, ids[0]!)).status).toBe('free');
+      for (let i = 0; i < 3; i += 1) await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${PAIR[0]}`);
+      // 需求 5：F8 自动排房，推荐的房号先填在框里（选中的这间排第一），回车确认
+      await page.keyboard.press('F8');
+      await expect(ask).toContainText('自动排房');
+      await expect(input).toHaveValue(PAIR[0]);
+      await page.keyboard.press('Enter');
+      await expect(ask).not.toContainText('自动排房');
+      await expect(page.getByTestId('room-order-房间')).toContainText(PAIR[0]);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('已派钟');
+      // 派完第一位：接着刷第二位，房间、项目照上一位
+      await expect(page.getByTestId('room-batch')).toContainText('第 2 位');
+      await typeEnter(page, b);
+      await expect(page.getByTestId('room-order-房间')).toContainText(PAIR[0]);
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      await typeEnter(page, `#${TECH2.techNo}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`已派钟：${TECH2.techNo} 号`);
+      await expect(page.getByTestId('room-batch')).toHaveCount(0);
+      // 卡片：当前 / 核定人数；满了 F8 同房加人说「已达房间人数上限」
+      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('2/2 人');
+      await typeEnter(page, PAIR[0]);
+      await page.keyboard.press('F8');
+      await expect(page.getByText('已达房间人数上限').first()).toBeVisible();
+      // 需求 1：F7 只换一位，去同房型的另一间；钟和计时不变
+      await page.keyboard.press('F7');
+      await expect(ask).toContainText('房里有 2 位');
+      // 数字键选项先等一下（读卡器打的头一个字不能把选项按下去）：等下一句问出来再敲手牌
+      await page.keyboard.press('2');
+      await expect(ask).toContainText('换哪一位');
+      await typeEnter(page, b);
+      await expect(ask).toContainText(`换房 · 手牌 ${b}`);
+      await typeEnter(page, PAIR[1]);
+      await expect(ask).toContainText('为什么换');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`手牌 ${b} 从`);
+      const [from, to] = [await cardBySpace(page, ids[0]!), await cardBySpace(page, ids[1]!)];
+      expect(from.guests.map((g) => g.tagCode)).toEqual([a]);
+      expect(to.guests.map((g) => g.tagCode)).toEqual([b]);
+      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('1/2 人');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
     }
   });
 });

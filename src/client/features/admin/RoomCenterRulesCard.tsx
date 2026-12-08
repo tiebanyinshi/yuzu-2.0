@@ -32,6 +32,8 @@ interface Draft {
   /** 8.2.37 第五项：技师到房核对手牌；候排提醒（分钟） */
   tagCheck: boolean;
   awaitTechAlertMinutes: string;
+  /** CRM 房态 P01 需求 3：按核定人数拦 */
+  capacityCheck: boolean;
 }
 const splitList = (v: string) => [
   ...new Set(
@@ -53,6 +55,7 @@ const toDraft = (r: RoomCenterRules): Draft => ({
   goods: r.goodsCategories.join('、'),
   tagCheck: r.tagCheck,
   awaitTechAlertMinutes: String(r.awaitTechAlertMinutes),
+  capacityCheck: r.capacityCheck,
 });
 
 const LIMITS = [
@@ -112,6 +115,7 @@ export function RoomCenterRulesCard() {
         goodsCategories: splitList(draft.goods),
         tagCheck: draft.tagCheck,
         awaitTechAlertMinutes: minutes(draft.awaitTechAlertMinutes, '候排提醒'),
+        capacityCheck: draft.capacityCheck,
       };
     } catch (e) {
       return setError((e as Error).message);
@@ -168,6 +172,13 @@ export function RoomCenterRulesCard() {
             data-testid="rc-rule-await"
           />
         </Field>
+      </div>
+
+      <div className="space-y-3 border-t border-line pt-4" data-testid="rc-rule-crm-flow">
+        <h3 className="text-[14px] font-bold text-ink">开单与排房（CRM 房态流程优化）</h3>
+        <ConfirmCheck checked={draft.capacityCheck} onChange={(v) => setDraft({ ...draft, capacityCheck: v })}>
+          按房间核定人数拦：登记、同房加人、换房超过空间台账里这间房的容量时拒绝（「已达房间人数上限」）；没填容量的房间不拦
+        </ConfirmCheck>
       </div>
 
       <div className="space-y-2 border-t border-line pt-4" data-testid="rc-rule-fees">
