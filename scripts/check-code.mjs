@@ -151,6 +151,25 @@ export function tapWithoutPosition(code) {
   return found;
 }
 
+/**
+ * 用例里建技师用了已经没有的等级（main 红过一次：#331 把等级收成专业 / 资深两档，同时合进来的 #333 用例还写着旧的 standard，2026-12-08）：
+ * 用例、浏览器用例里调 /api/admin/technicians 的那几行带的 grade 要在 src/shared/technicians.ts 的 TECH_GRADES 里（故意用旧的那一行写「旧等级」）。返回 [{ line, text }]
+ */
+export function staleTechGrades(code, grades) {
+  const found = [];
+  code.split('\n').forEach((text, i) => {
+    // 故意用旧等级的（核对被拒、留着不动）在那一行写「旧等级」
+    if (!text.includes('/api/admin/technicians') || text.includes('旧等级')) return;
+    for (const m of text.matchAll(/grade:\s*['"`]([a-z_]+)['"`]/g)) if (!grades.includes(m[1])) found.push({ line: i + 1, text: `技师等级「${m[1]}」已经没有了（现在是 ${grades.join(' / ')}）` });
+  });
+  return found;
+}
+/** 从 src/shared/technicians.ts 读出现在的技师等级 */
+function techGrades() {
+  const m = readFileSync(join(ROOT, 'src/shared/technicians.ts'), 'utf8').match(/TECH_GRADES\s*=\s*\[([^\]]*)\]/);
+  return m ? [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]) : [];
+}
+
 function sourceFiles(dir, out = []) {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
@@ -167,6 +186,8 @@ function main() {
   const typeImports = [];
   const terms = [];
   const taps = [];
+  const grades = techGrades();
+  const staleGrades = [];
   for (const dir of ['src', 'tests', 'e2e', 'e2e-canteen', 'scripts']) {
     let files = [];
     try {
@@ -182,18 +203,20 @@ function main() {
       for (const f of inlineTypeImports(code, rel)) typeImports.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of wrongTerms(code)) terms.push(`${rel}:${f.line}  ${f.text}`);
       if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of tapWithoutPosition(code)) taps.push(`${rel}:${f.line}  ${f.text}`);
+      if (grades.length && (rel.startsWith('tests/') || rel.startsWith('e2e'))) for (const f of staleTechGrades(code, grades)) staleGrades.push(`${rel}:${f.line}  ${f.text}`);
     }
   }
   if (floating.length) problems.push(`事务里没等结果的查询 ${floating.length} 处（前面加 await，或 return / 交给 Promise.all）：\n  ${floating.join('\n  ')}`);
   if (typeImports.length) problems.push(`只用到类型的导入 ${typeImports.length} 处（改成 import type { … }）：\n  ${typeImports.join('\n  ')}`);
   if (taps.length) problems.push(`点按热区 .tap 没带定位 ${taps.length} 处（同一串样式里加 relative，见 styles.css 的 .tap）：\n  ${taps.join('\n  ')}`);
+  if (staleGrades.length) problems.push(`用例里建技师用了已经没有的等级 ${staleGrades.length} 处（docs/VERIFICATION.md 第 6 节 2026-12-08）：\n  ${staleGrades.join('\n  ')}`);
   if (terms.length) problems.push(`名词没统一 ${terms.length} 处（docs/CONVENTIONS.md「名词」）：\n  ${terms.join('\n  ')}`);
 
   if (problems.length) {
     console.error(`✗ 代码整洁检查没过：\n\n${problems.join('\n\n')}`);
     process.exit(1);
   }
-  console.log('✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位（小程序线的目录不查）');
+  console.log('✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、用例里的技师等级都还在（小程序线的目录不查）');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

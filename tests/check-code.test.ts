@@ -2,7 +2,7 @@
 // 编译器没跑完（被信号终止、没有诊断却失败）不当成通过（Codex 验收 v8.1.12 报的那一条）
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型声明
-import { compilerIncomplete, compilerProblems, floatingQueries, inlineTypeImports, runNode, tapWithoutPosition, unusedFindings, wrongTerms } from '../scripts/check-code.mjs';
+import { compilerIncomplete, compilerProblems, floatingQueries, inlineTypeImports, runNode, staleTechGrades, tapWithoutPosition, unusedFindings, wrongTerms } from '../scripts/check-code.mjs';
 
 describe('事务里没等结果的查询', () => {
   it('单独一句 tx`…`、tx.unsafe(…)、void tx`…` 都认出来；await、return、赋值、交给 Promise.all 的放过', () => {
@@ -145,5 +145,21 @@ describe('点按热区 .tap 带定位', () => {
     ].join('\n');
     const found = tapWithoutPosition(code) as { line: number }[];
     expect(found.map((f) => f.line)).toEqual([1, 6]);
+  });
+});
+
+describe('用例里的技师等级（2026-12-08 main 红过一次）', () => {
+  it('调 /api/admin/technicians 带的 grade 不在现在的等级里的报出来；现有的等级、别的接口里的 grade 放过', () => {
+    const code = [
+      "await api(app, owner, 'POST', '/api/admin/technicians', { techNo: '1', grade: 'standard' });", // 旧等级：这一行是要被认出来的样例
+      "await api(app, owner, 'POST', '/api/admin/technicians', { techNo: '2', grade: 'professional' });",
+      "await send(page, 'put', `/api/admin/technicians/${id}`, { grade: 'premium' });",
+      "await api(app, owner, 'POST', '/api/other', { grade: 'standard' });",
+    ].join('\n');
+    const found = staleTechGrades(code, ['professional', 'premium']) as { line: number; text: string }[];
+    expect(found.map((f) => f.line)).toEqual([1]);
+    expect(found[0]!.text).toContain('standard');
+    // 故意用旧等级的那一行写了「旧等级」的放过
+    expect(staleTechGrades("await api(app, owner, 'POST', '/api/admin/technicians', { grade: 'standard' }); // 旧等级：核对被拒", ['professional'])).toEqual([]);
   });
 });
