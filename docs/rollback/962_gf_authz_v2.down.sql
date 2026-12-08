@@ -1,5 +1,5 @@
--- 回滚 960_gf_authz_v2.sql（业财法 V2.0 第 1 批：角色授权的部门 / 岗位 / 有效期，备用金台账的普通 / 专项两池）。
--- 先停服务、先备份；只在回到这一版以前的版本时执行。先回滚 961。
+-- 回滚 962_gf_authz_v2.sql（业财法 V2.0 第 1 批：角色授权的部门 / 岗位 / 有效期，备用金台账的普通 / 专项两池）。
+-- 先停服务、先备份；只在回到这一版以前的版本时执行。先回滚 963。
 -- 已经按部门、岗位、有效期限定的授权会变回「不限」：回滚前先在「业财法 → 角色映射」里撤销这些限定的授权，否则中止。
 -- 专项特批池的台账行回滚后会算进普通额度（回到升级前的口径）。
 BEGIN;
@@ -21,5 +21,5 @@ ALTER TABLE gf_role_members DROP CONSTRAINT IF EXISTS gf_role_members_valid_rang
 ALTER TABLE gf_role_members DROP COLUMN IF EXISTS department_id, DROP COLUMN IF EXISTS position, DROP COLUMN IF EXISTS valid_from, DROP COLUMN IF EXISTS valid_until;
 ALTER TABLE gf_quota_ledger DROP CONSTRAINT IF EXISTS gf_quota_ledger_pool_check;
 ALTER TABLE gf_quota_ledger DROP COLUMN IF EXISTS pool;
-DELETE FROM schema_migrations WHERE version = '960_gf_authz_v2.sql';
+DELETE FROM schema_migrations WHERE version = '962_gf_authz_v2.sql';
 COMMIT;

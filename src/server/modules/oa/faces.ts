@@ -2,20 +2,24 @@
 //   · 员工「办公 → 人脸录入」：3 张正脸照（OA-03 附件，挂到这份录入上），提交后待审核；同一人同时只有一份待审核。
 //     提交带操作编号（oa_face_enroll）：结果不确定的查回、原样重提或确认作废；只能查回、作废自己的。
 //   · 后台「考勤设置 → 人脸审核」（hr.attendance）：通过（旧的那份记 replaced）、退回（写原因）、停用已通过的；结果发站内通知、记审计。
+//     店主 2026-12-08：勾选几份批量通过、批量退回（同一个原因），一次提交一个操作编号（oa_face_review_batch）；已经被处理过的跳过、结果里写明。
 //     只列这家门店的员工（人脸跟人走，审核谁都一样，但后台按门店看人）。
 //   · 人脸 2.0（8.3.85，face-v2.ts）：提交前要有单独同意（网页先同意；员工小程序 1.6.0 自己有勾选，提交时记一条小程序的同意）；
 //     三张在事务外量质量、算特征，不合格当场让重拍（FACE_QUALITY），特征加密存；比对服务不可用时照样能提交，由人事看。
-// 加锁（docs/LOCKING.md「人脸录入与审核」）：提交 = 操作编号 → 员工的人脸咨询锁 → 照片附件行；审核 = 操作编号 → 录入行 FOR UPDATE → 同一人已通过的那一行。
+// 加锁（docs/LOCKING.md「人脸录入与审核」）：提交 = 操作编号 → 员工的人脸咨询锁 → 照片附件行；审核 = 操作编号 → 录入行 FOR UPDATE → 同一人已通过的那一行；
+// 批量审核 = 操作编号 → 选中的录入行按 id 升序 FOR UPDATE → 逐份（按 id 升序）同一人已通过的那一行。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  FACE_BATCH_MAX,
   FACE_NOTE_MAX,
   FACE_PHOTO_COUNT,
   type FaceEnrollment,
   type FaceEnrollmentPage,
   type FaceEnrollmentStatus,
   type FaceEnrollSaved,
+  type FaceReviewBatchSaved,
   type FaceReviewSaved,
   type FaceServiceStatus,
   type FaceStatus,
@@ -74,6 +78,16 @@ const ReviewInput = z.discriminatedUnion('decision', [
   z.object({ ...reviewKey, decision: z.literal('reject'), note: z.string().trim().min(1, '退回要写原因').max(FACE_NOTE_MAX) }),
   z.object({ ...reviewKey, decision: z.literal('revoke'), note: z.string().trim().min(1, '停用要写原因').max(FACE_NOTE_MAX) }),
 ]);
+/** 批量通过、批量退回（店主 2026-12-08）：退回同一个原因，员工在「人脸录入」看到、重新录入 */
+const batchIds = z
+  .array(z.number().int().positive())
+  .min(1, '先勾选要审核的人脸录入')
+  .max(FACE_BATCH_MAX, `一次最多 ${FACE_BATCH_MAX} 份`)
+  .refine((ids) => new Set(ids).size === ids.length, '同一份录入选了两次');
+const ReviewBatchInput = z.discriminatedUnion('decision', [
+  z.object({ ...reviewKey, ids: batchIds, decision: z.literal('approve') }),
+  z.object({ ...reviewKey, ids: batchIds, decision: z.literal('reject'), note: z.string().trim().min(1, '退回要写原因').max(FACE_NOTE_MAX) }),
+]);
 /** 列表：每页 FACE_PAGE 份，按提交时间倒序；before 是上一页最后一份的 id；q 按姓名、登录名找 */
 const FACE_PAGE = 50;
 const ListQuery = z.object({
@@ -82,6 +96,9 @@ const ListQuery = z.object({
   before: z.coerce.number().int().positive().optional(),
 });
 const idParam = z.object({ id: z.coerce.number().int().positive() });
+
+const reviewedTitle = (decision: 'approve' | 'reject' | 'revoke') => (decision === 'approve' ? '人脸录入已通过' : decision === 'reject' ? '人脸录入被退回' : '人脸录入已停用');
+const reviewedBody = (decision: 'approve' | 'reject' | 'revoke', note: string | undefined) => (decision === 'approve' ? '打卡要人脸的考勤组现在可以打卡了' : `原因：${note}；请重新录入`);
 
 type Row = {
   id: number;
@@ -261,11 +278,11 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
       } else {
         await tx`UPDATE oa_face_enrollments SET status = ${want}, reviewed_by = ${req.actor.id}, reviewed_at = now(), review_note = ${input.note ?? null} WHERE id = ${id}`;
       }
-      const title = input.decision === 'approve' ? '人脸录入已通过' : input.decision === 'reject' ? '人脸录入被退回' : '人脸录入已停用';
+      const title = reviewedTitle(input.decision);
       await notify(tx, [staffId], {
         kind: 'system',
         title,
-        body: input.decision === 'approve' ? '打卡要人脸的考勤组现在可以打卡了' : `原因：${input.note}；请重新录入`,
+        body: reviewedBody(input.decision, input.note),
         link: '/oa/face',
         ref: { type: 'oa_face', id: staffId },
       });
@@ -281,5 +298,63 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     });
     const [row] = await load(sql, sql`e.id = ${id}`);
     return { enrollment: row!, replayed };
+  });
+
+  // 批量通过、批量退回（店主 2026-12-08）：勾选的几份一次提交、一个操作编号；只动还在待审核的，别的跳过并写明
+  app.post('/api/oa/face/enrollments/review-batch', { preHandler: manage }, async (req): Promise<FaceReviewBatchSaved> => {
+    const input = parse(ReviewBatchInput, req.body);
+    if (input.storeId !== currentStoreId()) throw conflict('STORE_SWITCHED', '这次审核是在别的门店的页面上做的：请换回那家门店再查回或重新提交');
+    const ids = [...input.ids].sort((x, y) => x - y);
+    const note = input.decision === 'reject' ? input.note : undefined;
+    const hash = hashRequest({ ids, decision: input.decision, note: note ?? null });
+    const want: FaceEnrollmentStatus = input.decision === 'approve' ? 'approved' : 'rejected';
+    return sql.begin(async (tx): Promise<FaceReviewBatchSaved> => {
+      await lockOpKey(tx, input.clientKey);
+      const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
+      if (seen) {
+        if (seen.opType !== 'oa_face_review_batch' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
+        return { done: Number(seen.refId), reviewed: [], skipped: [], replayed: true };
+      }
+      await assertNotFenced(tx, input.clientKey, 'oa_face_review_batch', erpOpAbandoned);
+      // 选中的录入行按 id 升序锁住（两个批量、单份审核碰到同一批行时先后一致）
+      const rows = await tx<{ id: number; staffId: number; status: FaceEnrollmentStatus; staffName: string }[]>`
+        SELECT e.id, e.staff_id, e.status, s.display_name AS staff_name
+        FROM oa_face_enrollments e JOIN staff s ON s.id = e.staff_id
+        WHERE e.id IN ${tx(ids)} AND ${storeEmployee(tx)}
+        ORDER BY e.id FOR UPDATE OF e`;
+      const byId = new Map(rows.map((r) => [Number(r.id), r]));
+      const reviewed: FaceReviewBatchSaved['reviewed'] = [];
+      const skipped: FaceReviewBatchSaved['skipped'] = [];
+      const title = reviewedTitle(input.decision);
+      for (const id of ids) {
+        const e = byId.get(id);
+        if (!e) {
+          skipped.push({ id, staffName: null, reason: '不在这家门店或不存在' });
+          continue;
+        }
+        if (e.status !== 'pending') {
+          skipped.push({ id, staffName: e.staffName, reason: e.status === want ? '已经是这个结果' : '已经被处理过了' });
+          continue;
+        }
+        const staffId = Number(e.staffId);
+        if (input.decision === 'approve') {
+          // 同一人只留一份已通过的：旧的记 replaced
+          await tx`UPDATE oa_face_enrollments SET status = 'replaced', reviewed_by = ${req.actor.id}, reviewed_at = now() WHERE staff_id = ${staffId} AND status = 'approved'`;
+        }
+        await tx`UPDATE oa_face_enrollments SET status = ${want}, reviewed_by = ${req.actor.id}, reviewed_at = now(), review_note = ${note ?? null} WHERE id = ${id}`;
+        await notify(tx, [staffId], { kind: 'system', title, body: reviewedBody(input.decision, note), link: '/oa/face', ref: { type: 'oa_face', id: staffId } });
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'oa_face_reviewed',
+          targetType: 'staff',
+          targetId: staffId,
+          detail: { enrollmentId: id, decision: input.decision, note: note ?? null, batch: true, summary: `${title}（批量${note ? `：${note}` : ''}）` },
+          ip: req.ip,
+        });
+        reviewed.push({ id, staffName: e.staffName });
+      }
+      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_review_batch', ${hash}, ${reviewed.length}, ${req.actor.id})`;
+      return { done: reviewed.length, reviewed, skipped, replayed: false };
+    });
   });
 }

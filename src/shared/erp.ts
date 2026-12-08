@@ -552,6 +552,8 @@ export const ERP_OP_TYPES = [
   'oa_org_dept_create',
   // WCP 组织架构调整层级（迁移 920）
   'oa_org_layout',
+  // 人脸审核批量通过、批量退回（迁移 960）
+  'oa_face_review_batch',
   // 8.2.46 业财法审批：发起（合同、付款、报销、出差、招待等）与处理（同意、退回、驳回），只能查回、作废自己的（迁移 782）
   'gf_create',
   'gf_act',
@@ -662,6 +664,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   po_reject_followup: '拒收后处理（要求补发 / 按实收关闭）',
   oa_org_dept_create: '新建部门',
   oa_org_layout: '调整组织架构层级',
+  oa_face_review_batch: '批量人脸审核',
   gf_create: '业财法审批发起',
   gf_act: '业财法审批处理',
 };

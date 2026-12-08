@@ -7,9 +7,9 @@
 --   · 备用金额度台账分「普通额度」与「专项特批」两池（问题 3，必测反例 33「待批挤占普通额度」）：
 --     超额那一笔的超出部分记在专项特批池（一次性专项额度只给本事项），不再挤占部门的普通日 / 月额度；
 --     旧行一律算普通额度（与升级前的口径一样）。
--- 外键、CHECK 先 NOT VALID，961 再 VALIDATE。不加操作编号类型。
+-- 外键、CHECK 先 NOT VALID，963 再 VALIDATE。不加操作编号类型。
 -- 风险已知：只加列、换一个部分唯一索引（列更宽，原来不重复的照样不重复），不改现有数据；新列空值 = 升级前的行为。
--- 回滚：先 docs/rollback/961_gf_authz_v2_validate.down.sql，再 docs/rollback/960_gf_authz_v2.down.sql。
+-- 回滚：先 docs/rollback/963_gf_authz_v2_validate.down.sql，再 docs/rollback/962_gf_authz_v2.down.sql。
 
 ALTER TABLE gf_role_members
   ADD COLUMN department_id bigint,

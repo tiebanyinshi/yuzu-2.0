@@ -256,6 +256,8 @@ export const FENCED_OPS = [
   'oa_org_dept_create',
   // WCP 组织架构调整层级（迁移 920，Codex 审查 #295 P1）：编号记在 idempotency_keys（ref_id 是这次改了几个部门）
   'oa_org_layout',
+  // 人脸审核批量通过、批量退回（迁移 960）：编号记在 idempotency_keys（ref_id 是这次改了几份录入）
+  'oa_face_review_batch',
   // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
   'gf_create',
   'gf_act',
