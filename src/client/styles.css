@@ -318,6 +318,12 @@
 }
 
 @layer base {
+  /* 包着隐藏输入框（sr-only，绝对定位）的 label 自己做定位参照：不然输入框以整页为准，
+     在 main 里滚到下面再点，获得焦点时浏览器滚动整页外壳、屏幕只剩底色（2026-12-08 房型台账）。
+     放在 base 层、:where 零优先级，类名里写了 absolute / sticky 的照旧以类名为准 */
+  :where(label:has(> input.sr-only)) {
+    position: relative;
+  }
   html {
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
