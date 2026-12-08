@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 545 张表、6521 列。
+共 545 张表、6523 列。
 
 ## 目录
 
@@ -4515,6 +4515,8 @@ Batch 2.4d：旧系统（EBC）会员余额期初导入（店主 2026-10-27 #5 #
 | shift_id | bigint |  | 是 |  | shifts |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
+| visit_ids | bigint[] |  | 是 |  |  | 扫码时为哪几张手牌（来访 id）收的（CX54）：入账时结账要含其中一张，否则要值班经理授权；空 = 不限（8.4.44 以前的、充值的） |
+| table_session_ids | bigint[] |  | 是 |  |  | 扫码时为哪几桌（开台 id）收的（CX54）：入账时桌台结账要含其中一桌，否则要值班经理授权；空 = 不限 |
 
 ### pay_tx_events
 

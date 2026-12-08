@@ -36,7 +36,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, Input, Kbd, MoneyInput, Select } from '../../components/ui';
 import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
-import { ScanPayButton, ScanRefundButton, usePayTerminalStatus } from '../pay/ScanPay';
+import { ScanPayButton, ScanRefundButton, usePayTerminalStatus, type PayScope } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
 import { AccountDialog } from '../receivables/AccountDialog';
 
@@ -97,6 +97,8 @@ export interface PayRow {
   signer: string;
   /** 扫码收款（8.0.21）：到账的那笔交易；有了以后金额、参考号锁定 */
   payTx: PayTxView | null;
+  /** 收银台改版 CX54：这笔扫码原来是别的手牌（桌）的，挪来用的当场授权 */
+  reuseGrantId?: string;
   /** 平台验券（8.0.21）：验过的那一次；有了以后平台、券码、项目、金额锁定 */
   verification: VerificationView | null;
   /** 优惠 / 免单（8.3.30 I17）：结账前记好的整单调整（记的时候已经授权）；有了以后金额锁定、不再要授权 */
@@ -158,6 +160,7 @@ export type PaymentBody =
       amount: number;
       ref: string;
       payTxId?: number;
+      reuseGrantId?: string;
       hkd?: { tendered: number; ratePpm: number };
     };
 
@@ -254,6 +257,9 @@ export function usePayRows(opts: {
   const due = opts.total === null ? null : opts.total + serviceFee.amount;
   const roundOff = due === null ? 0 : checkoutRoundOff(due, benefitPays, withServiceFees(opts.roundOff, serviceFee.byVisit)).amount;
   const remaining = due === null ? null : due - roundOff - paid;
+  // 收银台改版 CX52：多收的不超过扫码到账的那几笔时，是「多扫」：照样能结，多出的结账时自动原路退回（服务端核对同一个数）
+  const scanPaid = rows.reduce((n, r, i) => (r.payTx ? n + Math.max(0, rowCents[i] ?? 0) : n), 0);
+  const overScan = remaining !== null && remaining < 0 && -remaining <= scanPaid ? -remaining : 0;
   const splitOf = (r: PayRow, cents: number | null) =>
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
@@ -400,7 +406,7 @@ export function usePayRows(opts: {
       if (r.method === 'store_coupon') return { method: 'store_coupon' as const, code: r.coupon!.code, amount };
       if (r.method === 'on_account') return { method: 'on_account' as const, accountId: r.accountId!, signer: r.signer.trim(), amount };
       const method = r.method as Exclude<CheckoutMethod, 'wallet' | 'coupon' | 'discount' | 'store_coupon' | 'member_discount' | 'count_card' | 'on_account' | 'company'>;
-      if (r.payTx) return { method, amount, ref: r.payTx.providerTradeNo ?? '', payTxId: r.payTx.id };
+      if (r.payTx) return { method, amount, ref: r.payTx.providerTradeNo ?? '', payTxId: r.payTx.id, ...(r.reuseGrantId ? { reuseGrantId: r.reuseGrantId } : {}) };
       if (r.method === 'cash' && r.hkd && cashRules.hkdRatePpm !== null) return { method, amount, ref: r.ref.trim(), hkd: { tendered: parseYuan(r.tendered)!, ratePpm: cashRules.hkdRatePpm } };
       return { method, amount, ref: r.ref.trim() };
     }),
@@ -411,6 +417,10 @@ export function usePayRows(opts: {
     rowCents,
     paid,
     remaining,
+    /** CX52：多扫的金额（分，没有为 0）；结账时带上 scanRefund，多出的原路退回 */
+    overScan,
+    /** 收齐了：正好收齐，或只是多扫（多扫的结账时原路退回） */
+    settled: remaining === 0 || overScan > 0,
     /** 这次自动抹掉的零头（分，没开或没抹为 0） */
     roundOff,
     /** 这次的服务费（按登记的优惠扣完以后算；没开为 0）与要收的（total + 服务费，没取到核对为 null） */
@@ -457,9 +467,12 @@ export function PaymentsSection({
   walletHint,
   authorize,
   coupons,
+  scanScope,
 }: {
   pay: ReturnType<typeof usePayRows>;
   total: number | null;
+  /** CX54：这次结的手牌或桌台（扫码时记下，没入账的钱只回这几张） */
+  scanScope?: PayScope;
   members: PayMember[];
   /** 可以用储值支付（有会员消费权限、不是补录） */
   canWallet: boolean;
@@ -559,6 +572,7 @@ export function PaymentsSection({
               onRemove={() => pay.remove(r.id)}
               onDropRefunded={() => pay.dropRefunded(r.id)}
               scanCap={pay.remaining === null ? null : (pay.rowCents[i] ?? 0) + pay.remaining}
+              scanScope={scanScope}
               onFill={fillable(r, pay.rowCents[i] ?? null, pay.remaining) ? () => pay.fill(r.id) : undefined}
               walletHint={walletHint}
               coupons={coupons}
@@ -632,6 +646,7 @@ function PayRowEditor({
   onRemove,
   onDropRefunded,
   scanCap,
+  scanScope,
   onFill,
   walletHint = VISIT_WALLET_HINT,
   coupons,
@@ -652,6 +667,7 @@ function PayRowEditor({
   onDropRefunded: () => void;
   /** CX51：这一笔扫码最多能收多少（这一笔 + 还差） */
   scanCap: number | null;
+  scanScope?: PayScope;
   /** 收款合计还不等于应收时：把这一笔补齐（加上还差的或减去多收的）；不能补的不传 */
   onFill?: () => void;
   /** 选储值会员时的说明（手牌结账与桌台结账不同） */
@@ -724,7 +740,8 @@ function PayRowEditor({
               purpose="checkout"
               disabled={locked}
               maxCents={scanCap}
-              onPaid={(tx) => onChange({ payTx: tx, amount: centsToInput(tx.amountCents), ref: tx.providerTradeNo ?? '' })}
+              scope={scanScope}
+              onPaid={(tx, reuseGrantId) => onChange({ payTx: tx, reuseGrantId, amount: centsToInput(tx.amountCents), ref: tx.providerTradeNo ?? '' })}
             />
           ))}
         {(PAYMENT_METHODS as readonly string[]).includes(row.method) && (

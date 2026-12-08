@@ -277,7 +277,7 @@ export function CashierDeskPage() {
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
   const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
   const block = open ? checkoutBlock({ p, picked: payIds.length, needsTicket, backfillBlocked: backfill.state.active && !backfill.request, canCheckout: can('frontdesk.checkout') }) : null;
-  const ready = paying && total !== null && pay.remaining === 0 && pay.ok && !preview.isFetching && shiftReady.ready && !block;
+  const ready = paying && total !== null && pay.settled && pay.ok && !preview.isFetching && shiftReady.ready && !block; // CX52：多扫的也能结
 
   const startPay = () => {
     if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
@@ -346,6 +346,7 @@ export function CashierDeskPage() {
         tickets: [],
         expectedTotal: total! + pay.serviceFee.amount, // 含这次的服务费（CX03 按收款里的优惠算，服务端同样算、对不上拒绝）
         payments,
+        ...(pay.overScan > 0 ? { scanRefund: pay.overScan } : {}), // CX52：多扫的结账时原路退回（服务端核对同一个数）
         ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
         note: payByNote(payByMap, codeOf),
         ...(waitingNos.length ? { confirmUnstarted: waitingNos } : {}),
@@ -607,7 +608,7 @@ export function CashierDeskPage() {
     }
   };
   // 扫码支付那一组（扫到付款码、到账、查回、撤销这次扫码、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
-  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
+  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText, visitIds });
   // 通道变成没开时退回能用的收款方式（换走了扫码支付的，第一次回车先确认：payHold）；收款时 ⌥数字 选第几种收款方式、不跳页（cashierDeskActions.ts）
   const { payHold } = useCashierDeskPayKeys({ paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast });
   const arrived = (label: string, amount: number, add: () => void) => void confirmArrived(askFor, toast, label, formatYuan(amount), add); // CX48，cashierDeskSettle.ts

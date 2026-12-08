@@ -33,6 +33,8 @@ export const SENSITIVE_OP_KINDS = [
   'away_no_prepay',
   'pay_refund_back',
   'pay_refund_offline',
+  // CX54：没入账的扫码钱经授权挪到别的手牌
+  'pay_tx_reuse',
   // CX75：新建的协议单位
   'ar_unit_new',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
@@ -67,6 +69,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   away_no_prepay: '外出没收预付',
   pay_refund_back: '收款中原路退回',
   pay_refund_offline: '线下已退',
+  pay_tx_reuse: '扫码收款挪到别的手牌',
   ar_unit_new: '新建协议单位',
 };
 

@@ -2,6 +2,7 @@
 
 import { rateText } from '@shared/benefits';
 import type { CheckoutDetail, CheckoutPerk, CheckoutSummary } from '@shared/checkout';
+import type { PayRefundStatus } from '@shared/integrations';
 import { COUPON_ISSUE_KIND_LABELS, formatStoreCouponCode, type CouponIssueKind } from '@shared/coupons';
 import type { Db } from '../../db';
 import { notFound } from '../../lib/errors';
@@ -46,7 +47,20 @@ export async function getCheckout(db: Db, id: number): Promise<CheckoutDetail> {
       SELECT v2.group_id FROM checkout_bills cb JOIN visits v2 ON v2.id = cb.visit_id WHERE cb.checkout_id = ${id} AND v2.group_id IS NOT NULL)
       AND v.id NOT IN (SELECT visit_id FROM checkout_bills WHERE checkout_id = ${id} AND visit_id IS NOT NULL)
     ORDER BY t.code`;
-  return { ...c, backfill: normalizeMark(c.backfill), bills, payments, perks, remainingMates: mates.map((m) => m.code), refunds: await listRefundsOf(db, id) };
+  // CX52：结账时多扫、自动原路退回的：这张单用掉的扫码交易上不属于退款单的退回（扫码到账后、入账前退的那种交易不能再入账）
+  const overScan = await db<{ method: 'wechat' | 'alipay'; amount: number; status: PayRefundStatus }[]>`
+    SELECT t.provider AS method, r.amount_cents AS amount, r.status FROM pay_refunds r JOIN pay_transactions t ON t.id = r.tx_id
+    WHERE t.consumed_kind = 'checkout' AND t.consumed_id = ${id} AND r.refund_id IS NULL ORDER BY r.id`;
+  return {
+    ...c,
+    backfill: normalizeMark(c.backfill),
+    bills,
+    payments,
+    perks,
+    remainingMates: mates.map((m) => m.code),
+    refunds: await listRefundsOf(db, id),
+    overScanRefunds: overScan.map((r) => ({ ...r, amount: Number(r.amount) })),
+  };
 }
 
 /**

@@ -44,6 +44,7 @@ import {
   type LineVoidScope,
   type BillUnlockScope,
   type TicketDowngradeScope,
+  type PayTxReuseScope,
 } from '@shared/grants';
 import { MAX_SURCHARGE_CENTS, riskGrantCovers, type CheckinRiskScope } from '@shared/frontdesk-risk';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyChargeScope } from '@shared/dining-v8224';
@@ -174,6 +175,19 @@ const TicketDowngradeScopeInput = z.object({
   reason: z.string('请填写降档的原因').trim().min(2, '请填写降档的原因（至少 2 个字）').max(100, '原因最多 100 字'),
 });
 
+/** 扫码钱挪到别的手牌（桌台）结账（收银台改版 CX54）：哪一笔交易、要结的来访或开台、原因 */
+const PayTxReuseScopeInput = z
+  .object({
+    txId: z.number().int().positive('请说明是哪一笔扫码收款'),
+    visitIds: z.array(z.number().int().positive()).max(30, '一次最多合并 30 张手牌').default([]),
+    tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
+    reason: z.string('请填写挪用的原因').trim().min(2, '请填写挪用的原因（至少 2 个字）').max(60, '原因最多 60 个字'),
+  })
+  .refine((d) => d.visitIds.length > 0 !== d.tableSessionIds.length > 0, '请说明挪去结哪几张手牌或哪几桌');
+
+/** 两组编号有没有交叉（扫码时为哪几张手牌收的、这次结的是哪几张） */
+const overlaps = (a: readonly number[] | null, b: readonly number[]) => !!a && a.some((x) => b.includes(Number(x)));
+
 /** 各用途：申请人需要的权限、授权人需要的权限，以及授权人岗位不够时的提示 */
 const PURPOSE_RULES: Record<GrantPurpose, { approver: Permission; approverText: string }> = {
   vip_tag: { approver: GRANT_APPROVER_PERMISSION.vip_tag, approverText: '使用 VIP 柜，请值班经理、店总或店主授权' },
@@ -189,6 +203,7 @@ const PURPOSE_RULES: Record<GrantPurpose, { approver: Permission; approverText: 
   bill_unlock: { approver: GRANT_APPROVER_PERMISSION.bill_unlock, approverText: '解开结账锁单，请值班经理、店总或店主授权' },
   ticket_downgrade: { approver: GRANT_APPROVER_PERMISSION.ticket_downgrade, approverText: '门票降档，请值班经理、店总或店主授权' },
   ticket_line_discount: { approver: GRANT_APPROVER_PERMISSION.ticket_line_discount, approverText: '门票打折超过你的下限，请值班经理、店总或店主授权' },
+  pay_tx_reuse: { approver: GRANT_APPROVER_PERMISSION.pay_tx_reuse, approverText: '扫码收款挪到别的手牌，请值班经理、店总或店主授权' },
 };
 
 /** 单项打折各档的下限（前台规则里的 lineDiscountFloors，与 frontdesk/common 的 loadFrontdeskRules 同一份） */
@@ -234,7 +249,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       | LineDiscountScope
       | CompanyChargeScope
       | BillUnlockScope
-      | TicketDowngradeScope;
+      | TicketDowngradeScope
+      | PayTxReuseScope;
     const rawScope = (req.body as { scope?: unknown }).scope;
     if (input.purpose === 'vip_tag') {
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
@@ -339,6 +355,20 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       if (!(await cashierAuthSwitches(sql)).ticketDowngrade && v.segmentsDelta >= -1) throw conflict('GRANT_NOT_NEEDED', '只降一档不需要授权，写原因就能降');
       if (can(req.actor, 'auth.discount')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接降档，不需要授权');
       scope = { visitId: v.visitId, tagCode: visit.tagCode, segmentsDelta: v.segmentsDelta, fromSegments: v.fromSegments, toSegments: v.fromSegments - 1, reason: v.reason };
+    } else if (input.purpose === 'pay_tx_reuse') {
+      // 收银台改版 CX54：没入账的扫码钱只回原来的手牌（桌台）；挪去结别的要授权。结账的钱与充值的钱不能互挪（不签发）
+      if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
+      const v = parse(PayTxReuseScopeInput, rawScope);
+      const [t] = await sql<{ status: string; purpose: string; consumedKind: string | null; refundCents: number; visitIds: number[] | null; tableSessionIds: number[] | null }[]>`
+        SELECT status, purpose, consumed_kind, refund_cents, visit_ids, table_session_ids FROM pay_transactions WHERE id = ${v.txId}`;
+      if (!t) throw notFound('扫码收款记录不存在');
+      if (t.status !== 'paid' || t.consumedKind || Number(t.refundCents) > 0) throw conflict('PAY_TX_NOT_FREE', '这笔扫码收款已经入账、退过款或没到账，不能挪用');
+      if (t.purpose !== 'checkout') throw conflict('PAY_TX_PURPOSE', '充值收的扫码钱不能用来结账（结账的钱与充值的钱不能互挪）');
+      const visitIds = sortedVisitIds(v.visitIds);
+      const tableSessionIds = sortedVisitIds(v.tableSessionIds);
+      const own = t.visitIds ? overlaps(t.visitIds, visitIds) : t.tableSessionIds ? overlaps(t.tableSessionIds, tableSessionIds) : true;
+      if (own) throw conflict('GRANT_NOT_NEEDED', '这笔扫码就是为这次结账收的，不用授权');
+      scope = { txId: v.txId, visitIds, tableSessionIds, reason: v.reason };
     } else if (input.purpose === 'ticket_line_discount') {
       // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.45 起有结账权限的写原因就打，不再签发这项授权
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
@@ -597,6 +627,25 @@ export async function consumeBillUnlockGrant(
   const want = sortedVisitIds(opts.visitIds);
   if (s.visitIds.length !== want.length || s.visitIds.some((id, i) => id !== want[i])) {
     throw unprocessable('GRANT_SCOPE', '授权解开的手牌与这一次不一致，请按当前内容重新授权');
+  }
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };
+}
+
+/** 在结账的事务里核销一次「扫码钱挪到别的手牌」授权（CX54；扫码交易锁之后加锁）：授权必须是这一笔、这次结的这几张手牌（几桌）；返回授权人与原因 */
+export async function consumePayTxReuseGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; txId: number; visitIds: readonly number[]; tableSessionIds: readonly number[]; usedRef: string },
+): Promise<{ approverId: number; approverName: string; reason: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'pay_tx_reuse', opts.actor);
+  const s = g.scope as PayTxReuseScope;
+  const same = (a: readonly number[], b: readonly number[]) => {
+    const x = sortedVisitIds(a);
+    const y = sortedVisitIds(b);
+    return x.length === y.length && x.every((id, i) => id === y[i]);
+  };
+  if (s.txId !== opts.txId || !same(s.visitIds, opts.visitIds) || !same(s.tableSessionIds, opts.tableSessionIds)) {
+    throw unprocessable('GRANT_SCOPE', '授权挪用的扫码收款或要结的手牌与这一次不一致，请按当前内容重新授权');
   }
   await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
   return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };

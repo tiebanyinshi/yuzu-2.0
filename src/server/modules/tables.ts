@@ -6,6 +6,7 @@
 // 加锁顺序：经办人的班次（结账，共享锁）→ 桌台（开台、转台，id 升序）→ 开台（id 升序）→ 账单 → 明细 → 沽清 → 出品单 → 会员。
 // 8.1.15（块 B1，tables-v8115.ts）：桌台结账也先锁桌台（结账以后待清台），并台、拆台、清台、维修、恢复同一个顺序（桌台 → 开台）。
 
+import { processRefunds } from './pay-terminal';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS } from '@shared/catalog';
@@ -37,7 +38,7 @@ import { spendRuleOf } from '@shared/spend-quota';
 import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
 import { authorizeLineVoid } from './dining-808';
-import { assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
+import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
 import { couponLines, memberCouponOptions, couponMomentOf } from './coupon-checkout';
 import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
 import { loadPricedItems, priceLine } from './pricing';
@@ -833,6 +834,8 @@ export const TableCheckoutInput = z.object({
   /** 员工确认时看到的应收合计；与服务端此刻计算的不一致时拒绝 */
   expectedTotal: cents('应收合计'),
   payments: z.array(Payment).max(10, '收款最多 10 笔').default([]),
+  /** 收银台改版 CX52：页面看到的多扫金额（收款里扫码到账的比要收的多出来的），与服务端算的一致才结，多出的原路退回。平时不带（不进请求摘要） */
+  scanRefund: z.number().int().positive().optional(),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
   /** 8.1.39：低消不够时收银确认「补足低消」（记一行低消补足）；不带时与升级前的请求完全相同（幂等摘要不变） */
   minSpendTopUp: z.literal(true).optional(),
@@ -857,7 +860,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   for (const w of wallets) await expireMemberBonus(deps, w.memberId, ctx.at ?? new Date());
 
+  const overScanRefunds: number[] = [];
   const run = await runIdempotent(deps, { key, opType: 'table_checkout', requestHash }, async (tx) => {
+    overScanRefunds.length = 0; // 只认最后提交的那次
     // ① 班次（共享锁）→ ② 桌台（8.1.15：结账以后待清台）→ ③ 开台 → 账单
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
     const at = ctx.at ?? new Date();
@@ -895,7 +900,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     if (total !== input.expectedTotal) {
       throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(total)}（这几桌的明细有变化），请核对后重新确认`, { total });
     }
-    const paid = assertSettled(input.payments, total);
+    const scan = absorbOverScan(input.payments, total, input.scanRefund);
+    const payments = scan.payments;
+    const paid = assertSettled(payments, total);
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几桌、这个金额）
     const d0 = discounts[0];
     // 整单调整（8.3.30）只挂在手牌上，桌台结账照旧当场授权
@@ -921,7 +928,7 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
-      payments: input.payments,
+      payments,
       discount,
       tagCodes: [],
       tables,
@@ -931,6 +938,8 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
       at,
       ctx,
       companyScope: { visitIds: [], tableSessionIds: ids },
+      scanOver: scan.scanOver,
+      overScanRefunds,
     });
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」（与手牌结账同一个做法）
@@ -954,14 +963,17 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
         total,
         ...(charged.serviceFee || charged.topUp ? { serviceFee: charged.serviceFee, minSpendTopUp: charged.topUp } : {}),
         ...(charged.roomFee ? { roomFee: charged.roomFee } : {}),
-        payments: input.payments.map((p) => ({ method: p.method, amount: p.amount })),
+        payments: payments.map((p) => ({ method: p.method, amount: p.amount })),
         ...(discount ? { discount: { amount: discounts[0]!.amount, reason: discount.reason, approverId: discount.approverId, approverName: discount.approverName } } : {}),
+        ...(scan.scanOver.size ? { scanRefund: input.scanRefund } : {}),
       },
       ip: ctx.ip,
       businessDate: date,
     });
     return checkoutId;
   });
+  // CX52：多扫自动原路退回的，提交以后去支付方退（没退成的每分钟再退）
+  if (overScanRefunds.length) await processRefunds(deps, overScanRefunds);
   return getCheckout(deps.sql, run.refId);
 }
 

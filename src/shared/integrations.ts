@@ -52,6 +52,11 @@ export interface PayTxView {
   refundCents: number;
   /** 用在哪：结账单号 / 充值单号；没入账为空 */
   consumed: { kind: PayPurpose; id: number; docNo: string } | null;
+  /**
+   * 收银台改版 CX54：扫码时为哪几张手牌（桌）收的；入账时要结其中的，别的要值班经理授权（pay_tx_reuse）。
+   * 空 = 不限（8.4.44 以前的、充值的）
+   */
+  scope?: { visitIds: number[]; tagCodes: string[]; tableSessionIds: number[]; tableNames: string[] } | null;
   /** 谁扫的（CX55：收银员 30 分钟内、本班内能退自己扫的） */
   staffId: number;
   staffName: string;

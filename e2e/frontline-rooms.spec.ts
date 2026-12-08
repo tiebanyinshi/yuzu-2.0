@@ -137,7 +137,7 @@ async function ensureService(page: Page): Promise<number> {
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
   if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
   // R96 与 frontline-clockroom 共用（那边收尾时停用、改成专业技师）：停用了、等级不对的照这里要的改回来
-  else if (!old.active || old.grade !== 'standard' || old.kind !== '')
+  else if (!old.active || old.grade !== 'professional' || old.kind !== '')
     await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'professional', kind: '', active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
   const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
@@ -1278,8 +1278,8 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
     await ensureService(page);
     const admin = await getJson<{ technicians: { id: number; techNo: string; active: boolean; name: string; gender: string }[] }>(page, '/api/admin/technicians');
     const t2 = admin.technicians.find((x) => x.techNo === TECH2.techNo);
-    if (!t2) await send(page, 'post', '/api/admin/technicians', { ...TECH2, gender: 'female', grade: 'standard' });
-    else if (!t2.active) await send(page, 'put', `/api/admin/technicians/${t2.id}`, { name: t2.name, gender: t2.gender, grade: 'standard', kind: '', active: true });
+    if (!t2) await send(page, 'post', '/api/admin/technicians', { ...TECH2, gender: 'female', grade: 'professional' });
+    else if (!t2.active) await send(page, 'put', `/api/admin/technicians/${t2.id}`, { name: t2.name, gender: t2.gender, grade: 'professional', kind: '', active: true });
     const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
     const c2 = clock.technicians.find((x) => x.techNo === TECH2.techNo)!;
     if (c2.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${c2.id}/state`, { action: 'sign_in' });

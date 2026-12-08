@@ -138,6 +138,9 @@ beforeAll(async () => {
   await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_detail jsonb`;
   // 票种的时长（店主 2026-12-07 拆成 12 / 24 小时两种票，869 才有）：现版本读票种带上，写入期间临时加列（都是空 = 两档），迁移前删掉
   await sql`ALTER TABLE ticket_types ADD COLUMN hours smallint`;
+  // 结账多扫、自动原路退回（收银台改版 CX52，148 才有扫码收款的两张表）：现版本读结账单时列出多扫退回的，写入期间临时建最小的空表，迁移前删掉
+  await sql`CREATE TABLE pay_transactions (id bigint, provider text, consumed_kind text, consumed_id bigint)`;
+  await sql`CREATE TABLE pay_refunds (id bigint, tx_id bigint, amount_cents bigint, status text, refund_id bigint)`;
   // 团队预订来的客人只补不退（同行组的团队预订，8.3.43 才有这一列）：写入期间临时加列（都不是），迁移前删掉
   await sql`ALTER TABLE visit_groups ADD COLUMN group_booking_id bigint`;
   // 现版本结账时取用整单打折、减免（8.3.30，806 才有）：写入期间临时建最小的空表，迁移前删掉
@@ -219,6 +222,8 @@ beforeAll(async () => {
   await sql`DROP TABLE bill_supplements`;
   await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note`;
   await sql`DROP TABLE bookings`;
+  await sql`DROP TABLE pay_refunds`;
+  await sql`DROP TABLE pay_transactions`;
 
   expect(await migrate(sql)).toEqual(migrationsFrom('016_shift_boundary.sql'));
 

@@ -79,3 +79,22 @@ export interface TagDeposit {
   refundedByName: string | null;
   refundedAt: string | null;
 }
+
+/**
+ * CX58：一笔钱按各张此刻的应收拆开（最大余数法，分到的合计正好等于 amount）；各张都没有应收的平分。分到 0 的去掉
+ */
+export function splitPrepay<T>(amount: number, parts: readonly (T & { weight: number })[]): (T & { amount: number })[] {
+  const w = parts.map((p) => Math.max(0, p.weight));
+  const sum = w.reduce((a, b) => a + b, 0);
+  const weights = sum > 0 ? w : parts.map(() => 1);
+  const total = weights.reduce((a, b) => a + b, 0);
+  const base = weights.map((x) => Math.floor((amount * x) / total));
+  let left = amount - base.reduce((a, b) => a + b, 0);
+  const order = weights.map((x, i) => ({ i, rest: (amount * x) % total })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+  for (const o of order) {
+    if (left <= 0) break;
+    base[o.i]! += 1;
+    left -= 1;
+  }
+  return parts.map((p, i) => ({ ...p, amount: base[i]! })).filter((p) => p.amount > 0);
+}
