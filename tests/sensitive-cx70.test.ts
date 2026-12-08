@@ -177,7 +177,7 @@ describe('日报加的几类（CX70）', () => {
     expect(bad.body.status, JSON.stringify(bad.body)).toBe('paid');
     const failed = await api(ctx.app, duty, 'POST', `/api/pay/terminal/${bad.body.id}/refund`, { clientKey: randomUUID(), reason: '扫错了金额' });
     expect(failed.body.refunds[0].status, JSON.stringify(failed.body)).toBe('failed');
-    expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${failed.body.refunds[0].id}/resolve`, { action: 'offline', note: '商户后台手工退了' })).status).toBe(200);
+    expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${failed.body.refunds[0].id}/resolve`, { action: 'offline', note: '商户后台手工退了', method: 'other' })).status).toBe(200);
 
     const rows = await anomalies();
     expect(rows.filter((x) => x.kind === 'pay_refund_back').map((x) => [x.amount, x.staffName])).toEqual([
