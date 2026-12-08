@@ -312,6 +312,8 @@ export interface RoomCenterBoard {
   /** 8.2.37 第五项：技师到房核对手牌开着没有（后台「房态中心规则」）；候排超过几分钟提醒前台 */
   tagCheck: boolean;
   awaitTechAlertMinutes: number;
+  /** CRM 房态 P01 需求 3：登记、同房加人、换房按房间核定人数拦（后台「房态中心规则」，默认开） */
+  capacityCheck: boolean;
   /** 到房核对的异常（手牌填错了、还没处理的），前台与管理端看 */
   tagAlerts: RoomTagAlert[];
   /** 排队等房（1206-05）：还排着的、留了房的客人，按排队先后 */

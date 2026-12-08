@@ -79,6 +79,7 @@ import {
   setMaintenance,
   unmergeRoom,
 } from './room-center-ops';
+import { moveGuest } from './room-center-guest-move';
 import { loadRoomRules, roomsBoard } from './rooms';
 import { loadUsageRules, usageBoard } from './usages';
 import { effectiveOrderSwitches, ORDER_SWITCHES, type OrderSwitch, type RoomOrderSummary } from '@shared/room-orders';
@@ -636,6 +637,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     goodsCategories: rules.goodsCategories,
     tagCheck: rules.tagCheck,
     awaitTechAlertMinutes: rules.awaitTechAlertMinutes,
+    capacityCheck: rules.capacityCheck,
     tagAlerts: fullRead && !statusOnly ? await openTagAlerts(db) : [],
     // 1206-05 排队等房：只看房态的岗位看得到哪间留给了谁（手牌号），看不到客人称呼
     waits: fullRead ? await loadWaitViews(db, !statusOnly && showGuests) : [],
@@ -1009,6 +1011,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/room-center/rooms/:id/usage', { preHandler: guard('room.operate') }, async (req) => openRoomUsage(deps, await space(req), req.body, ctxOf(req)));
   app.post('/api/room-center/rooms/:id/move', { preHandler: dispatch }, async (req) => {
     await moveRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // CRM 房态 P01 需求 1：房里几位时单独换一位（room-center-guest-move.ts）
+  app.post('/api/room-center/rooms/:id/move-guest', { preHandler: dispatch }, async (req) => {
+    await moveGuest(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
   app.post('/api/room-center/rooms/:id/checkout', { preHandler: dispatch }, async (req) => {

@@ -15,6 +15,7 @@ import { formatYuan } from '@shared/money';
 import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
+import { occupancyText, seatsLeft } from './roomDeskCrm';
 
 /** 服务中的钟还剩几分钟（超了为负） */
 const minutesLeft = (plannedEnd: string, now: number) => Math.ceil((new Date(plannedEnd).getTime() - now) / 60_000);
@@ -225,6 +226,12 @@ export function RoomCard({
       >
         <span className="flex items-center gap-2 pr-9">
           <span className="num min-w-0 flex-1 truncate text-[20px] leading-7 font-bold text-ink">{room.code}</span>
+          {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 2/4 人，空着的 4 人间），放在房号这一行，下面那行长了也看得到 */}
+          {occupancyText(room) && (
+            <span className={cn('num shrink-0 text-[12.5px] font-semibold', room.status === 'in_use' && seatsLeft(room) === 0 ? 'text-clay' : 'text-ink-2')} data-testid="rc-occupancy">
+              {occupancyText(room)}
+            </span>
+          )}
           <StatusChip status={room.status} compact />
         </span>
         <span className="truncate text-[12px] text-ink-3">
@@ -232,7 +239,6 @@ export function RoomCard({
           {room.hallZone ? `${room.hallZone.name} · ` : ''}
           {room.name}
           {room.floor ? ` · ${room.floor}` : ''}
-          {room.capacity ? ` · ${room.capacity} 人` : ''}
         </span>
         {room.merged.length > 1 && (
           <Badge tone="lake" icon={<Link2 className="size-3" />} className="mt-0.5 self-start">

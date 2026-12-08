@@ -44,6 +44,11 @@ export interface RoomCenterRules {
   tagCheck: boolean;
   /** 8.2.37 第五项：候排（先开房、还没排技师）超过几分钟在房态中心提醒前台（0 = 不提醒） */
   awaitTechAlertMinutes: number;
+  /**
+   * CRM 房态流程优化 P01 需求 3（店主 2026-12-08）：登记、同房加人、换房按房间的核定人数（空间台账的容量）拦，满了拒绝「已达房间人数上限」。
+   * 没填容量的房间不拦。默认开（待确认 RF1）
+   */
+  capacityCheck: boolean;
 }
 
 export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
@@ -55,6 +60,7 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   goodsCategories: ['零售', '杂项'],
   tagCheck: true,
   awaitTechAlertMinutes: 30,
+  capacityCheck: true,
 };
 
 export const MAX_RULE_MINUTES = 240;
@@ -80,6 +86,7 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
     goodsCategories: Array.isArray(r.goodsCategories) ? r.goodsCategories.filter((c) => typeof c === 'string' && c.trim()) : [...DEFAULT_ROOM_CENTER_RULES.goodsCategories],
     tagCheck: typeof r.tagCheck === 'boolean' ? r.tagCheck : DEFAULT_ROOM_CENTER_RULES.tagCheck,
     awaitTechAlertMinutes: num(r.awaitTechAlertMinutes, DEFAULT_ROOM_CENTER_RULES.awaitTechAlertMinutes),
+    capacityCheck: typeof r.capacityCheck === 'boolean' ? r.capacityCheck : DEFAULT_ROOM_CENTER_RULES.capacityCheck,
   };
 }
 

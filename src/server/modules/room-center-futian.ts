@@ -74,6 +74,8 @@ export const RoomCenterRulesInput = z.object({
   /** 8.2.37 第五项：技师到房核对手牌、候排提醒（分钟）；旧页面不带时保持原值 */
   tagCheck: z.boolean().optional(),
   awaitTechAlertMinutes: minutesField('候排提醒时长').optional(),
+  /** CRM 房态 P01 需求 3：按核定人数拦；旧页面不带时保持原值 */
+  capacityCheck: z.boolean().optional(),
 });
 
 async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Promise<RoomCenterRules> {
@@ -95,6 +97,7 @@ async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Pr
         goodsCategories: input.goodsCategories ?? before.goodsCategories,
         tagCheck: input.tagCheck ?? before.tagCheck,
         awaitTechAlertMinutes: input.awaitTechAlertMinutes ?? before.awaitTechAlertMinutes,
+        capacityCheck: input.capacityCheck ?? before.capacityCheck,
       });
     },
     ctx,
