@@ -923,20 +923,31 @@ export function useCashierDeskScan({
     try {
       scanSettle(await api.get<PayTxView>(`/api/pay/terminal/by-key/${u.key}`));
     } catch (e) {
-      setScan({ busy: false, error: `${errorMessage(e)}。不能断定没扣客人的钱：可以再查一次，或确认作废这一笔`, tx: null, uncertain: u, pollUntil: 0 });
+      setScan({ busy: false, error: `${errorMessage(e)}。不能断定没扣客人的钱：可以再查一次，或撤销这次扫码`, tx: null, uncertain: u, pollUntil: 0 });
     }
   };
-  const scanAbandon = async () => {
+  /**
+   * CX57「撤销这次扫码」：结果不确定、客人还在输密码时，先撤销才能换收款方式。
+   * 知道是哪一笔的（在等客人输密码）去支付方撤单；只知道操作编号的先确认作废（作废以后晚到也不生效），
+   * 作废时发现服务器已经有这一笔的，照它的状态：还在支付中的再去撤单，已经到账的照到账记下。
+   */
+  const scanCancel = async () => {
+    const id = scan.tx?.id ?? null;
     const u = scan.uncertain;
-    if (!u || scan.busy) return;
-    setScan((x) => ({ ...x, busy: true }));
+    if (scan.busy || (id === null && !u)) return;
+    setScan((x) => ({ ...x, busy: true, error: null }));
     try {
-      const r = await api.post<{ abandoned: boolean; tx: PayTxView | null }>(`/api/pay/terminal/by-key/${u.key}/abandon`, {});
+      let tx: PayTxView | null;
+      if (id !== null) tx = await api.post<PayTxView>(`/api/pay/terminal/${id}/cancel`, {});
+      else {
+        const r = await api.post<{ abandoned: boolean; tx: PayTxView | null }>(`/api/pay/terminal/by-key/${u!.key}/abandon`, {});
+        tx = r.tx?.status === 'paying' ? await api.post<PayTxView>(`/api/pay/terminal/${r.tx.id}/cancel`, {}) : r.tx;
+      }
+      if (tx?.status === 'paid' || tx?.status === 'paying') return scanSettle(tx);
       savePending(null);
-      if (r.tx) scanSettle(r.tx);
-      else setScan({ busy: false, error: '已确认作废：这一笔没有收款，可以重新扫码', tx: null, uncertain: null, pollUntil: 0 });
+      setScan({ busy: false, error: '已撤销这次扫码：没收客人的钱，可以换别的方式或重新扫码', tx: null, uncertain: null, pollUntil: 0 });
     } catch (e) {
-      setScan({ busy: false, error: errorMessage(e), tx: null, uncertain: u, pollUntil: 0 });
+      setScan((x) => ({ ...x, busy: false, error: `${errorMessage(e)}。还没撤销成：可以再试一次，或先查结果` }));
     }
   };
   // 客人要输密码的：每 3 秒查一次，最多 60 秒
@@ -955,7 +966,7 @@ export function useCashierDeskScan({
   }, [scan.tx, scan.pollUntil]);
   const scanWaiting = scan.busy || !!scan.tx || !!scan.uncertain;
 
-  return { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon };
+  return { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel };
 }
 export type CashierDeskScan = ReturnType<typeof useCashierDeskScan>;
 

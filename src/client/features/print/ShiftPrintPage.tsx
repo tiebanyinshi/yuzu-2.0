@@ -138,6 +138,7 @@ function ShiftSlipBody({ s, tz }: { s: ShiftRecord; tz: string }) {
       {!!sum.cash.deposit && <Row left={sum.cash.deposit > 0 ? '+ 押金现金（收 − 退）' : '− 押金现金（退 − 收）'} right={yuan(Math.abs(sum.cash.deposit))} />}
       {!!sum.cash.refundSlip && <Row left="− 退款单退现金" right={yuan(sum.cash.refundSlip)} />}
       {!!sum.cash.memberRefund && <Row left="− 储值退回的现金" right={yuan(sum.cash.memberRefund)} />}
+      {!!sum.cash.scanRefund && <Row left="− 扫码线下退的现金" right={yuan(sum.cash.scanRefund)} />}
       {!!sum.cash.countCard && <Row left={sum.cash.countCard > 0 ? '+ 次卡现金（卖 − 退）' : '− 次卡现金（退 − 卖）'} right={yuan(Math.abs(sum.cash.countCard))} />}
       {!!sum.cash.cardDeposit && <Row left={sum.cash.cardDeposit > 0 ? '+ 会员卡押金现金（收 − 退）' : '− 会员卡押金现金（退 − 收）'} right={yuan(Math.abs(sum.cash.cardDeposit))} />}
       {!!sum.cash.hkd && <Row left="− 收港元折的人民币（港元另点）" right={yuan(sum.cash.hkd)} />}

@@ -32,6 +32,8 @@ export interface PayRefundView {
   providerRefundNo: string | null;
   failReason: string | null;
   offlineNote: string | null;
+  /** 收银台改版 CX56：线下已退时实际怎么退的（8.4 以前的为空） */
+  offlineMethod: PayOfflineMethod | null;
   refundNo: string | null;
   staffName: string;
   createdAt: string;
@@ -50,6 +52,8 @@ export interface PayTxView {
   refundCents: number;
   /** 用在哪：结账单号 / 充值单号；没入账为空 */
   consumed: { kind: PayPurpose; id: number; docNo: string } | null;
+  /** 谁扫的（CX55：收银员 30 分钟内、本班内能退自己扫的） */
+  staffId: number;
   staffName: string;
   createdAt: string;
   refunds: PayRefundView[];
@@ -63,6 +67,14 @@ export interface PayTerminalStatus {
   /** 收银台改版 CX74：此刻能不能手工登记微信 / 支付宝（结账、充值；通道正常且后台开关开着时不能） */
   manualAllowed?: boolean;
 }
+
+/** 收银台改版 CX55：收银员能退自己扫的扫码收款的时限（还要在扫码时的那个班次里）；其余要「原路退回」权限（值班经理以上） */
+export const SCAN_SELF_REFUND_MINUTES = 30;
+/** 收银台改版 CX56：原路退回失败、改成「线下已退」时实际怎么退的 */
+export const PAY_OFFLINE_METHODS = ['cash', 'wechat', 'alipay', 'bank_card', 'other'] as const;
+export type PayOfflineMethod = (typeof PAY_OFFLINE_METHODS)[number];
+/** CX56：原路退回失败时的提示——钱还在支付方，不要另给客人现金 */
+export const PAY_REFUND_FAILED_HINT = '原路退回没成功：钱还在支付方那边，不要另给客人现金；稍后点「重试」，或请值班经理在商户后台退了以后登记「线下已退」';
 
 /** 付款码：微信 18 位（10–15 开头）、支付宝 16–24 位（25–30 开头）；这里只核对是数字、长度合理 */
 export const AUTH_CODE_PATTERN = /^\d{16,24}$/;

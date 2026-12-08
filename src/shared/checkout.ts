@@ -714,6 +714,15 @@ export interface ShiftSummary {
     refunded: { method: PaymentMethod; count: number; amount: number }[];
   };
   /**
+   * 收银台改版 CX56：扫码收款原路退回失败、改成「线下已退」用现金退的，从本班钱箱拿钱，扣减应有现金（cash.scanRefund）。
+   * 本班次没有、之前交班的快照都没有这一项
+   */
+  scanRefunds?: {
+    count: number;
+    total: number;
+    list: { outRefundNo: string; amount: number; note: string; createdAt: string; operatorName: string }[];
+  };
+  /**
    * 按钱箱交班（v0.7.28）的班次：各人经办的结账与充值（一个钱箱几个人收款，交班时看各收了多少）；按人交班的班次没有这一项
    */
   byOperator?: ShiftOperatorTotals[];
@@ -725,7 +734,7 @@ export interface ShiftSummary {
   hkd?: { count: number; expected: number; worth: number };
   /**
    * 应有现金 = 备用金 + 结账现金 + 充值现金 − 反结账退现金 + 押金现金（收 − 退）− 退款单退现金 − 储值退回的现金 + 次卡现金（卖 − 退）
-   * + 会员卡押金现金（收 − 退）− 港元收款折成的人民币（8.2.30）
+   * + 会员卡押金现金（收 − 退）− 港元收款折成的人民币（8.2.30）− 扫码线下已退的现金（CX56）
    */
   cash: {
     opening: number;
@@ -739,6 +748,8 @@ export interface ShiftSummary {
     cardDeposit?: number;
     /** 8.2.30：港元收款折成的人民币（收款 + 找零），从应有现金扣掉；没收过港元时没有 */
     hkd?: number;
+    /** CX56：扫码收款线下已退、用现金退的（从本班钱箱拿），扣减应有现金；没有时不列 */
+    scanRefund?: number;
     expected: number;
   };
 }
