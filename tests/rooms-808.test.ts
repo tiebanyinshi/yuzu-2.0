@@ -62,7 +62,7 @@ beforeAll(async () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
   }
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '41', name: '小林', gender: 'female', grade: 'standard' });
+  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '41', name: '小林', gender: 'female', grade: 'professional' });
   techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '41').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);

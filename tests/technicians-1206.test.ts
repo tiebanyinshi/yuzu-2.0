@@ -26,9 +26,20 @@ const enter = async () => {
 };
 const admin = async () => (await api<TechnicianAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body;
 const newTech = async (no: string, extra: Record<string, unknown> = {}) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', kind: 'SPA', ...extra });
+  // 12.08 起新建只收专业 / 资深（TK1）：旧等级「标准」的技师按还没迁的老数据造（建好以后库里改回标准）
+  const legacy = extra.grade === 'standard';
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', {
+    techNo: no,
+    name: `技师${no}`,
+    gender: 'female',
+    grade: 'professional',
+    kind: 'SPA',
+    ...extra,
+    ...(legacy ? { grade: 'professional' } : {}),
+  });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+  if (legacy) await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${tech[no]!}`;
   return r;
 };
 const put = (no: string, body: Record<string, unknown>) =>

@@ -10,8 +10,8 @@
 
 import { isLobbyBusinessType } from '@shared/room-center';
 import { z } from 'zod';
-import { CALL_TYPES, canServe, gradeLabel, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
+import type { PriceTier } from '@shared/catalog';
 import { ZONE_LABELS } from '@shared/frontdesk';
 import { DEFAULT_CLOCKROOM_RULES, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type ClockroomRules, type PendingLine, type TechState } from '@shared/clockroom';
 import type { ClockSpace } from '@shared/floormap';
@@ -913,7 +913,7 @@ export async function checkTechnicianForLine(tx: Tx, line: { itemId: number; tie
   if (why) throw unprocessable('TECHNICIAN_UNAVAILABLE', `${t.techNo} 号 ${t.name}：${why}，请换一位技师`);
   const tier = line.tier ?? item.prices[0]?.tier ?? 'standard';
   if (tierFor(t, item, tier, techRules.tierByGrade) !== tier) {
-    throw conflict('TECHNICIAN_TIER', `${t.techNo} 号 ${t.name}是${gradeLabel(t.grade)}，「${line.name}」这一条按${PRICE_TIER_LABELS[tier]}档计价，请换一位同等级的技师（要换价格档请作废后重新点）`);
+    throw conflict('TECHNICIAN_TIER', `${t.techNo} 号 ${t.name}是${gradeLabel(t.grade)}，「${line.name}」这一条按${TECH_TIER_LABELS[tier]}档计价，请换一位同等级的技师（要换价格档请作废后重新点）`);
   }
   return t;
 }

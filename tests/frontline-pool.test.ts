@@ -31,7 +31,7 @@ const tech = (over: Partial<T>): T => ({
   booking: null,
   skills: [],
   skillItems: [],
-  grade: 'standard',
+  grade: 'professional',
   ...over,
 });
 const item = (over: Partial<ServiceItem>): ServiceItem =>

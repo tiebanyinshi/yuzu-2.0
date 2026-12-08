@@ -67,7 +67,7 @@ beforeAll(async () => {
     ['36', '孙丽', '采耳', ''],
     ['37', '周红', '足浴', ''],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'standard', kind, nickname });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', kind, nickname });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -88,10 +88,10 @@ beforeAll(async () => {
   expect((await state('33', 'rest')).status).toBe(200); // 休息
   expect((await state('36', 'suspend', '合成停牌')).status).toBe(200); // 没上牌、停牌
   // 停用一位：不在榜单上
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '38', name: '离职的', gender: 'female', grade: 'standard' });
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '38', name: '离职的', gender: 'female', grade: 'professional' });
   const gone = r.body.technicians.find((t: { techNo: string }) => t.techNo === '38').id;
   expect(
-    (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${gone}`, { name: '离职的', gender: 'female', grade: 'standard', skills: [], active: false, sortOrder: 0, note: '' })).status,
+    (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${gone}`, { name: '离职的', gender: 'female', grade: 'professional', skills: [], active: false, sortOrder: 0, note: '' })).status,
   ).toBe(200);
 });
 afterAll(async () => ctx.close());

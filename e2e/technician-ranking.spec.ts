@@ -36,7 +36,7 @@ async function send<T = unknown>(page: Page, method: 'get' | 'post' | 'put', url
 type AdminTech = { id: number; techNo: string; name: string; active: boolean };
 const roster = async (page: Page) => (await send<{ technicians: AdminTech[] }>(page, 'get', '/api/admin/technicians')).technicians;
 const mine = async (page: Page) => (await send<TechnicianRankingView>(page, 'get', '/api/technician-ranking')).techs.filter((t) => NOS.includes(t.techNo));
-const body = (no: string, active: boolean) => ({ name: nameOf(no), nickname: '', kind: KIND, gender: 'female', grade: 'standard', skills: [] as string[], active, sortOrder: 0, note: '' });
+const body = (no: string, active: boolean) => ({ name: nameOf(no), nickname: '', kind: KIND, gender: 'female', grade: 'professional', skills: [] as string[], active, sortOrder: 0, note: '' });
 
 /** 去掉照片：按名册读回现在的照片版本号带上（换、去掉照片都按版本号写） */
 async function removePhoto(page: Page, id: number) {

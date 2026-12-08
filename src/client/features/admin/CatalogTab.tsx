@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { isCareItem, itemTags, PRICE_TIER_LABELS, PRICE_TIERS, STRENGTH_LABELS, STRENGTHS, tierPrice, type PriceTier, type Strength } from '@shared/catalog';
+import { isCareItem, itemTags, PRICE_TIERS, STRENGTH_LABELS, STRENGTHS, tierPrice, type PriceTier, type Strength } from '@shared/catalog';
+import { tierLabelsOf } from '@shared/technicians';
 import { centsToInput, parseYuan } from '@shared/money';
 import { PRICE_MOVED_CATEGORY_CODES } from '@shared/price-catalog';
 import type { Catalog, RechargePlan, ServiceItem } from '@shared/types';
@@ -103,7 +104,7 @@ export function CatalogTab() {
                       ) : (
                         i.prices.map((p) => (
                           <span key={p.tier} className="flex items-baseline gap-1 text-[12.5px]">
-                            <span className="text-ink-3">{PRICE_TIER_LABELS[p.tier]}</span>
+                            <span className="text-ink-3">{tierLabelsOf(i)[p.tier]}</span>
                             <Money cents={p.price} className="font-bold" />
                           </span>
                         ))
@@ -366,6 +367,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
   const careDefault = technicianRequired === null && isCareItem(category.trim(), name.trim());
   const needsTechnician = technicianRequired ?? careDefault;
   const roomOptions = useItemRoomOptions(!!editing && needsTechnician);
+  const tierLabels = tierLabelsOf({ technicianRequired: needsTechnician });
 
   const save = async () => {
     if (!name.trim()) return setError('请填写名称');
@@ -377,7 +379,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
         continue;
       }
       const c = parseYuan(text);
-      if (!c) return setError(`${PRICE_TIER_LABELS[t]}价格式不正确`);
+      if (!c) return setError(`${tierLabels[t]}价格式不正确`);
       tierCents[t] = c;
     }
     if (PRICE_TIERS.every((t) => !tierCents[t])) return setError('请至少填写一档价格');
@@ -465,12 +467,19 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
               />
             </Field>
           </div>
-          <Field label="价格" hint="某一档不提供时留空；不带档位的旧请求按标准 → 专业 → 优选中第一个提供的计价">
+          <Field
+            label="价格"
+            hint={
+              needsTechnician
+                ? '需要技师的项目分专业、资深两档（技师等级同名）；只有一个价的填一档即可，旧的「标准」档有价的照旧'
+                : '某一档不提供时留空；不带档位的旧请求按标准 → 专业 → 优选中第一个提供的计价'
+            }
+          >
             <fieldset disabled={linked} className="grid grid-cols-3 gap-2.5 disabled:opacity-60">
               {PRICE_TIERS.map((t) => (
                 <label key={t} className="flex flex-col gap-1 text-[12px] font-semibold text-ink-3">
-                  {PRICE_TIER_LABELS[t]}
-                  <MoneyInput value={prices[t]} onChange={(e) => setPrices((p) => ({ ...p, [t]: e.target.value }))} aria-label={`${PRICE_TIER_LABELS[t]}价`} placeholder="不提供" />
+                  {tierLabels[t]}
+                  <MoneyInput value={prices[t]} onChange={(e) => setPrices((p) => ({ ...p, [t]: e.target.value }))} aria-label={`${tierLabels[t]}价`} placeholder="不提供" />
                 </label>
               ))}
             </fieldset>

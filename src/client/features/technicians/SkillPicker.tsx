@@ -3,8 +3,8 @@
 // 勾选的状态是一组项目编号；保存时一类全勾的记整类、其余逐个记（@shared/technicians 的 skillsFromPicked）。
 
 import { Check } from 'lucide-react';
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
-import { gradeCantDo, type TechSkillGroup } from '@shared/technicians';
+import type { PriceTier } from '@shared/catalog';
+import { gradeCantDo, TECH_TIER_LABELS, type TechSkillGroup } from '@shared/technicians';
 import { cn } from '../../lib/utils';
 
 export function SkillPicker({
@@ -66,7 +66,7 @@ export function SkillPicker({
                     type="button"
                     aria-pressed={checked}
                     disabled={cant}
-                    title={cant ? `没有${PRICE_TIER_LABELS[grade]}档价格，${PRICE_TIER_LABELS[grade]}技师派不到` : undefined}
+                    title={cant ? `没有${TECH_TIER_LABELS[grade]}档价格，${TECH_TIER_LABELS[grade]}技师派不到` : undefined}
                     onClick={() => toggle([i.id], !checked)}
                     data-testid={`skill-item-${i.id}`}
                     className={cn(
@@ -76,7 +76,7 @@ export function SkillPicker({
                   >
                     {checked && <Check className="size-3.5 shrink-0" aria-hidden />}
                     <span>{i.name}</span>
-                    {cant && <span className="font-normal text-ink-3">（{i.tiers.map((t) => PRICE_TIER_LABELS[t]).join(' / ')}档）</span>}
+                    {cant && <span className="font-normal text-ink-3">（{i.tiers.map((t) => TECH_TIER_LABELS[t]).join(' / ')}档）</span>}
                   </button>
                 );
               })}

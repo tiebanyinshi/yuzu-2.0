@@ -496,7 +496,7 @@ describe('预约（第三期 3d）', () => {
     expect(it.status, JSON.stringify(it.body)).toBe(200);
     const itemId = it.body.items.find((i: { name: string }) => i.name === '网关足疗').id as number;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] })).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'G7', name: '网关技师', gender: 'female', grade: 'standard' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'G7', name: '网关技师', gender: 'female', grade: 'professional' })).status).toBe(200);
     const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/mp/bookings')).body.rules as { version: number };
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/mp/bookings/rules', { enabled: true, itemIds: [itemId], spaceIds: [], version: rules.version })).status).toBe(200);
     await createMember(ctx, '演示·gw-booking', '13700008001');

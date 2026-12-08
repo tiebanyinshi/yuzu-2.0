@@ -61,7 +61,7 @@ beforeAll(async () => {
   expect(item.status).toBe(200);
   gua = item.body.items.find((i: { name: string }) => i.name === '刮痧').id;
   for (const no of ['01', '02', '03', '04', '05', '06']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard', phone: `1380000000${no.slice(1)}` });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', phone: `1380000000${no.slice(1)}` });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }

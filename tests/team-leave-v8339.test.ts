@@ -323,7 +323,7 @@ describe('房态中心的房费与放行预付', () => {
     const feeItem = (await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '团队 SPA 房费', category: '房费', price: 6000 })).body.items.find(
       (i: { name: string }) => i.name === '团队 SPA 房费',
     ).id;
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '技师91', gender: 'female', grade: 'standard' });
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '技师91', gender: 'female', grade: 'professional' });
     const techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '91').id;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);

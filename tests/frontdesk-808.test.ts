@@ -103,7 +103,7 @@ describe('预约到店一键派钟、入住（A04）', () => {
     staffId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff ORDER BY id LIMIT 1`)[0]!.id);
     const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '预约足疗', category: '足疗', price: 16800, durationMinutes: 60, technicianRequired: true });
     foot808 = it.body.items.find((i: { name: string }) => i.name === '预约足疗').id;
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '31', name: '预约技师', gender: 'female', grade: 'standard' });
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '31', name: '预约技师', gender: 'female', grade: 'professional' });
     techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '31').id;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);

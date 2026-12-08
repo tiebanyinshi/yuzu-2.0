@@ -1,5 +1,6 @@
 import { Clock3, Star } from 'lucide-react';
-import { itemTags, lineName, PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
+import { itemTags, lineName, tierPrice, type PriceTier } from '@shared/catalog';
+import { tierLabelsOf } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -27,7 +28,7 @@ export function cartLines(cart: Map<string, number>, items: ServiceItem[]): Cart
     const item = items.find((i) => i.id === Number(id));
     const unitPrice = item ? tierPrice(item.prices, tier) : null;
     if (!item || unitPrice === null) return [];
-    return [{ key, item, tier, qty, name: lineName(item.name, item.prices, tier), unitPrice, amount: unitPrice * qty }];
+    return [{ key, item, tier, qty, name: lineName(item.name, item.prices, tier, tierLabelsOf(item)), unitPrice, amount: unitPrice * qty }];
   });
 }
 
@@ -36,7 +37,7 @@ export function CartLineName({ line, className }: { line: CartLine; className?: 
   return (
     <span className={cn('min-w-0 flex-1 leading-snug', className)} title={line.name}>
       <span className="line-clamp-2 font-semibold">{line.item.name}</span>
-      {line.item.prices.length > 1 && <span className="block text-[12px] font-semibold text-ink-3">{PRICE_TIER_LABELS[line.tier]}档</span>}
+      {line.item.prices.length > 1 && <span className="block text-[12px] font-semibold text-ink-3">{tierLabelsOf(line.item)[line.tier]}档</span>}
     </span>
   );
 }
@@ -148,13 +149,13 @@ export function ItemCard({
               onClick={() => onAdd(p.tier)}
               disabled={off}
               data-testid={`item-${item.name}-${p.tier}`}
-              aria-label={`${item.name} ${PRICE_TIER_LABELS[p.tier]} ${(p.price / 100).toFixed(2)} 元`}
+              aria-label={`${item.name} ${tierLabelsOf(item)[p.tier]} ${(p.price / 100).toFixed(2)} 元`}
               className={cn(
                 'relative flex min-h-[44px] flex-col items-center justify-center rounded-md border px-1 py-1 text-center transition-colors active:scale-[0.98] disabled:cursor-not-allowed',
                 q ? 'border-current font-bold' : 'border-line bg-paper/60 hover:border-line-strong hover:bg-card',
               )}
             >
-              <span className="text-[12px] font-semibold text-ink-3">{PRICE_TIER_LABELS[p.tier]}</span>
+              <span className="text-[12px] font-semibold text-ink-3">{tierLabelsOf(item)[p.tier]}</span>
               <TierMoney cents={p.price} />
               {q > 0 && <span className={cn('num absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[12px] font-bold', t.badge)}>{q}</span>}
             </button>

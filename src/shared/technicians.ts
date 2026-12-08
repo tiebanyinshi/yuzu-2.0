@@ -1,7 +1,7 @@
 // 技师（S6 第一步，v0.7.0）：技师名册、挂技师项目时选技师（点钟 / 轮钟）、技师业绩。
 // 钟房看板、轮钟排队、上下钟计时与提成在第二步（ROADMAP 第 10 节）。
 //
-// 汤崎价目表的「标准 / 专业 / 优选」三档对应技师等级：开启「价格跟技师等级」时，选了技师就按他的等级取价
+// 技师等级对应价目表的价格档（12.08 起只留专业、资深两档，资深即原「优选」档）：开启「价格跟技师等级」时，选了技师就按他的等级取价
 // （只有一档价格的项目不分等级，都按这一档）。规则先按汤泉常见做法设默认值，标「待确认」，店主在后台改。
 
 import { PRICE_TIER_LABELS, type PriceTier } from './catalog';
@@ -23,7 +23,24 @@ export const MAX_TECH_STAR = 10;
 export const TECH_NO_PATTERN = /^[0-9A-Za-z]{1,6}$/;
 export const MAX_TECH_NAME = 16;
 
-export const gradeLabel = (grade: PriceTier) => `${PRICE_TIER_LABELS[grade]}技师`;
+/**
+ * 技师等级两档（技师项目与提成 12.08，店主 2026-12-08，docs/TECH_COMMISSION_1208.md 第 3 节）：专业、资深（原「优选」改名，
+ * 价目表的「资深价」本来就对到这一档，PC7）。数据库里还没迁的「标准」照常能用，写「标准（待改）」，门店在名册里批量改（TK1）
+ */
+export const TECH_GRADES = ['professional', 'premium'] as const;
+export type TechGrade = (typeof TECH_GRADES)[number];
+export const TECH_GRADE_LABELS: Record<TechGrade, string> = { professional: '专业', premium: '资深' };
+export const isTechGrade = (g: string): g is TechGrade => (TECH_GRADES as readonly string[]).includes(g);
+
+/** 需要技师的项目、技师等级上价格档的叫法：资深（不是菜品规格的「优选」）；旧的「标准」档照写标准 */
+export const TECH_TIER_LABELS: Record<PriceTier, string> = { standard: '标准', professional: '专业', premium: '资深' };
+
+/** 一个项目的价格档叫法：需要技师的叫「专业 / 资深」，菜品等照旧「标准 / 专业 / 优选」 */
+export const tierLabelsOf = (item: { technicianRequired?: boolean }) => (item.technicianRequired ? TECH_TIER_LABELS : PRICE_TIER_LABELS);
+
+/** 等级的叫法：专业 / 资深；还没迁的标准写「标准（待改）」 */
+export const gradeName = (grade: PriceTier) => (isTechGrade(grade) ? TECH_GRADE_LABELS[grade] : '标准（待改）');
+export const gradeLabel = (grade: PriceTier) => (isTechGrade(grade) ? `${TECH_GRADE_LABELS[grade]}技师` : '标准技师（待改等级）');
 
 /** 技师单独会做的一个项目（1206-04）：名字、分类随项目当前的走 */
 export interface TechSkillItem {
@@ -150,7 +167,7 @@ export function canServe(
       item.prices.map((p) => p.tier),
     )
   )
-    return `这个项目没有${PRICE_TIER_LABELS[t.grade]}档价格`;
+    return `这个项目没有${TECH_TIER_LABELS[t.grade]}档价格`;
   return null;
 }
 

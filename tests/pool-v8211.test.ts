@@ -21,7 +21,7 @@ beforeAll(async () => {
   expect(it.status, JSON.stringify(it.body)).toBe(200);
   scrub = it.body.items.find((i: { name: string }) => i.name === '搓澡').id;
   for (const no of ['21', '22']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `搓澡师${no}`, gender: 'male', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `搓澡师${no}`, gender: 'male', grade: 'professional' });
     expect(r.status).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }

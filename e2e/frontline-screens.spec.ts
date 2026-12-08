@@ -86,7 +86,7 @@ const clockOf = (page: Page) => getJson<ClockroomBoard>(page, '/api/clockroom');
 async function setUp(page: Page) {
   const admin = await getJson<{ technicians: AdminTech[] }>(page, '/api/admin/technicians');
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  const body = { name: TECH.name, gender: TECH.gender, grade: 'standard', kind: '', active: true };
+  const body = { name: TECH.name, gender: TECH.gender, grade: 'professional', kind: '', active: true };
   if (!old) await send(page, 'post', '/api/admin/technicians', { ...body, techNo: TECH.techNo });
   else if (!old.active || old.kind !== '') await send(page, 'put', `/api/admin/technicians/${old.id}`, body);
   let clock = await clockOf(page);

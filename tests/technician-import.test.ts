@@ -1,5 +1,5 @@
 // 8.1.35 福田迁移第二批：技师名册导入（docs/FUTIAN_MIGRATION.md 第 2.4 节）。全部是合成数据。
-//   · 认旧系统「技师导入模板」的表头（前面有填写须知也行）；性别必填、等级没写按标准、Excel 日期序号与文字日期都认；
+//   · 认旧系统「技师导入模板」的表头（前面有填写须知也行）；性别必填、等级没写按专业、Excel 日期序号与文字日期都认；
 //   · 在第二家店里导：技师号已有的跳过、组别没有的建、按组别跳过（测试组）；只预览不写；再导一次什么都不建。
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -30,17 +30,18 @@ describe('技师导入模板解析', () => {
   });
 
   it('旧系统的星级按 --grade-map 对照；写错的对照报出来', () => {
-    const map = parseGradeMap('一星=标准，五星=专业, 七星=优选');
-    expect(map).toEqual({ 一星: 'standard', 五星: 'professional', 七星: 'premium' });
+    const map = parseGradeMap('一星=专业，五星=资深, 七星=优选');
+    expect(map).toEqual({ 一星: 'professional', 五星: 'premium', 七星: 'premium' });
     const p = parseTechnicianTable([HEADER, ['1', '甲', '女', '', '', '五星', '', '', '', '', ''], ['2', '乙', '女', '', '', '八星', '', '', '', '', '']], {
-      gradeMap: map as Record<string, 'standard'>,
+      gradeMap: map as Record<string, 'professional' | 'premium'>,
     });
-    expect(p.rows.map((r) => r.grade)).toEqual(['professional']);
+    expect(p.rows.map((r) => r.grade)).toEqual(['premium']);
     expect(p.errors[0]!.message).toContain('--grade-map');
-    expect(parseGradeMap('一星=资深')).toContain('看不懂');
+    // 12.08 起没有「标准」等级（TK1）
+    expect(parseGradeMap('一星=标准')).toContain('看不懂');
   });
 
-  it('表头前有填写须知也认；性别必填、等级没写按标准、技师号格式与重复报出来', () => {
+  it('表头前有填写须知也认；性别必填、等级没写按专业、技师号格式与重复报出来', () => {
     const p = parseTechnicianTable([
       ['填写须知：请勿修改表头'],
       HEADER,
@@ -57,7 +58,7 @@ describe('技师导入模板解析', () => {
         techNo: '9001',
         name: '甲',
         gender: 'female',
-        grade: 'standard',
+        grade: 'professional',
         group: '按摩师A组',
         nickname: '小甲',
         hiredOn: '2023-02-08',
@@ -97,7 +98,7 @@ describe('技师名册导入（第二家店）', () => {
     expect(parsed.errors).toEqual([]);
     const count = async () => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM technicians WHERE store_id = ${storeId}`)[0]!.n;
     const dry = await runInStore(storeId, () => importTechnicians(ctx.sql, parsed.rows, { apply: false, staffId: null, skipGroups: ['测试组'] }));
-    expect(dry).toMatchObject({ total: 4, created: 3, existing: [], skippedByGroup: 1, groupsCreated: ['按摩师A组', '采耳B组'], byGrade: { standard: 1, premium: 1, professional: 1 } });
+    expect(dry).toMatchObject({ total: 4, created: 3, existing: [], skippedByGroup: 1, groupsCreated: ['按摩师A组', '采耳B组'], byGrade: { premium: 1, professional: 2 } });
     expect(await count()).toBe(0);
     // 本店已有一位 101：不影响第二家店
     await ctx.sql`INSERT INTO technicians (store_id, tech_no, name, gender, grade) VALUES (1, '101', '本店甲', 'female', 'standard') ON CONFLICT DO NOTHING`;
@@ -107,7 +108,7 @@ describe('技师名册导入（第二家店）', () => {
       SELECT t.tech_no, t.grade, to_char(t.hired_on, 'YYYY-MM-DD') AS hired_on, g.name AS group_name
       FROM technicians t LEFT JOIN technician_groups g ON g.id = t.group_id WHERE t.store_id = ${storeId} ORDER BY t.tech_no`;
     expect(rows).toEqual([
-      { techNo: '101', grade: 'standard', hiredOn: '2023-02-08', groupName: '按摩师A组' },
+      { techNo: '101', grade: 'professional', hiredOn: '2023-02-08', groupName: '按摩师A组' },
       { techNo: '102', grade: 'premium', hiredOn: null, groupName: '按摩师A组' },
       { techNo: '103', grade: 'professional', hiredOn: null, groupName: '采耳B组' },
     ]);

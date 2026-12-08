@@ -58,7 +58,7 @@ describe('多门店的各块', () => {
       const typeId = (await api(ctx.app, cookie, 'GET', '/api/admin/rooms')).body.types.find((t: { name: string }) => t.name === '大床房').id;
       const room = await api(ctx.app, cookie, 'POST', '/api/admin/rooms/rooms', { roomNo: '801', floor: '8', roomTypeId: typeId, sortOrder: 0, active: true });
       expect(room.status, JSON.stringify(room.body)).toBeLessThan(300);
-      const tech = await api(ctx.app, cookie, 'POST', '/api/admin/technicians', { techNo: '01', name: '一号', gender: 'female', grade: 'standard' });
+      const tech = await api(ctx.app, cookie, 'POST', '/api/admin/technicians', { techNo: '01', name: '一号', gender: 'female', grade: 'professional' });
       expect(tech.status, JSON.stringify(tech.body)).toBeLessThan(300);
       const table = await api(ctx.app, cookie, 'POST', '/api/admin/dining/tables', { name: 'A1', area: '大厅', seats: 4 });
       expect(table.status, JSON.stringify(table.body)).toBeLessThan(300);

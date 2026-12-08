@@ -63,7 +63,7 @@ beforeAll(async () => {
   foot = await add({ name: '足疗', category: '足疗', durationMinutes: 90, prices: { standard: 19800, professional: 23800, premium: 29800 } });
   gua = await add({ name: '刮痧', category: '理疗', price: 12800 });
   for (const no of ['01', '02', '03', '04', '05']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     expect(r.status).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -202,7 +202,7 @@ describe('一次给多张手牌派钟', () => {
       clientKey,
       entries: [
         { visitId: b.id, itemId: gua, quantity: 1, technicianId: tech['02'], callType: 'rotation', startNow: true, expectedTotal: 12800 },
-        { visitId: a.id, itemId: foot, quantity: 1, technicianId: tech['01'], callType: 'rotation', startNow: true, expectedTotal: 19800 },
+        { visitId: a.id, itemId: foot, quantity: 1, technicianId: tech['01'], callType: 'rotation', startNow: true, expectedTotal: 23800 },
       ],
     };
     const r = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch-batch', body);
