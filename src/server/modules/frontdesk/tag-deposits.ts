@@ -10,6 +10,7 @@
 // 加锁顺序（docs/LOCKING.md 第 1 节）：经办人的班次（共享锁）→ 来访（FOR UPDATE）→ 押金一行（退时 FOR UPDATE）→ 会员一行（储值扣、退）；
 // 结账在会员（会员折扣里 id 升序已锁）之后、记收款之前按 id 升序锁这几张手牌押着的押金。两边都先锁来访，互相排队。
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -45,6 +46,73 @@ export const CollectDepositInput = z
   .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对')
   // 团队主牌预付要抵最后一起结账的应收：储值扣的结账时退回原卡、不抵，所以只收现金类（8.3.39）
   .refine((v) => v.kind !== 'group_master_prepay' || v.method !== 'wallet', '团队主牌预付不能用储值，请收现金、微信、支付宝或银行卡');
+
+/**
+ * 收银台改版 CX58（店主 2026-12-07）：几张手牌一起付的一笔预付（一起扫码、一起给的现金），按张拆成各自的预付 / 押金，
+ * 同一个事务里一起记（拆到哪张、各多少由页面按各张此刻的应收算好）。储值只扣这张手牌上会员自己的，不能几张一起收
+ */
+export const SplitDepositInput = z
+  .object({
+    clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+    method: z.enum(TAG_DEPOSIT_METHODS, '请选择收款方式').refine((m) => m !== 'wallet', '几张手牌一起收不能用储值（储值只扣这张手牌上会员自己的），请分开收'),
+    reason: z.string('请写为什么收').trim().min(2, '请写为什么收（至少 2 个字）').max(64, '原因最多 64 字'),
+    ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
+    kind: z.enum(['deposit', 'current_bill_prepay'], '押金种类不对').default('current_bill_prepay'),
+    payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
+    items: z
+      .array(
+        z.object({
+          visitId: z.number().int().positive(),
+          amount: cents('预付')
+            .positive('每张都要大于 0')
+            .max(MAX_TAG_DEPOSIT, `一张最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+        }),
+      )
+      .min(2, '至少两张手牌才拆')
+      .max(30, '一次最多 30 张手牌'),
+  })
+  .refine((v) => new Set(v.items.map((i) => i.visitId)).size === v.items.length, '同一张手牌只能写一次');
+
+/** 拆开的几笔各自的编号（押金一行一个）：第一笔用操作编号，其余由它推出来（重提时算得一样） */
+const splitKey = (key: string, i: number) => {
+  if (i === 0) return key;
+  const h = createHash('sha256').update(`${key}:${i}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+};
+
+/** 几张手牌一起收、按张拆开记（CX58）；加锁顺序同收押金：班次（共享锁）→ 这几张来访（id 升序）。返回第一张手牌的来访 */
+export async function collectSplitDeposits(deps: Deps, raw: unknown, ctx: OpContext) {
+  const input = parse(SplitDepositInput, raw);
+  const { clientKey: key, ...payload } = input;
+  const requestHash = hashRequest({ op: 'split', ...payload });
+  const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
+  await runIdempotent(deps, { key, opType: 'tag_deposit', requestHash }, async (tx) => {
+    const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
+    const at = ctx.at ?? new Date();
+    const visits = await lockVisits(
+      tx,
+      input.items.map((i) => i.visitId),
+    );
+    let first = 0;
+    for (const [i, item] of input.items.entries()) {
+      const visit = visits.get(item.visitId);
+      if (!visit) throw notFound('手牌的来访记录不存在，请刷新');
+      assertOpen(visit);
+      const id = await insertDeposit(tx, deps, {
+        visit,
+        input: { clientKey: key, amount: item.amount, method: input.method, reason: input.reason, ref: input.ref, kind: input.kind, payerNote: input.payerNote },
+        key: splitKey(key, i),
+        shiftId,
+        at,
+        ctx,
+      });
+      if (i === 0) first = id;
+    }
+    await saveKey(tx, key, 'tag_deposit', requestHash, first, ctx.actor.id);
+    return first;
+  });
+  return getVisit(deps.sql, input.items[0]!.visitId, deps.config.timezone);
+}
 
 export const RefundDepositInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
 

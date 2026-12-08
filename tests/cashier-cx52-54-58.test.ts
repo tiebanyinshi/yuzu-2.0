@@ -35,7 +35,8 @@ const scan = async (amountCents: number, tail = '5200', extra: Record<string, un
 };
 const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
-const txOf = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${id}`)).body as { refundCents: number; consumed: { id: number } | null; refunds: { status: string; amountCents: number }[] };
+const txOf = async (id: number) =>
+  (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${id}`)).body as { refundCents: number; consumed: { id: number } | null; refunds: { status: string; amountCents: number }[] };
 const openIds = async () => ((await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/open')).body as { id: number }[]).map((t) => t.id);
 
 beforeAll(async () => {
@@ -80,7 +81,9 @@ describe('多扫了自动原路退回（CX52）', () => {
 
     // 日报「收款中原路退回」
     const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
-    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as { groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[] };
+    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as {
+      groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[];
+    };
     const back = report.groups.find((g) => g.kind === 'pay_refund_back')!.items.find((x) => x.docNo === t.outTradeNo)!;
     expect(back.amount).toBe(500);
     expect(back.description).toContain('结账多扫');
@@ -190,7 +193,9 @@ describe('没入账的扫码钱只回原来的手牌（CX54）', () => {
     expect((await txOf(t.id)).consumed).toMatchObject({ id: ok.body.id });
 
     const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
-    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as { groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[] };
+    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${today}`)).body as {
+      groups: { kind: string; items: { docNo: string; amount: number; description: string }[] }[];
+    };
     const item = report.groups.find((x) => x.kind === 'pay_tx_reuse')!.items.find((x) => x.docNo === t.outTradeNo)!;
     expect(item.amount).toBe(amount);
     expect(item.description).toContain(tagA);
@@ -229,5 +234,88 @@ describe('没入账的扫码钱只回原来的手牌（CX54）', () => {
     // 充值扫的照常充值
     const ok = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', rechargeBody(m.id, amount, 0, { payTxId: r.id }));
     expect(ok.status, JSON.stringify(ok.body)).toBeLessThan(300);
+  });
+});
+
+describe('几张手牌一起付的预付按张拆开（CX58）', () => {
+  const split = (body: Record<string, unknown>) =>
+    api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/deposits/split', { clientKey: randomUUID(), method: 'cash', reason: '预付当前消费', ref: '', kind: 'current_bill_prepay', ...body });
+  const held = async (visitId: number) =>
+    ctx.sql<{ amount: number; kind: string; shiftId: number | null }[]>`SELECT amount, kind, shift_id FROM tag_deposits WHERE visit_id = ${visitId} AND status = 'held' ORDER BY id`;
+
+  it('一起记在各张手牌上（同一个事务、同一个操作编号）；重提不重复；储值不行；有一张不在店整笔不记', async () => {
+    const a = await enter();
+    const b = await enter();
+    const key = randomUUID();
+    const body = {
+      clientKey: key,
+      items: [
+        { visitId: a, amount: 12_000 },
+        { visitId: b, amount: 8_000 },
+      ],
+    };
+    const r = await split(body);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.id).toBe(a);
+    expect((await held(a)).map((d) => [Number(d.amount), d.kind])).toEqual([[12_000, 'current_bill_prepay']]);
+    expect((await held(b)).map((d) => [Number(d.amount), d.kind])).toEqual([[8_000, 'current_bill_prepay']]);
+    // 原样重提：同一次，不再记
+    expect((await split(body)).status).toBe(200);
+    expect(await held(a)).toHaveLength(1);
+    expect(await held(b)).toHaveLength(1);
+    // 同一个编号、不同的拆法：拒绝
+    expect(
+      (
+        await split({
+          ...body,
+          items: [
+            { visitId: a, amount: 10_000 },
+            { visitId: b, amount: 10_000 },
+          ],
+        })
+      ).body.error.code,
+    ).toBe('IDEMPOTENCY_CONFLICT');
+
+    expect(
+      (
+        await split({
+          method: 'wallet',
+          items: [
+            { visitId: a, amount: 100 },
+            { visitId: b, amount: 100 },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+    expect((await split({ items: [{ visitId: a, amount: 100 }] })).status).toBe(400);
+    expect(
+      (
+        await split({
+          items: [
+            { visitId: a, amount: 100 },
+            { visitId: a, amount: 100 },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+
+    // 有一张已经结了：整笔不记
+    const c = await enter();
+    const cAmount = await total([c]);
+    expect((await checkout([c], cAmount, [{ method: 'cash', amount: cAmount, ref: '' }])).status).toBe(200);
+    const bad = await split({
+      items: [
+        { visitId: a, amount: 300 },
+        { visitId: c, amount: 300 },
+      ],
+    });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    expect(await held(a)).toHaveLength(1);
+
+    // 结账时各张抵各自的
+    const bAmount = await total([b]);
+    const pre = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${b}/prepay-quote`)).body;
+    expect(pre.heldPrepayCents).toBe(8_000);
+    expect(bAmount).toBeGreaterThan(0);
   });
 });

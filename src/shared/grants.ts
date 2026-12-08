@@ -233,7 +233,6 @@ export type TicketGrant = Granted<TicketGrantRequest>;
 export type CheckinRiskGrant = Granted<CheckinRiskGrantRequest>;
 export type LineDiscountGrant = Granted<LineDiscountGrantRequest>;
 export type CompanyChargeGrant = Granted<CompanyChargeGrantRequest>;
-export type PayTxReuseGrant = Granted<PayTxReuseGrantRequest>;
 
 /** 来访编号按升序去重，授权与结账按同一顺序比较 */
 export const sortedVisitIds = (ids: readonly number[]) => [...new Set(ids)].sort((a, b) => a - b);

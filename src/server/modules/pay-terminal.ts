@@ -33,7 +33,6 @@ import { guard, guardAny } from '../auth/guard';
 import { modeOf } from '../integrations/config';
 import { maskTail, withCallLog } from '../integrations/calls';
 import { payTerminalAdapter, type PayResult, type PayTerminal } from '../integrations/pay-terminal';
-import { consumePayTxReuseGrant } from '../auth/grants';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
@@ -408,7 +407,21 @@ export async function lockPayTxForUse(
     provider: string;
     amountCents: number;
     kind: PayPurpose;
-    target?: { visitIds: readonly number[]; tableSessionIds: readonly number[]; docNo: string; date: string; actor: Actor; reuseGrantId?: string };
+    target?: {
+      visitIds: readonly number[];
+      tableSessionIds: readonly number[];
+      docNo: string;
+      date: string;
+      actor: Actor;
+      /** 挪用的授权与核销它的函数（auth/grants 的 consumePayTxReuseGrant；由结账传进来，免得这里引授权模块成环） */
+      reuse?: {
+        grantId: string;
+        consume: (
+          tx: Tx,
+          o: { grantId: string; actor: Actor; txId: number; visitIds: readonly number[]; tableSessionIds: readonly number[]; usedRef: string },
+        ) => Promise<{ approverId: number; approverName: string; reason: string }>;
+      };
+    };
   },
 ): Promise<string> {
   const [t] = await tx<
@@ -450,11 +463,11 @@ export async function lockPayTxForUse(
                     THEN (SELECT array_agg(h.code ORDER BY h.code) FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ANY (${scopeVisits ?? []}::bigint[]))
                     ELSE (SELECT array_agg(dt.name ORDER BY dt.name) FROM table_sessions ts JOIN dining_tables dt ON dt.id = ts.table_id WHERE ts.id = ANY (${scopeTables ?? []}::bigint[])) END AS names`;
       const fromText = `${scopeVisits ? '手牌' : '桌台'} ${(from?.names ?? []).join('、')}`;
-      if (!target?.reuseGrantId) {
+      if (!target?.reuse) {
         throw conflict('PAY_TX_OTHER_TAG', `这笔扫码是${fromText}的钱，挪到这次结账要值班经理授权`, { txId: id, from: fromText });
       }
-      const g = await consumePayTxReuseGrant(tx, {
-        grantId: target.reuseGrantId,
+      const g = await target.reuse.consume(tx, {
+        grantId: target.reuse.grantId,
         actor: target.actor,
         txId: id,
         visitIds: target.visitIds,

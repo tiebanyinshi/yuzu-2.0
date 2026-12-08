@@ -8,7 +8,7 @@ import { companyReasonText } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { z } from 'zod';
-import { consumeCompanyGrant } from '../../auth/grants';
+import { consumeCompanyGrant, consumePayTxReuseGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, unprocessable } from '../../lib/errors';
@@ -317,7 +317,7 @@ export async function recordCheckoutPayments(
           docNo: a.checkoutNo,
           date: a.date,
           actor: a.ctx.actor,
-          reuseGrantId: p.reuseGrantId,
+          ...(p.reuseGrantId ? { reuse: { grantId: p.reuseGrantId, consume: consumePayTxReuseGrant } } : {}),
         },
       });
       // CX52：整笔都多了的不记收款、整笔原路退回；照样记成这张结账单用掉的（不再出现在「扫码到账未结」里）
