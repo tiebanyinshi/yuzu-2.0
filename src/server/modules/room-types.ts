@@ -71,9 +71,12 @@ const ApplyInput = z
       .object({ types: z.number().int().min(0), rooms: z.number().int().min(0) })
       .nullable()
       .default(null),
+    /** 2026-12-08 店主：「覆盖房型」可以跳过有问题的行、先写其余的（表头缺列、空文件这类整份的问题照旧拦；「只用导入的房型」要整份没有问题） */
+    skipInvalid: z.boolean().default(false),
     clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   })
   .refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['xlsxBase64'] })
+  .refine((f) => f.mode !== 'replace' || !f.skipInvalid, { message: '「只用导入的房型」要整份文件没有问题，不能跳过有问题的行', path: ['skipInvalid'] })
   .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「只用导入的房型」要先二次确认', path: ['replaceCount'] });
 
 /** 表头：第一行有「房型」「房间备注」的（模版的标题行之类在前面也认）；Excel 不只看第一张 */
@@ -310,19 +313,27 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     await lockLedger(tx);
     await lockCategories(tx);
     const p = await plan(tx, f);
-    if (p.issues.length) {
+    // 跳过有问题的行（只限覆盖）：问题落在某一行的跳过那一行；不在任何一行上的（表头、空文件、行数超限）照旧整份拦
+    const badRows = new Set(p.issues.map((i) => i.row));
+    const fileIssues = p.issues.filter((i) => !p.rows.some((row) => row.row === i.row));
+    const blocking = f.skipInvalid ? fileIssues : p.issues;
+    if (blocking.length) {
       throw unprocessable(
         'IMPORT_INVALID',
-        `有 ${p.issues.length} 处要先改好才能导入：${p.issues
+        `有 ${blocking.length} 处要先改好才能导入：${blocking
           .slice(0, 3)
           .map((i) => `第 ${i.row} 行 ${i.message}`)
           .join('；')}`,
-        { issues: p.issues },
+        { issues: blocking },
       );
     }
-    const rows = p.rows.filter((row) => !row.isNew || confirmed(row.name));
-    const skipped = p.rows.filter((row) => row.isNew && !confirmed(row.name)).map((row) => row.name);
-    if (rows.length === 0) throw unprocessable('IMPORT_NOTHING_NEW', '文件里的房型都是新房型、一个都没确认创建，没有要写的');
+    const valid = p.rows.filter((row) => !badRows.has(row.row));
+    const rows = valid.filter((row) => !row.isNew || confirmed(row.name));
+    const skipped = [
+      ...valid.filter((row) => row.isNew && !confirmed(row.name)).map((row) => row.name),
+      ...p.rows.filter((row) => badRows.has(row.row)).map((row) => `第 ${row.row} 行${row.name ? `「${row.name}」` : ''}（有问题，没写）`),
+    ];
+    if (rows.length === 0) throw unprocessable('IMPORT_NOTHING_NEW', '没有要写的：新房型一个都没勾选创建，或者其余的行都有问题');
     const { removeTypes, removeRooms } = f.mode === 'replace' ? replaceTargets(p, confirmed) : { removeTypes: [], removeRooms: [] };
     if (f.mode === 'replace' && (f.replaceCount!.types !== p.scopeTypes.length || f.replaceCount!.rooms !== p.scopeRooms.length)) {
       throw conflict('REPLACE_STALE', `确认之后房型或房间变了（现在 ${p.scopeTypes.length} 个房型 / ${p.scopeRooms.length} 间），请重新预览再确认`);
@@ -411,7 +422,7 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
       targetType: 'room_type_import',
       targetId: importId,
       detail: {
-        summary: `${summary}${skipped.length ? `；没确认、没建的新房型：${skipped.join('、')}` : ''}`,
+        summary: `${summary}${skipped.length ? `；没写入：${skipped.join('、')}` : ''}`,
         mode: f.mode,
         fileName: f.fileName,
         sha256: p.sha256,
