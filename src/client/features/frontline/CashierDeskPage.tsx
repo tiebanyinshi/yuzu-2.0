@@ -39,7 +39,7 @@ import { composing } from '../../lib/keymap';
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
-import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
+import { cashierDeskCommands, checkoutBlock, deskLeavePay, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
@@ -272,18 +272,7 @@ export function CashierDeskPage() {
     serviceFee: p?.serviceFee ?? null,
   });
 
-  /**
-   * 离开收款（Esc、换手牌、勾选同组、去补单）会清掉这次的收款明细。CX53：已扫码到账的一笔不能就这么丢下，
-   * 要么结完账，要么在收款明细里点「退回这笔」原路退给客人，才能离开。
-   */
-  const leavePay = () => {
-    if (paying && pay.rows.some((r) => !!r.payTx)) {
-      toast({ tone: 'error', title: '已扫码收了客人的钱，不能丢下这一单', body: '结完账；或点「改这几笔」，在扫码那一笔上用鼠标点「退回这笔」原路退给客人' });
-      return false;
-    }
-    setPaying(false);
-    return true;
-  };
+  const leavePay = deskLeavePay({ paying, pay, toast, setPaying }); // CX53：收了扫码的钱不能丢下离开
 
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
   const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
@@ -604,7 +593,11 @@ export function CashierDeskPage() {
     if (op.locked) return;
     if (settle.reviewing) return void (settle.close(), setShowRows(true)); // 结清汇总按 Esc：回去改收款，收款明细展开着（CX41）
     if (payStep?.kind === 'scan' && scanWaiting)
-      return toast({ tone: 'info', title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果', body: scan.uncertain ? '先点「查回」，查不到点「撤销这次扫码」，再换方式' : '出结果以后再退；客人不付了点「撤销这次扫码」' });
+      return toast({
+        tone: 'info',
+        title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果',
+        body: scan.uncertain ? '先点「查回」，查不到点「撤销这次扫码」，再换方式' : '出结果以后再退；客人不付了点「撤销这次扫码」',
+      });
     autoSubmit.current = false;
     setPayText('');
     if (payStep) setPayStep(null);

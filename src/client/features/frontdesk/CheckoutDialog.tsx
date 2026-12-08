@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { invalidateRevenue, useBusinessToday } from '../../lib/revenue';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ShieldCheck, Ticket, Undo2 } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS, checkoutMatches, isFreeTicket, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type RefundShiftOptions, type RefundSummary } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
@@ -23,7 +23,7 @@ import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PrintButton } from '../print/PrintButton';
 import { RefundDrawerPicker } from '../shift/RefundDrawerPicker';
 import { NetPrintButton } from '../print/NetPrintButton';
-import { SHIFT_ERRORS, shiftKeys, ShiftGate, StartShiftForm, useShiftReady } from '../shift/ShiftGate';
+import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
 import { pendingFor, useFrontdeskPending } from './pending';
 import { CheckoutReceipt, isTableCheckout } from './CheckoutReceipt';
 import { RefundPanel, RefundsList } from './RefundPanel';

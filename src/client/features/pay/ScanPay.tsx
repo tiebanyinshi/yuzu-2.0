@@ -427,9 +427,7 @@ export function ScanRefundButton({ tx, disabled, onRefunded }: { tx: PayTxView; 
               toast({ tone: 'success', title: '已提交原路退回', body: '这一笔已从收款里去掉' });
               onRefunded();
             })
-            .catch((e: unknown) =>
-              toast({ tone: 'error', title: errorMessage(e), body: e instanceof UncertainError ? '没收到结果：再点一次「退回这笔」，同一笔只会退一次' : undefined }),
-            )
+            .catch((e: unknown) => toast({ tone: 'error', title: errorMessage(e), body: e instanceof UncertainError ? '没收到结果：再点一次「退回这笔」，同一笔只会退一次' : undefined }))
             .finally(() => {
               setBusy(false);
               void qc.invalidateQueries({ queryKey: payKeys.open });
@@ -608,7 +606,15 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: bo
           <div className="space-y-2">
             <div role="radiogroup" aria-label="怎么退的" className="flex flex-wrap gap-1.5" data-testid="pay-refund-offline-method">
               {PAY_OFFLINE_METHODS.map((m) => (
-                <Button key={m} size="sm" role="radio" aria-checked={offlineMethod === m} variant={offlineMethod === m ? 'primary' : 'secondary'} onClick={() => setOfflineMethod(m)} data-testid={`pay-refund-offline-method-${m}`}>
+                <Button
+                  key={m}
+                  size="sm"
+                  role="radio"
+                  aria-checked={offlineMethod === m}
+                  variant={offlineMethod === m ? 'primary' : 'secondary'}
+                  onClick={() => setOfflineMethod(m)}
+                  data-testid={`pay-refund-offline-method-${m}`}
+                >
                   {PAYMENT_METHOD_LABELS[m]}
                 </Button>
               ))}

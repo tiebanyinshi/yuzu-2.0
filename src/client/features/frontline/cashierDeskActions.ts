@@ -851,6 +851,21 @@ export function cashierDeskCommands({
 }
 
 /**
+ * 离开收款（Esc、换手牌、勾选同组、去补单）会清掉这次的收款明细。CX53：已扫码到账的一笔不能就这么丢下，
+ * 要么结完账，要么在收款明细里点「退回这笔」原路退给客人，才能离开。返回能不能离开。
+ */
+export function deskLeavePay({ paying, pay, toast, setPaying }: { paying: boolean; pay: ReturnType<typeof usePayRows>; toast: ReturnType<typeof useToast>; setPaying: (x: boolean) => void }) {
+  return () => {
+    if (paying && pay.rows.some((r) => !!r.payTx)) {
+      toast({ tone: 'error', title: '已扫码收了客人的钱，不能丢下这一单', body: '结完账；或点「改这几笔」，在扫码那一笔上用鼠标点「退回这笔」原路退给客人' });
+      return false;
+    }
+    setPaying(false);
+    return true;
+  };
+}
+
+/**
  * 扫码支付（接柚子现成的扫码收款接口）：正在扣、等客人输密码、结果不确定各一种状态；到账以后记成一笔锁定的收款。
  * 通道开没开（scanOn）、等扫码那一步（payStep）还在 CashierDeskPage 里。
  */
