@@ -39,7 +39,7 @@ const cashCheckout = async (cookie: string, method: 'cash' | 'wechat' = 'cash') 
     clientKey: randomUUID(),
     visitIds: [id],
     expectedTotal: pre.totalAmount,
-    payments: [{ method, amount: pre.totalAmount }],
+    payments: [{ method, amount: pre.totalAmount, ...(method === 'cash' ? {} : { ref: '420000202612080001' }) }],
   });
   expect(c.status, JSON.stringify(c.body)).toBe(200);
   return c.body as { id: number; checkoutNo: string; totalAmount: number };
