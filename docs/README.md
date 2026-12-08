@@ -459,6 +459,7 @@
 - [`releases/v8.4.38.md`](releases/v8.4.38.md)：v8.4.38 · 收银台改版第 2 批（2b-2）：命令改名与补齐、状态条、提醒折叠、快捷键表
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.41.md`](releases/v8.4.41.md)：v8.4.41 · 收银台改版第 3 批（③a）：日报加的几类、每类完整清单、按收银员分
+- [`releases/v8.4.42.md`](releases/v8.4.42.md)：v8.4.42 · 收银台改版第 3 批（③b-1）：交班盲点默认开、收银台新建协议单位要填额度
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
