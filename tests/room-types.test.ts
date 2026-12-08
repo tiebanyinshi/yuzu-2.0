@@ -201,3 +201,31 @@ describe('房型台账：写入（第二批）', () => {
     expect(list.length).toBe(4);
   });
 });
+
+// 2026-12-08 店主：预览有问题的行时勾了新房型找不到保存。「覆盖房型」可以跳过有问题的行、先写其余的；整份的问题与「只用导入的房型」照旧拦
+describe('房型台账：跳过有问题的行（覆盖）', () => {
+  it('不跳过整份拒绝；跳过时只写没问题的行、导入记录写明跳过了哪一行；只用导入的房型不能跳过；表头缺列跳过也拦', async () => {
+    const csv = TPL_CSV(['跳过甲房,2间,,,SPA,房态中心,"单人间：S330、S331（2间）",', '跳过乙房,3间,,,SPA,房态中心,"单人间：S332、S333（2间）",', '跳过丙房,1间,,,SPA,房态中心,"S331（1间）",']);
+    const p = await preview({ fileName: 'rt.csv', csv });
+    expect(p.body.issues.map((i) => i.row).sort()).toEqual([3, 4]);
+    const confirmNew = ['跳过甲房', '跳过乙房', '跳过丙房'];
+
+    const whole = await write(csv, { confirmNew });
+    expect(whole.status).toBe(422);
+    expect((whole.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_INVALID');
+
+    const replace = await write(csv, { confirmNew, mode: 'replace', replaceCount: p.body.replace, skipInvalid: true });
+    expect(replace.status).toBe(400);
+
+    const r = await write(csv, { confirmNew, skipInvalid: true });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdTypes: 1, createdRooms: 2, skippedTypes: ['第 3 行「跳过乙房」（有问题，没写）', '第 4 行「跳过丙房」（有问题，没写）'] });
+    expect((await ctx.sql<{ name: string }[]>`SELECT name FROM room_categories WHERE name LIKE '跳过%' ORDER BY name`).map((x) => x.name)).toEqual(['跳过甲房']);
+    expect((await ctx.sql<{ code: string }[]>`SELECT code FROM spaces WHERE code IN ('S330', 'S331', 'S332', 'S333') ORDER BY code`).map((x) => x.code)).toEqual(['S330', 'S331']);
+
+    const onlyBad = await write(TPL_CSV(['跳过乙房,3间,,,SPA,房态中心,"单人间：S332、S333（2间）",']), { confirmNew, skipInvalid: true });
+    expect((onlyBad.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_NOTHING_NEW');
+    const noHeader = await write(['房型,总数', '跳过丁房,1间'].join('\r\n'), { confirmNew: ['跳过丁房'], skipInvalid: true });
+    expect((noHeader.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_INVALID');
+  });
+});
