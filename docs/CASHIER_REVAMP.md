@@ -151,7 +151,7 @@
 - 迁移 `930_shift_blind_default.sql`：全公司与各门店存着 `false` 的改成 `true`，前台规则的其余各项不动；回滚只去掉迁移记录（分不出哪些是店里自己打开的）。正式服还没营业（CX00），不做过渡。
 - 开着时与 8.2.30 一样：没提交实点的当班的人看不到应有现金、长短款与当天按收款方式的合计（`SHIFT_BLIND`），交班要先提交实点（`BLIND_COUNT_REQUIRED`）；有「查看历史营业日」的照旧直接看。
 - 演示数据（`seed-billing`）的交班先提交实点再交班。
-- 用例：`tests/helpers.ts` 的 `setup` 给按旧口径写的用例关上（和「收款前先开班」等一样），默认开与迁移由 `tests/cashier-cx72-75.test.ts` 单独验证；前台演示数据的固定预期照演示库写（开）。
+- 用例：`tests/helpers.ts` 的 `setup` 给按旧口径写的用例关上（和「收款前先开班」等一样），默认开由 `tests/cashier-cx72-75.test.ts`、迁移由 `tests/upgrade-shift-blind.test.ts` 单独验证；前台演示数据的固定预期照演示库写（开）。
 
 ### 6.2 收银台新建协议单位（CX75）
 

@@ -1,8 +1,7 @@
 // 收银台改版第 3 批 ③b-1（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 6 节）：
-//   · CX72 交班盲点默认开：没存过前台规则的库直接是开的；收银员没提交实点交不了班、看不到应有现金；迁移 930 把存着 false 的改成 true，其余各项不动；
+//   · CX72 交班盲点默认开：没存这一项的库直接是开的；收银员没提交实点交不了班、看不到应有现金（迁移 930 见 tests/upgrade-shift-blind.test.ts）；
 //   · CX75 收银台新建协议单位必须填挂账额度（服务端也拦），ERP 照旧可以不限；新建的协议单位进每天的敏感操作日报（不算金额，写额度与在哪建的）。
 
-import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SensitiveOpsReport } from '../src/shared/sensitive-ops';
 import { api, setup, type TestContext } from './helpers';
@@ -38,23 +37,6 @@ describe('交班盲点默认开（CX72）', () => {
     const closed = await api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${id}/close`, { countedCash: 20000, expectedCash: 20000 });
     expect(closed.status, JSON.stringify(closed.body)).toBe(200);
     expect(closed.body.status).toBe('closed');
-  });
-
-  it('迁移 930：全公司与门店单独存着 false 的改成 true，前台规则的其余各项不动；存着 true 的、没存这一项的不动', async () => {
-    const migration = readFileSync(new URL('../src/server/migrations/930_shift_blind_default.sql', import.meta.url), 'utf8');
-    await ctx.sql`INSERT INTO settings (key, value) VALUES ('frontdesk_rules', ${ctx.sql.json({ shiftBlind: false, bigChangeCents: 30000 })})
-                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-    const [store] = await ctx.sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('CX72', '盲点分店', (SELECT min(id) FROM legal_entities)) RETURNING id`;
-    await ctx.sql`INSERT INTO store_settings (store_id, key, value) VALUES (${store!.id}, 'frontdesk_rules', ${ctx.sql.json({ shiftBlind: false, roundOff: 'jiao' })})`;
-    await ctx.sql.unsafe(migration);
-    const [global] = await ctx.sql<{ value: Record<string, unknown> }[]>`SELECT value FROM settings WHERE key = 'frontdesk_rules'`;
-    expect(global!.value).toEqual({ shiftBlind: true, bigChangeCents: 30000 });
-    const [own] = await ctx.sql<{ value: Record<string, unknown> }[]>`SELECT value FROM store_settings WHERE store_id = ${store!.id} AND key = 'frontdesk_rules'`;
-    expect(own!.value).toEqual({ shiftBlind: true, roundOff: 'jiao' });
-    // 再跑一次不变；店里之后自己关上的照样能关
-    await ctx.sql.unsafe(migration);
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { shiftBlind: false })).body.shiftBlind).toBe(false);
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { shiftBlind: true })).body.shiftBlind).toBe(true);
   });
 });
 
