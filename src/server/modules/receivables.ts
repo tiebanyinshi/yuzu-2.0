@@ -26,6 +26,7 @@ import {
   type ArTodo,
   type PlatformReceivable,
 } from '@shared/ar';
+import { businessDateOf } from '@shared/business-date';
 import { COUPON_PLATFORM_LABELS, COUPON_PLATFORMS, type CouponPlatform } from '@shared/checkout';
 import { formatYuan } from '@shared/money';
 import { isUniqueViolation, type Db, type Tx } from '../db';
@@ -57,6 +58,8 @@ const AccountInput = z.object({
   active: z.boolean().default(true),
   note: z.string().trim().max(200, '备注最多 200 个字').default(''),
 });
+/** 新建时多带一项：从哪里建的（收银台改版 CX75：结账挂账时在收银台新建的，必须填挂账额度；新建的都进日报） */
+const CreateInput = AccountInput.extend({ from: z.enum(['erp', 'checkout']).default('erp') });
 const UpdateInput = AccountInput.extend({ expectedVersion: z.number('缺少版本号，请刷新后再改').int().positive() });
 
 /** 每笔挂账还没结清的（扣掉没冲销的回款核销） */
@@ -86,11 +89,14 @@ export async function accountOptions(db: Db): Promise<ArAccountOption[]> {
 async function saveAccount(deps: Deps, id: number | null, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   try {
     if (id === null) {
-      const a = parse(AccountInput, raw);
+      const a = parse(CreateInput, raw);
+      if (a.from === 'checkout' && a.creditLimitCents === null) throw badRequest('收银台新建的协议单位要填挂账额度', { field: 'creditLimitCents' });
+      // 记营业日：每天的敏感操作日报按它列新建的协议单位（CX75）
+      const businessDate = businessDateOf(new Date(), deps.config.timezone, (await loadSettings(deps.sql)).businessDayStartHour);
       const [row] = await deps.sql<{ id: number }[]>`
         INSERT INTO ar_accounts (code, name, contact, phone, credit_limit_cents, active, note, created_by)
         VALUES (${a.code}, ${a.name}, ${a.contact}, ${a.phone}, ${a.creditLimitCents}, ${a.active}, ${a.note}, ${actor.id}) RETURNING id`;
-      await writeAudit(deps.sql, { staffId: actor.id, action: 'ar_unit', targetType: 'ar_account', targetId: row!.id, detail: { op: 'create', ...a }, ip });
+      await writeAudit(deps.sql, { staffId: actor.id, action: 'ar_unit', targetType: 'ar_account', targetId: row!.id, detail: { op: 'create', ...a }, ip, businessDate });
       return Number(row!.id);
     }
     const a = parse(UpdateInput, raw);

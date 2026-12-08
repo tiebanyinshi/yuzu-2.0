@@ -4,7 +4,7 @@
 // 8.3.35（I20）：结账单开票码的对外地址（客人手机能打开的柚子地址），空着不打开票码。
 //下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
 import { useEffect, useState } from 'react';
-import type { FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LINE_DISCOUNT_TIERS, type LineDiscountFloors } from '@shared/line-discount';
 import { centsToInput, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
@@ -21,7 +21,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   // 8.2.30：港元汇率（空 = 不收港元）、大额找零门槛、交班盲点
   const [rate, setRate] = useState('');
   const [bigChange, setBigChange] = useState('');
-  const [blind, setBlind] = useState(false);
+  const [blind, setBlind] = useState(DEFAULT_FRONTDESK_RULES.shiftBlind);
   // 8.3.31 D2：解锁结账锁单、门票一键降档要不要经理授权
   const [unlockAuth, setUnlockAuth] = useState(false);
   const [downgradeAuth, setDowngradeAuth] = useState(false);
@@ -36,7 +36,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setDepositMax(centsToInput(rules.tagDepositMaxCents ?? MAX_TAG_DEPOSIT));
     setRate(rules.hkdRatePpm ? rateText(rules.hkdRatePpm) : '');
     setBigChange(centsToInput(rules.bigChangeCents ?? 50000));
-    setBlind(rules.shiftBlind ?? false);
+    setBlind(rules.shiftBlind ?? DEFAULT_FRONTDESK_RULES.shiftBlind);
     setUnlockAuth(rules.billUnlockRequireAuth ?? false);
     setDowngradeAuth(rules.ticketDowngradeRequireAuth ?? false);
     setQrBase(rules.invoiceQrBaseUrl ?? '');

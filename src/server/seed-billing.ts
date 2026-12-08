@@ -27,7 +27,7 @@ import { insertGrant } from './auth/grants';
 import { withShiftOptional } from './demo/shift-rule';
 import { createMember } from './modules/members';
 import { loadSettings } from './modules/settings';
-import { closeShift, getShift, startShift } from './modules/shifts';
+import { closeShift, getShift, startShift, submitBlindCount } from './modules/shifts';
 import { createStaff } from './modules/staff';
 import { recharge } from './modules/wallet';
 import { DEMO_ITEMS, DEMO_PASSWORD } from './seed';
@@ -196,7 +196,9 @@ async function seedBilling(sql: Sql, config: AppConfig, options: { now?: Date })
   );
 
   // ⑦ 陈茵交班：应有现金 = 备用金 500 + 现金结账 521 + 557（⑤ 原单，之后由张经理反结账）+ 500（⑥）= 2078；实点 2068（短款 10 元）
+  // 收银台改版 CX72 起交班盲点默认开：先提交实点，再交班（实点与提交的一致）
   const { summary } = await getShift(sql, cashierShift.id, ago(2));
+  await submitBlindCount(deps, cashierShift.id, { countedCash: summary.cash.expected - 1000 }, as(cashier, 2));
   await closeShift(deps, cashierShift.id, { countedCash: summary.cash.expected - 1000, expectedCash: summary.cash.expected, note: '演示：短款 10 元，找零时多找' }, as(cashier, 2));
 
   const [stats] = await sql<{ checkouts: number; voided: number }[]>`

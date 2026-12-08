@@ -88,7 +88,7 @@ export interface FrontdeskRules {
   hkdRatePpm: number | null;
   /** 大额找零（8.2.30，CM-4）：现金找零超过多少（分）要多确认一次；找零超过应收的 2 倍也要确认 */
   bigChangeCents: number;
-  /** 交班盲点（8.2.30，CM-9）：开了以后交班页先填实点、提交前不显示应有现金与差额；默认关 */
+  /** 交班盲点（8.2.30，CM-9）：开了以后交班页先填实点、提交前不显示应有现金与差额；默认开（收银台改版 CX72，店主 2026-12-07） */
   shiftBlind: boolean;
   /**
    * 结账单开票二维码（8.3.35 I20、D5）：客人手机能打开的柚子地址（例如 https://yuzu.example.com），扫码页是「地址 + /p/invoice/令牌」；
@@ -171,7 +171,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   ticketDowngradeRequireAuth: false,
   hkdRatePpm: null,
   bigChangeCents: 50000,
-  shiftBlind: false,
+  shiftBlind: true,
   invoiceQrBaseUrl: '',
   cabinetParity: 'none',
   serviceFeeBp: 0,

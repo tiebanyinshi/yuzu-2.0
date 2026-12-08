@@ -837,6 +837,7 @@ function PayRowEditor({
             </span>
           )}
           <AccountDialog
+            fromCheckout
             editing={newAccount ? 'new' : null}
             onClose={() => setNewAccount(false)}
             onSaved={(a) => {

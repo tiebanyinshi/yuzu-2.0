@@ -594,6 +594,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '911_room_type_import_validate.sql',
   '920_org_layout_op.sql',
   '921_org_layout_op_validate.sql',
+  '930_shift_blind_default.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

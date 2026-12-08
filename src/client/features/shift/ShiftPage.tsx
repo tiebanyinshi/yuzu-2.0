@@ -21,13 +21,13 @@ import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift, useDrawerBoard } from './ShiftGate';
 import { formatHkd } from '@shared/cashier-v8230';
-import type { FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { HandoverList } from '../frontdesk/CashierRequests';
 
-/** 门店开没开交班盲点（8.2.30）：取不到规则时按没开 */
+/** 门店开没开交班盲点（8.2.30）：取不到规则时按默认（CX72 起默认开；应有现金给不给由服务端定） */
 function useCashBlind(): boolean {
   const q = useQuery({ queryKey: ['frontdesk', 'rules'], queryFn: () => api.get<FrontdeskRules>('/api/frontdesk/rules'), staleTime: 60_000, retry: false });
-  return q.data?.shiftBlind ?? false;
+  return q.data?.shiftBlind ?? DEFAULT_FRONTDESK_RULES.shiftBlind;
 }
 
 // 交班（店主 #11，2026-10-29 签认）：开班登记备用金 → 当班期间系统按本人经办的结账与充值汇总 → 交班时实点现金，记下长款 / 短款。

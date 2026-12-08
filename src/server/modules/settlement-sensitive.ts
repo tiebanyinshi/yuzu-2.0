@@ -2,7 +2,7 @@
 // 和日结「异常与提醒」里原来那几类一样，按营业日一笔一行列出来，带上经办人（CX71 按收银员分一节）。
 //   · 只读、不锁行，在日结的只读快照里跟着 computeSettlement 一起算；都按当前门店。
 //   · 作废了的（团购券作废、挂账作废、自动抹零在反结账时撤下……）照样列出、写「已作废」，金额记空（不算进合计）。
-//   · 还没做出来的几类（撤下会员、预授权、经理授权按手机号挂会员、没入账的钱挪作他用）随各自那一批加。
+//   · 还没做出来的几类（撤下会员、预授权、经理授权按手机号挂会员、没入账的钱挪作他用）随各自那一批加；新建协议单位是 CX75（③b）。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
@@ -91,6 +91,26 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       amount: voided ? null : Number(ch.amount),
       staffName: ch.staffName,
       description: `挂「${ch.accountName}」${formatYuan(Number(ch.amount))}${ch.signer ? ` · 签字 ${ch.signer}` : ''} · ${ch.staffName}${voidedNote(voided)}`,
+    });
+  }
+
+  // 新建的协议单位（CX75）：这一天建的，收银台结账挂账时建的与 ERP 建的都列；不算金额，写额度
+  const units = await db<{ at: string; code: string; name: string; creditLimit: string | null; origin: string | null; staffName: string | null }[]>`
+    SELECT a.created_at AS at, a.detail->>'code' AS code, a.detail->>'name' AS name, a.detail->>'creditLimitCents' AS credit_limit,
+           a.detail->>'from' AS origin, s.display_name AS staff_name
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.action = 'ar_unit' AND a.detail->>'op' = 'create' AND a.business_date = ${date} AND a.store_id = ${sid()}
+    ORDER BY a.created_at, a.id`;
+  for (const u of units) {
+    const staff = u.staffName ?? '—';
+    out.push({
+      kind: 'ar_unit_new',
+      at: u.at,
+      docNo: u.code,
+      memberName: null,
+      amount: null,
+      staffName: u.staffName,
+      description: `新建「${u.name}」· 挂账额度 ${u.creditLimit ? formatYuan(Number(u.creditLimit)) : '不限'} · ${u.origin === 'checkout' ? '收银台结账时建' : 'ERP 建'} · ${staff}`,
     });
   }
 
