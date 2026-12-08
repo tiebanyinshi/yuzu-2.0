@@ -974,6 +974,28 @@ export interface FaceReviewSaved {
   enrollment: FaceEnrollment;
   replayed: boolean;
 }
+/** 人脸审核一次最多批量处理几份（店主 2026-12-08：批量通过、批量退回） */
+export const FACE_BATCH_MAX = 200;
+/** 两两相似度低于这个、或者有一张质量不合格、旧流程录的、录入时没量质量的：批量时要先看照片，不进「全选」 */
+export const FACE_SIMILARITY_HINT = 0.6;
+/** 批量审核的结果：done 是这次改了状态的几份；skipped 是没动的（已经被处理过、不在这家门店），原样重提时为空 */
+export interface FaceReviewBatchSaved {
+  done: number;
+  reviewed: { id: number; staffName: string }[];
+  skipped: { id: number; staffName: string | null; reason: string }[];
+  replayed: boolean;
+}
+/** 一份录入批量审核时要不要先看照片、为什么（没问题返回 null） */
+export function faceReviewFlag(e: Pick<FaceEnrollment, 'v2' | 'quality'>): string | null {
+  if (!e.v2) return '旧流程录的，没有人脸特征';
+  if (!e.quality) return '录入时没量质量';
+  const bad = e.quality.photos.findIndex((p) => !p.ok);
+  if (bad >= 0) return `${FACE_PHOTO_LABELS[bad] ?? '有一张'}照片${e.quality.photos[bad]!.issues.join('、') || '质量不合格'}`;
+  const sim = e.quality.minPairSimilarity;
+  if (sim === null || sim === undefined) return '没算出三张的相似度';
+  if (sim < FACE_SIMILARITY_HINT) return `三张两两相似度只有 ${sim.toFixed(2)}`;
+  return null;
+}
 export interface FaceEnrollSaved {
   enrollment: FaceEnrollment;
   replayed: boolean;

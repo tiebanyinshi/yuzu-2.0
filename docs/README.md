@@ -166,6 +166,7 @@
 - [`STUDIO_MP.md`](STUDIO_MP.md)：工作台 · 小程序的版面格式（8.1.2，给小程序线）
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理
+- [`TECH_DEPT_1208.md`](TECH_DEPT_1208.md)：技师部前端需求汇总（12.08）：验收单
 - [`TECH_RANKING.md`](TECH_RANKING.md)：技师榜单（店主 2026-11-24《技师榜单模块需求说明》）
 - [`TECH_V1202.md`](TECH_V1202.md)：技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
 - [`TEST_AUDIT.md`](TEST_AUDIT.md)：用例体检（2026-11-18，工程治理三期）
@@ -462,6 +463,8 @@
 - [`releases/v8.4.41.md`](releases/v8.4.41.md)：v8.4.41 · 收银台改版第 3 批（③a）：日报加的几类、每类完整清单、按收银员分
 - [`releases/v8.4.42.md`](releases/v8.4.42.md)：v8.4.42 · 收银台改版第 3 批（③b-1）：交班盲点默认开、收银台新建协议单位要填额度
 - [`releases/v8.4.43.md`](releases/v8.4.43.md)：v8.4.43 · 收银台改版第 3 批（③b-2）：手工电子支付必填参考号、扫码通道正常时不能手工登记微信 / 支付宝
+- [`releases/v8.4.45.md`](releases/v8.4.45.md)：v8.4.45 · 空间台账房型导入：新房型多选一键创建、勾选后页面空白；同版合入技师部 12.08 需求
+- [`releases/v8.4.46.md`](releases/v8.4.46.md)：v8.4.46 · 人脸审核：批量通过、批量退回（退回原因员工看得到）
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时

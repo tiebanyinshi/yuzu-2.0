@@ -120,3 +120,41 @@ test.describe('空间台账：房型台账新房型多选', () => {
     await expect(page.getByTestId(`room-type-pick-${last}`).locator('input')).toBeChecked();
   });
 });
+
+test.describe('空间台账：房型台账有问题的行', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  // 2026-12-08 店主：预览里有一行有问题时整块「写入」不显示，勾了新房型找不到保存。现在写入一直在，写明为什么不能点；覆盖可以跳过有问题的行
+  test('有问题的行：写入按钮在、写明原因；勾「跳过有问题的行」与新房型后写入，只建没问题的', async ({ page }) => {
+    const stamp = String(Date.now()).slice(-4);
+    const good = `好行房${stamp}`;
+    const bad = `坏行房${stamp}`;
+    await page.goto('/login');
+    await page.fill('#username', 'linlan');
+    await page.fill('#password', 'yuzu2026');
+    await page.getByRole('button', { name: '登录' }).click();
+    await passPortal(page);
+    await page.goto('/admin/spaces/import');
+    const csv = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注', `${good},1间,,,SPA,房态中心,"单人间：Q3${stamp}1（1间）"`, `${bad},3间,,,SPA,房态中心,"单人间：Q3${stamp}2（1间）"`].join('\r\n');
+    await page.getByTestId('room-type-file').setInputFiles({ name: `bad-${stamp}.csv`, mimeType: 'text/csv', buffer: Buffer.from(`﻿${csv}`, 'utf8') });
+    await page.getByTestId('room-type-preview').click();
+    await expect(page.getByTestId(`room-type-row-issues-${bad}`)).toContainText('总间数与房间明细不符');
+    await expect(page.getByTestId(`room-type-confirm-${bad}`)).toHaveCount(0);
+
+    const apply = page.getByTestId('room-type-apply');
+    await expect(apply).toBeVisible();
+    await expect(apply).toBeDisabled();
+    await expect(page.getByTestId('room-type-why-not')).toContainText('跳过有问题的行');
+
+    await page.getByTestId('room-type-skip-invalid').getByText('跳过有问题的 1 行').click();
+    await expect(page.getByTestId('room-type-why-not')).toContainText('还没勾选要创建的新房型');
+    await page.getByTestId(`room-type-pick-${good}`).click();
+    await expect(page.getByTestId('room-type-why-not')).toHaveCount(0);
+    await apply.click();
+    await expect(page.getByText('更新 0 / 新建 1 / 未变 0').first()).toBeVisible();
+    await expect(page.getByTestId('room-type-history')).toContainText(`bad-${stamp}.csv`);
+    const spaces = (await (await page.request.get('/api/admin/spaces')).json()) as { spaces: { code: string; active: boolean }[] };
+    expect(spaces.spaces.find((s) => s.code === `Q3${stamp}1`)?.active).toBe(true);
+    expect(spaces.spaces.find((s) => s.code === `Q3${stamp}2`)).toBeUndefined();
+  });
+});

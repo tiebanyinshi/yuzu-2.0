@@ -194,6 +194,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
   oa_org_layout: ['hr.org', 'staff.manage'],
+  // 人脸审核批量通过、批量退回：与审核接口一致
+  oa_face_review_batch: ['hr.attendance'],
   // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
   gf_create: [],
   gf_act: [],
@@ -314,6 +316,8 @@ const READ: Record<ErpOpType, Permission[]> = {
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
   oa_org_layout: ['hr.org', 'staff.manage'],
+  // 人脸审核批量通过、批量退回：与审核接口一致
+  oa_face_review_batch: ['hr.attendance'],
   // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
   gf_create: [],
   gf_act: [],
