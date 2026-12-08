@@ -69,7 +69,7 @@ beforeAll(async () => {
     ['B1', '甲'],
     ['B2', '乙'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo, name, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo, name, gender: 'female', grade: 'professional' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
   }
   for (const t of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body.technicians as { id: number; techNo: string }[]) tech[t.techNo] = t.id;

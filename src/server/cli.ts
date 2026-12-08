@@ -136,7 +136,7 @@ import { priceAudit } from './modules/price-catalog/audit';
 import { importTechnicians } from './modules/technician-import';
 import { parseGradeMap, parseTechnicianTable } from '@shared/technician-import';
 import { csvToTable } from '@shared/csv-read';
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import { TECH_GRADE_LABELS, type TechGrade } from '@shared/technicians';
 import { readXlsx } from './lib/xlsx-read';
 import { STORE_HAND_TAGS_CSV } from './demo/hand-tags-2026-10-27';
 import { importHandTags } from './modules/frontdesk/tags';
@@ -750,7 +750,7 @@ async function main() {
         case 'import-technicians': {
           // 8.1.35 福田迁移第二批（docs/FUTIAN_MIGRATION.md 第 2.4 节）：旧系统「技师导入模板」（xlsx 或 csv），配 --store 导到那家店
           const file = args.find((a, i) => !a.startsWith('--') && !['--skip-group', '--grade-map'].includes(args[i - 1] ?? ''));
-          if (!file) throw new Error('用法：import-technicians <技师导入模板.xlsx|csv> [--store 门店代码] [--grade-map 一星=标准,五星=专业] [--skip-group 测试组,培训组] [--skip-invalid] [--apply]');
+          if (!file) throw new Error('用法：import-technicians <技师导入模板.xlsx|csv> [--store 门店代码] [--grade-map 一星=专业,五星=资深] [--skip-group 测试组,培训组] [--skip-invalid] [--apply]');
           await prepareDb(sql, config);
           const gradeMap = parseGradeMap(flag(args, 'grade-map') ?? '');
           if (typeof gradeMap === 'string') throw new Error(gradeMap);
@@ -763,7 +763,7 @@ async function main() {
           console.log(
             `表里 ${r.total} 位（问题行另计 ${parsed.errors.length}）：新建 ${r.created} 位（${
               Object.entries(r.byGrade)
-                .map(([g, n]) => `${PRICE_TIER_LABELS[g as PriceTier]} ${n}`)
+                .map(([g, n]) => `${TECH_GRADE_LABELS[g as TechGrade]} ${n}`)
                 .join('、') || '无'
             }），技师号已有跳过 ${r.existing.length} 位，按组别跳过 ${r.skippedByGroup} 位`,
           );

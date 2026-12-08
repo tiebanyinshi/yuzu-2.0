@@ -32,13 +32,13 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router';
 import { awayUntilText } from '@shared/away-lock';
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import type { PriceTier } from '@shared/catalog';
 import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide, type PoolTechnician } from '@shared/pool';
-import { CALL_TYPE_LABELS, canServe, type CallType } from '@shared/technicians';
+import { CALL_TYPE_LABELS, canServe, TECH_TIER_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
@@ -246,7 +246,7 @@ export function PoolDeskPage() {
       const v = await kit.askFor({
         title: `${it.name} · 选价格档`,
         prompt: '这一项有几档价（价格不跟技师等级时要选）',
-        options: it.prices.map((p) => ({ label: `${PRICE_TIER_LABELS[p.tier]} ${formatYuan(p.price)}`, value: p.tier })),
+        options: it.prices.map((p) => ({ label: `${TECH_TIER_LABELS[p.tier]} ${formatYuan(p.price)}`, value: p.tier })),
       });
       if (v === null) return;
       tier = v as PriceTier;
@@ -851,7 +851,7 @@ export function PoolDeskPage() {
             side={side}
             item={item}
             unit={price?.unit ?? null}
-            tierLabel={item && order?.tier && needsTier(item, tierByGrade) ? PRICE_TIER_LABELS[order.tier] : null}
+            tierLabel={item && order?.tier && needsTier(item, tierByGrade) ? TECH_TIER_LABELS[order.tier] : null}
             techLine={techLine}
             itemsHint={items.length ? `输首字母或点下面的项目（价目表里需要技师的，「${POOL_CATEGORY}」分类在前）` : noItemsText(side)}
             noItems={!items.length && !!catalog.data}

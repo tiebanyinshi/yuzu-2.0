@@ -196,6 +196,7 @@ import { registerPlatformRoutes } from './modules/platform-redemptions';
 import { registerGuideRoutes } from './modules/guide';
 import { registerLocationRoutes } from './modules/locations';
 import { registerCommissionRoutes } from './modules/commission';
+import { registerCommissionCallRoutes } from './modules/commission-calls';
 import { registerTechnicianStatsRoutes } from './modules/technician-stats';
 import { registerTechnicianTimeoutRoutes } from './modules/technician-timeouts';
 import { registerTechnicianStaffRoutes } from './modules/technician-staff-leave';
@@ -606,6 +607,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerGuideRoutes(app, deps);
   registerLocationRoutes(app, deps);
   registerCommissionRoutes(app, deps);
+  registerCommissionCallRoutes(app, deps);
   // 8.2.2 技师：扩钟与十天业绩统计、每月任务；网页导入技师
   registerTechnicianStatsRoutes(app, deps);
   registerTechnicianTimeoutRoutes(app, deps);

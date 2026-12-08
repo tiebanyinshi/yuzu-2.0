@@ -73,7 +73,7 @@ beforeAll(async () => {
   for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 30, width: 3, zone: 'female' })).status).toBe(200);
   spaCategory = Number((await board()).categories.find((c) => c.name === 'SPA 房')!.id);
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '01', name: '技师01', gender: 'female', grade: 'standard' });
+  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '01', name: '技师01', gender: 'female', grade: 'professional' });
   tech = t.body.technicians[0].id;
   expect(tech).toBeGreaterThan(0);
 });

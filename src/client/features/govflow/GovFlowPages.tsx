@@ -375,7 +375,7 @@ function DocDetailPage({ id }: { id: number }) {
       {d.docType === 'sku_batch' && <SkuBatchReviewPanel doc={d} onDecisions={setDecisions} />}
       {d.docType === 'petty_purchase' && <PettyActions doc={d} onDone={() => q.refetch()} />}
       {d.docType === 'hr_batch' && <HrBatchPanel doc={d} meta={meta.data} onDone={() => q.refetch()} />}
-      {d.docType === 'payment' && <PaymentPanel doc={d} meta={meta.data} onDone={() => q.refetch()} />}
+      {d.docType === 'payment' && <PaymentPanel doc={d} onDone={() => q.refetch()} />}
       {d.docType === 'contract' && <ContractPanel doc={d} meta={meta.data} onDone={(next) => (next ? navigate(`/oa/gov/${next}`) : q.refetch())} />}
       {typeof d.payload.supplierId === 'number' && (
         <Link to={`/oa/gov/suppliers/${d.payload.supplierId}`} className="block text-[14px] font-semibold text-pine">
@@ -628,7 +628,7 @@ function SpecialDialog({ meta, docId, onClose }: { meta: GfMeta; docId: number |
       open
       onClose={onClose}
       title="登记微信特批"
-      description="紧急事项两人微信确认后在这里登记，同时上传微信里的 OK 截图；1 个工作日内补登需求说明；关联原事项的不重复审批"
+      description="紧急事项两人微信确认后在这里登记，同时上传微信里的 OK 截图；确认日起 5 个工作日内（「流程与阈值」可改）补登需求说明；关联原事项的不重复审批"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

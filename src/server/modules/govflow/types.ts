@@ -15,6 +15,8 @@ export async function builtinTemplate(db: Db, doc: DocRow): Promise<GfNode[]> {
 
 /** 这张单提交时用的模板，以及用的是哪一版（空 = 内置） */
 export async function resolveTemplate(db: Db, doc: DocRow): Promise<{ nodes: GfNode[]; config: FlowConfigRow | null }> {
+  const locked = hooksOf(doc.docType).lockedNodes?.(doc) ?? null;
+  if (locked) return { nodes: locked, config: null };
   const config = await activeFlowConfig(db, doc.docType);
   if (!config?.nodes) return { nodes: await builtinTemplate(db, doc), config };
   return { nodes: [...config.nodes, ...(hooksOf(doc.docType).fixedNodes?.(doc) ?? [])], config };

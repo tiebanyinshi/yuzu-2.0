@@ -81,7 +81,7 @@ export function TechnicianImportCard() {
             ]}
           />
         </Field>
-        <Field label="等级对照（选填）" htmlFor="tech-import-grade" hint="旧系统把星级写在「技师等级」列时，如：一星=标准,五星=专业">
+        <Field label="等级对照（选填）" htmlFor="tech-import-grade" hint="旧系统把星级写在「技师等级」列时，如：一星=专业,五星=资深（等级只有专业、资深两档）">
           <Input
             id="tech-import-grade"
             value={gradeMap}

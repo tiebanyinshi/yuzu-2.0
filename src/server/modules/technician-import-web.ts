@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
+import { TECH_GRADE_LABELS } from '@shared/technicians';
 import { csvToTable } from '@shared/csv-read';
 import { maskPhone } from '@shared/mask';
 import { parseGradeMap, parseTechnicianTableLoose, TECHNICIAN_IMPORT_HEADERS, type TechnicianImportRowLoose } from '@shared/technician-import';
@@ -34,7 +34,7 @@ const FileInput = z
     xlsxBase64: z.string().max(6_000_000, '文件太大').optional(),
     /** 表里没写性别的新技师按哪个；不选的要在表里补上 */
     defaultGender: z.enum(['male', 'female']).nullable().default(null),
-    /** 旧系统的星级写在「技师等级」列时的对照，如「一星=标准,五星=专业」 */
+    /** 旧系统的星级写在「技师等级」列时的对照，如「一星=专业,五星=资深」 */
     gradeMap: z.string().trim().max(300, '等级对照太长').default(''),
   })
   .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个 CSV 或 Excel 文件');
@@ -117,7 +117,7 @@ async function plan(tx: Tx, f: z.output<typeof FileInput>): Promise<{ preview: T
         errors.push({ line: r.line, message: `工号 ${r.techNo} 是新技师，要写性别（或在上面选「没写性别的按」）` });
         continue;
       }
-      out.push({ line: r.line, techNo: r.techNo, name: r.name, action: 'create', changes: [`${gender === 'male' ? '男' : '女'}，${PRICE_TIER_LABELS[r.grade]}`, ...profileText(r)], notes: [] });
+      out.push({ line: r.line, techNo: r.techNo, name: r.name, action: 'create', changes: [`${gender === 'male' ? '男' : '女'}，${TECH_GRADE_LABELS[r.grade]}`, ...profileText(r)], notes: [] });
       continue;
     }
     const changes: string[] = [];
@@ -240,7 +240,7 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
 /** 模板：第一行是填写须知（导入时跳过），第二行是表头 */
 export function technicianImportTemplate(): string {
   return toCsv([
-    ['填写须知：一行一位技师；工号、姓名必填，新技师还要写性别；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；星级 1–10；技师等级写 标准 / 专业 / 优选（不写按标准）；这一行导入时跳过'],
+    ['填写须知：一行一位技师；工号、姓名必填，新技师还要写性别；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；星级 1–10；技师等级写 专业 / 资深（不写按专业）；这一行导入时跳过'],
     [...TECHNICIAN_IMPORT_HEADERS],
   ]);
 }

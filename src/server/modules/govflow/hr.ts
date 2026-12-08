@@ -278,7 +278,7 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
       );
       await tx`INSERT INTO gf_hr_checks (batch_id, ok, mismatches, checked_by) VALUES (${b!.id}, ${mismatches.length === 0}, ${mismatches}, ${req.actor.id})`;
       if (mismatches.length) {
-        const members = await loadMembers(tx, doc.entityId);
+        const members = await loadMembers(tx, doc.entityId, doc.departmentId);
         await notify(tx, [doc.createdBy, ...(members.finance_reviewer ?? [])], {
           kind: 'approval_result',
           title: `HR 批次出纳复核不一致：${String(doc.payload.batchNo)}`,

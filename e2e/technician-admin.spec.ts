@@ -20,9 +20,9 @@ const ITEM = 'E2E 技师足疗';
 const CATEGORY = 'E2E 技师';
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const TECHS = [
-  { techNo: 'T1', name: '张小明', nickname: '小雅', kind: '足浴', gender: 'female', grade: 'standard', skills: [CATEGORY] },
+  { techNo: 'T1', name: '张小明', nickname: '小雅', kind: '足浴', gender: 'female', grade: 'professional', skills: [CATEGORY] },
   { techNo: 'T2', name: '李芳', nickname: '', kind: '按摩', gender: 'female', grade: 'professional', skills: [] as string[] },
-  { techNo: 'T3', name: '王强', nickname: '阿强', kind: '足浴', gender: 'male', grade: 'standard', skills: ['E2E 修脚'] },
+  { techNo: 'T3', name: '王强', nickname: '阿强', kind: '足浴', gender: 'male', grade: 'professional', skills: ['E2E 修脚'] },
 ] as const;
 const MINE = TECHS.map((t) => t.techNo) as string[];
 

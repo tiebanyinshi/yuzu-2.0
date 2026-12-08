@@ -35,7 +35,7 @@ beforeAll(async () => {
   };
   foot = await add({ name: '足疗', category: '足疗', price: 12800, technicianRequired: true });
   towel = await add({ name: '搓澡巾', category: '小商品', price: 500 });
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '11', name: '技师11', gender: 'female', grade: 'standard' });
+  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '11', name: '技师11', gender: 'female', grade: 'professional' });
   expect(t.status).toBe(200);
   tech11 = t.body.technicians.find((x: { techNo: string }) => x.techNo === '11').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: true })).status).toBe(200);

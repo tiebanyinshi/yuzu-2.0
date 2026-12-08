@@ -11,7 +11,7 @@
  *   · 项目不再只列「泡池」分类：价目表里「需要技师」的项目都能下（同旧版，服务端派钟也只收需要技师的），「泡池」分类排在前面；
  *   · 男汤 / 女汤是两个常驻的按钮，不靠技师类型推：每一边下面是这一边的几队（poolStops 排成 Tab 轮着走的一串）。
  */
-import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
+import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, designatedToEndAt, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import type { PoolSide } from '@shared/pool';
@@ -144,6 +144,7 @@ export const ruleText = (r: ClockroomRules) => `轮钟${AFTER_ROTATION_LABELS[r.
 /** 派完以后排位怎么动（照服务端现在的钟房规则说一句） */
 export function afterDispatchText(call: CallType, r: ClockroomRules): string {
   if (call === 'rotation') return r.afterRotation === 'dispatch' ? '轮钟，排到末尾' : '轮钟，下钟后排到末尾';
+  if (r.afterDesignated === 'rotation') return r.afterRotation === 'dispatch' ? '点钟，与轮钟一样排到末尾' : '点钟，与轮钟一样下钟后排到末尾';
   if (r.afterDesignated === 'keep') return '点钟，排位不动';
   if (r.afterDesignated === 'end') return '点钟，排到末尾';
   if (r.afterDesignated === 'passed') return '点钟，点钟期间轮到就排到末尾';
@@ -153,7 +154,9 @@ export function afterDispatchText(call: CallType, r: ClockroomRules): string {
 /** 下钟以后排位怎么动 */
 export function afterFinishText(call: CallType, r: ClockroomRules): string {
   if (call === 'rotation') return r.afterRotation === 'finish' ? '排到末尾' : '排位照旧（派钟时已经排到末尾）';
-  return r.afterDesignated === 'finish' ? '点钟下钟，排到末尾' : '排位按钟房规则不动';
+  const at = designatedToEndAt(r);
+  if (at === 'finish') return '点钟下钟，排到末尾';
+  return at === 'dispatch' ? '排位照旧（派钟时已经排到末尾）' : '排位按钟房规则不动';
 }
 
 /** 敲的是不是工号：#C1、c1（工号是 1–6 位数字或字母）；返回大写的工号 */

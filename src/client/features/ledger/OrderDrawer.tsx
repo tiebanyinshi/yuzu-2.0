@@ -5,6 +5,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { ReceiptText, Undo2, X } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod } from '@shared/checkout';
+import type { CheckoutCommissionLine } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { orderStatusLabel, type CheckoutOrderDetail, type OrderLine, type OrderRow, type RefundOrderDetail } from '@shared/orders';
 import { api, errorMessage } from '../../lib/api';
@@ -108,6 +109,7 @@ function CheckoutBody({ d, onOpen }: { d: CheckoutOrderDetail; onOpen: (t: Order
               </section>
             </>
           )}
+          {can('report.commission') && <CommissionLines checkoutId={doc.id} />}
           {doc.refunds.length > 0 && (
             <section className="rounded-lg border border-line bg-card px-4 py-3" data-testid="order-refunds">
               <p className="mb-1.5 text-[12.5px] font-bold text-ink-3">这张单的退款单</p>
@@ -135,6 +137,37 @@ function CheckoutBody({ d, onOpen }: { d: CheckoutOrderDetail; onOpen: (t: Order
         </>
       }
     />
+  );
+}
+
+/**
+ * 技师提成的计算式（12.08，docs/TECH_COMMISSION_1208.md 第 4.5 节）：只给有「看提成」的人看，打印的结账单、顾客看到的不显示。
+ * 按结账那一刻的规则算；扩钟还没确认的按建议金额、标「待确认」
+ */
+function CommissionLines({ checkoutId }: { checkoutId: number }) {
+  const q = useQuery({
+    queryKey: ['ledger', 'order', 'checkout', checkoutId, 'commission'],
+    queryFn: () => api.get<CheckoutCommissionLine[]>(`/api/ledger/orders/checkouts/${checkoutId}/commission`),
+  });
+  if (q.error) return <Notice tone="error" title={`技师提成没取回来：${errorMessage(q.error)}`} />;
+  if (!q.data || q.data.length === 0) return null;
+  return (
+    <section className="rounded-lg border border-line bg-card px-4 py-3" data-testid="order-commission">
+      <p className="mb-1.5 text-[12.5px] font-bold text-ink-3">技师提成（只给看提成的人看，不打印）</p>
+      <ul className="divide-y divide-line/70 text-[13px]">
+        {q.data.map((l) => (
+          <li key={l.lineId} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
+            <span className="font-semibold">{l.technician}</span>
+            <span className="text-ink-2">{l.itemName}</span>
+            <span className="min-w-0 flex-1 text-[12px] text-ink-3" data-testid="order-commission-formula">
+              {l.formula}
+            </span>
+            {l.callStatus === 'pending' && <Badge tone="ember">扩钟待确认</Badge>}
+            <Money cents={l.amount} className="font-bold" />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

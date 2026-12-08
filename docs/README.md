@@ -120,6 +120,7 @@
 - [`FRONTLINE_TABLET_API.md`](FRONTLINE_TABLET_API.md)：前端线：平板点餐与上菜要主线补的接口（第三波第 2–4 组，11 项）
 - [`FUTIAN_1126.md`](FUTIAN_1126.md)：福田店餐饮与房态中心整改（2026-11-26）
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
+- [`GF_V2_BATCH1.md`](GF_V2_BATCH1.md)：业财法 V2.0 第 1 批：授权回避、付款换户（A、B）
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）
@@ -166,6 +167,7 @@
 - [`STUDIO_MP.md`](STUDIO_MP.md)：工作台 · 小程序的版面格式（8.1.2，给小程序线）
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理
+- [`TECH_COMMISSION_1208.md`](TECH_COMMISSION_1208.md)：汤崎技师项目与提成同步（12.08）：等级两档、分钟单价提成、泡池准备期、项目时长与分类快捷键
 - [`TECH_DEPT_1208.md`](TECH_DEPT_1208.md)：技师部前端需求汇总（12.08）：验收单
 - [`TECH_RANKING.md`](TECH_RANKING.md)：技师榜单（店主 2026-11-24《技师榜单模块需求说明》）
 - [`TECH_V1202.md`](TECH_V1202.md)：技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
@@ -467,6 +469,7 @@
 - [`releases/v8.4.46.md`](releases/v8.4.46.md)：v8.4.46 · 人脸审核：批量通过、批量退回（退回原因员工看得到）
 - [`releases/v8.4.47.md`](releases/v8.4.47.md)：v8.4.47 · 空间台账房型导入：预览有问题时也能保存（写入一直显示、覆盖可跳过有问题的行）
 - [`releases/v8.4.48.md`](releases/v8.4.48.md)：v8.4.48 · 收银台改版第 4 批（④a）：扫码付安全
+- [`releases/v8.4.49.md`](releases/v8.4.49.md)：v8.4.49 · 业财法 V2.0 第 1 批：授权回避与换户重新授权、待批特批不挤占普通额度
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时

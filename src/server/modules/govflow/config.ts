@@ -198,7 +198,7 @@ async function preview(deps: Deps, actor: Actor, raw: unknown): Promise<GfPrevie
     return { ...empty, source: 'builtin', version: null, warnings: [...warnings, `这类事项的内置流程要看单据内容，排不出来${hint ? `：请在单据字段里填 ${hint}` : ''}`] };
   }
   const template = resolved.nodes;
-  const members = await loadMembers(db, input.entityId);
+  const members = await loadMembers(db, input.entityId, input.departmentId);
   const deptHeadId = await deptHeadOf(db, input.departmentId);
   if (template.some((n) => n.kind === 'dept_head') && deptHeadId === null) warnings.push('费用承担部门还没有设负责人（或没选部门、负责人已停用）：提交时会被拦');
   if (template.some((n) => n.kind === 'performer') && input.performerId === null) warnings.push('这条流程有「内部履约执行人」一级，单据上要先选人：提交时会被拦');

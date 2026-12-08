@@ -4,10 +4,9 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, Tags, X } from 'lucide-react';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { LEAVE_TYPE_LABELS, matchesTechnician, MAX_TECH_KIND, MAX_TECH_KINDS, shiftTimeText, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
-import { skillsLimited, skillsText } from '@shared/technicians';
+import { gradeName, skillsLimited, skillsText } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn } from '../../lib/utils';
@@ -17,6 +16,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice } from '../../components/ui';
 import { techViewKey, useTechAdminRefresh } from './queries';
 import { TechnicianDialog } from './TechnicianDialog';
+import { GradeMigration } from './GradeMigration';
 import { PhoneReveal, StaffLinkDialog } from './StaffLink';
 
 /** 宽屏上排成表格的列：工号、名字、类型、等级、可做项目、组别、入职、状态、操作 */
@@ -63,6 +63,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
           </>
         )}
       </div>
+      {view.canManage && <GradeMigration technicians={all.filter((t) => t.active)} />}
       <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="按类型看">
         <KindChip on={kind === null} onClick={() => setKind(null)}>
           全部 <span className="num">{all.filter((t) => showInactive || t.active).length}</span>
@@ -127,7 +128,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                 </span>
                 <span>{t.kind ? <Badge tone="lake">{t.kind}</Badge> : <span className="text-[12.5px] text-ink-4">未设</span>}</span>
                 <span>
-                  <Badge tone={t.grade === 'premium' ? 'yuzu' : t.grade === 'professional' ? 'pine' : 'neutral'}>{PRICE_TIER_LABELS[t.grade]}</Badge>
+                  <Badge tone={t.grade === 'premium' ? 'yuzu' : t.grade === 'professional' ? 'pine' : 'neutral'}>{gradeName(t.grade)}</Badge>
                 </span>
                 <span className="min-w-0 basis-full text-[12.5px] text-ink-2 lg:basis-auto lg:truncate" title={skillsText(t)}>
                   {/* 1205-10：未挂牌的不能上牌、排班、派钟 */}

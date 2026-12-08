@@ -73,7 +73,7 @@ beforeAll(async () => {
     ['03', ['足疗']],
     ['09', ['采耳']],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard', skills, star: no === '02' ? 5 : undefined });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, star: no === '02' ? 5 : undefined });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -117,7 +117,8 @@ describe('扩钟单独一类', () => {
       SELECT call_type, clock_extension, tech_star FROM bill_lines WHERE session_id = ${s!.id} ORDER BY id`;
     expect(lines).toEqual([
       { callType: 'call', clockExtension: false, techStar: 5 },
-      { callType: 'designated', clockExtension: true, techStar: 5 },
+      // 12.08 起加钟不记为点钟（TK9）：跟着原钟单的叫法
+      { callType: 'call', clockExtension: true, techStar: 5 },
     ]);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s!.id}/finish`)).status).toBe(200);
     expect(await queue()).toEqual(['01', '02', '03']);
@@ -166,9 +167,11 @@ describe('扩钟单独一类', () => {
   it('提成按星级：项目覆盖优先，其次星级，最后默认；扩钟奖励没设按点钟', () => {
     const rules = { ...DEFAULT_COMMISSION_RULES, stars: { '3': { kind: 'percent' as const, rateBp: 5000 } } };
     const line = { itemId: 1, tier: null, quantity: 1, amount: 10000, callType: 'call' as const };
-    expect(lineCommission(rules, { ...line, star: 3 })).toEqual({ base: 5000, bonus: 1000 });
-    expect(lineCommission(rules, { ...line, star: 4 })).toEqual({ base: 4000, bonus: 1000 });
-    expect(lineCommission({ ...rules, items: { '1': { kind: 'percent', rateBp: 1000 } } }, { ...line, star: 3 })).toEqual({ base: 1000, bonus: 1000 });
+    expect(lineCommission(rules, { ...line, star: 3 })).toMatchObject({ base: 5000, bonus: 1000 });
+    expect(lineCommission(rules, { ...line, star: 4 })).toMatchObject({ base: 4000, bonus: 1000 });
+    expect(lineCommission({ ...rules, items: { '1': { kind: 'percent', rateBp: 1000 } } }, { ...line, star: 3 })).toMatchObject({ base: 1000, bonus: 1000 });
+    // 12.08 起每条带计算式（提成导出、订单详情）
+    expect(lineCommission(rules, { ...line, star: 3 }).formula).toBe('¥100.00 × 50% = ¥50.00 + 扩钟 1 × ¥10.00');
     expect(lineCommission({ ...rules, callBonus: 0 }, { ...line, star: 3 }).bonus).toBe(0);
   });
 });

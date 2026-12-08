@@ -72,7 +72,7 @@ beforeAll(async () => {
   const e = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '采耳', category: '足疗', durationMinutes: 30, technicianRequired: true, price: 8800 });
   ear = e.body.items.find((i: { name: string }) => i.name === '采耳').id;
   for (const no of ['01', '02', '03', '04']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
@@ -400,10 +400,12 @@ describe('房5（FL4）改已做完的安排、安排记录（房4）', () => {
 
   // Codex 审查 21cc63d 的三条 P1
   it('改技师照原来逐条的上钟方式与加钟标记；改为不收费也写编号（重提同结果、确认作废过的拒绝）；转钟、换掉的原钟单不能恢复收费', async () => {
+    // 12.08 起默认续钟不算点钟；这条核对的是逐条标记照原样带过去，所以先设回「续钟算点钟」，两条明细标记才不同
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { extensionAsDesignated: true })).status).toBe(200);
     const g = await enter();
     expect((await register('S401', { tagCode: g.tagCode, technicianId: tech['03'], callType: 'call' })).status).toBe(200);
     const s0 = (await room('S401')).guests[0]!.sessions[0]!;
-    // 续钟一钟：续钟的明细记点钟（店里默认），钟单照旧扩钟
+    // 续钟一钟：续钟的明细记点钟（上面设的规则），钟单照旧扩钟
     const ext = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s0.id}/extend`, { clientKey: randomUUID(), quantity: 1, expectedTotal: 19800 });
     expect(ext.status, JSON.stringify(ext.body)).toBe(200);
     expect((await finish(s0.id)).status).toBe(200);

@@ -8,6 +8,7 @@ import { priceTicket, TICKET_SEGMENT_MS, ticketPrice, ticketSegments } from '../
 import { DEDUCTION_RULES, splitDeduction, type DeductionRule } from '../src/shared/deduction';
 import type { PriceTier } from '../src/shared/catalog';
 import { checkoutServiceFee, serviceFeeOf } from '../src/shared/frontdesk-billing';
+import { DEFAULT_COMMISSION_RULES, lineCommission, splitMinutes, TANGQI_MINUTE_BOARDS } from '../src/shared/clockroom';
 import { allocate } from '../src/shared/govflow-hr';
 import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
@@ -592,6 +593,31 @@ describe('几张手牌一起付的预付按张拆（src/shared/tag-deposit.ts sp
           if (eff[i]! > eff[j]!) expect(got.get(i) ?? 0).toBeGreaterThanOrEqual(got.get(j) ?? 0);
         }),
       );
+    });
+  });
+});
+
+describe('技师按分钟提成（src/shared/clockroom.ts splitMinutes / lineCommission，12.08 TK6）', () => {
+  const planned = fc.array(fc.integer({ min: 0, max: 600 }), { minLength: 1, maxLength: 6 });
+  const actual = fc.integer({ min: 0, max: 2_000 });
+  it('一张钟单的实际分钟分到几条明细：加起来正好是实际分钟，都是非负整数，每条与按比例的差不到 1 分钟', () => {
+    forAll([actual, planned], (a, p) => {
+      const out = splitMinutes(a, p);
+      expect(out).toHaveLength(p.length);
+      expect(sum(out)).toBe(a);
+      expect(out.every((m) => Number.isSafeInteger(m) && m >= 0)).toBe(true);
+      const weights = p.some((x) => x > 0) ? p : p.map(() => 1);
+      out.forEach((m, i) => expect(Math.abs(m - (a * weights[i]!) / sum(weights))).toBeLessThan(1));
+    });
+  });
+  it('提成是非负整数分；单价是整数分，分开算的几条合起来正好等于整张钟单按实际分钟算的', () => {
+    const rules = { ...DEFAULT_COMMISSION_RULES, perMinute: { boards: TANGQI_MINUTE_BOARDS, categories: { SPA: 'spa' }, items: {} } };
+    const tier = fc.constantFrom<PriceTier>('standard', 'professional', 'premium');
+    forAll([actual, planned, tier], (a, p, t) => {
+      const parts = splitMinutes(a, p).map((m) => lineCommission(rules, { itemId: 1, tier: t, quantity: 1, amount: 0, callType: 'rotation', category: 'SPA', minutes: m }).base);
+      expect(parts.every(isCents)).toBe(true);
+      const whole = lineCommission(rules, { itemId: 1, tier: t, quantity: 1, amount: 0, callType: 'rotation', category: 'SPA', minutes: a }).base;
+      expect(sum(parts)).toBe(whole);
     });
   });
 });
