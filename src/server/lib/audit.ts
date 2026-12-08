@@ -209,6 +209,7 @@ export type AuditAction =
   | 'hand_tag_unlocked'
   | 'hand_tag_updated'
   | 'technician_saved'
+  | 'commission_call_confirmed'
   // 8.1.35 福田迁移：技师名册导入
   | 'technicians_imported'
   | 'items_technician_updated'

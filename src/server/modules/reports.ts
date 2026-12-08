@@ -509,7 +509,25 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
     await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'technician_commission', targetId: `${from}~${to}`, ip: req.ip });
     attachment(reply, `技师提成明细_${from}_${to}.csv`, CSV_TYPE);
     return toCsv([
-      ['营业日', '结账单号', '计入', '手牌', '工号', '技师', '项目', '钟数', '上钟方式', '金额（元）', '基本提成（元）', '点钟奖励（元）', '提成合计（元）', '提成规则'],
+      [
+        '营业日',
+        '结账单号',
+        '计入',
+        '手牌',
+        '工号',
+        '技师',
+        '项目',
+        '钟数',
+        '上钟方式',
+        '金额（元）',
+        '基本提成（元）',
+        '点钟奖励（元）',
+        '提成合计（元）',
+        '提成规则',
+        '实际分钟',
+        '计算式',
+        '扩钟确认',
+      ],
       ...lines.map((l) => {
         const t = techs.get(l.technicianId)!;
         return [
@@ -527,6 +545,10 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
           yuan(l.bonus),
           yuan(l.base + l.bonus),
           l.versionId ? `第 ${l.versionId} 版` : '默认',
+          // 12.08：按分钟的实际分钟、计算式（金额取正数写），扩钟的确认状态
+          l.minutes === null ? '' : l.sign * l.minutes,
+          l.formula,
+          l.call ? (l.call.status === 'confirmed' ? `已确认（${l.call.reviewedBy ?? ''}）` : '待确认') : '',
         ];
       }),
     ]);

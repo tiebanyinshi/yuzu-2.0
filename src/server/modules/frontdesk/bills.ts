@@ -3,10 +3,10 @@
 // 挂账不等于收款：本阶段只写账单明细与账单合计，不写 consumptions / ledger_entries，不改会员余额。
 
 import { z } from 'zod';
-import { PRICE_TIER_LABELS, PRICE_TIERS, type PriceTier } from '@shared/catalog';
+import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import { can } from '@shared/permissions';
 import { MAX_MOVE_LINES, normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type BillSource } from '@shared/frontdesk';
-import { CALL_TYPES, canServe, gradeLabel, technicianText, tierFor, type CallType } from '@shared/technicians';
+import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, type CallType } from '@shared/technicians';
 import { MAX_BILL_LINE_QUANTITY, MAX_DISH_NOTE } from '@shared/dining';
 import { writeAudit } from '../../lib/audit';
 import type { Tx } from '../../db';
@@ -298,7 +298,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       if (why) throw unprocessable('TECHNICIAN_UNAVAILABLE', `${t.techNo} 号 ${t.name}：${why}，请换一位技师`);
       const chosen = tierFor(t, item, l.tier ?? item.prices[0]!.tier, techRules.tierByGrade);
       if (l.tier && l.tier !== chosen) {
-        throw conflict('TECHNICIAN_TIER', `${t.techNo} 号 ${t.name}是${gradeLabel(t.grade)}，「${item.name}」按${PRICE_TIER_LABELS[chosen]}档计价，请刷新后重新确认`);
+        throw conflict('TECHNICIAN_TIER', `${t.techNo} 号 ${t.name}是${gradeLabel(t.grade)}，「${item.name}」按${TECH_TIER_LABELS[chosen]}档计价，请刷新后重新确认`);
       }
       tier = chosen;
       tech = t;

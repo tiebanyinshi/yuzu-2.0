@@ -551,8 +551,8 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     key: 'technician_rules.tierByGrade',
     group: 'technicians',
     label: '价格跟技师等级',
-    value: onOff(tech.tierByGrade, '按技师等级取价（标准 / 专业 / 优选）', '前台自选价格档'),
-    defaultValue: '按技师等级取价（标准 / 专业 / 优选）',
+    value: onOff(tech.tierByGrade, '按技师等级取价（专业 / 资深）', '前台自选价格档'),
+    defaultValue: '按技师等级取价（专业 / 资深）',
     pending: true,
     section: 'technicians',
     hint: '只有一档价格的项目不分等级',
@@ -1445,6 +1445,7 @@ const CHANGE_ACTIONS = [
   'opening_imported',
   'opening_voided',
   'technician_saved',
+  'commission_call_confirmed',
   'technicians_imported',
   'items_technician_updated',
   'kitchen_station_saved',
@@ -1546,6 +1547,8 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return '作废了期初余额';
     case 'technician_saved':
       return typeof detail.summary === 'string' ? detail.summary : `保存了技师${name ? `「${name}」` : ''}`;
+    case 'commission_call_confirmed':
+      return typeof detail.summary === 'string' ? detail.summary : '确认了扩钟提成';
     case 'technicians_imported':
       return typeof detail.summary === 'string' ? detail.summary : '导入了技师名册';
     case 'items_technician_updated':

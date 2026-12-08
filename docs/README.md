@@ -168,6 +168,7 @@
 - [`STUDIO_MP.md`](STUDIO_MP.md)：工作台 · 小程序的版面格式（8.1.2，给小程序线）
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理
+- [`TECH_COMMISSION_1208.md`](TECH_COMMISSION_1208.md)：汤崎技师项目与提成同步（12.08）：等级两档、分钟单价提成、泡池准备期、项目时长与分类快捷键
 - [`TECH_DEPT_1208.md`](TECH_DEPT_1208.md)：技师部前端需求汇总（12.08）：验收单
 - [`TECH_RANKING.md`](TECH_RANKING.md)：技师榜单（店主 2026-11-24《技师榜单模块需求说明》）
 - [`TECH_V1202.md`](TECH_V1202.md)：技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假

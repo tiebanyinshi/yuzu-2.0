@@ -319,7 +319,7 @@ describe('最新的库：现在的接口', () => {
     expect(it.status, JSON.stringify(it.body)).toBe(200);
     foot = it.body.items.find((i: { name: string }) => i.name === '合成足疗').id;
     for (const no of ['B1', 'B2']) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard', skills: ['足疗'] });
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills: ['足疗'] });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
     }

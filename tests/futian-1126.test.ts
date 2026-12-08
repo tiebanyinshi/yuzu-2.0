@@ -128,7 +128,7 @@ beforeAll(async () => {
   const fee = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: 'SPA 房费', category: '房费', price: 6000 });
   feeItem = fee.body.items.find((i: { name: string }) => i.name === 'SPA 房费').id;
   for (const no of ['01', '02', '03', '04']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);

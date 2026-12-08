@@ -2,7 +2,8 @@
 // 编码规则、对应项目与计价口径待业务侧提供清单（docs/PENDING_DECISIONS.md FD44-1），默认一条都没有；存在前台规则里（frontdesk_rules.buyCodes）。
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { lineName, PRICE_TIER_LABELS, sortTiers, type PriceTier } from '@shared/catalog';
+import { lineName, sortTiers, type PriceTier } from '@shared/catalog';
+import { tierLabelsOf } from '@shared/technicians';
 import { BUY_CODE_PATTERN, MAX_BUY_CODES, type BuyCode, type FrontdeskRules } from '@shared/frontdesk';
 import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
@@ -89,7 +90,7 @@ export function BuyCodesCard({ rules, onSaved }: { rules: FrontdeskRules | undef
                   <Select fullWidth={false} value={r.tier} onChange={(e) => update(i, { tier: e.target.value as PriceTier })} className="h-10 w-28" aria-label={`第 ${i + 1} 个代号的价格档`}>
                     {sortTiers(item.prices).map((p) => (
                       <option key={p.tier} value={p.tier}>
-                        {PRICE_TIER_LABELS[p.tier]}
+                        {tierLabelsOf(item)[p.tier]}
                       </option>
                     ))}
                   </Select>

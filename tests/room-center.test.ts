@@ -136,7 +136,7 @@ beforeAll(async () => {
   expect(item.status, JSON.stringify(item.body)).toBe(200);
   foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
   for (const no of ['01', '02', '03', '04', '05', '06']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -257,7 +257,7 @@ describe('卡片式登记', () => {
     expect((await register('P201', ok)).body.error.code).toBe('ROOM_NOT_SERVICE');
     expect((await register('G301', ok)).body.error.code).toBe('ROOM_NOT_SERVICE');
     // 没上牌的技师：钟房原来的核对照样生效，整笔回滚
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '99', name: '没上牌', gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '99', name: '没上牌', gender: 'female', grade: 'professional' });
     const off = r.body.technicians.find((t: { techNo: string }) => t.techNo === '99').id;
     expect((await register('S301', { ...ok, technicianId: off })).body.error.code).toBe('TECHNICIAN_OFF');
     expect(await counts()).toEqual(before);

@@ -1,0 +1,11 @@
+-- 970_commission_call_reviews.sql 的外键与 CHECK 校验（新表，校验很快）。
+-- 风险已知：新表没有旧数据，VALIDATE 不会失败。
+-- 回滚：docs/rollback/971_commission_call_reviews_validate.down.sql。
+
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_store_id_fkey;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_bill_line_id_fkey;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_technician_id_fkey;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_previous_id_fkey;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_created_by_fkey;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_amount_check;
+ALTER TABLE commission_call_reviews VALIDATE CONSTRAINT commission_call_reviews_reason_check;

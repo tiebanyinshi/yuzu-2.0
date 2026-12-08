@@ -1,5 +1,6 @@
 // 技师管理（8.1.15，《浴族系统需求汇总》技师 3，docs/TECHNICIANS_V8115.md 第 4 节）：门店页面，五个页签——
-// 技师名册、技师组别、技师班次（班次、排班表、临时调班）、休假名册（申请、审批），技师榜单（docs/TECH_RANKING.md）。
+// 技师名册、技师组别、技师班次（班次、排班表、临时调班）、休假名册（申请、审批），技师榜单（docs/TECH_RANKING.md）；
+// 有「看提成」的多一个「扩钟提成」（12.08，docs/TECH_COMMISSION_1208.md 第 4.4 节）。
 // 看：有「维护技师名册」或钟房权限的都能进；改名册、组别、班次、排班与审批休假要「维护技师名册」，申请与撤回休假钟房的岗位就能做。
 // 技师的规则、提成、哪些项目需要技师仍在「后台 → 技师」（当班不会动的）。
 
@@ -11,6 +12,7 @@ import { PageHeader } from '../../components/AppShell';
 import { LoadFailed } from '../../components/LoadFailed';
 import { SubPane, SubTabPage, type SubTab } from '../../components/SubNav';
 import { Notice, Skeleton } from '../../components/ui';
+import { CallCommissionTab } from './CallCommissionTab';
 import { GroupsTab } from './GroupsTab';
 import { LeavesTab } from './LeavesTab';
 import { useTechAdmin } from './queries';
@@ -61,6 +63,8 @@ export function TechnicianAdminPage() {
     { key: 'shifts', label: '技师班次', testId: 'tech-tab-shifts' },
     { key: 'leaves', label: '休假名册', badge: v?.pendingLeaves, testId: 'tech-tab-leaves' },
     { key: 'ranking', label: '技师榜单', testId: 'tech-tab-ranking' },
+    // 12.08：扩钟提成待确认（看要「看提成」）
+    ...(can('report.commission') ? [{ key: 'calls', label: '扩钟提成', testId: 'tech-tab-calls' }] : []),
   ];
   return (
     <>
@@ -116,6 +120,11 @@ export function TechnicianAdminPage() {
               <SubPane tab="ranking" lazy>
                 <RankingTab />
               </SubPane>
+              {can('report.commission') && (
+                <SubPane tab="calls" lazy>
+                  <CallCommissionTab />
+                </SubPane>
+              )}
             </SubTabPage>
           )}
         </div>

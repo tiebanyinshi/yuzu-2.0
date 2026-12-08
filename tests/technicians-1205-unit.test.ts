@@ -23,7 +23,7 @@ describe('技师等级在项目上取哪一档（gradeTier）', () => {
     expect(canServe(who('standard'), DUAL, true)).toBe('这个项目没有标准档价格');
     expect(tierFor(who('professional'), DUAL, 'premium', true)).toBe('professional');
     expect(tierFor(who('premium'), DUAL, 'professional', true)).toBe('premium');
-    expect(canServe(who('premium'), OLD_TWO, true)).toBe('这个项目没有优选档价格');
+    expect(canServe(who('premium'), OLD_TWO, true)).toBe('这个项目没有资深档价格'); // 技师项目的 premium 档叫资深（12.08 TK1）
     // 价格不跟等级：照所选的档
     expect(tierFor(who('standard'), DUAL, 'premium', false)).toBe('premium');
     // 能做的项目：绑了别的分类的做不了，没绑的全部能做

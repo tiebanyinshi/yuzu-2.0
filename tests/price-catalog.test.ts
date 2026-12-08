@@ -1421,7 +1421,7 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
     await ctx.sql`INSERT INTO service_item_store_prices (store_id, item_id, tier, price, updated_by) VALUES (${store2!.id}, ${facial}, 'standard', 72000, 1)`;
     // 切换前按「标准」档开出的钟（价格不跟技师等级）：切换后标准档去掉了，加钟照样能加，按专业档（价目表把专业价写在标准档上）
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false, tierByGrade: false })).status).toBe(200);
-    const techRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'Q28', name: '合成技师', gender: 'female', grade: 'standard' });
+    const techRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'Q28', name: '合成技师', gender: 'female', grade: 'professional' });
     const techId = (techRes.body.technicians as { id: number; techNo: string }[]).find((t) => t.techNo === 'Q28')!.id;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
     await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 1, width: 3, zone: 'female' });

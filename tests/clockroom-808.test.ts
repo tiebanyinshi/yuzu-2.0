@@ -77,9 +77,11 @@ beforeAll(async () => {
     ['13', 'professional'],
     ['14', 'standard'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: grade === 'standard' ? 'professional' : grade });
     expect(r.status).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    // 12.08 起新建只收专业 / 资深（TK1）：「标准」按还没迁的老技师造
+    if (grade === 'standard') await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${tech[no]!}`;
   }
   expect((await setRules({ enabled: true, requireTechnician: false })).status).toBe(200);
   for (const no of ['11', '12', '13']) expect((await state(no, 'sign_in')).status).toBe(200);

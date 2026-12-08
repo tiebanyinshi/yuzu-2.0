@@ -106,7 +106,7 @@ test.describe('前端线 · 钟房（新版）', () => {
     const was = await techOn(page);
     const admin = (await (await page.request.get('/api/admin/technicians')).json()) as { technicians: { techNo: string }[] };
     if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) {
-      expect((await page.request.post('/api/admin/technicians', { data: { ...TECH, gender: 'female', grade: 'standard' } })).ok()).toBe(true);
+      expect((await page.request.post('/api/admin/technicians', { data: { ...TECH, gender: 'female', grade: 'professional' } })).ok()).toBe(true);
     }
     const techOf = async () => ((await (await page.request.get('/api/clockroom')).json()) as ClockroomBoard).technicians.find((t) => t.techNo === TECH.techNo)!;
     // 上次中断留下的：回来、下牌
@@ -160,7 +160,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     techNo,
     name: `E2E 假技师${techNo}`,
     gender: 'male',
-    grade: 'standard',
+    grade: 'professional',
     skills: [],
     skillItems: [],
     active: true,
@@ -281,7 +281,7 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => 
       // 技师牌：性别、等级、连续被退几次；在钟上的标超时 / 快到钟
       const over = page.getByTestId('tech-990001');
       await expect(over).toContainText('女');
-      await expect(over).toContainText('优选技师');
+      await expect(over).toContainText('资深技师');
       await expect(over).toContainText('已连续被退 2 次');
       await expect(over).toContainText('超时');
       await expect(page.getByTestId('tech-990003')).toContainText('快到钟');
@@ -302,7 +302,7 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => 
       await expect(page.getByTestId('clock-desk')).not.toContainText('下钟并');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('clock-detail')).toContainText('X91 号');
-      await expect(page.getByTestId('clock-detail-traits')).toContainText('优选技师 · 已连续被退 2 次');
+      await expect(page.getByTestId('clock-detail-traits')).toContainText('资深技师 · 已连续被退 2 次');
 
       // 待上钟：派了几分钟、方式；上钟、取消在房态做
       await tabs.getByRole('tab', { name: /待上钟/ }).click();
@@ -629,7 +629,7 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
     await login(page, 'linlan');
     const was = await techOn(page);
     const admin = await getJson<{ technicians: { techNo: string }[] }>(page, '/api/admin/technicians');
-    if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+    if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
     const techOf = async () => (await getJson<ClockroomBoard>(page, '/api/clockroom')).technicians.find((t) => t.techNo === TECH.techNo)!;
     const eventsOf = async () => (await getJson<ClockEvent[]>(page, '/api/clockroom/events')).filter((e) => e.techNo === TECH.techNo);
     await r97Reset(page, await techOf());

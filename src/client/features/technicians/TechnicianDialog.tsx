@@ -7,9 +7,23 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Trash2, UserRound } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { PRICE_TIER_LABELS, PRICE_TIERS, type PriceTier } from '@shared/catalog';
+import type { PriceTier } from '@shared/catalog';
 import type { TechnicianAdminView } from '@shared/technician-admin';
-import { gradeCantDo, MAX_TECH_NAME, MAX_TECH_STAR, pickedSkillIds, skillsFromPicked, TECH_NO_PATTERN, type TechSkillGroup, type Technician, type TechnicianAdmin } from '@shared/technicians';
+import {
+  gradeCantDo,
+  isTechGrade,
+  MAX_TECH_NAME,
+  TECH_GRADE_LABELS,
+  TECH_GRADES,
+  TECH_TIER_LABELS,
+  MAX_TECH_STAR,
+  pickedSkillIds,
+  skillsFromPicked,
+  TECH_NO_PATTERN,
+  type TechSkillGroup,
+  type Technician,
+  type TechnicianAdmin,
+} from '@shared/technicians';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { imagePayload } from '../../components/Images';
 import { Dialog } from '../../components/Overlay';
@@ -47,7 +61,7 @@ export function TechnicianDialog({
   const [nickname, setNickname] = useState('');
   const [kind, setKind] = useState('');
   const [gender, setGender] = useState<'male' | 'female'>('female');
-  const [grade, setGrade] = useState<PriceTier>('standard');
+  const [grade, setGrade] = useState<PriceTier>('professional');
   // 能做的项目：勾上的项目编号（一个都不勾 = 全部都能做）
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [hiredOn, setHiredOn] = useState('');
@@ -70,7 +84,7 @@ export function TechnicianDialog({
     setNickname(existing?.nickname ?? '');
     setKind(existing?.kind ?? '');
     setGender(existing?.gender ?? 'female');
-    setGrade(existing?.grade ?? 'standard');
+    setGrade(existing?.grade ?? 'professional');
     setPicked(new Set(pickedSkillIds(existing, skillOptions)));
     setHiredOn(existing?.hiredOn ?? '');
     setNote(existing?.note ?? '');
@@ -209,8 +223,8 @@ export function TechnicianDialog({
               ]}
             />
           </Field>
-          <Field label="等级" hint="价格跟技师等级时按这一档取价">
-            <Segmented ariaLabel="技师等级" value={grade} onChange={setGrade} className="w-full" options={PRICE_TIERS.map((g) => ({ value: g, label: PRICE_TIER_LABELS[g] }))} />
+          <Field label="等级" hint={isTechGrade(grade) ? '价格跟技师等级时按这一档取价' : '现在是旧等级「标准」（待改）：选专业或资深改掉，不选保存时照留'}>
+            <Segmented ariaLabel="技师等级" value={grade} onChange={setGrade} className="w-full" options={TECH_GRADES.map((g) => ({ value: g, label: TECH_GRADE_LABELS[g] }))} />
           </Field>
         </div>
         <Field label="挂牌" hint={listed ? '挂牌的技师上班上牌后，房态中心、钟房才能给他安排项目' : '未挂牌：不能上牌、不能排班、不能派钟'}>
@@ -229,7 +243,7 @@ export function TechnicianDialog({
           <Field
             label="能做的项目"
             hint={`${picked.size ? `只安排勾上的 ${picked.size} 个项目；一类全勾了的，这一类以后新加的项目也算` : '不勾选 = 全部需要技师的项目都能做'}${
-              cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${PRICE_TIER_LABELS[grade]}档价格，${PRICE_TIER_LABELS[grade]}技师派不到（要做先改等级）` : ''
+              cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${TECH_TIER_LABELS[grade]}档价格，${TECH_TIER_LABELS[grade]}技师派不到（要做先改等级）` : ''
             }`}
           >
             <SkillPicker groups={skillOptions} picked={picked} onChange={setPicked} grade={grade} tierByGrade={tierByGrade} />

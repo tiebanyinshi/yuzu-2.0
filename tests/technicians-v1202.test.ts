@@ -61,11 +61,13 @@ beforeAll(async () => {
   expect(item.status).toBe(200);
   gua = item.body.items.find((i: { name: string }) => i.name === '刮痧').id;
   for (const no of ['01', '02', '03', '04', '05', '06']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard', phone: `1380000000${no.slice(1)}` });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', phone: `1380000000${no.slice(1)}` });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
+  // 撤销调位按点钟「下钟后排到队尾」写的（12.08 以前的默认，TK9）：按保存过原设置的门店
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { afterDesignated: 'finish' })).status).toBe(200);
   today = (await board()).businessDate;
   const s = await api<TechnicianAdminView>(ctx.app, ctx.owner, 'POST', '/api/technician-admin/shifts', { name: '早班', startMinute: 600, endMinute: 1080 });
   expect(s.status, JSON.stringify(s.body)).toBe(200);

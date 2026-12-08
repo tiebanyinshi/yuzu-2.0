@@ -145,7 +145,7 @@ beforeAll(async () => {
     item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
   }
   for (const no of ['01', '02']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -549,7 +549,7 @@ describe('Codex 复审（PR #33）', () => {
   it('在岗、有位置的技师被停用：平面图不再列（与在岗人数同一口径），启用后照常', async () => {
     expect((await report({ source: 'position', zoneId: Z('合成水吧区'), technicianNo: '01' })).status).toBe(200);
     expect(await techAt(tech['01']!)).toBeDefined();
-    const save = (active: boolean) => api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['01']}`, { name: '技师01', gender: 'female', grade: 'standard', active });
+    const save = (active: boolean) => api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['01']}`, { name: '技师01', gender: 'female', grade: 'professional', active });
     expect((await save(false)).status).toBe(200);
     const cur = await current();
     expect(cur.people.some((p) => p.kind === 'technician' && p.id === tech['01'])).toBe(false);

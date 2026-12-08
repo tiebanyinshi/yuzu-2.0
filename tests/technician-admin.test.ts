@@ -77,7 +77,7 @@ beforeAll(async () => {
     ['13', '王芳'],
     ['14', '赵敏'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -103,7 +103,7 @@ describe('名册：花名、类型、入职日期', () => {
   });
 
   it('花名、类型、入职日期保存进名册，钟房看板马上看得到；类型不在清单里的拒绝；后台原来的保存（不带这三样）不动它们', async () => {
-    const base = { name: '张小明', gender: 'female', grade: 'standard', skills: ['足疗'], note: '', active: true, sortOrder: 0 };
+    const base = { name: '张小明', gender: 'female', grade: 'professional', skills: ['足疗'], note: '', active: true, sortOrder: 0 };
     const bad = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['11']}`, { ...base, kind: '美甲' });
     expect(bad.status).toBe(400);
     expect(bad.body.error.message).toContain('不在清单里');

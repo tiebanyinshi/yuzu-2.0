@@ -135,10 +135,10 @@ async function ensureService(page: Page): Promise<number> {
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
   // R96 与 frontline-clockroom 共用（那边收尾时停用、改成专业技师）：停用了、等级不对的照这里要的改回来
   else if (!old.active || old.grade !== 'standard' || old.kind !== '')
-    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'standard', kind: '', active: true });
+    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'professional', kind: '', active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
   const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
