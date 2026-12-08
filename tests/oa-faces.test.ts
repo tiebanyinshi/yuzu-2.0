@@ -366,4 +366,71 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect(found.items[0]).toMatchObject({ v2: false, quality: null });
     expect(((await api(ctx.app, ctx.owner, 'GET', '/api/oa/face/enrollments?status=approved&q=%25')).body as FaceEnrollmentPage).items).toEqual([]);
   });
+
+  it('批量通过、批量退回（店主 2026-12-08）：一个操作编号；只动待审核的、别的跳过写明；退回原因员工看得到、能重新录入', async () => {
+    const [c1, c2, c3] = [await hire('face_batch_1', 'front.staff'), await hire('face_batch_2', 'front.staff'), await hire('face_batch_3', 'front.staff')];
+    const insert = async (staffId: number, status: 'pending' | 'approved') =>
+      Number(
+        (
+          await ctx.sql<
+            { id: number }[]
+          >`INSERT INTO oa_face_enrollments (staff_id, status, reviewed_by, reviewed_at) VALUES (${staffId}, ${status}, ${status === 'approved' ? staffId : null}, ${status === 'approved' ? new Date() : null}) RETURNING id`
+        )[0]!.id,
+      );
+    const old1 = await insert(c1.id, 'approved');
+    const [e1, e2, e3] = [await insert(c1.id, 'pending'), await insert(c2.id, 'pending'), await insert(c3.id, 'pending')];
+    const batch = (body: object, clientKey: string = randomUUID(), who = ctx.owner) =>
+      api(ctx.app, who, 'POST', '/api/oa/face/enrollments/review-batch', { clientKey, storeId: DEFAULT_STORE_ID, ...body });
+
+    expect((await batch({ decision: 'approve', ids: [e1] }, randomUUID(), c1.cookie)).status).toBe(403);
+    expect((await batch({ decision: 'reject', ids: [e1] })).status).toBe(400);
+    expect((await batch({ decision: 'approve', ids: [] })).status).toBe(400);
+    expect((await batch({ decision: 'approve', ids: [e1, e1] })).status).toBe(400);
+
+    // 通过两份：旧的那份记 replaced，各发通知、各记审计
+    const key = randomUUID();
+    const ok = await batch({ decision: 'approve', ids: [e2, e1] }, key);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body).toMatchObject({
+      done: 2,
+      replayed: false,
+      skipped: [],
+      reviewed: [
+        { id: e1, staffName: 'face_batch_1' },
+        { id: e2, staffName: 'face_batch_2' },
+      ],
+    });
+    expect((await ctx.sql`SELECT status FROM oa_face_enrollments WHERE id = ${old1}`)[0]!.status).toBe('replaced');
+    expect((await me(c2)).status).toBe('approved');
+    expect(((await api(ctx.app, c1.cookie, 'GET', '/api/oa/notifications?status=unread')).body as NotificationPage).items[0]).toMatchObject({ title: '人脸录入已通过' });
+    expect((await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'oa_face_reviewed' AND (detail->>'batch')::boolean`).length).toBe(2);
+    // 原样重提返回「已经提交过」，换了内容拒绝；查回按批量的类型
+    expect((await batch({ decision: 'approve', ids: [e1, e2] }, key)).body).toMatchObject({ done: 2, replayed: true });
+    expect(code(await batch({ decision: 'approve', ids: [e1] }, key))).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/erp/ops/${key}?type=oa_face_review_batch`)).body).toMatchObject({ found: true, refId: 2 });
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/erp/ops/${key}?type=oa_face_review`)).status).toBe(409);
+    const late = randomUUID();
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${late}/abandon`, { type: 'oa_face_review_batch', summary: '批量人脸审核' })).status).toBe(200);
+    expect(code(await batch({ decision: 'approve', ids: [e3] }, late))).toBe('OP_ABANDONED');
+    expect((await ctx.sql`SELECT status FROM oa_face_enrollments WHERE id = ${e3}`)[0]!.status).toBe('pending');
+
+    // 退回：已经处理过的、不存在的跳过；退回原因员工看得到，能重新录入
+    const rj = await batch({ decision: 'reject', ids: [e2, e3, 99_999_999], note: '不是本人' });
+    expect(rj.body).toMatchObject({
+      done: 1,
+      reviewed: [{ id: e3 }],
+      skipped: [
+        { id: e2, staffName: 'face_batch_2', reason: '已经被处理过了' },
+        { id: 99_999_999, staffName: null, reason: '不在这家门店或不存在' },
+      ],
+    });
+    expect(await me(c3)).toMatchObject({ status: 'rejected', latest: { id: e3, reviewNote: '不是本人' } });
+    expect(((await api(ctx.app, c3.cookie, 'GET', '/api/oa/notifications?status=unread')).body as NotificationPage).items[0]).toMatchObject({
+      title: '人脸录入被退回',
+      body: '原因：不是本人；请重新录入',
+    });
+    const again = await enroll(c3);
+    expect(again.r.status, JSON.stringify(again.r.body)).toBe(200);
+    expect((await me(c3)).status).toBe('pending');
+  });
 });

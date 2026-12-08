@@ -4,8 +4,10 @@
 // 应用没带 INTEGRATIONS_MOCK=true 时人脸比对服务是「没配置」，打卡照常、记「人脸待人工核对」；带了是模拟，记「人脸通过」。
 // 人脸 2.0（8.3.85）：录入前先看同意书、自己勾选同意；动态录入用浏览器的假摄像头（画面里不是真脸；没配 FACE_DATA_KEY 时服务端不判，交人事看）；
 // 打卡页点「改拍一张自拍」走自拍（假摄像头画面在配了密钥时会认不出人）。
+// 批量（店主 2026-12-08）：三位新员工用接口交录入，后台勾两位「通过选中的」、一位「退回选中的」写原因，员工那边看得到退回原因。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { FACE_CONSENT_VERSION } from '../src/shared/oa-face';
 import { passPortal } from './portal';
 
 async function login(page: Page, username: string) {
@@ -92,5 +94,60 @@ test.describe('OA-07 人脸录入与审核', () => {
 
     const off = await page.request.put(`/api/oa/attendance/groups/${group.id}`, { data: { name: `人脸${stamp}`, gpsRequired: false, faceRequired: true, active: false, version: group.version } });
     expect(off.status(), await off.text()).toBe(200);
+  });
+
+  test('批量：勾选两份「通过选中的」、一份「退回选中的」写原因，员工看到退回原因', async ({ page, browser }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]).toString('base64');
+    const emps: { id: number; ctx: Awaited<ReturnType<typeof browser.newContext>> }[] = [];
+    for (const n of [1, 2, 3]) {
+      const username = `fb${stamp}${n}`;
+      const hired = await page.request.post('/api/staff', { data: { username, displayName: `批量${stamp}${n}`, position: 'front.staff', password: 'yuzu2026' } });
+      expect(hired.status(), await hired.text()).toBe(201);
+      const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+      const req = ctx.request;
+      expect((await req.post('/api/auth/login', { data: { username, password: 'yuzu2026' } })).status()).toBe(200);
+      expect((await req.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Face-${stamp}-2026` } })).status()).toBe(200);
+      const photoIds: number[] = [];
+      for (const fileName of ['正面.jpg', '左.jpg', '右.jpg']) {
+        const up = await req.post('/api/oa/attachments', { data: { clientKey: randomUUID(), fileName, mime: 'image/jpeg', data: JPEG } });
+        expect(up.status(), await up.text()).toBe(201);
+        photoIds.push(((await up.json()) as { id: number }).id);
+      }
+      const en = await req.post('/api/oa/face/enroll', { data: { clientKey: randomUUID(), photoIds, consentVersion: FACE_CONSENT_VERSION } });
+      expect(en.status(), await en.text()).toBe(200);
+      emps.push({ id: ((await hired.json()) as { id: number }).id, ctx });
+    }
+    const [e1, e2, e3] = emps as [(typeof emps)[0], (typeof emps)[0], (typeof emps)[0]];
+
+    await page.goto('/admin/attendance/faces');
+    await expect(page.getByTestId('face-batch-bar')).toBeVisible();
+    // 通过选中的两份（有「要先看照片」的，在确认框里勾上「看过照片」）
+    await page.getByTestId(`face-select-${e1.id}`).check();
+    await page.getByTestId(`face-select-${e2.id}`).check();
+    await page.getByTestId('face-batch-approve').click();
+    const include = page.getByTestId('face-batch-include-flagged');
+    if (await include.isVisible()) await include.click();
+    await expect(page.getByTestId('face-batch-confirm')).toHaveText(/通过 2 份/);
+    await page.getByTestId('face-batch-confirm').click();
+    await expect(page.getByTestId(`face-row-${e1.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`face-row-${e2.id}`)).toHaveCount(0);
+
+    // 退回选中的一份：选快捷原因
+    await page.getByTestId(`face-select-${e3.id}`).check();
+    await page.getByTestId('face-batch-reject').click();
+    await page.getByRole('dialog').getByRole('button', { name: '不是本人' }).click();
+    await page.getByTestId('face-batch-note-confirm').click();
+    await expect(page.getByTestId(`face-row-${e3.id}`)).toHaveCount(0);
+
+    for (const e of [e1, e2]) expect(((await (await e.ctx.request.get('/api/oa/face/me')).json()) as { status: string }).status).toBe('approved');
+    const mine = (await (await e3.ctx.request.get('/api/oa/face/me')).json()) as { status: string; latest: { reviewNote: string } };
+    expect(mine).toMatchObject({ status: 'rejected', latest: { reviewNote: '不是本人' } });
+    const emp = await e3.ctx.newPage();
+    await emp.goto('/oa/face');
+    await expect(emp.getByTestId('face-status')).toContainText('被退回');
+    await expect(emp.getByText('不是本人')).toBeVisible();
+    for (const e of emps) await e.ctx.close();
   });
 });
