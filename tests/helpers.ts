@@ -602,6 +602,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '930_shift_blind_default.sql',
   '931_pay_refund_offline_method.sql',
   '932_pay_refund_offline_validate.sql',
+  '950_inbound_shelf.sql',
+  '951_inbound_shelf_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

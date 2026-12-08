@@ -65,6 +65,8 @@ import { attachReceiptPhotos, receiptAttachments } from './attachments';
 import { currentMonths, loadSettings } from '../settings';
 import { loadPurchaseRules } from './purchase-rules';
 import { receiptContractDue } from './contract-due';
+import { SHELF_MAX } from '@shared/inbound';
+import { receiptLineProblems, rowProblemsError } from './inbound';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -108,6 +110,14 @@ const ReceiptLine = z.object({
   expiresOn: docDateSchema.nullable().default(null),
   /** 计量方式（8.3.13 FR-02）：按数量（整数）或按重量（库存单位要是重量单位）；不填按物料推断（旧页面、导入） */
   measure: z.enum(RECEIPT_MEASURES, '计量方式只能是按数量或按重量').nullable().default(null),
+  /**
+   * 入到哪个仓、放在哪个货架（2026-12-07 库存入库优化，docs/INBOUND.md，IB3–IB5）：仓库要是这张单进的仓（不填按这张单的仓）；
+   * 货架位置是一段说明文字（店主 2026-12-08：不建货架档案），选填（店主 2026-12-08，IB5）；台账导入与旧接口调用不带这一项，记空
+   */
+  warehouseId: id.nullable().default(null),
+  shelf: z.string().trim().max(SHELF_MAX, `货架位置最多 ${SHELF_MAX} 个字`).optional(),
+  /** 扫码加入的行扫到的条形码（IB12）：保存时逐行核对仍与物料档案的条码一致；不另存 */
+  barcode: z.string().trim().min(1).max(32, '条形码最多 32 位').nullable().default(null),
   note: note(),
 });
 
@@ -353,6 +363,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
            l.delivered_milli, l.rejected_milli, l.reject_reason, l.redeliver_milli, l.hold_milli, l.price_cents, l.amount_cents, l.po_line_id,
            l.book_milli, l.counted_milli, l.diff_reason, l.diff_note, l.source_line_id, l.note, m.counter_use, m.weighed,
            l.batch_no, l.produced_on::text AS produced_on, l.expires_on::text AS expires_on, l.measure, m.expiry_tracked,
+           l.shelf,
            CASE WHEN ${isDept} THEN coalesce(ws.stock_milli, 0) ELSE m.stock_milli END AS stock_milli,
            -- 台面日耗品（#14，v0.7.13）：领料、急采生效时在部门小仓自动记的耗用
            EXISTS (SELECT 1 FROM stock_moves am WHERE am.doc_line_id = l.id AND am.move_type = 'direct_use'
@@ -568,6 +579,8 @@ interface PreparedLine {
   expiresOn?: string | null;
   /** 收货的计量方式（8.3.13 FR-02） */
   measure?: ReceiptMeasure | null;
+  /** 收货行的货架位置（2026-12-07 库存入库优化） */
+  shelf?: string;
 }
 
 interface Prepared {
@@ -772,6 +785,20 @@ async function prepareUse(db: Db, purpose: string | null, handlerId: number | nu
   const [st] = await db<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${who}`;
   if (!st || !st.active) throw unprocessable('HANDLER_INVALID', '经办人不存在或已停用');
   return { usePurpose: purpose, useHandlerId: who };
+}
+
+/**
+ * 扫码加入的行（2026-12-07 IB12）：扫到的条码要仍等于物料档案里的条码（档案在录入后改过条码的拒收）。
+ * 一物一码：条码在档案里唯一（8.3.12 FR-05），这里只核对，不另建物品。
+ */
+async function barcodeProblems(db: Db, lines: readonly { materialId: number; barcode: string | null }[]) {
+  const scanned = lines.map((l, i) => ({ ...l, row: i + 1 })).filter((l) => l.barcode !== null);
+  if (scanned.length === 0) return [];
+  const rows = await db<{ id: number; barcode: string | null }[]>`SELECT id, barcode FROM materials WHERE id IN ${db([...new Set(scanned.map((l) => l.materialId))])}`;
+  const codes = new Map(rows.map((r) => [Number(r.id), r.barcode]));
+  return scanned
+    .filter((l) => (codes.get(l.materialId) ?? '').toLowerCase() !== l.barcode!.toLowerCase())
+    .map((l) => ({ row: l.row, message: `扫到的条码「${l.barcode}」与物料档案不一致，请重新扫码或手工选择` }));
 }
 
 async function prepare(
@@ -1029,6 +1056,9 @@ async function prepare(
         poLines = new Map(rows.map((r) => [r.id, r]));
         received = await receivedByPoLine(db, body.purchaseOrderId, existing?.id ?? null);
       }
+      // 逐行核对仓库、货架位置与扫到的条码（2026-12-07 库存入库优化 P02、P03）：有问题的行一起列出行号，整单不保存
+      const problems = [...receiptLineProblems(wh?.id ?? CENTRAL_WAREHOUSE_ID, body.lines), ...(await barcodeProblems(db, body.lines))].sort((a, b) => a.row - b.row);
+      if (problems.length > 0) throw rowProblemsError(problems);
       let amount = 0;
       const prepared = body.lines.map((l) => {
         const m = mats.get(l.materialId)!;
@@ -1045,8 +1075,9 @@ async function prepare(
         let factor = m.purchaseFactorMilli;
         let purchaseUnit = m.purchaseUnit;
         let inventoryUnit = m.inventoryUnit;
-        if (body.purchaseOrderId) {
-          const pl = l.poLineId ? poLines.get(l.poLineId) : undefined;
+        // 关联采购单时也能追加采购单以外的物品（2026-12-07 库存入库优化 IB7）：不带采购单行的按手填单价入库，不占采购单的未到数量
+        if (body.purchaseOrderId && l.poLineId !== null) {
+          const pl = poLines.get(l.poLineId);
           if (!pl || pl.materialId !== m.id) throw unprocessable('PO_LINE_MISMATCH', `「${m.name}」不在这张采购单里，请另做直接收货`);
           const got = received.get(pl.id) ?? 0;
           const remaining = receiptRoom(m, pl.baseQtyMilli, got, settings.weighTolerancePct);
@@ -1083,13 +1114,15 @@ async function prepare(
           note: l.note,
           ...expiryOf(m, l),
           measure: measureFor(m, l),
+          shelf: l.shelf ?? '',
         };
       });
       if (body.purchaseOrderId) {
         const seen = new Set<number>();
         for (const l of prepared) {
-          if (seen.has(l.poLineId!)) throw badRequest('同一采购单行在一张收货单里只能出现一次');
-          seen.add(l.poLineId!);
+          if (l.poLineId === null) continue;
+          if (seen.has(l.poLineId)) throw badRequest('同一采购单行在一张收货单里只能出现一次');
+          seen.add(l.poLineId);
         }
       }
       if (body.urgent && amount > settings.urgentCapCents) {
@@ -1123,11 +1156,12 @@ async function insertLines(tx: Tx, docId: number, lines: PreparedLine[]) {
       INSERT INTO inv_doc_lines (doc_id, line_no, material_id, qty_milli, inventory_unit, purchase_unit, factor_milli,
                                  entered_qty_milli, entered_unit, delivered_milli, rejected_milli, reject_reason, redeliver_milli, hold_milli, price_cents,
                                  amount_cents, po_line_id, book_milli, counted_milli, book_move_id, source_line_id, note, diff_reason, diff_note,
-                                 batch_no, produced_on, expires_on, measure)
+                                 batch_no, produced_on, expires_on, measure, shelf)
       VALUES (${docId}, ${i + 1}, ${l.materialId}, ${l.qtyMilli}, ${l.inventoryUnit}, ${l.purchaseUnit}, ${l.factorMilli},
               ${l.enteredQtyMilli}, ${l.enteredUnit}, ${l.deliveredMilli}, ${l.rejectedMilli}, ${l.rejectReason}, ${l.redeliverMilli}, ${l.holdMilli ?? 0}, ${l.priceCents},
               ${l.amountCents}, ${l.poLineId}, ${l.bookMilli}, ${l.countedMilli}, ${l.bookMoveId}, ${l.sourceLineId}, ${l.note},
-              ${l.diffReason ?? null}, ${l.diffNote ?? ''}, ${l.batchNo ?? null}, ${l.producedOn ?? null}, ${l.expiresOn ?? null}, ${l.measure ?? null})`;
+              ${l.diffReason ?? null}, ${l.diffNote ?? ''}, ${l.batchNo ?? null}, ${l.producedOn ?? null}, ${l.expiresOn ?? null}, ${l.measure ?? null},
+              ${l.shelf ?? ''})`;
   }
 }
 
@@ -1245,7 +1279,7 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
       SELECT (d.supplier_id IS DISTINCT FROM p.supplier_id OR d.price_basis IS DISTINCT FROM p.price_basis
         OR EXISTS (
           SELECT 1 FROM inv_doc_lines l LEFT JOIN purchase_order_lines pl ON pl.id = l.po_line_id AND pl.po_id = p.id
-          WHERE l.doc_id = d.id AND (pl.id IS NULL OR
+          WHERE l.doc_id = d.id AND l.po_line_id IS NOT NULL AND (pl.id IS NULL OR
             (l.material_id, l.price_cents, l.factor_milli, l.purchase_unit, l.inventory_unit)
             IS DISTINCT FROM (pl.material_id, pl.price_cents, pl.factor_milli, pl.purchase_unit, pl.inventory_unit))
         )) AS changed
@@ -1319,10 +1353,12 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
         );
         const received = await receivedByPoLine(tx, doc.purchaseOrderId, doc.id);
         const { weighTolerancePct } = await loadInventorySettings(tx);
+        // 采购单以外追加的行（2026-12-07 IB7）不占采购单的未到数量
         for (const l of lines) {
+          if (l.poLineId === null) continue;
           const m = mats.get(l.materialId)!;
-          const orderedMilli = ordered.get(l.poLineId!) ?? 0;
-          const got = received.get(l.poLineId!) ?? 0;
+          const orderedMilli = ordered.get(l.poLineId) ?? 0;
+          const got = received.get(l.poLineId) ?? 0;
           const remaining = receiptRoom(m, orderedMilli, got, weighTolerancePct);
           if (l.qtyMilli > remaining) {
             throw conflict('RECEIPT_EXCEEDS_ORDER', receiptExceedsMessage(m, m.inventoryUnit, orderedMilli, got, remaining, weighTolerancePct));
@@ -1656,7 +1692,12 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
     approveNow: meta.approveNow,
   };
   // 收货行的计量方式（8.3.13）不填时也不进摘要：升级前的请求没有这个字段
-  const noMeasure = <L extends object>(l: L): L => ('measure' in l && l.measure === null ? { ...l, measure: undefined } : l);
+  // 收货行的仓库、扫到的条码（2026-12-07）不填时也不进摘要、货架位置不带时不进摘要：升级前的请求没有这几个字段
+  const noMeasure = <L extends object>(l: L): L => {
+    const out = { ...l } as Record<string, unknown>;
+    for (const k of ['measure', 'warehouseId', 'barcode']) if (k in out && out[k] === null) out[k] = undefined;
+    return out as L;
+  };
   const hashLines = receipt ? body.lines.map((l) => noMeasure('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
   const requestHash = hashRequest({ ...body, lines: hashLines, ...tail });
   const legacy826Hash = receipt ? hashRequest({ ...body, lines: body.lines.map(noMeasure), ...tail }) : requestHash;
