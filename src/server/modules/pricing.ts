@@ -3,6 +3,7 @@
 
 import type { PriceMode } from '@shared/dish-price-mode';
 import { defaultTier, lineName, PRICE_TIER_LABELS, sortTiers, tierPrice, type PriceTier, type TierPrice } from '@shared/catalog';
+import { TECH_TIER_LABELS } from '@shared/technicians';
 import type { Db } from '../db';
 import { conflict } from '../lib/errors';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
@@ -64,8 +65,10 @@ export function priceLine(item: PricedItem | undefined, tier: PriceTier | undefi
   if (!item || !item.active) throw conflict('ITEM_UNAVAILABLE', unavailable);
   const t = tier ?? defaultTier(item.prices);
   const price = t ? tierPrice(item.prices, t) : null;
+  // 需要技师的项目档位叫「专业 / 资深」（12.08），菜品照旧「标准 / 专业 / 优选」
+  const labels = item.technicianRequired ? TECH_TIER_LABELS : PRICE_TIER_LABELS;
   if (!t || price === null) {
-    throw conflict('ITEM_UNAVAILABLE', `「${item.name}」没有「${PRICE_TIER_LABELS[tier ?? 'standard']}」档价格，请刷新后重新选择`);
+    throw conflict('ITEM_UNAVAILABLE', `「${item.name}」没有「${labels[tier ?? 'standard']}」档价格，请刷新后重新选择`);
   }
-  return { itemId: item.id, name: lineName(item.name, item.prices, t), tier: t, unitPrice: price, quantity, amount: price * quantity };
+  return { itemId: item.id, name: lineName(item.name, item.prices, t, labels), tier: t, unitPrice: price, quantity, amount: price * quantity };
 }

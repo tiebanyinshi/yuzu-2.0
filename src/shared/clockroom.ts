@@ -16,9 +16,10 @@ export interface ClockroomRules {
   afterRotation: 'dispatch' | 'finish';
   /**
    * 点钟之后的位置：下钟后排到队尾（默认，8.1.38 店主 2026-11-25「客人指定挑选的技师下钟后直接排至队列末尾」）/ 不动牌 /
-   * 轮到时在上点钟就排到队尾 / 派点钟时就排到队尾。加钟（技师给自己的客人扩钟）记在原钟单上，不算新的点钟，排位不动
+   * 轮到时在上点钟就排到队尾 / 派点钟时就排到队尾。加钟（技师给自己的客人扩钟）记在原钟单上，不算新的点钟，排位不动。
+   * 12.08（店主「取消点钟」只取消奖励与排位特殊规则，TK9）：多一项「与轮钟相同」（rotation），点钟按轮钟的时机排到队尾，新默认值
    */
-  afterDesignated: 'finish' | 'keep' | 'passed' | 'end';
+  afterDesignated: 'rotation' | 'finish' | 'keep' | 'passed' | 'end';
   /** 被客人退钟、取消派钟后回到原来的位置（默认是） */
   rejectKeepsPlace: boolean;
   /** 连续被退钟几次排到队尾（默认 3，0 为不排） */
@@ -31,7 +32,7 @@ export interface ClockroomRules {
   defaultMinutes: number;
   /** 快到钟提前几分钟提醒（默认 5） */
   remindMinutes: number;
-  /** 加钟记为点钟（默认是） */
+  /** 加钟记为点钟（12.08 起默认否：加钟不是点钟，TK9） */
   extensionAsDesignated: boolean;
   /** 上钟后多少分钟内可以换项目（8.2.2，默认 15；还没上钟的随时可以换） */
   changeItemMinutes: number;
@@ -45,25 +46,30 @@ export interface ClockroomRules {
 
 export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
   afterRotation: 'dispatch',
-  afterDesignated: 'finish',
+  afterDesignated: 'rotation',
   rejectKeepsPlace: true,
   rejectEndAfter: 3,
   backToEnd: true,
   skipNeedsReason: true,
   defaultMinutes: 60,
   remindMinutes: 5,
-  extensionAsDesignated: true,
+  extensionAsDesignated: false,
   changeItemMinutes: 15,
   leaveAutoReturn: true,
   callLateMinutes: 5,
   overrunMinutes: 10,
 };
 
+/** 点钟按哪个时机排到队尾：「与轮钟相同」跟着轮钟的设置（12.08） */
+export const designatedToEndAt = (r: Pick<ClockroomRules, 'afterRotation' | 'afterDesignated'>): 'dispatch' | 'finish' | null =>
+  r.afterDesignated === 'rotation' ? r.afterRotation : r.afterDesignated === 'end' ? 'dispatch' : r.afterDesignated === 'finish' ? 'finish' : null;
+
 export const AFTER_ROTATION_LABELS: Record<ClockroomRules['afterRotation'], string> = {
   dispatch: '派钟时排到队尾（上钟后牌退到最后）',
   finish: '下钟后排到队尾',
 };
 export const AFTER_DESIGNATED_LABELS: Record<ClockroomRules['afterDesignated'], string> = {
+  rotation: '与轮钟相同（点钟不另排）',
   finish: '点钟下钟后排到队尾（不保留原位）',
   keep: '点钟不动牌（回来仍在原位）',
   passed: '点钟期间轮到了就排到队尾',
@@ -335,6 +341,26 @@ export interface ClockEvent {
 /** 一个项目（或默认）的提成：按明细金额的比例（基点，40% = 4000），或每钟固定金额（按价格档，分） */
 export type CommissionBase = { kind: 'percent'; rateBp: number } | { kind: 'fixed'; perClock: Partial<Record<PriceTier, number>> };
 
+/**
+ * 按分钟的一个板块（技师项目与提成 12.08，docs/TECH_COMMISSION_1208.md 第 4 节）：专业、资深每分钟各多少（分，1.9 元 = 190）。
+ * 不分等级的（助浴）两个写同一个数
+ */
+export interface MinuteBoard {
+  key: string;
+  name: string;
+  professional: number;
+  premium: number;
+}
+
+/** 按分钟的规则：几个板块；项目按分类整类归板块，个别项目单独归（优先于分类） */
+export interface PerMinuteRules {
+  boards: MinuteBoard[];
+  /** 项目分类 → 板块 key */
+  categories: Record<string, string>;
+  /** 项目编号 → 板块 key */
+  items: Record<string, string>;
+}
+
 export interface CommissionRules {
   base: CommissionBase;
   /** 点钟每钟另加（分） */
@@ -345,6 +371,11 @@ export interface CommissionRules {
   callBonus?: number | null;
   /** 按星级覆盖默认（8.2.2，键为星级 1–10）：项目覆盖优先，其次星级，最后默认 */
   stars?: Record<string, CommissionBase>;
+  /**
+   * 按分钟（12.08）：设了就是「实际分钟 × 板块单价」，点钟、扩钟奖励都不算；没归板块的项目照上面的规则算（不加奖励，TK5）；
+   * 扩钟按建议金额、到后台确认（TK11）。没设（null）照原来的规则
+   */
+  perMinute?: PerMinuteRules | null;
 }
 
 export const DEFAULT_COMMISSION_RULES: CommissionRules = {
@@ -354,33 +385,154 @@ export const DEFAULT_COMMISSION_RULES: CommissionRules = {
 };
 
 export const MAX_RATE_BP = 10_000;
+/** 每分钟单价的上限（分）：100 元一分钟 */
+export const MAX_MINUTE_RATE = 10_000;
+export const MAX_MINUTE_BOARDS = 12;
 
-/** 一条技师明细的提成（金额与钟数取正数，冲回时由调用方乘 −1，保证正负完全相抵） */
+const yuan2 = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
+
+/** 这个项目归哪个板块：单独归的优先，其次按分类；没归的为 null */
+export function minuteBoardOf(rules: PerMinuteRules, item: { itemId: number | null; category: string | null }): MinuteBoard | null {
+  const key = (item.itemId !== null ? rules.items[String(item.itemId)] : undefined) ?? (item.category ? rules.categories[item.category] : undefined);
+  return key ? (rules.boards.find((b) => b.key === key) ?? null) : null;
+}
+
+/** 按哪一档的单价：资深档用资深价；专业档与只有一个价（旧「标准」档）的用专业价（TK4） */
+export const minuteRateOf = (board: MinuteBoard, tier: PriceTier | null) => (tier === 'premium' ? board.premium : board.professional);
+
+export interface LineCommission {
+  base: number;
+  bonus: number;
+  /** 计算式，例如「70 分钟 × ¥1.90（SPA·采耳·中医 · 专业）= ¥133.00」 */
+  formula: string;
+  /** 按分钟算的那一钟的分钟数与板块；不是按分钟算的为 null */
+  minutes: number | null;
+  board: string | null;
+}
+
+/**
+ * 一条技师明细的提成（金额与钟数取正数，冲回时由调用方乘 −1，保证正负完全相抵）。
+ * minutes：这条明细的实际分钟（按分钟的规则用；调用方按钟单分好，splitMinutes）
+ */
 export function lineCommission(
   rules: CommissionRules,
-  line: { itemId: number | null; tier: PriceTier | null; quantity: number; amount: number; callType: CallType; star?: number | null },
-): { base: number; bonus: number } {
+  line: {
+    itemId: number | null;
+    tier: PriceTier | null;
+    quantity: number;
+    amount: number;
+    callType: CallType;
+    star?: number | null;
+    category?: string | null;
+    minutes?: number | null;
+  },
+): LineCommission {
+  if (rules.perMinute) {
+    const board = minuteBoardOf(rules.perMinute, { itemId: line.itemId, category: line.category ?? null });
+    if (board && line.minutes !== null && line.minutes !== undefined) {
+      const rate = minuteRateOf(board, line.tier);
+      const base = Math.round(line.minutes * rate);
+      const grade = board.professional === board.premium ? '不分等级' : line.tier === 'premium' ? '资深' : '专业';
+      return { base, bonus: 0, formula: `${line.minutes} 分钟 × ${yuan2(rate)}（${board.name} · ${grade}）= ${yuan2(base)}`, minutes: line.minutes, board: board.name };
+    }
+  }
   const rule = (line.itemId !== null && rules.items[String(line.itemId)]) || (line.star ? rules.stars?.[String(line.star)] : undefined) || rules.base;
   let base: number;
+  let formula: string;
   if (rule.kind === 'percent') {
     base = Math.round((line.amount * rule.rateBp) / 10_000);
+    formula = `${yuan2(line.amount)} × ${(rule.rateBp / 100).toFixed(rule.rateBp % 100 ? 2 : 0)}% = ${yuan2(base)}`;
   } else {
     const tier = line.tier ?? 'standard';
     const per = rule.perClock[tier] ?? PRICE_TIERS.map((t) => rule.perClock[t]).find((v) => v !== undefined) ?? 0;
     base = per * line.quantity;
+    formula = `${line.quantity} 钟 × ${yuan2(per)} = ${yuan2(base)}`;
   }
+  // 按分钟的版本里没归板块的项目：只算基本提成，不加点钟、扩钟奖励（TK5）
+  if (rules.perMinute) return { base, bonus: 0, formula: `${formula}（没归板块，按原规则）`, minutes: null, board: null };
   // 扩钟奖励没单独设的与点钟一样（8.2.2）
   const perBonus = line.callType === 'designated' ? rules.designatedBonus : line.callType === 'call' ? (rules.callBonus ?? rules.designatedBonus) : 0;
   const bonus = perBonus * line.quantity;
-  return { base, bonus };
+  if (bonus) formula += ` + ${line.callType === 'call' ? '扩钟' : '点钟'} ${line.quantity} × ${yuan2(perBonus)}`;
+  return { base, bonus, formula, minutes: null, board: null };
 }
+
+/**
+ * 一张钟单的实际分钟按每条明细的计划分钟分下去（TK6）：取整后余数按小数部分从大到小补，合计等于实际分钟；
+ * 计划分钟都是 0 的平分
+ */
+export function splitMinutes(actual: number, planned: readonly number[]): number[] {
+  if (planned.length === 0) return [];
+  const weights = planned.some((p) => p > 0) ? planned.map((p) => Math.max(0, p)) : planned.map(() => 1);
+  const total = weights.reduce((a, b) => a + b, 0);
+  const raw = weights.map((w) => (actual * w) / total);
+  const out = raw.map((r) => Math.floor(r));
+  let left = actual - out.reduce((a, b) => a + b, 0);
+  const order = raw.map((r, i) => ({ i, frac: r - Math.floor(r), w: weights[i]! })).sort((a, b) => b.frac - a.frac || b.w - a.w || a.i - b.i);
+  for (const o of order) {
+    if (left <= 0) break;
+    out[o.i]! += 1;
+    left -= 1;
+  }
+  return out;
+}
+
+/**
+ * 「按正式表填好」（《汤崎技师项目1.xlsx》，2026-12-08）：三个板块与分类、个别项目的归法。板块对的是正式表的「关联项目类型」：
+ * 美疗师 / 采耳师 / 中医师 → SPA·采耳·中医；康养师 / 足疗师 → 康养·足疗；助浴师 → 助浴。「足疗采耳」里两个足疗师的项目、「头疗」里两个坐洗单独归。
+ * 也认价目表原来的几个分类（SPA、中医、面护、头疗房 → SPA；康疗 → 康养；助浴）。店里核对后保存
+ */
+export const TANGQI_MINUTE_BOARDS: MinuteBoard[] = [
+  { key: 'spa', name: 'SPA·采耳·中医', professional: 190, premium: 210 },
+  { key: 'care', name: '康养·足疗', professional: 140, premium: 160 },
+  { key: 'bath', name: '助浴', professional: 150, premium: 150 },
+];
+const TANGQI_CATEGORIES: Record<string, string> = {
+  SPA身体: 'spa',
+  SPA面护: 'spa',
+  头疗: 'spa',
+  中医: 'spa',
+  中医师: 'spa',
+  足疗采耳: 'spa',
+  康养: 'care',
+  足部疗愈: 'care',
+  伊索足浴: 'care',
+  助浴: 'bath',
+  SPA: 'spa',
+  面护: 'spa',
+  头疗房: 'spa',
+  康疗: 'care',
+};
+const TANGQI_CARE_ITEMS = ['腿部经络疏通', '精致修脚'];
+
+export function tangqiMinutePreset(items: readonly { id: number; name: string; category: string; technicianRequired: boolean }[]): PerMinuteRules {
+  const categories: Record<string, string> = {};
+  const present = new Set(items.filter((i) => i.technicianRequired).map((i) => i.category));
+  for (const [c, b] of Object.entries(TANGQI_CATEGORIES)) if (present.has(c)) categories[c] = b;
+  const own: Record<string, string> = {};
+  for (const i of items) {
+    if (!i.technicianRequired) continue;
+    const name = i.name.trim();
+    const board = name.includes('坐洗') ? 'bath' : TANGQI_CARE_ITEMS.includes(name) ? 'care' : null;
+    if (board && categories[i.category] !== board) own[String(i.id)] = board;
+  }
+  return { boards: TANGQI_MINUTE_BOARDS.map((b) => ({ ...b })), categories, items: own };
+}
+
+/** 需要技师、在用、却没归板块的项目（后台列出来，TK5） */
+export const unboardedItems = <T extends { id: number; category: string; technicianRequired: boolean; active: boolean }>(rules: PerMinuteRules, items: readonly T[]): T[] =>
+  items.filter((i) => i.technicianRequired && i.active && !minuteBoardOf(rules, { itemId: i.id, category: i.category }));
 
 export const describeCommissionBase = (b: CommissionBase) =>
   b.kind === 'percent'
     ? `售价的 ${(b.rateBp / 100).toFixed(b.rateBp % 100 ? 2 : 0)}%`
     : `每钟 ${PRICE_TIERS.filter((t) => b.perClock[t] !== undefined)
-        .map((t) => `${{ standard: '标准', professional: '专业', premium: '优选' }[t]} ¥${(b.perClock[t]! / 100).toFixed(2)}`)
+        .map((t) => `${{ standard: '标准', professional: '专业', premium: '资深' }[t]} ¥${(b.perClock[t]! / 100).toFixed(2)}`)
         .join(' / ')}`;
+
+/** 按分钟的规则写成一句（后台总览、历史版本） */
+export const describePerMinute = (r: PerMinuteRules) =>
+  `按分钟：${r.boards.map((b) => (b.professional === b.premium ? `${b.name} ${yuan2(b.professional)}/分钟` : `${b.name} 专业 ${yuan2(b.professional)} · 资深 ${yuan2(b.premium)}/分钟`)).join('；')}`;
 
 export interface CommissionVersion {
   id: number | null;
@@ -393,4 +545,61 @@ export interface CommissionVersion {
 export interface CommissionSettings {
   current: CommissionVersion;
   history: CommissionVersion[];
+}
+
+/** 扩钟提成的一条（12.08，后台「技师 → 扩钟提成」）：按分钟的版本里结账了的扩钟明细 */
+export interface CommissionCallRow {
+  lineId: number;
+  businessDate: string;
+  checkoutNo: string;
+  checkoutAt: string;
+  tagCode: string;
+  technicianId: number;
+  techNo: string;
+  technicianName: string;
+  itemName: string;
+  quantity: number;
+  amount: number;
+  minutes: number | null;
+  formula: string;
+  /** 建议金额（分，按规则算） */
+  suggested: number;
+  status: 'pending' | 'confirmed';
+  confirmed: number | null;
+  /** 最后一次确认的编号：再确认时带上，期间别人确认过的拒绝 */
+  reviewId: number | null;
+  reason: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+}
+
+export interface CommissionCallList {
+  from: string;
+  to: string;
+  rows: CommissionCallRow[];
+  totals: { pending: number; pendingAmount: number; confirmed: number; confirmedAmount: number };
+  /** 能不能确认（门店设置） */
+  canConfirm: boolean;
+}
+
+/** 一条扩钟明细的历次确认 */
+export interface CommissionCallHistory {
+  id: number;
+  suggested: number;
+  confirmed: number;
+  reason: string;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+/** 结账单里每条技师明细的提成与计算式（12.08，订单详情里只给有「看提成」的人看，打印的结账单不显示） */
+export interface CheckoutCommissionLine {
+  lineId: number;
+  technician: string;
+  itemName: string;
+  minutes: number | null;
+  formula: string;
+  /** 这一条的提成（分）：基本 + 奖励；扩钟已确认的按确认金额 */
+  amount: number;
+  callStatus: 'pending' | 'confirmed' | null;
 }

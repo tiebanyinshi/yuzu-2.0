@@ -35,7 +35,7 @@ beforeAll(async () => {
     ['23', '中医丙'],
     ['24', '足浴丁'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'standard' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }

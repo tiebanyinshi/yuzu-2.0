@@ -1,13 +1,13 @@
 // 技师名册导入（8.1.35 福田迁移第二批，docs/FUTIAN_MIGRATION.md 第 2.4 节）：直接认旧收银系统的「技师导入模板」——
 // 表头在哪一行都行（前面的「填写须知」跳过），认这几列：技师号、姓名、性别、技师等级、技师组别、昵称、入职日期（其余列不导）。
 //   · 技师号 1–6 位字母数字（本店唯一）；姓名 1–16 字；性别 男 / 女（必填，没写的报出来）；
-//   · 等级 标准 / 专业 / 优选（与价格档一致），没写的按「标准」；
+//   · 等级 专业 / 资深（12.08 起只留两档；写「优选」按资深收，旧叫法），没写的按「专业」；写「标准」报错；
 //   · 组别 ≤16 字，没有的组导入时建；入职日期认「2023-02-08」「2023/2/8」与 Excel 的日期。
 // 8.2.2（《技师排班系统需求沟通会》五.2，docs/V8222_TECHNICIANS.md 第 8 节）：后台网页也能导（technician-import-web.ts），多认四列——
 //   电话（手机、手机号、联系电话）11 位手机号；身高（厘米，写 1.65 的按米）；体重（公斤，写「斤」的折半）；星级（1–10，写「3 星」「三星」「★★★」都认）。
 //   这几列格子空着是「不改」（已有的技师不动这一项，新建的为空）。网页导入时性别可以不写（genderOptional：新建的再要），已有的技师不改性别。
 
-import type { PriceTier } from './catalog';
+import type { TechGrade } from './technicians';
 
 export interface TechnicianImportRow {
   /** 表格里的行号（从 1 起） */
@@ -15,7 +15,7 @@ export interface TechnicianImportRow {
   techNo: string;
   name: string;
   gender: 'male' | 'female';
-  grade: PriceTier;
+  grade: TechGrade;
   group: string | null;
   nickname: string;
   hiredOn: string | null;
@@ -97,7 +97,8 @@ export function parseStar(raw: string): number | null | undefined {
   return n !== undefined && n >= 1 && n <= 10 ? n : undefined;
 }
 const GENDERS: Record<string, 'male' | 'female'> = { 男: 'male', 女: 'female', male: 'male', female: 'female', 男宾: 'male', 女宾: 'female' };
-const GRADES: Record<string, PriceTier> = { 标准: 'standard', 专业: 'professional', 优选: 'premium', standard: 'standard', professional: 'professional', premium: 'premium' };
+// 技师项目与提成 12.08（TK1）：等级只收专业、资深；「优选」是资深的旧叫法照收，「标准」不再收
+const GRADES: Record<string, TechGrade> = { 专业: 'professional', 资深: 'premium', 优选: 'premium', professional: 'professional', premium: 'premium' };
 
 const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 
@@ -120,32 +121,32 @@ export function legacyDate(raw: string): string | null | undefined {
   return undefined;
 }
 
-/** 「一星=标准,五星=专业」→ 等级对照（旧系统的星级，店主定） */
-export function parseGradeMap(text: string): Record<string, PriceTier> | string {
-  const out: Record<string, PriceTier> = {};
+/** 「一星=专业,五星=资深」→ 等级对照（旧系统的星级，店主定） */
+export function parseGradeMap(text: string): Record<string, TechGrade> | string {
+  const out: Record<string, TechGrade> = {};
   for (const part of text
     .split(/[,，]/)
     .map((x) => x.trim())
     .filter(Boolean)) {
     const [from, to] = part.split('=').map((x) => x.trim());
     const tier = to ? GRADES[norm(to)] : undefined;
-    if (!from || !tier) return `等级对照「${part}」看不懂，应写成「一星=标准」`;
+    if (!from || !tier) return `等级对照「${part}」看不懂，应写成「一星=专业」（等级只有专业、资深）`;
     out[norm(from)] = tier;
   }
   return out;
 }
 
 /** 表格（每行一组单元格文字）→ 技师行；行号按表格里的位置；gradeMap 认旧系统的星级 */
-export function parseTechnicianTable(table: string[][], opts: { gradeMap?: Record<string, PriceTier> } = {}): TechnicianImportParse {
+export function parseTechnicianTable(table: string[][], opts: { gradeMap?: Record<string, TechGrade> } = {}): TechnicianImportParse {
   return parseTable(table, opts) as TechnicianImportParse;
 }
 
 /** 网页导入（8.2.2）：性别可以不写（新建的再要） */
-export function parseTechnicianTableLoose(table: string[][], opts: { gradeMap?: Record<string, PriceTier> } = {}): { rows: TechnicianImportRowLoose[]; errors: TechnicianImportParse['errors'] } {
+export function parseTechnicianTableLoose(table: string[][], opts: { gradeMap?: Record<string, TechGrade> } = {}): { rows: TechnicianImportRowLoose[]; errors: TechnicianImportParse['errors'] } {
   return parseTable(table, { ...opts, genderOptional: true });
 }
 
-function parseTable(table: string[][], opts: { gradeMap?: Record<string, PriceTier>; genderOptional?: boolean }): { rows: TechnicianImportRowLoose[]; errors: TechnicianImportParse['errors'] } {
+function parseTable(table: string[][], opts: { gradeMap?: Record<string, TechGrade>; genderOptional?: boolean }): { rows: TechnicianImportRowLoose[]; errors: TechnicianImportParse['errors'] } {
   const errors: TechnicianImportParse['errors'] = [];
   const rows: TechnicianImportRowLoose[] = [];
   const headerAt = table.findIndex((r) => r.some((c) => COLUMNS.techNo!.includes(norm(c))));
@@ -175,8 +176,8 @@ function parseTable(table: string[][], opts: { gradeMap?: Record<string, PriceTi
     const gender = GENDERS[norm(at(r, 'gender'))];
     if (!gender && !(opts.genderOptional && !at(r, 'gender'))) problems.push(`性别「${at(r, 'gender') || '空'}」应为 男 / 女`);
     const gradeText = norm(at(r, 'grade'));
-    const grade = gradeText ? (GRADES[gradeText] ?? opts.gradeMap?.[gradeText]) : 'standard';
-    if (!grade) problems.push(`技师等级「${at(r, 'grade')}」应为 标准 / 专业 / 优选（旧系统的星级用 --grade-map 对照，如 一星=标准）`);
+    const grade = gradeText ? (GRADES[gradeText] ?? opts.gradeMap?.[gradeText]) : 'professional';
+    if (!grade) problems.push(`技师等级「${at(r, 'grade')}」应为 专业 / 资深（旧系统的星级用 --grade-map 对照，如 一星=专业）`);
     const group = at(r, 'group') || null;
     if (group && group.length > 16) problems.push('技师组别最多 16 个字');
     const nickname = at(r, 'nickname');

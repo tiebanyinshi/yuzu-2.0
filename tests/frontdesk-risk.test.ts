@@ -371,7 +371,7 @@ describe('发牌前风控 · 未结离店、重复到店、预约', () => {
     const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '风控足疗', category: '足疗', price: 16800, durationMinutes: 60 });
     const itemId = it.body.items.find((i: { name: string }) => i.name === '风控足疗').id as number;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] })).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'F1', name: '风控技师', gender: 'female', grade: 'standard' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'F1', name: '风控技师', gender: 'female', grade: 'professional' })).status).toBe(200);
     const csv = (rows: string[]) => rows.join('\r\n');
     for (const [kind, rows] of [
       ['zones', ['楼层,区域名(中文),区域名(英文),备注', 'L2,风控娱乐区,Risk Fun,合成样例']],
@@ -441,7 +441,7 @@ describe('发牌前风控 · 未结离店、重复到店、预约', () => {
     const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '改期足疗', category: '足疗', price: 16800, durationMinutes: 60 });
     const itemId = it.body.items.find((i: { name: string }) => i.name === '改期足疗').id as number;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] })).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'F8', name: '改期技师', gender: 'female', grade: 'standard' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'F8', name: '改期技师', gender: 'female', grade: 'professional' })).status).toBe(200);
     const m = await createMember(ctx, '改期乙');
     const slots = (await api(ctx.app, ctx.clerk, 'GET', `/api/bookings/slots?kind=technician&date=${tomorrow}&itemId=${itemId}`)).body as { startsAt: string; free: number }[];
     const made = await api(ctx.app, ctx.clerk, 'POST', '/api/bookings', {

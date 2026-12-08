@@ -67,11 +67,15 @@ beforeAll(async () => {
     ['03', 'premium', 'male'],
     ['04', 'standard', 'male'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender, grade });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender, grade: grade === 'standard' ? 'professional' : grade });
     expect(r.status).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    // 12.08 起新建只收专业 / 资深（TK1）：「标准」按还没迁的老技师造
+    if (grade === 'standard') await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${tech[no]!}`;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
+  // 这一份按 12.08 以前的默认写（点钟下钟后排到队尾、加钟记为点钟）：按保存过原设置的门店；新默认见 tests/tech-commission-1208.test.ts
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { afterDesignated: 'finish', extensionAsDesignated: true })).status).toBe(200);
 });
 afterAll(async () => ctx.close());
 

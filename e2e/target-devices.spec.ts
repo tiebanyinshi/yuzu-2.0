@@ -447,7 +447,7 @@ const tech = (id: number, techNo: string, name: string, extra: Partial<BoardTech
   techNo,
   name,
   gender: 'female',
-  grade: 'standard',
+  grade: 'professional',
   skills: [],
   skillItems: [],
   active: true,

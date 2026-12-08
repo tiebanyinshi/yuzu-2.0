@@ -3,8 +3,8 @@
 
 import { useState } from 'react';
 import { ArrowLeft, UserRoundX } from 'lucide-react';
-import { PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
-import { CALL_TYPE_LABELS, canServe, gradeLabel, tierFor, type CallType, type FrontdeskTechnicians } from '@shared/technicians';
+import { tierPrice, type PriceTier } from '@shared/catalog';
+import { CALL_TYPE_LABELS, canServe, gradeLabel, TECH_TIER_LABELS, tierFor, type CallType, type FrontdeskTechnicians } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -58,7 +58,7 @@ export function TechnicianPicker({
         </Button>
         <p className="min-w-0 flex-1 text-[14px] font-bold">
           为「{item.name}」选技师
-          {rules && !rules.tierByGrade && item.prices.length > 1 && <span className="ml-1 text-[12.5px] font-semibold text-ink-3">（{PRICE_TIER_LABELS[tier]}档）</span>}
+          {rules && !rules.tierByGrade && item.prices.length > 1 && <span className="ml-1 text-[12.5px] font-semibold text-ink-3">（{TECH_TIER_LABELS[tier]}档）</span>}
         </p>
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">

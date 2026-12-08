@@ -60,8 +60,8 @@ const ROOM_TYPE = { name: '演示大床房', kind: 'daily' as const, price: 3880
 const ROOM_CODES = ['W301', 'W302', 'W303'];
 const TECHS = [
   { techNo: 'D01', name: '演示技师·林', gender: 'female' as const, grade: 'professional' as const },
-  { techNo: 'D02', name: '演示技师·周', gender: 'female' as const, grade: 'standard' as const },
-  { techNo: 'D03', name: '演示技师·陈', gender: 'male' as const, grade: 'standard' as const },
+  { techNo: 'D02', name: '演示技师·周', gender: 'female' as const, grade: 'professional' as const },
+  { techNo: 'D03', name: '演示技师·陈', gender: 'male' as const, grade: 'professional' as const },
   { techNo: 'D04', name: '演示技师·许', gender: 'male' as const, grade: 'premium' as const },
 ];
 const TECH_ITEM = { name: '演示足疗 60 分钟', category: '足疗', price: 19800, durationMinutes: 60 };

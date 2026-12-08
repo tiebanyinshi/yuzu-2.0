@@ -13,7 +13,10 @@ import {
   CALL_TYPES,
   DEFAULT_TECHNICIAN_RULES,
   gradeLabel,
+  gradeName,
+  isTechGrade,
   MAX_TECH_NAME,
+  TECH_GRADES,
   MAX_TECH_STAR,
   TECH_NO_PATTERN,
   type FrontdeskTechnicians,
@@ -163,6 +166,7 @@ const skillsInput = z
 const TechnicianInput = z.object({
   name: z.string().trim().min(1, '请填写技师名字').max(MAX_TECH_NAME, `名字最多 ${MAX_TECH_NAME} 个字`),
   gender: z.enum(['male', 'female'], '请选择性别'),
+  // 12.08（TK1）：新建、改等级只能专业 / 资深；还没迁的「标准」修改别的资料时可以原样带回（handler 里核对）
   grade: z.enum(PRICE_TIERS, '请选择技师等级'),
   skills: skillsInput,
   // 1206-04：单独勾的项目（service_items.id）。不带的（导入、旧页面）新建时为空、修改时不动
@@ -196,6 +200,21 @@ async function assertKind(db: Db, kind: string | undefined, before = '') {
 
 const NewTechnicianInput = TechnicianInput.extend({
   techNo: z.string().trim().regex(TECH_NO_PATTERN, '工号为 1–6 位数字或字母，例如 08、A12'),
+  grade: z.enum(TECH_GRADES, '技师等级只有专业、资深两档'),
+});
+
+/** 改等级只能改成专业 / 资深；原来就是旧等级「标准」、这次没改的照留（TK1） */
+const assertGrade = (grade: PriceTier, before: PriceTier) => {
+  if (grade !== before && !isTechGrade(grade)) throw badRequest('技师等级只有专业、资深两档', { field: 'grade' });
+};
+
+/** 批量改等级（12.08，TK1）：带上页面看到的原等级，期间被别人改过的整批拒绝 */
+const GradesInput = z.object({
+  grade: z.enum(TECH_GRADES, '技师等级只有专业、资深两档'),
+  technicians: z
+    .array(z.object({ id: z.number().int().positive(), from: z.enum(PRICE_TIERS) }))
+    .min(1, '请先勾选要改等级的技师')
+    .max(500, '一次最多改 500 位'),
 });
 
 const RulesInput = z.object({
@@ -208,7 +227,7 @@ const RulesInput = z.object({
 
 const ClockroomRulesInput = z.object({
   afterRotation: z.enum(['dispatch', 'finish'], '轮钟排尾的时机不正确'),
-  afterDesignated: z.enum(['finish', 'keep', 'passed', 'end'], '点钟后的排位规则不正确'),
+  afterDesignated: z.enum(['rotation', 'finish', 'keep', 'passed', 'end'], '点钟后的排位规则不正确'),
   rejectKeepsPlace: z.boolean(),
   rejectEndAfter: z.number().int().min(0, '次数不能为负').max(20, '次数最多 20'),
   backToEnd: z.boolean(),
@@ -275,6 +294,8 @@ export async function technicianReport(db: Db, from: string, to: string): Promis
     x.commission!.base += l.base;
     x.commission!.bonus += l.bonus;
     x.commission!.total += l.base + l.bonus;
+    // 12.08：还没确认的扩钟按建议金额算进合计，另列「其中待确认」
+    if (l.call?.status === 'pending') x.commission!.pending = (x.commission!.pending ?? 0) + l.base;
     byTech.set(l.technicianId, x);
   }
   // 在职技师都列出（没有钟的也列，排轮钟时看得出谁少）；停用的只在有业绩时列出
@@ -289,9 +310,14 @@ export async function technicianReport(db: Db, from: string, to: string): Promis
       call: s.call + r.call,
       extension: s.extension + r.extension,
       amount: s.amount + r.amount,
-      commission: { base: s.commission.base + r.commission!.base, bonus: s.commission.bonus + r.commission!.bonus, total: s.commission.total + r.commission!.total },
+      commission: {
+        base: s.commission.base + r.commission!.base,
+        bonus: s.commission.bonus + r.commission!.bonus,
+        total: s.commission.total + r.commission!.total,
+        ...(s.commission.pending || r.commission!.pending ? { pending: (s.commission.pending ?? 0) + (r.commission!.pending ?? 0) } : {}),
+      },
     }),
-    { clocks: 0, designated: 0, rotation: 0, call: 0, extension: 0, amount: 0, commission: { base: 0, bonus: 0, total: 0 } },
+    { clocks: 0, designated: 0, rotation: 0, call: 0, extension: 0, amount: 0, commission: { base: 0, bonus: 0, total: 0 } as { base: number; bonus: number; total: number; pending?: number } },
   );
   return { from, to, rows: list, totals, unassigned: { clocks: un!.clocks, amount: un!.amount } };
 }
@@ -347,6 +373,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
       const [before] = await tx<(Technician & { phone: string })[]>`
         SELECT ${TECH_COLUMNS(tx)}, t.phone FROM technicians t WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE`;
       if (!before) throw notFound('技师不存在');
+      assertGrade(t.grade, before.grade);
       const label = `${before.techNo} 号 ${before.name}`;
       const listed = t.listed ?? before.listed;
       if (before.active && !t.active) await signOutOnDeactivate(tx, deps, { id, label }, req.actor.id, new Date());
@@ -400,6 +427,37 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         },
         ip: req.ip,
       });
+    });
+    return technicianAdmin(sql);
+  });
+
+  // 批量改等级（技师项目与提成 12.08，TK1）：把还没迁的「标准」（或勾选的任意几位）一次改成专业 / 资深。
+  // 技师按编号升序锁行（与名册保存同一把行锁），核对原等级没被别人改过，逐位记审计。
+  // 已经是目标等级的不动、不报错：超时以后原样重提（或别人刚好也改成这一档）结果一样，不会把成功的那次说成「被别人改过」
+  app.put('/api/admin/technicians/grades', { preHandler: guard('technician.manage') }, async (req) => {
+    const { grade, technicians: picked } = parse(GradesInput, req.body);
+    const ids = [...new Set(picked.map((p) => p.id))].sort((a, b) => a - b);
+    const expect = new Map(picked.map((p) => [p.id, p.from]));
+    await sql.begin(async (tx) => {
+      const rows = await tx<{ id: number; techNo: string; name: string; grade: PriceTier }[]>`
+        SELECT id, tech_no, name, grade FROM technicians WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
+      if (rows.length !== ids.length) throw notFound('勾选的技师里有不在本店的，请刷新后重试');
+      const stale = rows.filter((r) => r.grade !== grade && r.grade !== expect.get(Number(r.id)));
+      if (stale.length) {
+        throw conflict('TECH_GRADE_STALE', `${stale.map((r) => `${r.techNo} 号 ${r.name}`).join('、')} 的等级刚被别人改过，请刷新后重新勾选`);
+      }
+      for (const r of rows) {
+        if (r.grade === grade) continue;
+        await tx`UPDATE technicians SET grade = ${grade}, updated_at = now() WHERE id = ${r.id}`;
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'technician_saved',
+          targetType: 'technician',
+          targetId: Number(r.id),
+          detail: { name: r.name, before: { grade: r.grade }, after: { grade }, summary: `批量改等级：${r.techNo} 号 ${r.name} ${gradeName(r.grade)} → ${gradeName(grade)}` },
+          ip: req.ip,
+        });
+      }
     });
     return technicianAdmin(sql);
   });

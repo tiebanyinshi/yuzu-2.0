@@ -34,9 +34,12 @@ export function sortTiers<T extends { tier: PriceTier }>(prices: readonly T[]): 
   return [...prices].sort((a, b) => PRICE_TIERS.indexOf(a.tier) - PRICE_TIERS.indexOf(b.tier));
 }
 
-/** 明细名称（随明细留存）：多档项目带上档位，例如「日式指压（专业）」；只有一档的项目只写名称 */
-export function lineName(name: string, prices: readonly TierPrice[], tier: PriceTier): string {
-  return prices.length > 1 ? `${name}（${PRICE_TIER_LABELS[tier]}）` : name;
+/**
+ * 明细名称（随明细留存）：多档项目带上档位，例如「日式指压（专业）」；只有一档的项目只写名称。
+ * labels：需要技师的项目传技师的叫法（12.08 起「资深」，TECH_TIER_LABELS），菜品照旧「优选」
+ */
+export function lineName(name: string, prices: readonly TierPrice[], tier: PriceTier, labels: Record<PriceTier, string> = PRICE_TIER_LABELS): string {
+  return prices.length > 1 ? `${name}（${labels[tier]}）` : name;
 }
 
 /** 项目属性的简短标签，例如「力道适中」「精油」「热疗」「超人气」 */

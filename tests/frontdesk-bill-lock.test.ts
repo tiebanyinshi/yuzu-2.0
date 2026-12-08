@@ -161,7 +161,7 @@ describe('锁单也拦直接写账的入口（Codex 第 1 轮 P1）', () => {
     const gua = add.body.items.find((i: { name: string }) => i.name === '锁单足疗').id as number;
     const techs: number[] = [];
     for (const no of ['71', '72']) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       techs.push(r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id);
     }

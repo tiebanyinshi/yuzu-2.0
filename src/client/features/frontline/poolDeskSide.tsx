@@ -5,9 +5,8 @@
 import type { ReactNode } from 'react';
 import { techFilterOf, type BoardSession, type BoardTechnician } from '@shared/clockroom';
 import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide } from '@shared/pool';
-import { CALL_TYPE_LABELS } from '@shared/technicians';
+import { CALL_TYPE_LABELS, gradeName } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { GuestStay } from '../../components/GuestStay';
@@ -15,7 +14,6 @@ import { Kbd } from '../../components/ui';
 import { minutesLeft } from './poolDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
-const GRADE = PRICE_TIER_LABELS;
 
 /** 一行技师现在是什么样子 */
 export type RowLook = { label: string; tone: string; text: string; sub: string; over: boolean };
@@ -95,7 +93,7 @@ export function QueueTable({
                 {t.id === justId && <span className="rounded-full bg-yuzu-deep px-2 py-0.5 text-[12px] font-bold text-paper">刚刚</span>}
               </span>
               <span className="block text-[12px] text-ink-3">
-                {t.gender === 'female' ? '女' : '男'} · {GRADE[t.grade]}
+                {t.gender === 'female' ? '女' : '男'} · {gradeName(t.grade)}
               </span>
               {/* 窄屏没有状态一栏：写在名字下面 */}
               <span className="mt-0.5 flex flex-wrap items-center gap-1.5 sm:hidden">

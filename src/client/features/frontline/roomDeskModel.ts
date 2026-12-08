@@ -3,7 +3,7 @@
  * 规矩都是柚子现有的（看板字段见 src/shared/room-center.ts），这里只做页面上的挑选与写法。
  */
 import { categoryIdOfKey, itemFitsRoom, type ItemRooms, type RoomWaitView } from '@shared/room-waits';
-import { PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
+import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
 import type { TagCardFound } from '@shared/frontdesk-risk';
@@ -11,7 +11,7 @@ import { formatYuan } from '@shared/money';
 import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
 import { isLobbyBusinessType, MAX_ROOM_NOTE, type RoomCard, type RoomGuestLookup, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
-import { canServe, gradeLabel, gradeTier, tierFor, type TechnicianRules } from '@shared/technicians';
+import { canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
@@ -172,7 +172,7 @@ export const roomItemsFor = (items: readonly ServiceItem[], zone: RoomGuestLooku
 
 /** 价目表来的项目各档的叫法（照柚子登记框的 DUAL_LABELS：专业价、资深价）；别的项目照收银项目的档次名 */
 export const TIER_PRICE_LABELS: Record<PriceTier, string> = { standard: '标准价', professional: '专业价', premium: '资深价' };
-export const tierLabel = (item: Pick<ServiceItem, 'catalogCategory'>, tier: PriceTier) => (item.catalogCategory ? TIER_PRICE_LABELS[tier] : PRICE_TIER_LABELS[tier]);
+export const tierLabel = (item: Pick<ServiceItem, 'catalogCategory' | 'technicianRequired'>, tier: PriceTier) => (item.catalogCategory ? TIER_PRICE_LABELS[tier] : tierLabelsOf(item)[tier]);
 /** 双价项目这一钟按哪一档派技师（价格跟技师等级时只派这一档的）；不是双价为 null */
 export const dualTierOf = (item: ServiceItem | null, picked: PriceTier | null): PriceTier | null => (item && isDual(item) ? (picked ?? 'professional') : null);
 /**

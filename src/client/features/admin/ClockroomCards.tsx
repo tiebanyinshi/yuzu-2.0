@@ -10,14 +10,16 @@ import {
   AFTER_ROTATION_LABELS,
   DEFAULT_CLOCKROOM_RULES,
   describeCommissionBase,
+  describePerMinute,
   lineCommission,
+  tangqiMinutePreset,
   type ClockroomRules,
   type CommissionBase,
   type CommissionRules,
   type CommissionSettings,
 } from '@shared/clockroom';
 import { parseYuan } from '@shared/money';
-import { MAX_TECH_STAR, type TechnicianAdmin } from '@shared/technicians';
+import { MAX_TECH_STAR, TECH_TIER_LABELS, type TechnicianAdmin } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { useCan } from '../../lib/session';
@@ -25,6 +27,7 @@ import { formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { fromMinuteDraft, PerMinuteEditor, toMinuteDraft, type PerMinuteDraft } from './PerMinuteEditor';
 
 const adminKey = ['admin', 'technicians'] as const;
 
@@ -94,7 +97,7 @@ export function ClockroomRulesCard() {
             ariaLabel="点钟后的排位"
             value={draft.afterDesignated}
             onChange={(v) => set({ afterDesignated: v })}
-            options={(['finish', 'keep', 'passed', 'end'] as const).map((v) => ({ value: v, label: AFTER_DESIGNATED_LABELS[v], disabled: !editable }))}
+            options={(['rotation', 'finish', 'keep', 'passed', 'end'] as const).map((v) => ({ value: v, label: AFTER_DESIGNATED_LABELS[v], disabled: !editable }))}
             className="flex-wrap"
           />,
         )}
@@ -353,11 +356,14 @@ export function CommissionCard() {
   const [pickStar, setPickStar] = useState('');
   const [note, setNote] = useState('');
   const [pick, setPick] = useState('');
+  // 12.08：按分钟（实际分钟 × 板块单价）；null 是不按分钟
+  const [perMinute, setPerMinute] = useState<PerMinuteDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!q.data) return;
     const r = q.data.current.rules;
+    setPerMinute(r.perMinute ? toMinuteDraft(r.perMinute) : null);
     setBase(toDraft(r.base));
     setBonus(String(r.designatedBonus / 100));
     setItems(Object.entries(r.items).map(([id, b]) => ({ itemId: Number(id), base: toDraft(b) })));
@@ -392,21 +398,24 @@ export function CommissionCard() {
       if (typeof x === 'string') return `${it.star} 星：${x}`;
       starMap[String(it.star)] = x;
     }
-    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: starMap } satisfies CommissionRules;
+    const pm = perMinute ? fromMinuteDraft(perMinute) : null;
+    if (typeof pm === 'string') return `按分钟：${pm}`;
+    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: starMap, perMinute: pm } satisfies CommissionRules;
   })();
   const problem = typeof built === 'string' ? built : null;
   const rules = typeof built === 'string' ? null : built;
-  const comparable = (r: CommissionRules) => JSON.stringify({ ...r, callBonus: r.callBonus ?? null, stars: r.stars ?? {} });
+  const comparable = (r: CommissionRules) => JSON.stringify({ ...r, callBonus: r.callBonus ?? null, stars: r.stars ?? {}, perMinute: r.perMinute ?? null });
   const dirty = rules ? comparable(rules) !== comparable(q.data.current.rules) : true;
   // 试算：每个需要技师的项目、每档价格的一钟，轮钟 / 点钟各多少
   const sample = rules
     ? techItems.slice(0, 6).flatMap((i) =>
         i.prices.map((p) => ({
           key: `${i.id}:${p.tier}`,
-          name: i.prices.length > 1 ? `${i.name}（${PRICE_TIER_LABELS[p.tier]}）` : i.name,
+          name: i.prices.length > 1 ? `${i.name}（${TECH_TIER_LABELS[p.tier]}）` : i.name,
           price: p.price,
-          rotation: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'rotation' }),
-          designated: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'designated' }),
+          // 按分钟的按项目时长（一钟做满）试算
+          rotation: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'rotation', category: i.category, minutes: i.durationMinutes }),
+          designated: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'designated', category: i.category, minutes: i.durationMinutes }),
         })),
       )
     : [];
@@ -430,41 +439,59 @@ export function CommissionCard() {
     <Card className="p-5" data-testid="commission-card">
       <SectionTitle aside={!editable && <Badge>只有店主能改</Badge>}>
         <span className="inline-flex items-center gap-2">
-          技师提成 <PendingBadge title="默认按售价 40%、点钟每钟另加 ¥10，待店主确认" />
+          技师提成 <PendingBadge title="没保存过规则时按售价 40%、点钟每钟另加 ¥10；店主 2026-12-08 定按分钟，按正式表填好后保存" />
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
         提成按结账算：结账那一刻账单上的技师明细，反结账冲回；优惠 / 免单照常提成（店里承担），退钟作废的不提。每次保存是一个新版本，按结账时刻取当时的版本，改规则不影响已经结了的钟。
       </p>
       <div className="mt-4 space-y-4">
-        <Field label="默认（没有单独设置的项目）">
+        <Field label="提成方式" hint="店主 2026-12-08：按实际分钟 × 板块单价，取消点钟每钟另加">
+          <Segmented
+            ariaLabel="提成方式"
+            value={perMinute ? 'minute' : 'price'}
+            onChange={(v) => editable && setPerMinute(v === 'minute' ? toMinuteDraft(tangqiMinutePreset(techItems)) : null)}
+            options={[
+              { value: 'minute', label: '按分钟（实际分钟 × 板块单价）', disabled: !editable },
+              { value: 'price', label: '按售价比例 / 每钟固定', disabled: !editable },
+            ]}
+            className="flex-wrap"
+            data-testid="commission-mode"
+          />
+        </Field>
+        {perMinute && <PerMinuteEditor value={perMinute} onChange={setPerMinute} techItems={techItems} disabled={!editable} />}
+        <Field label={perMinute ? '没归板块的项目按（默认）' : '默认（没有单独设置的项目）'}>
           <BaseEditor value={base} onChange={(v) => editable && setBase(v)} disabled={!editable} label="默认" />
         </Field>
-        <Field label="点钟每钟另加（元）" hint="加钟记为点钟时同样另加">
-          <Input
-            value={bonus}
-            inputMode="decimal"
-            disabled={!editable}
-            onChange={(e) => setBonus(e.target.value)}
-            fullWidth={false}
-            className="num h-9 w-28"
-            aria-label="点钟奖励"
-            data-testid="commission-bonus"
-          />
-        </Field>
-        <Field label="扩钟每钟另加（元）" hint="空着与点钟一样；扩钟是场外预约、客人到店上的钟">
-          <Input
-            value={callBonus}
-            inputMode="decimal"
-            disabled={!editable}
-            placeholder="同点钟"
-            onChange={(e) => setCallBonus(e.target.value)}
-            fullWidth={false}
-            className="num h-9 w-28"
-            aria-label="扩钟奖励"
-            data-testid="commission-call-bonus"
-          />
-        </Field>
+        {!perMinute && (
+          <>
+            <Field label="点钟每钟另加（元）" hint="加钟记为点钟时同样另加">
+              <Input
+                value={bonus}
+                inputMode="decimal"
+                disabled={!editable}
+                onChange={(e) => setBonus(e.target.value)}
+                fullWidth={false}
+                className="num h-9 w-28"
+                aria-label="点钟奖励"
+                data-testid="commission-bonus"
+              />
+            </Field>
+            <Field label="扩钟每钟另加（元）" hint="空着与点钟一样；扩钟是场外预约、客人到店上的钟">
+              <Input
+                value={callBonus}
+                inputMode="decimal"
+                disabled={!editable}
+                placeholder="同点钟"
+                onChange={(e) => setCallBonus(e.target.value)}
+                fullWidth={false}
+                className="num h-9 w-28"
+                aria-label="扩钟奖励"
+                data-testid="commission-call-bonus"
+              />
+            </Field>
+          </>
+        )}
         <Field label="按星级" hint="技师档案里定了星级的按这里算；项目单独设置的优先">
           <div className="space-y-2">
             {stars.length === 0 && <p className="text-[12.5px] text-ink-3">不分星级</p>}
@@ -569,7 +596,7 @@ export function CommissionCard() {
             <table className="w-full min-w-[440px] text-[12.5px]" data-testid="commission-sample">
               <thead className="bg-paper-2/70 font-bold text-ink-3">
                 <tr>
-                  <th className="px-3 py-1.5 text-left">试算：一钟</th>
+                  <th className="px-3 py-1.5 text-left">{perMinute ? '试算：一钟按项目时长做满' : '试算：一钟'}</th>
                   <th className="px-3 py-1.5 text-right">售价</th>
                   <th className="px-3 py-1.5 text-right">轮钟提成</th>
                   <th className="px-3 py-1.5 text-right">点钟提成</th>
@@ -603,7 +630,7 @@ export function CommissionCard() {
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
         <span className="mr-auto text-[12px] text-ink-4">
-          现在：{describeCommissionBase(q.data.current.rules.base)}
+          现在：{q.data.current.rules.perMinute ? describePerMinute(q.data.current.rules.perMinute) : describeCommissionBase(q.data.current.rules.base)}
           {q.data.current.effectiveAt ? ` · ${formatDateTime(q.data.current.effectiveAt)} 起，${q.data.current.createdByName ?? ''}` : ' · 默认规则'}
         </span>
         {problem && <span className="text-[13px] text-clay">{problem}</span>}
@@ -619,7 +646,8 @@ export function CommissionCard() {
           <ul className="mt-2 space-y-1">
             {q.data.history.map((v) => (
               <li key={v.id}>
-                第 {v.id} 版 · {v.effectiveAt && formatDateTime(v.effectiveAt)} · {v.createdByName} · {describeCommissionBase(v.rules.base)}，点钟另加 ¥{(v.rules.designatedBonus / 100).toFixed(2)}
+                第 {v.id} 版 · {v.effectiveAt && formatDateTime(v.effectiveAt)} · {v.createdByName} ·{' '}
+                {v.rules.perMinute ? describePerMinute(v.rules.perMinute) : `${describeCommissionBase(v.rules.base)}，点钟另加 ¥${(v.rules.designatedBonus / 100).toFixed(2)}`}
                 {Object.keys(v.rules.items).length ? `，${Object.keys(v.rules.items).length} 个项目单独设置` : ''}
                 {v.note && ` · ${v.note}`}
               </li>

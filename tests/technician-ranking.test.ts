@@ -54,6 +54,8 @@ const png = (buf: Buffer, version: number) => ({ mime: 'image/png', data: buf.to
 beforeAll(async () => {
   ctx = await setup();
   await createStaff(ctx.sql, { username: 'trhq', displayName: '后勤', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+  // 人气值数「加钟记为点钟」的加钟：12.08 起默认不记为点钟（TK9），这里按保存过原设置的门店
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { extensionAsDesignated: true })).status).toBe(200);
   backoffice = await login(ctx.app, 'trhq');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'R', from: 1, to: 20, width: 3, zone: 'female' })).status).toBe(200);
   const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });
@@ -67,7 +69,7 @@ beforeAll(async () => {
     ['36', '孙丽', '采耳', ''],
     ['37', '周红', '足浴', ''],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'standard', kind, nickname });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', kind, nickname });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -88,10 +90,10 @@ beforeAll(async () => {
   expect((await state('33', 'rest')).status).toBe(200); // 休息
   expect((await state('36', 'suspend', '合成停牌')).status).toBe(200); // 没上牌、停牌
   // 停用一位：不在榜单上
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '38', name: '离职的', gender: 'female', grade: 'standard' });
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '38', name: '离职的', gender: 'female', grade: 'professional' });
   const gone = r.body.technicians.find((t: { techNo: string }) => t.techNo === '38').id;
   expect(
-    (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${gone}`, { name: '离职的', gender: 'female', grade: 'standard', skills: [], active: false, sortOrder: 0, note: '' })).status,
+    (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${gone}`, { name: '离职的', gender: 'female', grade: 'professional', skills: [], active: false, sortOrder: 0, note: '' })).status,
   ).toBe(200);
 });
 afterAll(async () => ctx.close());
