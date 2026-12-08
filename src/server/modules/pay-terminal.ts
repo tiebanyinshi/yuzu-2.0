@@ -22,6 +22,8 @@ import {
   type PayRefundView,
   type PayTerminalStatus,
   type PayTxView,
+  PAY_OFFLINE_METHODS,
+  SCAN_SELF_REFUND_MINUTES,
 } from '@shared/integrations';
 import { can } from '@shared/permissions';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
@@ -38,7 +40,8 @@ import { assertNotFenced, fenceKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { lockPaymentShift, openShiftOf } from './shifts';
+import { lockPaymentShift, lockRefundShift, openDrawerShifts, openShiftOf } from './shifts';
+import type { RefundShiftOptions } from '@shared/checkout';
 import { loadSettings } from './settings';
 import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
@@ -130,7 +133,7 @@ async function adapterOrThrow(deps: Deps): Promise<PayTerminal> {
 async function refundsOf(db: Db, txIds: number[]): Promise<PayRefundView[]> {
   if (!txIds.length) return [];
   const rows = await db<PayRefundView[]>`
-    SELECT r.id, r.tx_id, r.out_refund_no, r.amount_cents, r.reason, r.status, r.provider_refund_no, r.fail_reason, r.offline_note,
+    SELECT r.id, r.tx_id, r.out_refund_no, r.amount_cents, r.reason, r.status, r.provider_refund_no, r.fail_reason, r.offline_note, r.offline_method,
            rf.refund_no, s.display_name AS staff_name, r.created_at
     FROM pay_refunds r JOIN staff s ON s.id = r.staff_id LEFT JOIN refunds rf ON rf.id = r.refund_id
     WHERE r.tx_id IN ${db(txIds)} ORDER BY r.id`;
@@ -143,7 +146,7 @@ async function views(db: Db, where: Fragment): Promise<PayTxView[]> {
            t.consumed_kind, t.consumed_id,
            CASE t.consumed_kind WHEN 'checkout' THEN (SELECT checkout_no FROM checkouts WHERE id = t.consumed_id)
                                 WHEN 'recharge' THEN (SELECT doc_no FROM recharges WHERE id = t.consumed_id) END AS consumed_no,
-           s.display_name AS staff_name, t.created_at
+           t.staff_id, s.display_name AS staff_name, t.created_at
     FROM pay_transactions t JOIN staff s ON s.id = t.staff_id
     WHERE ${where}
     ORDER BY t.id DESC LIMIT 200`;
@@ -154,6 +157,7 @@ async function views(db: Db, where: Fragment): Promise<PayTxView[]> {
   return rows.map(({ consumedKind, consumedId, consumedNo, ...r }) => ({
     ...r,
     id: Number(r.id),
+    staffId: Number(r.staffId),
     amountCents: Number(r.amountCents),
     refundCents: Number(r.refundCents),
     consumed: consumedKind ? { kind: consumedKind, id: Number(consumedId), docNo: consumedNo ?? '' } : null,
@@ -312,6 +316,34 @@ export async function sweepPaying(deps: Deps, now = new Date()): Promise<number>
   return n;
 }
 
+/**
+ * 收银台改版 CX57：结果不确定（支付中、查不到）的一笔，收银员先「撤销这次扫码」才能换收款方式：
+ * 先去支付方查一次（已经付了的不撤，照到账处理），没付的去支付方撤单，撤成了记「已撤单」。撤不掉的照旧支付中，页面上继续等或查回。
+ */
+export async function cancelPay(deps: Deps, id: number, actor: Actor): Promise<PayTxView> {
+  const [t] = await deps.sql<{ status: string; provider: PayProvider; outTradeNo: string; staffId: number }[]>`
+    SELECT status, provider, out_trade_no, staff_id FROM pay_transactions WHERE id = ${id}`;
+  if (!t) throw notFound('扫码收款记录不存在');
+  if (Number(t.staffId) !== actor.id && !can(actor, 'frontdesk.refund')) throw forbidden('不是你扫的这一笔，请值班经理处理');
+  if (t.status !== 'paying') return payTxView(deps.sql, id);
+  const a = payTerminalAdapter(deps.config.integrations);
+  if (!a) throw conflict('PAY_TERMINAL_OFF', '扫码收款现在没有配置，撤不了；请值班经理到商户后台核对这一笔');
+  const q = await callQuery(deps, a, { id, provider: t.provider, outTradeNo: t.outTradeNo });
+  if (q.status !== 'paying' && q.status !== 'unknown') {
+    await applyResult(deps.sql, id, q);
+    return payTxView(deps.sql, id);
+  }
+  const c = await withCallLog(
+    deps.sql,
+    { kind: 'pay_terminal', provider: t.provider, action: 'close', mode: a.mode, refType: 'pay_transaction', refId: id, request: { outTradeNo: t.outTradeNo }, staffId: actor.id },
+    () => a.close({ provider: t.provider, outTradeNo: t.outTradeNo }),
+    (x) => ({ closed: x.closed }),
+  ).catch(() => ({ closed: false }));
+  if (!c.closed) throw conflict('PAY_CLOSE_FAILED', '支付方没撤成：先别换收款方式，过一会儿点「查回」看客人付了没有');
+  await applyResult(deps.sql, id, { status: 'closed', error: '收银员撤销了这次扫码' });
+  return payTxView(deps.sql, id);
+}
+
 // ───────────────────────── 入账、解开 ─────────────────────────
 
 /**
@@ -403,7 +435,7 @@ export async function processRefunds(deps: Deps, ids: number[]): Promise<void> {
       FROM pay_refunds r JOIN pay_transactions t ON t.id = r.tx_id WHERE r.id = ${id}`;
     if (!r || r.status !== 'pending') continue;
     let result: { status: 'done' | 'failed'; providerRefundNo?: string; error?: string };
-    if (!a) result = { status: 'failed', error: '扫码收款现在没有配置，退不了；请改成「线下已退」并写明怎么退的' };
+    if (!a) result = { status: 'failed', error: '扫码收款现在没有配置，退不了：不要另给客人现金，请值班经理在商户后台退了以后登记「线下已退」' };
     else {
       result = await withCallLog(
         deps.sql,
@@ -438,6 +470,22 @@ const Reason = z.string('请写原因').trim().min(2, '请写原因（至少 2 �
 /** 退款这一刻的营业日（审计记上，日报按它找） */
 const refundDate = async (db: Db, deps: Deps) => businessDateOf(new Date(), deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
 
+/**
+ * 收银台改版 CX55：没有「原路退回」权限的（收银员）只能退自己扫的、扫码后 30 分钟内、还在扫码时的那个班次上（班次没交班、本人没离开）；
+ * 其余请值班经理退。
+ */
+async function assertSelfRefund(tx: Tx, t: { staffId: number; shiftId: number | null; ageMinutes: number }, actor: Actor): Promise<void> {
+  const manager = (why: string) => new AppError(403, 'SCAN_REFUND_NEEDS_MANAGER', `${why}：请值班经理退`);
+  if (Number(t.staffId) !== actor.id) throw manager('不是你扫的');
+  if (Number(t.ageMinutes) > SCAN_SELF_REFUND_MINUTES) throw manager(`扫码已经超过 ${SCAN_SELF_REFUND_MINUTES} 分钟`);
+  const [on] = t.shiftId
+    ? await tx<{ ok: boolean }[]>`
+        SELECT true AS ok FROM shifts s WHERE s.id = ${t.shiftId} AND s.status = 'open'
+          AND (s.staff_id = ${actor.id} OR EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = s.id AND m.staff_id = ${actor.id} AND m.left_at IS NULL))`
+    : [];
+  if (!on) throw manager('扫码时的班次已经交班或你已离开');
+}
+
 /** 没入账的扫码收款整笔原路退回 */
 export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, actor: Actor, ip?: string): Promise<PayTxView> {
   const input = parse(z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'), reason: Reason }), raw);
@@ -448,9 +496,12 @@ export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, a
       if (Number(prev.txId) !== txId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一笔退款上，请刷新后重试');
       return [Number(prev.id)];
     }
-    const [t] = await tx<{ status: string; consumedKind: string | null; refundCents: number; amountCents: number; outTradeNo: string }[]>`
-      SELECT status, consumed_kind, refund_cents, amount_cents, out_trade_no FROM pay_transactions WHERE id = ${txId} FOR UPDATE`;
+    const [t] = await tx<{ status: string; consumedKind: string | null; refundCents: number; amountCents: number; outTradeNo: string; staffId: number; shiftId: number | null; ageMinutes: number }[]>`
+      SELECT status, consumed_kind, refund_cents, amount_cents, out_trade_no, staff_id, shift_id,
+             extract(epoch FROM now() - created_at) / 60 AS age_minutes
+      FROM pay_transactions WHERE id = ${txId} FOR UPDATE`;
     if (!t) throw notFound('扫码收款记录不存在');
+    if (!can(actor, 'frontdesk.refund')) await assertSelfRefund(tx, t, actor);
     if (t.status !== 'paid') throw conflict('PAY_TX_NOT_PAID', '这笔没到账，不用退');
     if (t.consumedKind) throw conflict('PAY_TX_USED', '这笔已经入账了：要退请开退款单（原路退回）或反结账');
     if (Number(t.refundCents) > 0) throw conflict('PAY_TX_REFUNDED', '这笔已经申请过原路退回');
@@ -491,10 +542,26 @@ export async function sweepRefunds(deps: Deps, now = new Date()): Promise<number
 }
 
 export async function resolveRefund(deps: Deps, refundId: number, raw: unknown, actor: Actor, ip?: string): Promise<PayTxView> {
-  const input = parse(z.discriminatedUnion('action', [z.object({ action: z.literal('retry') }), z.object({ action: z.literal('offline'), note: Reason })]), raw);
+  const input = parse(
+    z.discriminatedUnion('action', [
+      z.object({ action: z.literal('retry') }),
+      z
+        .object({
+          action: z.literal('offline'),
+          note: Reason,
+          // CX56：必须选实际怎么退的；现金要选从哪个钱箱拿的（记进那个班次，交班应有现金扣掉）
+          method: z.enum(PAY_OFFLINE_METHODS, '请选实际怎么退的'),
+          shiftId: z.number().int().positive().nullish(),
+        })
+        .refine((x) => x.method !== 'cash' || !!x.shiftId, { message: '现金退的请选从哪个钱箱拿的', path: ['shiftId'] }),
+    ]),
+    raw,
+  );
   const txId = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [r] = await tx<{ status: string; txId: number }[]>`SELECT status, tx_id FROM pay_refunds WHERE id = ${refundId} FOR UPDATE`;
+    // 现金退：先对钱箱的班次加共享锁（与退款、反结账同一协议），再锁退款一行
+    const shiftId = input.action === 'offline' && input.method === 'cash' ? await lockRefundShift(tx, input.shiftId!) : null;
+    const [r] = await tx<{ status: string; txId: number; amountCents: number }[]>`SELECT status, tx_id, amount_cents FROM pay_refunds WHERE id = ${refundId} FOR UPDATE`;
     if (!r) throw notFound('原路退款记录不存在');
     if (input.action === 'retry') {
       if (r.status === 'pending') return Number(r.txId);
@@ -503,14 +570,18 @@ export async function resolveRefund(deps: Deps, refundId: number, raw: unknown, 
     } else {
       if (r.status === 'offline') return Number(r.txId);
       if (r.status !== 'failed') throw conflict('INVALID_STATE', '只有退款失败的能改成线下已退');
-      await tx`UPDATE pay_refunds SET status = 'offline', offline_note = ${input.note}, updated_at = now() WHERE id = ${refundId}`;
+      await tx`UPDATE pay_refunds SET status = 'offline', offline_note = ${input.note}, offline_method = ${input.method}, offline_shift_id = ${shiftId},
+                                      updated_at = now() WHERE id = ${refundId}`;
     }
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'pay_terminal',
       targetType: 'pay_refund',
       targetId: refundId,
-      detail: { op: input.action, ...(input.action === 'offline' ? { note: input.note } : {}) },
+      detail: {
+        op: input.action,
+        ...(input.action === 'offline' ? { note: input.note, method: input.method, amountCents: Number(r.amountCents), ...(shiftId ? { shiftId } : {}) } : {}),
+      },
       ip,
       // CX70：改成线下已退的进那一天的日报「线下已退」
       businessDate: await refundDate(tx, deps),
@@ -557,6 +628,15 @@ export function registerPayTerminalRoutes(app: FastifyInstance, deps: Deps) {
     }
     return { abandoned: true, tx: null };
   });
-  app.post('/api/pay/terminal/:id/refund', { preHandler: guard('frontdesk.refund') }, async (req) => refundUnconsumed(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
+  app.post('/api/pay/terminal/:id/cancel', { preHandler: payers }, async (req) => cancelPay(deps, parse(idParam, req.params).id, req.actor));
+  // CX55：收银员能退自己 30 分钟内、本班扫的（函数里核对），其余要「原路退回」权限
+  app.post('/api/pay/terminal/:id/refund', { preHandler: guardAny('frontdesk.refund', 'frontdesk.checkout', 'recharge.create') }, async (req) =>
+    refundUnconsumed(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip),
+  );
+  // CX56：线下用现金退时选从哪个钱箱拿（此刻当班的班次；自己在的那个、或只有一个时默认选它）
+  app.get('/api/pay/refunds/:id/refund-shifts', { preHandler: guard('frontdesk.refund') }, async (req): Promise<RefundShiftOptions> => {
+    const shifts = (await openDrawerShifts(sql, req.actor.id)).map((r) => ({ ...r, original: false }));
+    return { shifts, suggested: (shifts.find((x) => x.mine) ?? (shifts.length === 1 ? shifts[0] : undefined))?.id ?? null };
+  });
   app.post('/api/pay/refunds/:id/resolve', { preHandler: guard('frontdesk.refund') }, async (req) => resolveRefund(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
 }

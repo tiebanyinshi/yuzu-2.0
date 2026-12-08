@@ -342,6 +342,12 @@ function CashFormula({ cash }: { cash: ShiftSummary['cash'] }) {
           − 储值退回的现金 <Money cents={cash.memberRefund} />
         </>
       ) : null}
+      {cash.scanRefund ? (
+        <>
+          {' '}
+          − 扫码线下退的现金 <Money cents={cash.scanRefund} />
+        </>
+      ) : null}
       {cash.countCard ? (
         <>
           {' '}

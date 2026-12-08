@@ -36,7 +36,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, Input, Kbd, MoneyInput, Select } from '../../components/ui';
 import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
-import { ScanPayButton, usePayTerminalStatus } from '../pay/ScanPay';
+import { ScanPayButton, ScanRefundButton, usePayTerminalStatus } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
 import { AccountDialog } from '../receivables/AccountDialog';
 
@@ -357,7 +357,9 @@ export function usePayRows(opts: {
   /** 带好内容的一笔（8.0.21：预付的渠道订单默认带一行团购券） */
   const addPreset = (method: CheckoutMethod, amount: number, patch: Partial<PayRow>) => setRows((list) => [...list, { ...newRow(method, amount), ...patch }]);
   const update = (id: number, patch: Partial<PayRow>) => edit(() => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r))));
-  const remove = (id: number) => edit(() => setRows((list) => list.filter((x) => x.id !== id)));
+  /** CX53：已扫码到账的不能删（只能「退回这笔」，退了以后用 dropRefunded 去掉） */
+  const remove = (id: number) => edit(() => setRows((list) => list.filter((x) => x.id !== id || !!x.payTx)));
+  const dropRefunded = (id: number) => edit(() => setRows((list) => list.filter((x) => x.id !== id)));
   /** 这一笔补齐到应收（8.1.44 混合支付）：把还差的加到这一笔上，或把多收的从这一笔里减掉 */
   const fill = (id: number) =>
     edit(() =>
@@ -440,6 +442,7 @@ export function usePayRows(opts: {
     update,
     fill,
     remove,
+    dropRefunded,
     setGrant,
     payments,
   };
@@ -554,6 +557,8 @@ export function PaymentsSection({
               onChange={(patch) => pay.update(r.id, patch)}
               onAuthorize={() => setAuthorizing(r.id)}
               onRemove={() => pay.remove(r.id)}
+              onDropRefunded={() => pay.dropRefunded(r.id)}
+              scanCap={pay.remaining === null ? null : (pay.rowCents[i] ?? 0) + pay.remaining}
               onFill={fillable(r, pay.rowCents[i] ?? null, pay.remaining) ? () => pay.fill(r.id) : undefined}
               walletHint={walletHint}
               coupons={coupons}
@@ -625,6 +630,8 @@ function PayRowEditor({
   onChange,
   onAuthorize,
   onRemove,
+  onDropRefunded,
+  scanCap,
   onFill,
   walletHint = VISIT_WALLET_HINT,
   coupons,
@@ -641,6 +648,10 @@ function PayRowEditor({
   onChange: (patch: Partial<PayRow>) => void;
   onAuthorize: () => void;
   onRemove: () => void;
+  /** 已扫码到账的退回以后从收款里去掉（CX53） */
+  onDropRefunded: () => void;
+  /** CX51：这一笔扫码最多能收多少（这一笔 + 还差） */
+  scanCap: number | null;
   /** 收款合计还不等于应收时：把这一笔补齐（加上还差的或减去多收的）；不能补的不传 */
   onFill?: () => void;
   /** 选储值会员时的说明（手牌结账与桌台结账不同） */
@@ -704,11 +715,7 @@ function PayRowEditor({
           (row.payTx ? (
             <span className="flex items-center gap-1" data-testid="scan-pay-attached">
               <Badge tone="pine">已扫码到账</Badge>
-              {!locked && (
-                <Button size="sm" variant="ghost" onClick={() => onChange({ payTx: null, ref: '' })}>
-                  不用这一笔
-                </Button>
-              )}
+              <ScanRefundButton tx={row.payTx} disabled={locked} onRefunded={onDropRefunded} />
             </span>
           ) : (
             <ScanPayButton
@@ -716,6 +723,7 @@ function PayRowEditor({
               amountCents={cents}
               purpose="checkout"
               disabled={locked}
+              maxCents={scanCap}
               onPaid={(tx) => onChange({ payTx: tx, amount: centsToInput(tx.amountCents), ref: tx.providerTradeNo ?? '' })}
             />
           ))}
@@ -794,8 +802,8 @@ function PayRowEditor({
           type="button"
           aria-label="移除这笔收款"
           onClick={onRemove}
-          disabled={locked || !!row.holdId}
-          title={row.holdId ? '登记在账单上的团购券，要不用先在账单上撤掉它' : undefined}
+          disabled={locked || !!row.holdId || !!row.payTx}
+          title={row.holdId ? '登记在账单上的团购券，要不用先在账单上撤掉它' : row.payTx ? '已扫码到账的不能删，要退给客人点「退回这笔」' : undefined}
           className="tap relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-clay-soft hover:text-clay disabled:opacity-40"
         >
           <Trash2 className="size-4" />

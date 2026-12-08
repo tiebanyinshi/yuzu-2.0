@@ -333,7 +333,7 @@ export function CashierDeskCheckout({
   scan,
   scanWaiting,
   scanLookup,
-  scanAbandon,
+  scanCancel,
   walletLeft,
   status,
 }: {
@@ -378,7 +378,7 @@ export function CashierDeskCheckout({
   scan: CashierDeskScan['scan'];
   scanWaiting: boolean;
   scanLookup: CashierDeskScan['scanLookup'];
-  scanAbandon: CashierDeskScan['scanAbandon'];
+  scanCancel: CashierDeskScan['scanCancel'];
   /** 会员卡这次还能扣多少（几位会员合计，已扣掉登记了的）；没会员是 null */
   walletLeft: number | null;
   /** 常驻的状态：应收变了、加入本单、锁单中、补录中、结果待确认（CX59 G2） */
@@ -427,7 +427,7 @@ export function CashierDeskCheckout({
               ) : scan.uncertain ? (
                 <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="scan-uncertain">
                   这一笔{scan.uncertain.amountCents !== payStep.amount ? `（${formatYuan(scan.uncertain.amountCents)}）` : ''}
-                  发出去了，没收到结果，不能断定扣没扣客人的钱。先查回；查不到再确认作废。
+                  发出去了，没收到结果，不能断定扣没扣客人的钱。先查回；查不到再撤销这次扫码（撤销以后才能换收款方式）。
                 </p>
               ) : scan.busy ? (
                 <p className="mt-1.5 text-[12.5px] text-ink-2">正在向支付方收款，请稍等…</p>
@@ -449,8 +449,8 @@ export function CashierDeskCheckout({
                     <Button variant="primary" className="min-w-0 flex-1" onClick={() => void scanLookup()} disabled={scan.busy} data-testid="scan-lookup">
                       查回 <Kbd>Enter</Kbd>
                     </Button>
-                    <Button variant="accent" onClick={() => void scanAbandon()} disabled={scan.busy}>
-                      确认作废这一笔
+                    <Button variant="accent" onClick={() => void scanCancel()} disabled={scan.busy} data-testid="scan-cancel">
+                      撤销这次扫码
                     </Button>
                   </>
                 ) : (
@@ -458,9 +458,15 @@ export function CashierDeskCheckout({
                     <Button variant="primary" className="min-w-0 flex-1" onClick={payGo} disabled={payStep.kind === 'scan' && scan.busy} data-pay-confirm>
                       {payStep.kind === 'pos' ? '记下交易号' : scan.tx ? '再查一次' : '确认付款码'} <Kbd>Enter</Kbd>
                     </Button>
-                    <Button variant="secondary" onClick={payEsc} disabled={payStep.kind === 'scan' && scanWaiting}>
-                      改金额 <Kbd>Esc</Kbd>
-                    </Button>
+                    {payStep.kind === 'scan' && scan.tx ? (
+                      <Button variant="accent" onClick={() => void scanCancel()} disabled={scan.busy} data-testid="scan-cancel">
+                        撤销这次扫码
+                      </Button>
+                    ) : (
+                      <Button variant="secondary" onClick={payEsc} disabled={payStep.kind === 'scan' && scanWaiting}>
+                        改金额 <Kbd>Esc</Kbd>
+                      </Button>
+                    )}
                   </>
                 )}
               </div>

@@ -102,8 +102,9 @@ describe('扫码收款', () => {
     const close = () => api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${shift.id}/close`, { countedCash: summary.summary?.cash?.expected ?? 0, expectedCash: summary.summary?.cash?.expected ?? 0 });
     const blocked = await close();
     expect(blocked.body.error?.code, JSON.stringify(blocked.body)).toBe('PAY_UNSETTLED');
-    // 店员没有「开退款单」
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/pay/terminal/${waiting[0]!.id}/refund`, { clientKey: randomUUID(), reason: '客人不要了' })).status).toBe(403);
+    // 店员没有「原路退回」：别人扫的退不了（CX55 起自己 30 分钟内、本班扫的能退，tests/cashier-cx51-57.test.ts）
+    await createStaff(ctx.sql, { username: 'pclerk2', displayName: '另一位店员', role: 'clerk', password: PASSWORD, mustChangePassword: false });
+    expect((await api(ctx.app, await login(ctx.app, 'pclerk2'), 'POST', `/api/pay/terminal/${waiting[0]!.id}/refund`, { clientKey: randomUUID(), reason: '客人不要了' })).status).toBe(403);
     const refundKey = randomUUID();
     const refunded = await api(ctx.app, duty, 'POST', `/api/pay/terminal/${waiting[0]!.id}/refund`, { clientKey: refundKey, reason: '客人不要了' });
     expect(refunded.status, JSON.stringify(refunded.body)).toBe(200);
@@ -186,8 +187,8 @@ describe('扫码收款', () => {
     // 有原路退回的退款单不能作废
     expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/refunds/${refund.body.id}/void`, { reason: '开错了' })).body.error.code).toBe('REFUND_VIA_TERMINAL');
     // 线下已退
-    expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${tx.refunds[0].id}/resolve`, { action: 'offline', note: '' })).status).toBe(400);
-    tx = (await api(ctx.app, duty, 'POST', `/api/pay/refunds/${tx.refunds[0].id}/resolve`, { action: 'offline', note: '商户后台手工退了' })).body;
+    expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${tx.refunds[0].id}/resolve`, { action: 'offline', note: '', method: 'other' })).status).toBe(400);
+    tx = (await api(ctx.app, duty, 'POST', `/api/pay/refunds/${tx.refunds[0].id}/resolve`, { action: 'offline', note: '商户后台手工退了', method: 'other' })).body;
     expect(tx.refunds[0]).toMatchObject({ status: 'offline', offlineNote: '商户后台手工退了' });
     // 原路退回超过扫码收的：拒绝
     const over = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${c2.body.id}/refunds`, {

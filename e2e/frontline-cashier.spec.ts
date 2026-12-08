@@ -1783,6 +1783,106 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     }
   });
 
+  test('扫码付安全（CX53、CX57）：等客人输密码时 Esc 不退、「撤销这次扫码」；到账的一笔不能删、不能丢下离开，「退回这笔」只认鼠标点', async ({ page }) => {
+    // CI 没开模拟通道：通道状态、扫码收款、撤销、退回都在这一页拦下换成假的（不碰真的交易）；结账不做，退回以后整单照旧开着
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true, fault: null, manualAllowed: true } }));
+    await login(page, 'xiaozhou');
+    const me = (await getJson<{ staff: { id: number } }>(page, '/api/auth/me')).staff.id;
+    const tx = (id: number, status: string, amountCents: number) => ({
+      id,
+      outTradeNo: `YZPE2E${id}`,
+      provider: 'wechat',
+      purpose: 'checkout',
+      amountCents,
+      status,
+      providerTradeNo: status === 'paid' ? `MOCKE2E${id}` : null,
+      failReason: status === 'closed' ? '收银员撤销了这次扫码' : null,
+      staffId: me,
+      staffName: '小周',
+      createdAt: new Date().toISOString(),
+      consumed: null,
+      refundCents: 0,
+      refunds: [],
+    });
+    let nextId = 990_001;
+    const charged: { amountCents: number; authCode: string }[] = [];
+    const cancels: string[] = [];
+    const refunds: string[] = [];
+    await page.route('**/api/pay/terminal', (route) => {
+      const body = route.request().postDataJSON() as { amountCents: number; authCode: string };
+      charged.push(body);
+      return route.fulfill({ json: tx(nextId++, body.authCode.endsWith('2222') ? 'paying' : 'paid', body.amountCents) });
+    });
+    await page.route(/\/api\/pay\/terminal\/\d+$/, (route) => route.fulfill({ json: tx(Number(route.request().url().split('/').pop()), 'paying', 100) }));
+    await page.route(/\/api\/pay\/terminal\/\d+\/cancel$/, (route) => {
+      cancels.push(route.request().url());
+      return route.fulfill({ json: tx(Number(route.request().url().split('/').at(-2)), 'closed', 100) });
+    });
+    await page.route(/\/api\/pay\/terminal\/\d+\/refund$/, (route) => {
+      refunds.push(route.request().url());
+      return route.fulfill({ json: { ...tx(Number(route.request().url().split('/').at(-2)), 'paid', 100), refundCents: 100 } });
+    });
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await expect(page.getByTestId('pay-go')).toContainText('扫码支付');
+      // 只扫 ¥1（不够应收，不会自动结账）
+      await page.keyboard.type('1', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+
+      // ① 客人还在输密码：Esc 不退，「撤销这次扫码」去撤单，撤了才能换
+      await page.keyboard.type('134567890123452222');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('scan-paying')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByText('正在等支付结果').first()).toBeVisible();
+      await expect(page.getByTestId('scan-paying')).toBeVisible();
+      await page.getByTestId('scan-cancel').click();
+      await expect(page.getByTestId('scan-error')).toContainText('已撤销这次扫码');
+      expect(cancels).toHaveLength(1);
+
+      // ② 再扫一次，到账：记成一笔锁定的收款
+      await page.keyboard.type('134567890123450001');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-got')).toContainText('微信 ¥1.00');
+      expect(charged.map((c) => c.amountCents)).toEqual([100, 100]);
+      // 收了扫码的钱：Esc 不能丢下这一单
+      await page.keyboard.press('Escape');
+      await expect(page.getByText('已扫码收了客人的钱，不能丢下这一单').first()).toBeVisible();
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+
+      // ③ 收款明细里：不能删、没有「不用这一笔」，只能「退回这笔」
+      await page.getByRole('button', { name: '改这几笔' }).click();
+      const row = page.getByTestId('pay-row-wechat');
+      await expect(row.getByRole('button', { name: '移除这笔收款' })).toBeDisabled();
+      await expect(row.getByRole('button', { name: '不用这一笔' })).toHaveCount(0);
+      await row.getByTestId('scan-refund-990002').click();
+      await page.getByTestId('scan-refund-reason').fill('客人改付现金');
+      const confirm = page.getByTestId('scan-refund-confirm');
+      await expect(page.getByText('用鼠标点「退回这笔」确认')).toBeVisible();
+      // 键盘回车、空格都不算
+      await confirm.focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(300);
+      expect(refunds).toHaveLength(0);
+      await expect(confirm).toBeVisible();
+      // 鼠标点：退回，这一笔从收款里去掉，之后能离开
+      await confirm.click();
+      await expect(page.getByText('已提交原路退回').first()).toBeVisible();
+      expect(refunds).toHaveLength(1);
+      await expect(page.getByTestId('pay-row-wechat')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
   test('扫码通道没开：扫码支付是灰的、写明原因，默认人民币现金；↑↓、⌥1、点它都进不了「等待扫码」；微信、支付宝到账后手动登记', async ({ page }) => {
     // 通道没开：只把这一页取到的通道状态换成「没开」（不改门店设置）
     await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'off', enabled: false } }));

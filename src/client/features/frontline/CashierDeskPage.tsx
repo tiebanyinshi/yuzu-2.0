@@ -39,7 +39,7 @@ import { composing } from '../../lib/keymap';
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
-import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
+import { cashierDeskCommands, checkoutBlock, deskLeavePay, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
@@ -183,7 +183,7 @@ export function CashierDeskPage() {
   const toggleMate = (id: number) => {
     if (op.locked) return;
     if (payByMap[id]) return toast({ tone: 'info', title: `${codeOf(id)} 由 ${codeOf(payByMap[id]!)} 代付`, body: `跟着 ${codeOf(payByMap[id]!)} 一起结；要单独结，先在这张牌上按 F7 撤销代付` });
-    setPaying(false);
+    if (!leavePay()) return;
     setSkip({ key: teamKey, ids: skipIds.includes(id) ? skipIds.filter((x) => x !== id) : [...skipIds, id] });
   };
 
@@ -271,6 +271,8 @@ export function CashierDeskPage() {
     roundOff: p?.roundOff ?? null,
     serviceFee: p?.serviceFee ?? null,
   });
+
+  const leavePay = deskLeavePay({ paying, pay, toast, setPaying }); // CX53：收了扫码的钱不能丢下离开
 
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
   const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
@@ -401,7 +403,7 @@ export function CashierDeskPage() {
   /** 全选 / 全不选（I06，Ctrl+A 在两者之间切）：代付的跟着付钱的那张走 */
   const checkAll = (on: boolean) => {
     if (op.locked || mates.length < 2) return;
-    setPaying(false);
+    if (!leavePay()) return;
     setSkip({ key: teamKey, ids: skipAll(mates, payByMap, on) });
   };
   function printPrebill(x: VisitDetail) {
@@ -434,7 +436,7 @@ export function CashierDeskPage() {
     if (i.gender && i.gender !== v.zone) return toast({ tone: 'error', title: `「${i.name}」仅限${ZONE_LABELS[i.gender].title}` });
     if (!itemDirect(i)) {
       toast({ tone: 'info', title: `「${i.name}」要选${i.technicianRequired ? '技师' : '规格'}`, body: '在补单台里选' });
-      setPaying(false);
+      if (!leavePay()) return;
       goTab('lines');
       return setSupplement('add');
     }
@@ -511,7 +513,7 @@ export function CashierDeskPage() {
     if (id === 'leave') return void teamLeave.start(v);
     if (id === 'together' || id === 'none') return id === 'none' ? checkAll(false) : setSkip({ key: teamKey, ids: [] });
     if (id === 'add' || id === 'buy') {
-      setPaying(false);
+      if (!leavePay()) return;
       goTab('lines');
       return setSupplement(id);
     }
@@ -591,17 +593,21 @@ export function CashierDeskPage() {
     if (op.locked) return;
     if (settle.reviewing) return void (settle.close(), setShowRows(true)); // 结清汇总按 Esc：回去改收款，收款明细展开着（CX41）
     if (payStep?.kind === 'scan' && scanWaiting)
-      return toast({ tone: 'info', title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果', body: scan.uncertain ? '先点「查回」或「确认作废」，再换方式' : '出结果以后再退' });
+      return toast({
+        tone: 'info',
+        title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果',
+        body: scan.uncertain ? '先点「查回」，查不到点「撤销这次扫码」，再换方式' : '出结果以后再退；客人不付了点「撤销这次扫码」',
+      });
     autoSubmit.current = false;
     setPayText('');
     if (payStep) setPayStep(null);
     else {
-      setPaying(false);
+      if (!leavePay()) return;
       inputRef.current?.blur();
     }
   };
-  // 扫码支付那一组（扫到付款码、到账、查回、确认作废、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
-  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
+  // 扫码支付那一组（扫到付款码、到账、查回、撤销这次扫码、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
+  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanCancel } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
   // 通道变成没开时退回能用的收款方式（换走了扫码支付的，第一次回车先确认：payHold）；收款时 ⌥数字 选第几种收款方式、不跳页（cashierDeskActions.ts）
   const { payHold } = useCashierDeskPayKeys({ paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast });
   const arrived = (label: string, amount: number, add: () => void) => void confirmArrived(askFor, toast, label, formatYuan(amount), add); // CX48，cashierDeskSettle.ts
@@ -733,7 +739,7 @@ export function CashierDeskPage() {
     if (op.locked) return toast({ tone: 'info', title: '这一单有结果待确认', body: '先处理完再加手牌' });
     const plan = addPlan(t, inStore, leftTeams, mates);
     const key = teamKey;
-    setPaying(false);
+    if (!leavePay()) return;
     // 别组的牌先问一句再加（CX40：误滴了别组的牌会一起结，串单）；回车加入，Esc 不加
     void confirmMerge(
       askFor,
@@ -761,12 +767,12 @@ export function CashierDeskPage() {
     openTag(t);
   };
   const openTag = (t: BoardTag) => {
+    if (!leavePay()) return;
     setLookup(null);
     setRiskOnly(false);
     setQ('');
     setCursor(0);
     setResult(null);
-    setPaying(false);
     setSupplement(null);
     if (t.visit) select(t.visit.id);
     inputRef.current?.blur();
@@ -1457,7 +1463,7 @@ export function CashierDeskPage() {
           scan={scan}
           scanWaiting={scanWaiting}
           scanLookup={scanLookup}
-          scanAbandon={scanAbandon}
+          scanCancel={scanCancel}
           walletLeft={walletLeftOf(p?.members, pay.rows, pay.rowCents)}
           status={deskStatus({ dueChange, merged: mates.filter((m) => m.merged).length, billLock: !!v?.billLock, backfill: backfill.state.active, locked: op.locked })}
         />

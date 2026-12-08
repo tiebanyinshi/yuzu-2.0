@@ -9,18 +9,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QrCode, ScanLine } from 'lucide-react';
-import { AUTH_CODE_PATTERN, PAY_REFUND_STATUS_LABELS, PAY_TX_STATUS_LABELS, type PayProvider, type PayPurpose, type PayTerminalStatus, type PayTxView } from '@shared/integrations';
+import {
+  AUTH_CODE_PATTERN,
+  PAY_OFFLINE_METHODS,
+  PAY_REFUND_FAILED_HINT,
+  PAY_REFUND_STATUS_LABELS,
+  PAY_TX_STATUS_LABELS,
+  SCAN_SELF_REFUND_MINUTES,
+  type PayOfflineMethod,
+  type PayProvider,
+  type PayPurpose,
+  type PayTerminalStatus,
+  type PayTxView,
+} from '@shared/integrations';
+import type { RefundShiftOptions } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
-import { useCan } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Badge, Button, Input, Notice, Spinner } from '../../components/ui';
+import { RefundDrawerPicker } from '../shift/RefundDrawerPicker';
 
 export const payKeys = { status: ['pay', 'status'] as const, open: ['pay', 'open'] as const };
 
@@ -78,24 +92,29 @@ export function ScanPayButton({
   amountCents,
   purpose,
   disabled,
+  maxCents,
   onPaid,
 }: {
   provider: PayProvider;
   amountCents: number | null;
   purpose: PayPurpose;
   disabled?: boolean;
+  /** CX51：扫码金额不能超过「还差」（结账时传这一笔最多能收多少） */
+  maxCents?: number | null;
   onPaid: (tx: PayTxView) => void;
 }) {
   const status = usePayTerminalStatus();
   const [open, setOpen] = useState(false);
   if (!status.data || status.data.mode === 'off' || status.data.mode === 'live' || !status.data.enabled) return null;
+  const over = maxCents !== undefined && maxCents !== null && !!amountCents && amountCents > maxCents;
   return (
     <>
       <Button
         size="sm"
         variant="secondary"
         icon={<ScanLine className="size-3.5" />}
-        disabled={disabled || !amountCents || amountCents <= 0}
+        title={over ? `扫码金额不能超过还差的 ${formatYuan(Math.max(0, maxCents!))}` : undefined}
+        disabled={disabled || !amountCents || amountCents <= 0 || over}
         onClick={() => setOpen(true)}
         data-testid={`scan-pay-${provider}`}
       >
@@ -210,40 +229,65 @@ export function ScanPayDialog({
       if (r.status === 'paying') setPollUntil(Date.now() + 60_000);
       else finish(r);
     } catch (e) {
-      setError(`${errorMessage(e)}。不能断定没扣客人的钱：可以再查一次，或确认作废这一笔（作废以后它就算晚到也不会生效）`);
+      setError(`${errorMessage(e)}。不能断定没扣客人的钱：可以再查一次，或撤销这次扫码（撤销以后它就算晚到也不会生效）`);
     } finally {
       setBusy(false);
     }
   };
-  const abandon = async () => {
-    if (!uncertain) return;
+  /**
+   * CX57「撤销这次扫码」：结果不确定或客人还在输密码时，撤销了才能关掉换别的收款方式。
+   * 知道是哪一笔的去支付方撤单；只知道编号的先确认作废（晚到也不生效），作废时服务器已有这一笔且还在支付中的再去撤单。
+   */
+  const cancel = async () => {
+    const paying = tx?.status === 'paying' ? tx : null;
+    if (busy || (!uncertain && !paying)) return;
     setBusy(true);
+    setError(null);
     try {
-      const r = await api.post<{ abandoned: boolean; tx: PayTxView | null }>(`/api/pay/terminal/by-key/${uncertain.key}/abandon`, {});
+      let r: PayTxView | null;
+      if (paying) r = await api.post<PayTxView>(`/api/pay/terminal/${paying.id}/cancel`, {});
+      else {
+        const a = await api.post<{ abandoned: boolean; tx: PayTxView | null }>(`/api/pay/terminal/by-key/${uncertain!.key}/abandon`, {});
+        r = a.tx?.status === 'paying' ? await api.post<PayTxView>(`/api/pay/terminal/${a.tx.id}/cancel`, {}) : a.tx;
+      }
       setUncertain(null);
-      savePending(null);
-      if (r.tx) {
-        setTx(r.tx);
-        finish(r.tx);
-      } else setError('已确认作废：这一笔没有收款，可以重新扫码');
+      if (r) {
+        setTx(r);
+        if (r.status === 'paying') setPollUntil(Date.now() + 60_000);
+        else finish(r);
+      } else {
+        savePending(null);
+        setTx(null);
+        setError('已撤销这次扫码：没收客人的钱，可以重新扫码，或关掉换别的方式');
+      }
     } catch (e) {
-      setError(errorMessage(e));
+      setError(`${errorMessage(e)}。还没撤销成：可以再试一次，或先查结果`);
     } finally {
       setBusy(false);
     }
   };
+  /** 结果不确定、客人还在输密码时不能关（关了就能换别的收款方式，CX57） */
+  const held = !!uncertain || tx?.status === 'paying';
 
   const label = PAYMENT_METHOD_LABELS[provider];
   return (
     <Dialog
       open={open}
-      onClose={busy ? () => {} : onClose}
+      onClose={busy || held ? () => {} : onClose}
       title={`${label}扫码收款 · ${formatYuan(amountCents)}`}
       description={`请客人打开${label}的付款码，用扫码枪扫一下（或手动输入码下面的数字后回车）。到账以后这一笔自动填好，照常${purpose === 'checkout' ? '结账' : '充值'}。`}
       footer={
-        <Button variant="ghost" onClick={onClose} disabled={busy}>
-          关闭
-        </Button>
+        <>
+          {held && <span className="mr-auto text-[12.5px] text-clay">这一笔还没结果：先查结果，或撤销这次扫码，才能换别的方式</span>}
+          {tx?.status === 'paying' && (
+            <Button variant="secondary" disabled={busy} onClick={() => void cancel()} data-testid="scan-pay-cancel">
+              撤销这次扫码
+            </Button>
+          )}
+          <Button variant="ghost" onClick={onClose} disabled={busy || held}>
+            关闭
+          </Button>
+        </>
       }
     >
       <div className="space-y-3">
@@ -254,8 +298,8 @@ export function ScanPayDialog({
               <Button size="sm" variant="secondary" loading={busy} onClick={() => void lookup()} data-testid="scan-pay-lookup">
                 查一下
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void abandon()} data-testid="scan-pay-abandon">
-                确认作废这一笔
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancel()} data-testid="scan-pay-abandon">
+                撤销这次扫码
               </Button>
             </div>
           </Notice>
@@ -337,9 +381,67 @@ function TxState({ tx, polling }: { tx: PayTxView; polling: boolean }) {
   );
 }
 
+/**
+ * CX53：结账里已扫码到账的一笔不能删，只能整笔「退回这笔」（原路退回客人），确认只能用鼠标点（防键盘连按误退）。
+ * CX55：收银员能退自己 30 分钟内、本班扫的（服务端核对班次），其余要值班经理。
+ */
+export function ScanRefundButton({ tx, disabled, onRefunded }: { tx: PayTxView; disabled?: boolean; onRefunded: () => void }) {
+  const can = useCan();
+  const me = useSession().staff;
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // 同一笔退款用同一个操作编号：超时以后再点一次，服务端只退一次
+  const [key, setKey] = useState(uuid);
+  const allowed = canRefundScan(tx, me.id, can('frontdesk.refund'));
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={disabled || !allowed}
+        title={allowed ? undefined : `超过 ${SCAN_SELF_REFUND_MINUTES} 分钟或不是你扫的：请值班经理退`}
+        onClick={() => setOpen(true)}
+        data-testid={`scan-refund-${tx.id}`}
+      >
+        退回这笔
+      </Button>
+      <ReasonDialog
+        open={open}
+        onClose={() => !busy && setOpen(false)}
+        title={`退回这笔 ${PAYMENT_METHOD_LABELS[tx.provider]} ${formatYuan(tx.amountCents)}`}
+        description="整笔原路退回客人的微信 / 支付宝，退了以后这一笔从收款里去掉，不能再用。不要另给客人现金。"
+        confirmLabel="退回这笔"
+        danger
+        busy={busy}
+        pointerOnly
+        testId="scan-refund"
+        onConfirm={(reason) => {
+          setBusy(true);
+          api
+            .post<PayTxView>(`/api/pay/terminal/${tx.id}/refund`, { clientKey: key, reason })
+            .then(() => {
+              setKey(uuid());
+              setOpen(false);
+              toast({ tone: 'success', title: '已提交原路退回', body: '这一笔已从收款里去掉' });
+              onRefunded();
+            })
+            .catch((e: unknown) => toast({ tone: 'error', title: errorMessage(e), body: e instanceof UncertainError ? '没收到结果：再点一次「退回这笔」，同一笔只会退一次' : undefined }))
+            .finally(() => {
+              setBusy(false);
+              void qc.invalidateQueries({ queryKey: payKeys.open });
+            });
+        }}
+      />
+    </>
+  );
+}
+
 /** 前台顶上：收了钱没入账、还在支付中、原路退款失败的 */
 export function UnsettledPayBanner() {
   const can = useCan();
+  const me = useSession().staff;
   const status = usePayTerminalStatus();
   const on = !!status.data && status.data.mode !== 'off';
   const list = useOpenPayTxs(on);
@@ -371,16 +473,37 @@ export function UnsettledPayBanner() {
       >
         没入账的可以在结账、充值的「扫码收款」里挑来用，或原路退回；交班前要处理完。
       </Notice>
-      <UnsettledPayDialog open={open} onClose={() => setOpen(false)} rows={rows} canRefund={can('frontdesk.refund')} />
+      <UnsettledPayDialog open={open} onClose={() => setOpen(false)} rows={rows} canRefund={can('frontdesk.refund')} meId={me.id} />
     </>
   );
 }
 
-function UnsettledPayDialog({ open, onClose, rows, canRefund }: { open: boolean; onClose: () => void; rows: PayTxView[]; canRefund: boolean }) {
+/** CX55：收银员能退自己 30 分钟内扫的（服务端另核对还在扫码时的班次上），其余要值班经理 */
+export function canRefundScan(t: Pick<PayTxView, 'staffId' | 'createdAt'>, meId: number, canRefund: boolean, now = Date.now()): boolean {
+  return canRefund || (t.staffId === meId && now - new Date(t.createdAt).getTime() < SCAN_SELF_REFUND_MINUTES * 60_000);
+}
+
+function UnsettledPayDialog({ open, onClose, rows, canRefund, meId }: { open: boolean; onClose: () => void; rows: PayTxView[]; canRefund: boolean; meId: number }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [refunding, setRefunding] = useState<PayTxView | null>(null);
   const [offline, setOffline] = useState<number | null>(null);
+  const [offlineMethod, setOfflineMethod] = useState<PayOfflineMethod | null>(null);
+  const [drawer, setDrawer] = useState<number | null>(null);
+  const drawers = useQuery({
+    queryKey: ['pay-refund-shifts', offline],
+    queryFn: () => api.get<RefundShiftOptions>(`/api/pay/refunds/${offline}/refund-shifts`),
+    enabled: offline !== null && offlineMethod === 'cash',
+  });
+  useEffect(() => {
+    const d = drawers.data;
+    if (d) setDrawer((cur) => (cur !== null && d.shifts.some((x) => x.id === cur) ? cur : d.suggested));
+  }, [drawers.data]);
+  const openOffline = (id: number) => {
+    setOffline(id);
+    setOfflineMethod(null);
+    setDrawer(null);
+  };
   const [key, setKey] = useState(uuid);
   const refresh = () => qc.invalidateQueries({ queryKey: payKeys.open });
   const act = async (fn: () => Promise<unknown>, ok: string) => {
@@ -414,7 +537,7 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund }: { open: boolean;
                     查结果
                   </Button>
                 )}
-                {canRefund && t.status === 'paid' && !t.consumed && t.refundCents === 0 && (
+                {canRefundScan(t, meId, canRefund) && t.status === 'paid' && !t.consumed && t.refundCents === 0 && (
                   <Button size="sm" variant="secondary" onClick={() => setRefunding(t)} data-testid={`pay-refund-${t.id}`}>
                     原路退回
                   </Button>
@@ -441,12 +564,17 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund }: { open: boolean;
                       </Button>
                     )}
                     {canRefund && r.status === 'failed' && (
-                      <Button size="sm" variant="ghost" onClick={() => setOffline(r.id)}>
+                      <Button size="sm" variant="ghost" onClick={() => openOffline(r.id)} data-testid={`pay-refund-offline-${r.id}`}>
                         线下已退
                       </Button>
                     )}
                   </div>
                 ))}
+              {t.refunds.some((r) => r.status === 'failed') && (
+                <p className="pl-2 text-[12px] font-semibold text-clay" data-testid={`pay-refund-failed-hint-${t.id}`}>
+                  {PAY_REFUND_FAILED_HINT}
+                </p>
+              )}
             </li>
           ))}
         </ul>
@@ -470,11 +598,34 @@ function UnsettledPayDialog({ open, onClose, rows, canRefund }: { open: boolean;
         open={offline !== null}
         onClose={() => setOffline(null)}
         title="改成线下已退"
-        description="写明怎么退给客人的（例如商户后台手工退、退了现金）。"
+        description="选实际怎么退给客人的，再写明经过（例如值班经理在商户后台手工退）。现金退的要选从哪个钱箱拿，那个班次交班时应有现金会扣掉这笔。"
         confirmLabel="确认"
-        label="怎么退的"
+        label="经过"
+        testId="pay-refund-offline"
+        extra={
+          <div className="space-y-2">
+            <div role="radiogroup" aria-label="怎么退的" className="flex flex-wrap gap-1.5" data-testid="pay-refund-offline-method">
+              {PAY_OFFLINE_METHODS.map((m) => (
+                <Button
+                  key={m}
+                  size="sm"
+                  role="radio"
+                  aria-checked={offlineMethod === m}
+                  variant={offlineMethod === m ? 'primary' : 'secondary'}
+                  onClick={() => setOfflineMethod(m)}
+                  data-testid={`pay-refund-offline-method-${m}`}
+                >
+                  {PAYMENT_METHOD_LABELS[m]}
+                </Button>
+              ))}
+            </div>
+            {offlineMethod === 'cash' && <RefundDrawerPicker query={drawers} value={drawer} onChange={setDrawer} then="再登记线下已退" />}
+          </div>
+        }
+        blocked={!offlineMethod ? '先选怎么退的' : offlineMethod === 'cash' && drawer === null ? '先选从哪个钱箱拿的现金' : null}
         onConfirm={(note) => {
-          void act(() => api.post(`/api/pay/refunds/${offline}/resolve`, { action: 'offline', note }), '已记为线下已退').then(() => setOffline(null));
+          const body = { action: 'offline', note, method: offlineMethod, ...(offlineMethod === 'cash' ? { shiftId: drawer } : {}) };
+          void act(() => api.post(`/api/pay/refunds/${offline}/resolve`, body), '已记为线下已退').then(() => setOffline(null));
         }}
       />
     </>

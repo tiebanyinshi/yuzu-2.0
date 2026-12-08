@@ -17,6 +17,7 @@ export function ReasonDialog({
   reasons,
   testId,
   blocked,
+  pointerOnly,
   onClose,
   onConfirm,
 }: {
@@ -34,6 +35,8 @@ export function ReasonDialog({
   testId?: string;
   /** extra 里还有没填好的（8.2.6 退回商城单的必补项）：写着原因、确认按钮不能点 */
   blocked?: string | null;
+  /** 只能用鼠标（或触屏）点确认：回车、空格、Tab 到按钮上都不算（CX53「退回这笔」，防键盘连按误退） */
+  pointerOnly?: boolean;
   onClose: () => void;
   onConfirm: (reason: string) => void;
 }) {
@@ -48,11 +51,21 @@ export function ReasonDialog({
       description={description}
       footer={
         <>
-          {blocked && <span className="mr-auto text-[12.5px] text-clay">{blocked}</span>}
+          {blocked ? <span className="mr-auto text-[12.5px] text-clay">{blocked}</span> : pointerOnly && <span className="mr-auto text-[12.5px] text-ink-3">用鼠标点「{confirmLabel}」确认</span>}
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant={danger ? 'danger' : 'primary'} disabled={!ok || !!blocked} loading={busy} onClick={() => onConfirm(reason.trim())} data-testid={testId ? `${testId}-confirm` : undefined}>
+          <Button
+            variant={danger ? 'danger' : 'primary'}
+            disabled={!ok || !!blocked}
+            loading={busy}
+            onClick={(e) => {
+              if (pointerOnly && e.detail === 0) return;
+              onConfirm(reason.trim());
+            }}
+            tabIndex={pointerOnly ? -1 : undefined}
+            data-testid={testId ? `${testId}-confirm` : undefined}
+          >
             {confirmLabel}
           </Button>
         </>
