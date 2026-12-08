@@ -34,6 +34,7 @@ import { registerCashierRequestRoutes } from './modules/frontdesk/index';
 import { registerDiningV8230Routes } from './modules/dining-v8230';
 import { registerDeptStockRoutes } from './modules/inventory/dept-stock';
 import { registerDocRoutes } from './modules/inventory/docs';
+import { registerInboundRoutes } from './modules/inventory';
 import { registerReceiptImportRoutes } from './modules/inventory/direct-import';
 import { registerLedgerImportRoutes } from './modules/inventory/ledger-import';
 import { registerMasterRoutes } from './modules/inventory/master';
@@ -485,6 +486,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerTechBoardRoutes(app, deps);
   registerMasterRoutes(app, deps);
   registerDocRoutes(app, deps);
+  registerInboundRoutes(app, deps);
   // 8.1.9 库管入库的台账模板与一键导入（docs/ERP_V819.md 第 3.2 节）
   registerReceiptImportRoutes(app, deps);
   registerLedgerImportRoutes(app, deps);
