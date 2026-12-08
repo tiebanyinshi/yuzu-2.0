@@ -411,7 +411,9 @@ export interface SettlementAnomaly {
     | 'away_overdue'
     | 'away_no_prepay'
     | 'pay_refund_back'
-    | 'pay_refund_offline';
+    | 'pay_refund_offline'
+    // CX75：新建的协议单位（收银台、ERP 建的都算）
+    | 'ar_unit_new';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

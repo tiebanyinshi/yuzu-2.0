@@ -13,8 +13,21 @@ import { Button, Field, Input, MoneyInput, Notice } from '../../components/ui';
 
 const KEY = ['erp', 'receivables'] as const;
 
-/** 新增 / 修改协议单位；前台结账挂账时也从这里新建（2026-12-04 收银需求 06），onSaved 给新建好的那一个 */
-export function AccountDialog({ editing, onClose, onSaved }: { editing: ArAccount | 'new' | null; onClose: () => void; onSaved?: (account: ArAccount | null) => void }) {
+/**
+ * 新增 / 修改协议单位；前台结账挂账时也从这里新建（2026-12-04 收银需求 06），onSaved 给新建好的那一个。
+ * 收银台新建的（fromCheckout，收银台改版 CX75）必须填挂账额度，服务端也拦；新建的都进每天的敏感操作日报
+ */
+export function AccountDialog({
+  editing,
+  onClose,
+  onSaved,
+  fromCheckout = false,
+}: {
+  editing: ArAccount | 'new' | null;
+  onClose: () => void;
+  onSaved?: (account: ArAccount | null) => void;
+  fromCheckout?: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const [form, setForm] = useState({ code: '', name: '', contact: '', phone: '', limit: '', active: true, note: '' });
@@ -35,14 +48,16 @@ export function AccountDialog({ editing, onClose, onSaved }: { editing: ArAccoun
   });
   const save = async () => {
     const limit = form.limit.trim() ? parseYuan(form.limit) : null;
-    if (form.limit.trim() && (limit === null || limit <= 0)) return setError('额度要填大于 0 的金额，不限就留空');
+    const isNew = !editing || editing === 'new';
+    if (isNew && fromCheckout && !form.limit.trim()) return setError('收银台新建的协议单位要填挂账额度');
+    if (form.limit.trim() && (limit === null || limit <= 0)) return setError(isNew && fromCheckout ? '额度要填大于 0 的金额' : '额度要填大于 0 的金额，不限就留空');
     setBusy(true);
     setError(null);
     try {
       const body = { code: form.code.trim(), name: form.name.trim(), contact: form.contact.trim(), phone: form.phone.trim(), creditLimitCents: limit, active: form.active, note: form.note.trim() };
       let saved: ArAccount | null = null;
       if (editing && editing !== 'new') await api.put(`/api/erp/receivables/accounts/${editing.id}`, { ...body, expectedVersion: editing.version });
-      else saved = (await api.post<ArAccount[]>('/api/erp/receivables/accounts', body)).find((a) => a.code === body.code) ?? null;
+      else saved = (await api.post<ArAccount[]>('/api/erp/receivables/accounts', { ...body, from: fromCheckout ? 'checkout' : 'erp' })).find((a) => a.code === body.code) ?? null;
       await qc.invalidateQueries({ queryKey: KEY });
       // 前台结账「挂账」能选的协议单位跟着刷新
       await qc.invalidateQueries({ queryKey: ['frontdesk', 'ar-accounts'] });
@@ -84,7 +99,7 @@ export function AccountDialog({ editing, onClose, onSaved }: { editing: ArAccoun
         <Field label="电话" htmlFor="ar-phone">
           <Input id="ar-phone" value={form.phone} maxLength={32} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="h-10" />
         </Field>
-        <Field label="挂账额度（元，空 = 不限）" htmlFor="ar-limit">
+        <Field label={editing === 'new' && fromCheckout ? '挂账额度（元，必填）' : '挂账额度（元，空 = 不限）'} htmlFor="ar-limit">
           <MoneyInput id="ar-limit" value={form.limit} onChange={(e) => setForm({ ...form, limit: e.target.value })} className="h-10" data-testid="ar-limit" />
         </Field>
         <Field label="备注" htmlFor="ar-note" className="sm:col-span-3">

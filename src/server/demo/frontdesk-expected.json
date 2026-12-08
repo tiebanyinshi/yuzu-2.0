@@ -61,7 +61,7 @@
     "ticketDowngradeRequireAuth": false,
     "hkdRatePpm": null,
     "bigChangeCents": 50000,
-    "shiftBlind": false,
+    "shiftBlind": true,
     "invoiceQrBaseUrl": "",
     "cabinetParity": "none",
     "serviceFeeBp": 0,
