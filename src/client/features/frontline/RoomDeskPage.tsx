@@ -55,7 +55,8 @@ import { bookingProblem, parseDateRange, parseResume, resumeRoomOf, roomsByGuest
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
-import { newOrder, useArrange } from './roomDeskArrange';
+import { newOrder, useArrange, type Order } from './roomDeskArrange';
+import { seatsLeft } from './roomDeskCrm';
 import { WaitPendings, WaitsBar } from './RoomDeskWaits';
 import type { RoomWaitView } from '@shared/room-waits';
 import { hallOrder } from './roomDeskHall';
@@ -162,6 +163,8 @@ export function RoomDeskPage() {
   const guestOp = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: foundPosted });
   /** 同房加人：按了 F8、还没刷第 2 位客人的手牌时记着是哪一间 */
   const [joinRoom, setJoinRoom] = useState<string | null>(null);
+  /** 一次安排几位（CRM 房态 P01 需求 3）：派完一位、还等下一位的手牌——这间房、项目、档次照上一位带过去 */
+  const [batch, setBatch] = useState<(Pick<Order, 'roomKey' | 'itemId' | 'tier' | 'party' | 'seat'> & { roomKey: string }) | null>(null);
   const say = (title: string, body: string | undefined, roomKey: string | null) => {
     setRecent({ text: body ? `${title}。${body}` : title, roomKey, at: Date.now() });
     toast({ tone: 'success', title, body });
@@ -191,6 +194,7 @@ export function RoomDeskPage() {
     fail,
     refresh,
     cleared: () => setText(''),
+    dispatched: (r, o) => setBatch(o.seat < o.party ? { roomKey: r.key, itemId: o.itemId, tier: o.tier, party: o.party, seat: o.seat + 1 } : null),
   });
   const { order, setOrder, item, op, waitOp } = arrange;
 
@@ -241,7 +245,9 @@ export function RoomDeskPage() {
    * 正在给别的客人安排时不换人，返回 false
    */
   const openGuest = (g: RoomGuestLookup): boolean => {
-    if (order && order.guest.visitId !== g.visitId) {
+    // 退到「手牌」那一步（Esc，需求 7）时刷了另一位：换人，项目、房间这些都留着
+    const swap = !!order && order.guest.visitId !== g.visitId && order.back === 'guest';
+    if (order && order.guest.visitId !== g.visitId && !swap) {
       no(`正在给手牌 ${order.guest.tagCode} 安排`, '一次排一位：先回车派掉这一单，或 Esc 退回');
       return false;
     }
@@ -252,10 +258,16 @@ export function RoomDeskPage() {
       no(`手牌 ${g.tagCode} 在 ${g.registeredIn}${open.length ? `：${open.map((x) => x.s.itemName).join('、')}` : ''}`, '已经选中那间房；同一位客人同时只登记在一间房（要去别的房先退房或换房）');
       return true;
     }
-    if (joinRoom) {
+    if (swap) {
+      arrange.swapGuest(g);
+      no(`换成手牌 ${g.tagCode}`, '项目、房间这些照旧；回车往下走');
+    } else if (batch) {
+      setOrder({ ...newOrder(g, batch.roomKey, true), itemId: batch.itemId, tier: batch.tier, party: batch.party, seat: batch.seat });
+      setBatch(null);
+    } else if (joinRoom) {
       setOrder(newOrder(g, joinRoom, true));
       setJoinRoom(null);
-    } else setOrder(newOrder(g, order?.roomKey ?? null));
+    } else setOrder(newOrder(g, order?.roomKey ?? (sel && canHost(sel) ? sel.key : null))); // 点了一间空房再刷手牌：默认就是这间（需求 5）
     void clock.refetch();
     return true;
   };
@@ -513,8 +525,11 @@ export function RoomDeskPage() {
         setJoinRoom(r.key);
         return no(`给 ${roomName(r)} 安排项目`, '刷手牌或输牌号，再输项目首字母');
       }
+      // CRM 房态 P01 需求 3：按核定人数拦（后台能关，服务端登记时同样拦）
+      const left = seatsLeft(r);
+      if (left === 0 && board?.capacityCheck !== false) return no(`已达房间人数上限：${roomName(r)}核定 ${r.capacity} 人`, '换一间，或等房里的客人退房');
       setJoinRoom(r.key);
-      no(`同房加人 · ${roomName(r)}`, `刷第 ${r.guests.length + 1} 位客人的手牌，再输项目${r.capacity ? `（${r.capacity} 人间；柚子现在不按人数拦）` : ''}`);
+      no(`同房加人 · ${roomName(r)}`, `刷第 ${r.guests.length + 1} 位客人的手牌，再输项目${left !== null ? `（核定 ${r.capacity} 人，还能进 ${left} 位）` : ''}`);
     },
     toggleClock,
     hotelState: (r, to, how) => hotel.housekeep(r, to, how),
@@ -799,7 +814,8 @@ export function RoomDeskPage() {
       digitHold.cancel();
       askHeld.current = null;
       setText(x.text);
-      if (kit.ask && kit.text !== x.askText && (kit.ask.confirmDigit || !/^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
+      // 放回原来的字（不经 onInput：单个数字放回去不能当成选了那一项）；放回的是自动排房先填好的房号时照样全选着
+      if (kit.ask && kit.text !== x.askText && (kit.ask.confirmDigit || !/^[1-9]$/.test(x.askText))) kit.restore(x.askText);
     },
     onTag: swipeTag,
     onMessage: onReader,
@@ -890,7 +906,10 @@ export function RoomDeskPage() {
         if (op.locked) return;
         if (text) setText('');
         else if (order) arrange.back();
-        else if (joinRoom) {
+        else if (batch) {
+          setBatch(null);
+          no(`剩下的不排了`, `这一批原定 ${batch.party} 位，安排了 ${batch.seat - 1} 位`);
+        } else if (joinRoom) {
           setJoinRoom(null);
           no('不加人了');
         } else if (forBooking) {
@@ -1056,8 +1075,13 @@ export function RoomDeskPage() {
           {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
           {resume && <ResumeBox key={resume.sig} at={resume} staffName={session.staff.displayName} hidden={(k) => detailKeys.includes(k)} onDone={resumeDone} />}
           {forBooking && <BookingBox bk={forBooking} onCancel={() => setForBooking(null)} />}
+          {batch && !order && (
+            <Notice tone="info" title={`接着刷第 ${batch.seat} 位客人的手牌（这一批 ${batch.party} 位）`} data-testid="room-batch">
+              进 {rooms.find((r) => r.key === batch.roomKey)?.code ?? '同一间'}，项目照上一位（能换）；按 Esc 剩下的不排了
+            </Notice>
+          )}
           {order ? (
-            <OrderBox need={need} rows={arrange.rows} visitId={order.guest.visitId} note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。">
+            <OrderBox need={need} at={arrange.at} rows={arrange.rows} visitId={order.guest.visitId} note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。">
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -1067,7 +1091,7 @@ export function RoomDeskPage() {
                 >
                   <Kbd>F2</Kbd> 选技师
                 </button>
-                {(['F3 出单员', 'F4 档次', 'F5 过夜', 'F6 开始', 'F7 备注'] as const).map((x) => (
+                {(['F3 出单员', 'F4 档次', 'F5 过夜', 'F6 开始', 'F7 备注', 'F8 排房', 'F10 人数'] as const).map((x) => (
                   <button
                     key={x}
                     type="button"
@@ -1077,6 +1101,15 @@ export function RoomDeskPage() {
                     <Kbd>{x.split(' ')[0]}</Kbd> {x.split(' ')[1]}
                   </button>
                 ))}
+                {/* CRM 房态 P01 需求 7：回到上一步，填过的都留着 */}
+                <button
+                  type="button"
+                  onClick={() => !op.locked && arrange.back()}
+                  className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold text-ink-2"
+                  data-testid="room-order-back"
+                >
+                  <Kbd>Esc</Kbd> 上一步
+                </button>
               </div>
               <PendingPanel
                 op={op}

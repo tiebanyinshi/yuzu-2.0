@@ -40,7 +40,7 @@ const SPACES_CSV = [
   '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注',
   'L3,S,S301,SPA,1,合成SPA 1人间,,合成 SPA S301,',
   'L3,S,S302,SPA,2,合成SPA 2人间,,合成 SPA S302,',
-  'L3,S,S303,SPA,1,合成SPA 三号,,合成 SPA S303,',
+  'L3,S,S303,SPA,2,合成SPA 三号,,合成 SPA S303,',
   'L3,S,S304,SPA,1,合成SPA 四号,,合成 SPA S304,',
   'L3,S,S305,SPA,1,合成SPA 五号,,合成 SPA S305,',
   'L3,S,S306,SPA,1,合成SPA 六号,,合成 SPA S306,',
