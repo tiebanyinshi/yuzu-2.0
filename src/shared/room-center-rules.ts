@@ -46,7 +46,7 @@ export interface RoomCenterRules {
   awaitTechAlertMinutes: number;
   /**
    * CRM 房态流程优化 P01 需求 3（店主 2026-12-08）：登记、同房加人、换房按房间的核定人数（空间台账的容量）拦，满了拒绝「已达房间人数上限」。
-   * 没填容量的房间不拦。默认开（待确认 CR1）
+   * 没填容量的房间不拦。默认开（待确认 RF1）
    */
   capacityCheck: boolean;
 }

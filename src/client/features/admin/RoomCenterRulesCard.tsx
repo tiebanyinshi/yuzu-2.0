@@ -177,7 +177,7 @@ export function RoomCenterRulesCard() {
       <div className="space-y-3 border-t border-line pt-4" data-testid="rc-rule-crm-flow">
         <h3 className="text-[14px] font-bold text-ink">开单与排房（CRM 房态流程优化）</h3>
         <ConfirmCheck checked={draft.capacityCheck} onChange={(v) => setDraft({ ...draft, capacityCheck: v })}>
-          按房间核定人数拦：登记、同房加人、换房超过空间台账里这间房的容量时拒绝（「已达房间人数上限」）；没填容量的房间不拦
+          按房间核定人数拦：登记、同房加人、换房超过空间台账里这间房的容量时拒绝（「已达房间人数上限」）；没填容量的房间不拦（默认开，待确认）
         </ConfirmCheck>
       </div>
 
