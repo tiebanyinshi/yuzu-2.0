@@ -10,7 +10,7 @@ on:
   pull_request_review:
     types: [submitted]
   issue_comment:
-    types: [created]
+    types: [created, edited]
 
 permissions:
   contents: read
@@ -24,11 +24,13 @@ concurrency:
 jobs:
   budget:
     name: 审查名额
-    # 普通评论只在 PR 上、且是申请审查或 Codex 交回结果时才算
+    # 普通评论只在 PR 上、且是新发申请审查或 Codex / Antigravity 交回/更新结果时才算
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request &&
-       (contains(github.event.comment.body, '@codex review') || github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+       ((github.event.action == 'created' && (contains(github.event.comment.body, '@codex review') || contains(github.event.comment.body, '@agy review'))) ||
+        contains(github.event.comment.body, '<!-- yuzu-agy-review:v1 ') ||
+        github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
