@@ -230,6 +230,8 @@ describe('升级三：没有设置过；升级时有班次与反结账；没导�
       { shiftNo: 'BC-UP-B', legacyRefund: true },
     ]);
 
+    // 这条核对的是反结账口径，不是盲点交班：交班盲点（CX72 起默认开）按旧口径关掉，收银员能看班次汇总（盲点默认见 tests/cashier-cx72-75.test.ts）
+    await sql`UPDATE settings SET value = value || '{"shiftBlind": false}'::jsonb WHERE key = 'frontdesk_rules'`;
     // 升级之后：收银员（仍在升级前开的班上）现金结账两张 499；经理 C 新开班（新口径）反结账一张，经理 B（升级前开的班）反结账另一张
     app = await buildApp(sql, config);
     const [a, b, c] = [await login(app, 'cashier'), await login(app, 'mgrb'), await login(app, 'mgrc')];
