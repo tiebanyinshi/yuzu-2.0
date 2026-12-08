@@ -1,6 +1,6 @@
 // 业财法 P05（docs/APPROVAL_V4.md 第 9 节）：付款与紧急特批。
 //   /oa/gov?box=payments   发起付款（含税）：按合同 / 无合同 / 紧急特批（先在「微信特批」登记 CFO＋经营主体负责人两人确认）
-// 事项详情里（PaymentPanel）：已付与特批剩余、出纳付款（重新输入账号核验、银行流水号）、账户变更后财务重新确认、后补发票。
+// 事项详情里（PaymentPanel）：已付与特批剩余、出纳付款（重新输入账号核验、银行流水号）、账户变更后三岗重新授权、后补发票。
 
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -192,7 +192,7 @@ function PaymentDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void })
   );
 }
 
-export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: GfMeta | undefined; onDone: () => void }) {
+export function PaymentPanel({ doc, onDone }: { doc: GfDocDetail; onDone: () => void }) {
   const toast = useToast();
   const q = useQuery({ queryKey: ['gf', 'payment', doc.id, doc.version], queryFn: () => api.get<PaymentView>(`/api/gf/payments/${doc.id}`) });
   const [clientKey, setClientKey] = useState(uuid);
@@ -229,7 +229,6 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
   const invM = useMutation({ mutationFn: () => api.post(`/api/gf/payments/${doc.id}/invoice`, { invoiceNo }), onSuccess: done, onError });
   const v = q.data;
   if (!v) return null;
-  const cashier = !!meta?.myRoles.includes('cashier');
   const left = v.amountCents - v.paidCents;
   return (
     <Card className="space-y-2 p-4" data-testid="gf-payment-panel">
@@ -269,7 +268,7 @@ export function PaymentPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
           付 <Money cents={o.amountCents} className="text-[13px]" /> · 流水 {o.bankRef} · {o.paidByName} {formatDateTime(o.paidAt)}
         </p>
       ))}
-      {cashier && left > 0 && !v.needsReconfirm && !v.authStale && (doc.status === 'to_execute' || doc.status === 'executing' || doc.status === 'special_backfill') && (
+      {v.canPay && left > 0 && !v.needsReconfirm && !v.authStale && (doc.status === 'to_execute' || doc.status === 'executing' || doc.status === 'special_backfill') && (
         <div className="grid gap-2 sm:grid-cols-4" data-testid="gf-pay-form">
           <Input inputMode="decimal" placeholder={`金额（最多 ¥${(left / 100).toFixed(2)}）`} value={amount} onChange={(e) => setAmount(e.target.value)} />
           <Input placeholder="银行流水号" value={bankRef} onChange={(e) => setBankRef(e.target.value)} />

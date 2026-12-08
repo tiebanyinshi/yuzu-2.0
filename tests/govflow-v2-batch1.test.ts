@@ -98,9 +98,10 @@ describe('必测反例 15：换户不能沿用旧授权', () => {
     expect(self.body.error.code).toBe('GF_SPECIAL_SELF');
     const g = await newDoc(ctx, c('gf_cfo'), { departmentId: p.deptId, amountCents: yuan(100), submit: false });
     expect(g.status, JSON.stringify(g.body)).toBe(200);
-    const linked = await special({ docId: g.body.id }, c('gf_cfo'));
-    // 登记人不能是确认人在先：换个登记人
-    expect(linked.body.error.code).toBe('GF_SELF_CONFIRM');
+    // 登记人是 CFO 本人：先被「登记人不能是确认人」拦下
+    expect((await special({ docId: g.body.id }, c('gf_cfo'))).body.error.code).toBe('GF_SELF_CONFIRM');
+    // 换别人登记：关联事项的发起人（CFO）在确认人里，照样不收
+    expect((await special({ docId: g.body.id }, c('gf_ic'))).body.error.code).toBe('GF_SPECIAL_SELF');
   });
 });
 
@@ -150,10 +151,15 @@ describe('必测反例 33：待批特批不挤占普通额度', () => {
     // 下一笔驳回：普通、专项两池一起释放
     await act(ctx, c('gf_head'), next.body.docId, 1, 'reject', '不需要了');
     expect(await quota()).toMatchObject({ dayUsed: yuan(1000), dayFrozen: 0, specialDay: yuan(100), dayRemaining: 0 });
-    // 冲正先冲专项那部分
-    const rv = await api(ctx.app, c('gf_chief'), 'POST', `/api/gf/petty/${big.body.docId}/reverse`, { clientKey: randomUUID(), amountCents: yuan(150), reason: '退货' });
-    expect(rv.body).toMatchObject({ normalUsed: yuan(950), specialUsed: 0 });
-    expect(await quota()).toMatchObject({ dayUsed: yuan(950), dayRemaining: yuan(50) });
+    // 冲正先冲专项那部分；同一操作编号原样重提（超时以后）不再冲一遍，也不把差额改记到普通额度上（审查 P0）
+    const reverse = (clientKey: string, amountCents: number) => api(ctx.app, c('gf_chief'), 'POST', `/api/gf/petty/${big.body.docId}/reverse`, { clientKey, amountCents, reason: '退货' });
+    const k = randomUUID();
+    expect((await reverse(k, yuan(80))).body).toMatchObject({ normalUsed: yuan(1000), specialUsed: yuan(20) });
+    expect((await reverse(k, yuan(80))).body).toMatchObject({ normalUsed: yuan(1000), specialUsed: yuan(20) });
+    expect((await reverse(k, yuan(70))).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    const rv = await reverse(randomUUID(), yuan(150));
+    expect(rv.body).toMatchObject({ normalUsed: yuan(870), specialUsed: 0 });
+    expect(await quota()).toMatchObject({ dayUsed: yuan(870), dayRemaining: yuan(130) });
   });
 });
 
@@ -238,5 +244,100 @@ describe('权限管理员不能代行角色办事', () => {
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/gf/licenses', { name: '合成营业执照', kind: 'paper' })).status).toBe(403);
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/gf/petty/quota/${d}`)).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'GET', '/api/gf/petty/board')).status).toBe(200);
+  });
+});
+
+/** 照现在这一级的席位找能审的人同意，直到走完（只用合成账号） */
+async function approveAll(id: number) {
+  const who = ['gf_head', 'gf_fin', 'gf_legal', 'gf_chief', 'gf_cfo', 'gf_ceo', 'gf_chair', 'gf_gm', 'gf_ic', 'gf_cash'];
+  for (let guard = 0; guard < 20; guard++) {
+    const d = await doc(id, ctx.owner);
+    if (d.status !== 'reviewing') return d;
+    const level = d.currentLevel as number;
+    let moved = false;
+    for (const u of who) {
+      const r = await act(ctx, c(u), id, level);
+      if (r.status === 200) {
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) throw new Error(`第 ${level} 级没人能审：${JSON.stringify(d.nodes)}`);
+  }
+  throw new Error('审批走不完');
+}
+
+describe('审查第 1 轮补的回归（重新授权的边界）', () => {
+  const manual = (account: string, invoiceNo: string, cookie = c('gf_clerk')) =>
+    pay({ payeeName: '合成手填收款方', payeeAccount: account, amountCents: yuan(1000), invoiceNo, acceptanceBasis: '验收单 YS-9' }, cookie);
+
+  it('手填收款方的已批单在页面上能发起换户；付过一部分以后不能撤回；重新授权被驳回，原单照旧占着发票号，还能再发起', async () => {
+    const inv = `FP-${randomUUID().slice(0, 6)}`;
+    const r = await manual('6222555566660001', inv);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await approveAll(r.body.docId);
+    const view = (await api(ctx.app, c('gf_clerk'), 'GET', `/api/gf/payments/${r.body.docId}`)).body;
+    expect(view).toMatchObject({ authStale: null, canReauthorize: true, canPay: false });
+    expect((await api(ctx.app, c('gf_cash'), 'GET', `/api/gf/payments/${r.body.docId}`)).body.canPay).toBe(true);
+    expect((await cashierPay(r.body.docId, '6222555566660001', yuan(400))).status).toBe(200);
+    const ra = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '对方换账户', payeeAccount: '6222555566660002' });
+    expect(ra.status, JSON.stringify(ra.body)).toBe(200);
+    const d = await doc(r.body.docId);
+    expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/docs/${r.body.docId}/withdraw`, { version: d.version })).body.error.code).toBe('GF_EXECUTED');
+    await act(ctx, c('gf_head'), r.body.docId, 1, 'reject', '新账户不对');
+    // 驳回了也照旧占着：同一收款方同一发票号不能再申请一笔
+    expect((await manual('6222555566660001', inv)).body.error.code).toBe('GF_DUPLICATE_PAYMENT');
+    // 还能改了再发起
+    expect((await api(ctx.app, c('gf_clerk'), 'GET', `/api/gf/payments/${r.body.docId}`)).body.canReauthorize).toBe(true);
+    const again = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '核对后的新账户', payeeAccount: '6222555566660003' });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+  });
+
+  it('财务审核人代发起重新授权：付款发起人本人（CFO）照样回避，不能自己批自己的换户', async () => {
+    const r = await manual('6222555566661001', '', c('gf_cfo'));
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const done = await approveAll(r.body.docId);
+    expect(done.status, JSON.stringify({ status: done.status, nodes: done.nodes })).toBe('to_execute');
+    const ra = await api(ctx.app, c('gf_fin'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '经办人请假，代发起', payeeAccount: '6222555566661002' });
+    expect(ra.status, JSON.stringify(ra.body)).toBe(200);
+    await act(ctx, c('gf_head'), r.body.docId, 1);
+    await act(ctx, c('gf_chief'), r.body.docId, 2);
+    const self = await act(ctx, c('gf_cfo'), r.body.docId, 3);
+    expect(self.status).toBe(403);
+  });
+
+  it('付款设了自己的流程：重新授权退回以后再提交，照旧是部门负责人 → 财总 → CFO', async () => {
+    const saved = await api(ctx.app, ctx.owner, 'PUT', '/api/gf/config/flows/payment', { nodes: [{ kind: 'role', role: 'finance_reviewer', stage: 'final' }], ccRoles: [], note: '测试' });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    try {
+      const r = await manual('6222555566662001', '');
+      await approveAll(r.body.docId);
+      await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '对方换账户', payeeAccount: '6222555566662002' });
+      expect(labels(await doc(r.body.docId))).toEqual(['部门负责人', '财总', 'CFO']);
+      await act(ctx, c('gf_head'), r.body.docId, 1, 'return', '原因写清楚');
+      const d = await doc(r.body.docId);
+      const re = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/docs/${r.body.docId}/submit`, { version: d.version });
+      expect(re.status, JSON.stringify(re.body)).toBe(200);
+      expect(labels(await doc(r.body.docId))).toEqual(['部门负责人', '财总', 'CFO']);
+    } finally {
+      await api(ctx.app, ctx.owner, 'POST', '/api/gf/config/flows/payment/clear', {});
+    }
+  });
+
+  it('只管某个部门的出纳：别的部门的付款不能登记，也不算全局角色', async () => {
+    const d = await dept();
+    const scoped = await addRole({ role: 'cashier', staffId: p.ids.gf_clerk2, scopeDepartmentId: d });
+    expect(scoped.status, JSON.stringify(scoped.body)).toBe(200);
+    const r = await manual('6222555566663001', '');
+    await approveAll(r.body.docId);
+    expect((await api(ctx.app, c('gf_clerk2'), 'GET', `/api/gf/payments/${r.body.docId}`)).body.canPay).toBe(false);
+    const res = await api(ctx.app, c('gf_clerk2'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, {
+      clientKey: randomUUID(),
+      amountCents: yuan(1),
+      bankRef: `YH-${randomUUID().slice(0, 8)}`,
+      accountConfirm: '6222555566663001',
+    });
+    expect(res.status).toBe(403);
+    expect((await api(ctx.app, c('gf_clerk2'), 'GET', '/api/gf/meta')).body.myRoles).not.toContain('cashier');
   });
 });

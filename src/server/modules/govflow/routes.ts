@@ -57,6 +57,7 @@ import {
   actFlow,
   addCc,
   docOf,
+  everApproved,
   gfToday,
   setGfTimezone,
   hooksOf,
@@ -944,9 +945,12 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
       const doc = await bump(tx, id, version);
       if (doc.createdBy !== req.actor.id) throw forbidden('只有发起人能撤回');
       if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '已经撤回了');
+      // 已经开始执行（付过一部分款、验收过）的不能撤回：付出去的钱要照旧占着合同、特批与发票（业财法 V2.0 第 1 批）
+      if (doc.execStartedAt) throw conflict('GF_EXECUTED', '已经开始执行（付过款）的不能撤回');
       const flow: FlowRow | null = await latestFlow(tx, id, true);
       if (flow?.status === 'approved') throw conflict('GF_APPROVED', '已经审批通过的不能撤回');
-      if (flow?.status === 'rejected') throw conflict('GF_REJECTED', '已经驳回的不用撤回');
+      // 付款的重新授权被驳回：原来批准的仍占着合同额度，不付了就撤回放掉
+      if (flow?.status === 'rejected' && !(await everApproved(tx, id))) throw conflict('GF_REJECTED', '已经驳回的不用撤回');
       if (flow?.status === 'pending') await tx`UPDATE gf_flows SET status = 'cancelled', finished_at = now(), finished_by = ${req.actor.id} WHERE id = ${flow.id}`;
       await tx`UPDATE gf_docs SET withdrawn_at = now(), withdrawn_by = ${req.actor.id} WHERE id = ${id}`;
       await hooksOf(doc.docType).ended?.(tx, doc, 'withdrawn', req.actor);

@@ -375,7 +375,7 @@ function DocDetailPage({ id }: { id: number }) {
       {d.docType === 'sku_batch' && <SkuBatchReviewPanel doc={d} onDecisions={setDecisions} />}
       {d.docType === 'petty_purchase' && <PettyActions doc={d} onDone={() => q.refetch()} />}
       {d.docType === 'hr_batch' && <HrBatchPanel doc={d} meta={meta.data} onDone={() => q.refetch()} />}
-      {d.docType === 'payment' && <PaymentPanel doc={d} meta={meta.data} onDone={() => q.refetch()} />}
+      {d.docType === 'payment' && <PaymentPanel doc={d} onDone={() => q.refetch()} />}
       {d.docType === 'contract' && <ContractPanel doc={d} meta={meta.data} onDone={(next) => (next ? navigate(`/oa/gov/${next}`) : q.refetch())} />}
       {typeof d.payload.supplierId === 'number' && (
         <Link to={`/oa/gov/suppliers/${d.payload.supplierId}`} className="block text-[14px] font-semibold text-pine">

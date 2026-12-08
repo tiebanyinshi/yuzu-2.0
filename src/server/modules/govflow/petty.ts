@@ -43,7 +43,7 @@ import { nextDocNo, setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
 import { notify } from '../oa/notifications';
-import { addCc, deptHeadOf, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { addCc, deptHeadOf, docScope, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
 import { loadGfRules } from './rules';
 import { templateFor } from './types';
 
@@ -477,7 +477,9 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   };
   // 办事（冲正、逾期复核、补发票、提额度建议）只认真实有效的角色授权：权限管理员（gf.roles）不能代行财总、内控、财务（业财法 V2.0 第 1 批）；
   // 只是看（额度公示、某部门额度）的，权限管理员照旧看得到
-  const hasRole = async (actor: Actor, roles: readonly GfRole[]) => (await rolesOf(sql, actor.id)).some((r) => roles.includes(r));
+  // scope：办某一张单 / 某个部门的事时只认管得到的授权；不给是全局的事（只认不限部门的授权）
+  const hasRole = async (actor: Actor, roles: readonly GfRole[], scope?: { entityId?: number | null; departmentId: number | null }) =>
+    (await rolesOf(sql, actor.id, undefined, scope)).some((r) => roles.includes(r));
   const canOversee = async (actor: Actor, roles: readonly GfRole[]) => can(actor, 'gf.roles') || (await hasRole(actor, roles));
 
   app.post('/api/gf/petty/preview', { preHandler: staffOnly }, async (req) => (await assess(sql, req.actor, parse(PettyFields, req.body), todayIn(tz))).preview);
@@ -493,7 +495,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'petty_purchase' || !doc.payload.acceptance) throw conflict('GF_STEP', '验收以后才能补发票');
-      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer', 'finance_chief']))) throw forbidden('只有经办人或财务能补发票');
+      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer', 'finance_chief'], docScope(doc)))) throw forbidden('只有经办人或财务能补发票');
       await tx`UPDATE gf_docs SET payload = jsonb_set(payload, '{acceptance,invoiceNo}', to_jsonb(${invoiceNo}::text)), backfill_open = false, version = version + 1 WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'gf_petty', targetType: 'gf_doc', targetId: id, detail: { op: 'invoice', invoiceNo }, ip: req.ip });
     });
@@ -502,10 +504,19 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/petty/:id/reverse', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(z.object({ clientKey: uuid, amountCents: z.number().int().positive(), reason: z.string().trim().min(2).max(200) }), req.body);
-    if (!(await hasRole(req.actor, ['finance_chief']))) throw forbidden('冲正要财总来做');
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
+      if (doc.docType !== 'petty_purchase') throw notFound('不是零星采购');
+      if (!(await hasRole(req.actor, ['finance_chief'], docScope(doc)))) throw forbidden('冲正要财总来做');
       await lockDepts(tx, [doc.departmentId!]);
+      // 同一操作编号原样重提：两池各记一条，任一条已在就是做过了（只认原样的金额），不按剩下的占用再冲一遍
+      const [prior] = await tx<{ n: number; s: number; docId: number }[]>`
+        SELECT count(*)::int AS n, coalesce(sum(amount_cents), 0)::bigint AS s, min(doc_id) AS doc_id FROM gf_quota_ledger
+        WHERE op_key IN (${`reverse:${input.clientKey}`}, ${`reverse:${input.clientKey}:special`})`;
+      if (prior!.n > 0) {
+        if (Number(prior!.docId) !== id || Number(prior!.s) !== input.amountCents) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用于另一笔冲正，请刷新页面后重试');
+        return;
+      }
       const l = await docLedger(tx, id);
       if (input.amountCents > l.used) throw unprocessable('GF_REVERSE', `冲正金额超过实际占用 ${yuan(l.used)}`);
       // 先冲专项特批那部分（超额是最后花出去的），冲完再冲普通额度
@@ -541,7 +552,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/gf/quota-adjust', { preHandler: staffOnly }, async (req) => {
     const input = parse(AdjustInput, req.body);
-    if (!(await hasRole(req.actor, ['internal_control']))) throw forbidden('月度额度建议由内控提出');
+    if (!(await hasRole(req.actor, ['internal_control'], { departmentId: input.departmentId }))) throw forbidden('月度额度建议由内控提出');
     if (input.monthlyCents < input.dailyCents) throw unprocessable('GF_QUOTA', '月额度不能小于日额度');
     const requestHash = hashRequest({ ...input, clientKey: undefined });
     const docId = await sql.begin(async (tx) => {

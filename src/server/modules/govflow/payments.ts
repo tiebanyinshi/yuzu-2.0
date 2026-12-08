@@ -33,7 +33,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
-import { insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { docScope, everApproved, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
 import { inLibrary } from './supply';
 import { templateFor } from './types';
 
@@ -41,9 +41,13 @@ let TZ = 'Asia/Shanghai';
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const yuan = (c: number) => `¥${formatAmount(c)}`;
 
-/** 在途 + 已付的付款申请（没撤回、最近一轮没驳回） */
+/**
+ * 在途 + 已付的付款申请（没撤回、最近一轮没驳回）。审批通过过的照旧算（业财法 V2.0 第 1 批）：换户的重新授权那一轮被驳回，
+ * 原来批准的金额、已经付出去的钱、用过的发票号照旧占着合同、特批与发票查重，不能因此再另付一遍。
+ */
 const ACTIVE = (db: Db) => db`d.doc_type = 'payment' AND d.withdrawn_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM gf_flows f WHERE f.doc_id = d.id AND f.status IN ('rejected') AND f.round = (SELECT max(round) FROM gf_flows g WHERE g.doc_id = d.id))`;
+  AND (EXISTS (SELECT 1 FROM gf_flows a WHERE a.doc_id = d.id AND a.status = 'approved')
+    OR NOT EXISTS (SELECT 1 FROM gf_flows f WHERE f.doc_id = d.id AND f.status IN ('rejected') AND f.round = (SELECT max(round) FROM gf_flows g WHERE g.doc_id = d.id)))`;
 
 async function holidays(db: Db) {
   const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= current_date - 7`;
@@ -240,9 +244,11 @@ async function createPayment(deps: Deps, input: PaymentInputT, actor: Actor): Pr
 }
 
 /** 审批链按发起时定下的路径重排（退回再提交时）；重新授权那一轮（还没通过）照旧是三岗授权 */
+const reauthPending = (doc: DocRow) => (doc.payload.reauth as { status?: string } | undefined)?.status === 'pending';
+
 function nodesFor(doc: DocRow) {
   const p = doc.payload;
-  if ((p.reauth as { status?: string } | undefined)?.status === 'pending') return PAYMENT_REAUTH_NODES;
+  if (reauthPending(doc)) return PAYMENT_REAUTH_NODES;
   return routePayment({
     hasContract: p.contractDocId !== null,
     contractValid: true,
@@ -269,6 +275,8 @@ interface ReauthRecord {
 
 registerHooks('payment', {
   template: nodesFor,
+  // 重新授权那一轮（含退回以后再交）固定三岗，不随「流程与阈值」里给付款设的流程改
+  lockedNodes: (doc) => (reauthPending(doc) ? PAYMENT_REAUTH_NODES : null),
   // 记下这一轮授权的是哪个账户、多少钱、哪份合同：之后任何一样变了，旧授权就不算数（业财法 V2.0 第 1 批，问题 2）
   approved: async (tx, doc) => {
     const p = doc.payload;
@@ -331,7 +339,11 @@ async function paymentView(db: Db, doc: DocRow, actor: Actor): Promise<PaymentVi
   const p = doc.payload;
   const stale = doc.completedAt || doc.withdrawnAt ? null : await authStale(db, doc);
   const flow = await latestFlow(db, doc.id);
-  const canReauthorize = !!stale?.reauthorizable && flow?.status === 'approved' && (doc.createdBy === actor.id || (await rolesOf(db, actor.id)).includes('finance_reviewer'));
+  const roles = await rolesOf(db, actor.id, undefined, docScope(doc));
+  // 能重新授权：授权失效了（供应商换户、特批账户对不上、上次重新授权被退回或驳回），或手填收款方的单要主动换账户
+  const open = !doc.completedAt && !doc.withdrawnAt && flow?.status !== 'pending' && (await everApproved(db, doc.id));
+  const wants = stale ? stale.reauthorizable : !p.supplierId;
+  const canReauthorize = open && wants && (doc.createdBy === actor.id || roles.includes('finance_reviewer'));
   const payouts = await db<{ id: number; amountCents: number; payeeAccount: string; bankRef: string; paidByName: string; paidAt: Date }[]>`
     SELECT o.id, o.amount_cents, o.payee_account, o.bank_ref, s.display_name AS paid_by_name, o.paid_at FROM gf_payouts o JOIN staff s ON s.id = o.paid_by WHERE o.doc_id = ${doc.id} ORDER BY o.id`;
   let specialRemaining: number | null = null;
@@ -356,6 +368,7 @@ async function paymentView(db: Db, doc: DocRow, actor: Actor): Promise<PaymentVi
     needsReconfirm: p.needsReconfirm === true || (p.reauth as ReauthRecord | undefined)?.status === 'pending',
     authStale: stale?.reason ?? null,
     canReauthorize,
+    canPay: roles.includes('cashier'),
     reauth: await reauthView(db, p.reauth as ReauthRecord | undefined),
     specialId: p.specialId ? Number(p.specialId) : null,
     specialNo: (p.specialNo as string | null) ?? null,
@@ -406,7 +419,8 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
     await signedIn.call(this, req, reply);
     if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
   };
-  const hasRole = async (actor: Actor, roles: readonly GfRole[]) => (await rolesOf(sql, actor.id)).some((r) => roles.includes(r));
+  // 办某一张付款单的角色：只认管得到这张单的经营主体、费用承担部门的授权
+  const hasRole = async (actor: Actor, roles: readonly GfRole[], doc: DocRow) => (await rolesOf(sql, actor.id, undefined, docScope(doc))).some((r) => roles.includes(r));
 
   app.post('/api/gf/payments', { preHandler: staffOnly }, async (req) => {
     const input = parse(PaymentInput, req.body);
@@ -422,13 +436,13 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/payments/:id/pay', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(PayInput, req.body);
-    if (!(await hasRole(req.actor, ['cashier']))) throw forbidden('付款由出纳操作');
     await sql.begin(async (tx) => {
       await setTxTimeouts(tx);
-      const [done] = await tx<{ docId: number }[]>`SELECT doc_id FROM gf_payouts WHERE client_key = ${input.clientKey}`;
-      if (done) return;
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'payment') throw notFound('不是付款申请');
+      if (!(await hasRole(req.actor, ['cashier'], doc))) throw forbidden('付款由出纳操作');
+      const [done] = await tx<{ docId: number }[]>`SELECT doc_id FROM gf_payouts WHERE client_key = ${input.clientKey}`;
+      if (done) return;
       const flow = await latestFlow(tx, id);
       if (flow?.status !== 'approved') throw conflict('GF_NOT_APPROVED', '审批通过以后才能付款');
       if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '已撤回');
@@ -489,10 +503,13 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
         ? await tx<{ bankAccount: string; pendingChangeDocId: number | null }[]>`SELECT bank_account, pending_change_doc_id FROM gf_suppliers WHERE id = ${supplierId} FOR SHARE`
         : [];
       const doc = await loadDoc(tx, id, true);
-      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer']))) throw forbidden('重新授权由付款经办人（或财务审核人）发起');
+      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer'], doc))) throw forbidden('重新授权由付款经办人（或财务审核人）发起');
       if (doc.completedAt) throw conflict('GF_STEP', '已经付完了');
+      if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '已撤回');
       const flow = await latestFlow(tx, id);
-      if (flow?.status !== 'approved') throw conflict('GF_STEP', flow?.status === 'pending' ? '这张申请正在审批（或重新授权）中' : '审批通过以后才需要重新授权');
+      if (flow?.status === 'pending') throw conflict('GF_STEP', '这张申请正在审批（或重新授权）中');
+      // 审批通过过才谈得上重新授权；上次重新授权被退回、驳回的，可以改了再发起
+      if (!(await everApproved(tx, id))) throw conflict('GF_STEP', '审批通过以后才需要重新授权');
       const p = doc.payload;
       const current = String(p.payeeAccount);
       let account: string;
@@ -508,6 +525,13 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
       const stale = await authStale(tx, doc);
       if (stale && !stale.reauthorizable) throw conflict(stale.code, stale.reason);
       if (!stale && account === current) throw conflict('GF_STEP', '收款账户没有变，原授权有效，不用重新授权');
+      // 换到新账户以后，同一收款方同一发票号也只付一次（与新建付款申请同一把锁）
+      if (p.invoiceNo) {
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${account}`}, 0))`;
+        const [dup] = await tx<{ bizNo: string }[]>`
+          SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.id <> ${id} AND d.payload->>'payeeAccount' = ${account} AND d.payload->>'invoiceNo' = ${String(p.invoiceNo)} LIMIT 1`;
+        if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `新账户同一发票号已经有付款申请（${dup.bizNo}），不能重复支付`);
+      }
       const reauth: ReauthRecord = { status: 'pending', account, previous: current, reason: input.reason, requestedBy: req.actor.id, at: new Date().toISOString() };
       await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ reauth, needsReconfirm: true } as never)}, version = version + 1, updated_at = now() WHERE id = ${id}`;
       const fresh = await loadDoc(tx, id, true);
@@ -529,7 +553,7 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'payment') throw notFound('不是付款申请');
-      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer']))) throw forbidden('只有经办人或财务能补发票');
+      if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer'], doc))) throw forbidden('只有经办人或财务能补发票');
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${String(doc.payload.payeeAccount)}`}, 0))`;
       const [dup] = await tx<{ bizNo: string }[]>`
         SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.id <> ${id} AND d.payload->>'payeeAccount' = ${String(doc.payload.payeeAccount)} AND d.payload->>'invoiceNo' = ${invoiceNo} LIMIT 1`;

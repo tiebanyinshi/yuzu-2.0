@@ -12,6 +12,7 @@ import {
   planFlow,
   seatsFor,
   seatsOf,
+  selfSeat,
   type DerivedStatus,
   type GfFlowStatus,
   type GfNode,
@@ -111,6 +112,8 @@ export interface TypeHooks {
   template?: (doc: DocRow, db: Db) => GfNode[] | Promise<GfNode[]>;
   /** 店主改了这类事项的流程（8.2.15）也照样追加在最后的节点：零星采购超额的财总＋CFO 合并特批 */
   fixedNodes?: (doc: DocRow) => GfNode[];
+  /** 这一轮的审批链是硬性规定、不随「流程与阈值」改（付款重新授权的部门负责人 → 财总 → CFO）：返回非空就只用它 */
+  lockedNodes?: (doc: DocRow) => GfNode[] | null;
   beforeApprove?: (tx: Tx, doc: DocRow, flow: FlowRow, ctx: { level: number; final: boolean; actor: Actor; extra: unknown }) => Promise<void>;
   approved?: (tx: Tx, doc: DocRow, actor: Actor) => Promise<void>;
   ended?: (tx: Tx, doc: DocRow, outcome: 'returned' | 'rejected' | 'withdrawn', actor: Actor) => Promise<void>;
@@ -191,13 +194,26 @@ export async function loadMembers(db: Db, entityId: number | null, departmentId:
   return out;
 }
 
-/** 这个人今天有效的角色（不看单据范围：出纳付款、章证管理员用印这类按角色办的事） */
-export async function rolesOf(db: Db, staffId: number, day = gfToday()): Promise<GfRole[]> {
+/**
+ * 这个人今天有效的角色。给了 scope（办某一张单：出纳付款、财总冲正、发起重新授权……）时只认管得到这张单的经营主体与费用承担部门的授权；
+ * 不给 scope（全局的事：看全公司、导出、证照台账、按角色显示菜单）时只认不限部门的授权——限定了部门的授权不能当全局角色用（业财法 V2.0 第 1 批）。
+ */
+export async function rolesOf(db: Db, staffId: number, day = gfToday(), scope?: { entityId?: number | null; departmentId: number | null }): Promise<GfRole[]> {
+  // 只给部门（部门额度、差旅批复这类不分经营主体的事）时不看经营主体
+  const covers = !scope
+    ? db`m.department_id IS NULL`
+    : scope.entityId === undefined
+      ? db`(m.department_id IS NULL OR m.department_id = ${scope.departmentId})`
+      : grantCovers(db, scope.entityId, scope.departmentId);
   const rows = await db<{ role: GfRole }[]>`
     SELECT DISTINCT m.role FROM gf_role_members m JOIN staff s ON s.id = m.staff_id
-    WHERE m.staff_id = ${staffId} AND m.revoked_at IS NULL AND ${grantInForce(db, day)} ORDER BY m.role`;
+    WHERE m.staff_id = ${staffId} AND m.revoked_at IS NULL AND ${grantInForce(db, day)} AND ${covers}
+    ORDER BY m.role`;
   return rows.map((r) => r.role);
 }
+
+/** 办某一张单时的角色范围 */
+export const docScope = (doc: Pick<DocRow, 'entityId' | 'departmentId'>) => ({ entityId: doc.entityId, departmentId: doc.departmentId });
 
 /**
  * 快照里的人今天还有没有这个角色的有效授权（在途单用）：提交以后撤销、被替换的照旧算（WB2，改映射不影响在途单），
@@ -248,6 +264,7 @@ export async function seatContext(db: Db, doc: DocRow, flow: FlowRow): Promise<S
     performerId: doc.performerId,
     submittedBy: flow.submittedBy,
     subjectStaffId: doc.subjectStaffId,
+    initiatorId: doc.createdBy,
   };
 }
 
@@ -311,8 +328,7 @@ async function advance(tx: Tx, _doc: DocRow, flow: FlowRow, ctx: SeatContext, ac
     const { seats } = await filledSeats(tx, flow.id, level);
     for (const seat of seatsOf(node)) {
       if (seats.has(seat)) continue;
-      const self = (seat === 'dept_head' && ctx.deptHeadId === flow.submittedBy) || (seat === 'performer' && ctx.performerId === flow.submittedBy);
-      if (self) {
+      if (selfSeat(seat, ctx)) {
         await tx`
           INSERT INTO gf_flow_actions (flow_id, level, action, seat, actor_id, comment)
           VALUES (${flow.id}, ${level}, 'skip', ${seat}, ${flow.submittedBy}, ${seat === 'dept_head' ? '部门负责人本人发起，视同已确认' : '履约执行人本人发起，视同已确认'})`;
@@ -395,8 +411,7 @@ export function approverProblems(nodes: readonly GfNode[], ctx: SeatContext): Ap
   const out: ApproverProblem[] = [];
   for (const node of nodes) {
     for (const seat of seatsOf(node)) {
-      const selfSkip = (seat === 'dept_head' && ctx.deptHeadId === ctx.submittedBy) || (seat === 'performer' && ctx.performerId === ctx.submittedBy);
-      if (selfSkip) continue;
+      if (selfSeat(seat, ctx)) continue;
       const pool = seat === 'dept_head' ? (ctx.deptHeadId ? [ctx.deptHeadId] : []) : seat === 'performer' ? (ctx.performerId ? [ctx.performerId] : []) : (ctx.members[seat] ?? []);
       if (!pool.some((id) => seatsFor(node, id, ctx).includes(seat as never))) {
         out.push({ code: 'GF_NO_APPROVER', message: `「${seatLabel(seat)}」现在没有可以审批的人（没有配角色或都要回避），请店主在「业财法 → 角色映射」里配好再提交`, seat });
@@ -415,14 +430,25 @@ export function approverProblems(nodes: readonly GfNode[], ctx: SeatContext): Ap
  * 提交（或退回后再提交）：按模板排链、开新一轮。调用方已锁住事项一行、核对过是提交人本人。
  * 驳回的不能再提交（驳回 = 不通过，要重新发起）；撤回的不能再提交；在审的不能重复提交。
  */
+/** 这个事项有没有哪一轮审批通过过（付款重新授权被退回、驳回时，原来的授权仍在：照旧占合同、特批、发票） */
+export async function everApproved(db: Db, docId: number): Promise<boolean> {
+  const [r] = await db`SELECT 1 FROM gf_flows WHERE doc_id = ${docId} AND status = 'approved' LIMIT 1`;
+  return !!r;
+}
+
 export async function submitFlow(tx: Tx, doc: DocRow, template: GfNode[], actor: Actor, opts: { reauthorize?: boolean } = {}): Promise<FlowRow> {
   if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '这个事项已撤回，不能再提交');
   const last = await latestFlow(tx, doc.id, true);
   if (last?.status === 'pending') throw conflict('GF_PENDING', '这个事项正在审批，不用重复提交');
-  // 重新授权（业财法 V2.0 第 1 批：付款换户以后旧授权失效）：在审批通过的事项上开新一轮，只给调用方在核对过原因以后用
-  if (last?.status === 'approved' && !opts.reauthorize) throw conflict('GF_APPROVED', '这个事项已经审批通过');
-  if (opts.reauthorize && last?.status !== 'approved') throw conflict('GF_STEP', '审批通过以后才需要重新授权');
-  if (last?.status === 'rejected') throw conflict('GF_REJECTED', '这个事项已被驳回（不通过），要重新发起一个事项');
+  // 重新授权（业财法 V2.0 第 1 批：付款换户以后旧授权失效）：在审批通过过的事项上开新一轮（重新授权被退回、驳回以后也可以再发起），只给调用方在核对过原因以后用
+  if (opts.reauthorize) {
+    if (!(await everApproved(tx, doc.id))) throw conflict('GF_STEP', '审批通过以后才需要重新授权');
+  } else {
+    if (last?.status === 'approved') throw conflict('GF_APPROVED', '这个事项已经审批通过');
+    if (last?.status === 'rejected') throw conflict('GF_REJECTED', '这个事项已被驳回（不通过），要重新发起一个事项');
+  }
+  const locked = hooksOf(doc.docType).lockedNodes?.(doc) ?? null;
+  if (locked) template = locked;
   await hooksOf(doc.docType).beforeSubmit?.(tx, doc, actor);
   const members = await loadMembers(tx, doc.entityId, doc.departmentId);
   const deptHeadId = await deptHeadOf(tx, doc.departmentId);
@@ -432,14 +458,14 @@ export async function submitFlow(tx: Tx, doc: DocRow, template: GfNode[], actor:
   if (template.some((n) => n.kind === 'performer') && doc.performerId === null) {
     throw unprocessable('GF_NO_PERFORMER', '合同类事项要先选内部履约执行人');
   }
-  const plan = planFlow(template, { members, deptHeadId, performerId: doc.performerId, submittedBy: actor.id, subjectStaffId: doc.subjectStaffId, flags: doc.flags });
+  const plan = planFlow(template, { members, deptHeadId, performerId: doc.performerId, submittedBy: actor.id, subjectStaffId: doc.subjectStaffId, initiatorId: doc.createdBy, flags: doc.flags });
   // 每一级都要有人能审（回避以后），没人的不让提交：避免卡在半路
-  const ctx: SeatContext = { members, deptHeadId, performerId: doc.performerId, submittedBy: actor.id, subjectStaffId: doc.subjectStaffId };
+  const ctx: SeatContext = { members, deptHeadId, performerId: doc.performerId, submittedBy: actor.id, subjectStaffId: doc.subjectStaffId, initiatorId: doc.createdBy };
   const problem = approverProblems(plan.nodes, ctx)[0];
   if (problem) throw unprocessable(problem.code, problem.message, problem.seat ? { seat: problem.seat } : undefined);
   const round = (last?.round ?? 0) + 1;
   // 用的是店主设置的哪一版流程（8.2.15；内置的为空），写在这一轮上：之后再改流程不影响这一轮
-  const cfg = await activeFlowConfig(tx, doc.docType);
+  const cfg = locked ? null : await activeFlowConfig(tx, doc.docType);
   const configVersion = cfg?.nodes ? cfg.version : null;
   if (configVersion !== null) plan.notes.unshift(`按「流程与阈值」里设置的流程（第 ${configVersion} 版）`);
   const [row] = await tx<FlowRow[]>`
@@ -473,7 +499,7 @@ export async function actFlow(tx: Tx, doc: DocRow, actor: Actor, input: { action
   const node = flow.nodes[flow.currentLevel - 1]!;
   const mine = seatsFor(node, actor.id, ctx);
   if (mine.length === 0) {
-    const recused = actor.id === flow.submittedBy || actor.id === doc.subjectStaffId;
+    const recused = actor.id === flow.submittedBy || actor.id === doc.createdBy || actor.id === doc.subjectStaffId;
     throw forbidden(recused ? '这是你本人的事项，按回避规则要由其他审批人处理' : `这一级由「${nodeLabel(node)}」审批，你不在这一级的审批人里`);
   }
   const { seats, people } = await filledSeats(tx, flow.id, flow.currentLevel);

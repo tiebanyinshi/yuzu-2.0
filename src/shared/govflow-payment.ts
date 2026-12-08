@@ -144,8 +144,10 @@ export interface PaymentView {
   authStale: string | null;
   /** 最近一次重新授权 */
   reauth: PaymentReauthView | null;
-  /** 我能不能发起重新授权（付款经办人或财务审核人，旧授权失效且能靠重新授权补上时） */
+  /** 我能不能发起重新授权（付款经办人或财务审核人：旧授权失效且能靠重新授权补上，或手填收款方的单要换账户） */
   canReauthorize: boolean;
+  /** 我是不是管得到这张单的出纳（限定部门的出纳授权只管本部门的单） */
+  canPay: boolean;
   specialId: number | null;
   specialNo: string | null;
   specialRemainingCents: number | null;
