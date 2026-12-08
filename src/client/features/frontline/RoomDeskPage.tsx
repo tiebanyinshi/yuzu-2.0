@@ -51,6 +51,8 @@ import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { RoomTimelineBox } from './RoomDeskTimeline';
 import { RoomFilterBars, useRoomFilters } from './RoomDeskFilters';
+import { OpErrorNotice } from './roomDeskConflicts';
+import { GuestProfileBox } from './roomDeskGuest';
 import { bookingProblem, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, type ResumeAt } from './roomDeskMerge';
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
@@ -454,6 +456,16 @@ export function RoomDeskPage() {
       }
     }
     const start = s.status === 'waiting';
+    if (start) {
+      // CRM 房态 P02 需求 8：技师核对客人信息后再点「上钟」，这一刻开始计时（开着到房核对的走上面技师填手牌那一步）
+      const ok = await kit.askFor({
+        title: `上钟 · ${s.techNo} 号 ${s.techName}`,
+        prompt: `核对客人：手牌 ${one.g.tagCode}${one.g.guest && !one.g.guest.startsWith('手牌') ? ` · ${one.g.guest}` : ''} · ${s.itemName} · ${s.minutes} 分钟；对了回车上钟，开始计时`,
+        confirmDigit: true,
+        options: [{ label: '上钟', sub: `${roomName(r)} 从待上钟转服务中`, value: 'go' }],
+      });
+      if (ok !== 'go') return;
+    }
     try {
       await api.post(`/api/clockroom/sessions/${s.id}/${start ? 'start' : 'finish'}`);
       refresh();
@@ -1028,7 +1040,7 @@ export function RoomDeskPage() {
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
-          <RoomFilterBars f={f} board={board} total={rooms.length} showMoney={showMoney} />
+          <RoomFilterBars f={f} board={board} showMoney={showMoney} />
           {f.view === 'map' ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-map">
               <FloorMapView board={hotelBoard} onAction={mapAction} onSelect={mapPick} simpleStay />
@@ -1082,6 +1094,7 @@ export function RoomDeskPage() {
           )}
           {order ? (
             <OrderBox need={need} at={arrange.at} rows={arrange.rows} visitId={order.guest.visitId} note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。">
+              <GuestProfileBox guest={order.guest} showMoney={showMoney} />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -1119,7 +1132,7 @@ export function RoomDeskPage() {
                   say('这一单核对过了', undefined, order.roomKey);
                 }}
               />
-              {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
+              <OpErrorNotice state={op.state} onRoom={openAlertRoom} />
               <PendingPanel
                 op={waitOp}
                 onResolved={() => {
@@ -1150,10 +1163,11 @@ export function RoomDeskPage() {
                 <HotelPending op={hotel.ops.cancel} onResolved={() => refresh()} />
                 <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
                 <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
-                {state.op.state.phase === 'error' && <Notice tone="error" title={state.op.state.message} className="mt-2" />}
+                <OpErrorNotice state={state.op.state} onRoom={openAlertRoom} />
                 {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
                 <HotelPending op={guestOp} onResolved={() => refresh()} />
-                <HotelPending op={moves.op} onResolved={() => moves.resolved()} />
+                <PendingPanel op={moves.op} onResolved={() => moves.resolved()} />
+                <OpErrorNotice state={moves.op.state} onRoom={openAlertRoom} />
                 <HotelPending op={orderOp} onResolved={() => refresh()} />
               </RoomDetailBox>
               {showOrders && sel.status === 'in_use' && <RoomOrdersBox room={sel} can={can} onVoid={(x) => void orderVoid.voidLine(sel, x)} onClose={() => setShowOrders(false)} />}

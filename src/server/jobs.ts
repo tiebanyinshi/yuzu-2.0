@@ -43,6 +43,7 @@ import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepQueuedClocks } from './modules/room-center-queue';
 import { sweepRoomWaits } from './modules/room-waits';
+import { sweepAutoDirty } from './modules/room-center-auto';
 
 export interface JobLog {
   info: (msg: string) => void;
@@ -210,6 +211,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('排队等房', '排队等房没留完，下一分钟重试', async () => {
     const n = await sweepRoomWaits({ sql, config }, now);
     if (n > 0) log.info(`排队等房：留了 ${n} 间房`);
+  });
+  // CRM 房态 P02 需求 2：下钟后房里客人的钟都做完了，过后台设的分钟数自动按退房收尾、转待清（过夜的不动；经办人「系统」）
+  await step('下钟转待清', '下钟后自动转待清没做完，下一分钟重试', async () => {
+    const n = await sweepAutoDirty({ sql, config }, now);
+    if (n > 0) log.info(`下钟转待清：自动退了 ${n} 间房`);
   });
   // 超时提醒（8.1.17 BW-1）：在店到了 12 / 24 / 72 小时的客人，在「异常待办」里记一条（每一级只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {

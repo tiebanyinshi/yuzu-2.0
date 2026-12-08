@@ -42,6 +42,9 @@ export interface StateRow {
   maintenanceByName: string | null;
   mergedInto: number | null;
   version: number;
+  /** CRM 房态 P02 需求 2：自动转待清按哪一次下钟起算、到点时刻（每分钟的任务记的；没在倒计时为空） */
+  autoDirtyFrom: string | null;
+  autoDirtyAt: string | null;
 }
 
 export interface SessionFact {
@@ -147,7 +150,8 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
     ORDER BY f.sort_order, f.code, coalesce(sp.bed_no, sp.code)`;
   const states = await db<StateRow[]>`
     SELECT st.space_id, st.cleaned_at, st.dirty_at, st.dirty_note, st.maintenance, st.maintenance_reason, st.maintenance_until, st.maintenance_at,
-           ms.display_name AS maintenance_by_name, st.merged_into, st.version
+           ms.display_name AS maintenance_by_name, st.merged_into, st.version,
+           st.auto_dirty_from, st.auto_dirty_at
     FROM space_room_states st LEFT JOIN staff ms ON ms.id = st.maintenance_by
     WHERE st.store_id = ${store} ${only('st.space_id')}`;
   // 开着的登记单（客人还在店；结账、撤销来访时登记单一起结束，这里再按来访核对一次）
@@ -235,6 +239,25 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
     });
   }
   return out;
+}
+
+/**
+ * CRM 房态 P02 需求 2：这间房下钟后能不能自动转待清——技师服务的房间（不含休息大厅的床位），客人都登记了、都不过夜、
+ * 都排了技师，钟都做完了（没有还没上、正在上的钟），没有开着的使用单。能的返回最后一个下钟的时刻，不能的为 null。
+ * 钟房直接派进来、没有登记单的客人下钟时房间本来就转待清，不在这里。排队的钟另外查（看板有 queued、每分钟的任务查表）
+ */
+export function autoDirtyLastEnd(f: RoomFacts, service: boolean): string | null {
+  if (!service || isLobbyBusinessType(f.space.businessType) || f.usageOpen || f.guests.length === 0) return null;
+  let last: string | null = null;
+  for (const g of f.guests) {
+    const r = g.registration;
+    if (!r || r.overnight || r.kind === 'rest' || r.sessionId === null || g.sessions.length === 0) return null;
+    for (const s of g.sessions) {
+      if (s.status !== 'done' || !s.endedAt) return null;
+      last = later(last, new Date(s.endedAt).toISOString());
+    }
+  }
+  return last;
 }
 
 export interface RoomStatusFacts {

@@ -60,6 +60,7 @@ import {
 } from './room-center-core';
 import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages';
 import { loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
+import { assertDesignatedIdle, assertNoBookingClash, conflictText, guestConflicts, remainingMinutes } from './room-center-conflicts';
 import { assertItemsFitRoom, claimRoomForItem, takeHeldRoom } from './room-waits';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -94,15 +95,19 @@ export function roomOf(o: Opened, spaceId: number): { room: RoomFacts; st: RoomS
 
 export const HOTEL_ELSEWHERE = '客房的入住、退房与房态在客房的入住单、「改房态」里办（房态中心的客房卡片会打开它们）';
 
-/** 能不能开这间房（登记、开单、换进来）：维修、待清的不行；有人用着的不行（同房加人除外） */
-export function assertOpenable(x: { room: RoomFacts; st: RoomStatusFacts; label: string }, join: boolean) {
+/**
+ * 能不能开这间房（登记、开单、换进来）：维修、待清的不行；有人用着的不行（同房加人除外）。
+ * 有人用着的（CRM 房态 P02 需求 6 重房检查）写出冲突的单号、客人、时段，details.conflicts 给页面「查看冲突订单」
+ */
+export function assertOpenable(x: { room: RoomFacts; st: RoomStatusFacts; label: string }, join: boolean, timeZone: string) {
   const { room, st, label } = x;
   if (!room.space.active || !room.space.sellable) throw conflict('SPACE_INACTIVE', `${label} 在空间台账里停用或不可售，请换一间`);
   if (room.state?.maintenance) throw conflict('ROOM_MAINTENANCE', `${label} 在维修（${room.state.maintenanceReason ?? ''}），恢复以后才能用，请换一间`);
   if (st.inUse) {
     if (join) return;
-    const who = room.guests.map((g) => g.visit.tagCode).join('、');
-    throw conflict('ROOM_IN_USE', `${label} 正在用${who ? `（手牌 ${who}）` : ''}，请换一间；同一间房再加一位客人，点开这间房用「同房加人」`);
+    const list = guestConflicts(x);
+    const who = list.length ? `：${list.map((c) => conflictText(c, timeZone)).join('；')}` : '';
+    throw conflict('ROOM_IN_USE', `${label} 这个时段已有有效订单${who}，请换一间；同一间房再加一位客人，点开这间房用「同房加人」`, { conflicts: list });
   }
   if (st.dirty) throw conflict('ROOM_DIRTY', `${label} 待清，点「清洁完成」以后才能用`);
 }
@@ -269,7 +274,7 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     }
     if (input.join && isLobbyBusinessType(x.room.space.businessType)) throw unprocessable('LOBBY_NO_JOIN', `${x.label} 是休息大厅，不能同房加人：请另选一个位置登记`);
     if (input.overnight && !asksOvernight(x.kind, x.room.space.businessType)) throw unprocessable('OVERNIGHT_NOT_HERE', `${x.label} 不登记过夜（只有按摩房、足浴房、SPA 房问）`);
-    assertOpenable(x, input.join);
+    assertOpenable(x, input.join, deps.config.timezone);
     // 8.2.37 5.2：技师到房核对手牌开着时，计时从核对通过那一刻起——登记只能「稍后上钟」（技师到房核对后开始）
     const rules = await loadRoomCenterRules(tx);
     if (rules.tagCheck && input.start !== 'later') {
@@ -282,6 +287,8 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (picked?.catalogKey && picked.durationMinutes !== null && input.quantity !== 1) {
       throw unprocessable('CATALOG_FIXED_DURATION', `「${picked.name}」的时长由价目表带出（${picked.durationMinutes} 分钟），不能自选钟数`);
     }
+    // CRM 房态 P02 需求 6：这一单的时段（现在起项目时长 × 钟数）和这间房今天的预约重叠的拒绝
+    await assertNoBookingClash(tx, x, at, (picked?.durationMinutes ?? 60) * input.quantity, deps.config.timezone);
     const [guest] = await tx<{ id: number; checkedInAt: string }[]>`
       SELECT v.id, v.checked_in_at FROM visits v JOIN hand_tags t ON t.id = v.tag_id
       WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
@@ -332,6 +339,8 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (!s) throw unprocessable('TECHNICIAN_REQUIRED', `「${line.name}」不是需要技师的项目，不能在房态中心登记（请到发卡台挂账）`);
     const sessionId = Number(s.id);
     const techLabel = `${s.techNo} 号 ${s.techName}`;
+    // CRM 房态 P02 需求 9：点钟只派给当班、空闲的技师（括单不拦）
+    if (input.callType === 'designated' && !input.bracket && rules.designatedIdleOnly) await assertDesignatedIdle(tx, { technicianId: Number(s.technicianId), sessionId, today });
     // 这时技师队列锁在手里（派钟时拿的）：钟房同时把别的客人派进了这间房的，这里看得到
     if (!input.join) {
       const [other] = await tx<{ tagCode: string }[]>`
@@ -493,6 +502,8 @@ export async function assignTechnician(deps: Deps, spaceId: number, raw: unknown
       SELECT s.id, s.session_no, t.tech_no, t.name AS tech_name FROM bill_lines l JOIN technician_sessions s ON s.id = l.session_id JOIN technicians t ON t.id = s.technician_id
       WHERE l.id = ${line.lineId}`;
     if (!sess) throw unprocessable('TECHNICIAN_REQUIRED', `「${line.name}」不是需要技师的项目`);
+    // CRM 房态 P02 需求 9：补排技师时点钟也只派给当班、空闲的
+    if (input.callType === 'designated' && rules.designatedIdleOnly) await assertDesignatedIdle(tx, { technicianId: input.technicianId, sessionId: Number(sess.id), today });
     await tx`UPDATE room_registrations SET session_id = ${sess.id} WHERE id = ${reg.id}`;
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = {
@@ -547,6 +558,10 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
       throw unprocessable('CATALOG_FIXED_DURATION', `「${orig.name}」的时长由价目表带出（${orig.durationMinutes} 分钟），加钟请再选一个项目，不选钟数`);
     }
     const line = input.itemId === undefined ? ext.line : { ...ext.line, itemId: input.itemId, quantity: 1, tier: input.tier };
+    // CRM 房态 P02 需求 6（续钟 = 文档里的「续住」）：加的这一段（从这一钟计划下钟起）和这间房今天的预约重叠的拒绝
+    const [added] = await tx<{ durationMinutes: number | null }[]>`SELECT duration_minutes FROM service_items WHERE id = ${line.itemId}`;
+    const base = s.startedAt ? Math.max(at.getTime(), new Date(s.startedAt).getTime() + s.minutes * 60_000) : at.getTime() + s.minutes * 60_000;
+    await assertNoBookingClash(tx, x, new Date(base), (added?.durationMinutes ?? 60) * line.quantity, deps.config.timezone);
     const posted = await postChargesTx(tx, deps, ext.visitId, parse(PostInput, { clientKey: key, lines: [line], expectedTotal: input.expectedTotal }), { key, requestHash, backfill: null }, ctx, {
       session: { extendId: input.sessionId, extendAnyItem: input.itemId !== undefined },
     });
@@ -583,7 +598,7 @@ export async function openRoomUsage(deps: Deps, spaceId: number, raw: unknown, c
     const at = ctx.at ?? new Date();
     const x = roomOf(await openRooms(tx, await businessDate(tx, deps, at), [spaceId]), spaceId);
     if (x.kind === 'hotel') throw unprocessable('ROOM_NOT_USAGE', HOTEL_ELSEWHERE);
-    assertOpenable(x, false);
+    assertOpenable(x, false, deps.config.timezone);
     const usageId = await openUsageTx(tx, deps, payload, key, ctx, { guardBookings: true });
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     await saveKey(tx, key, 'usage_open', requestHash, usageId, ctx.actor.id);
@@ -623,7 +638,18 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
     if (fromCat.key !== toCat.key) {
       throw unprocessable('MOVE_OTHER_TYPE', `${from.label} 是「${fromCat.name}」，${to.label} 是「${toCat.name}」：换房只能换同类型的房间，请换一间「${fromCat.name}」`);
     }
-    assertOpenable(to, false);
+    assertOpenable(to, false, deps.config.timezone);
+    // 需求 6：换去的房间在这几位还要做的时段里有预约的拒绝
+    await assertNoBookingClash(
+      tx,
+      to,
+      at,
+      remainingMinutes(
+        from.room.guests.flatMap((g) => g.sessions),
+        at,
+      ),
+      deps.config.timezone,
+    );
     assertRoomCapacity(
       to,
       from.room.guests.map((g) => Number(g.visit.id)),

@@ -499,6 +499,9 @@ export type AuditAction =
   | 'room_center_extend'
   | 'room_center_move'
   | 'room_center_checkout'
+  // CRM 房态 P02：下钟后自动转待清（每分钟的任务，经办人「系统」）、项目安排一次出单
+  | 'room_center_auto_checkout'
+  | 'room_center_batch_register'
   | 'room_center_merge'
   | 'room_center_revoke'
   | 'room_center_backfill'
