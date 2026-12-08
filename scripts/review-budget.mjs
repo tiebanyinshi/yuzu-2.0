@@ -37,16 +37,21 @@ const isBudgetOrAgyComment = (body = '') => body.includes(MARKER) || body.includ
 
 /**
  * 已用几轮（纯函数，方便单测）。
- * reviews：PR 审查（user、body、commit_id、submitted_at）；comments：PR 的普通评论（user、author_association、body、created_at、updated_at）；draft：是不是草稿
+ * reviews：PR 审查（user、body、commit_id、submitted_at）；comments：PR 的普通评论（user、author_association、body、created_at、updated_at）；draft：是不是草稿；pr：可选 PR 编号（用于过滤误贴的其他 PR 注释）
  */
-export function countRounds({ reviews = [], comments = [], draft = false }) {
+export function countRounds({ reviews = [], comments = [], draft = false, pr = null }) {
   const outcomes = [];
   const agyOutcomes = [];
   for (const r of reviews) if (r.user?.login === CODEX_BOT && r.submitted_at && FINDINGS.test(r.body ?? '')) outcomes.push({ at: r.submitted_at, sha: r.commit_id ?? null, findings: true });
   for (const c of comments) if (c.user?.login === CODEX_BOT && CLEAN.test(c.body ?? '')) outcomes.push({ at: c.created_at, sha: REVIEWED.exec(c.body)?.[1] ?? null, findings: false });
 
   const sortedComments = [...comments].sort((a, b) => ((a.created_at ?? '') < (b.created_at ?? '') ? -1 : (a.created_at ?? '') > (b.created_at ?? '') ? 1 : 0));
-  const seenAgyShas = new Set();
+  const agyEntries = [];
+  let latestSecurity = null;
+  const recordSecurity = (at, findings) => {
+    if (!latestSecurity || at >= latestSecurity.at) latestSecurity = { at, findings };
+  };
+
   for (const c of sortedComments) {
     if (isBot(c.user) || !TRUSTED_ASSOCIATIONS.has(c.author_association)) continue;
     const match = AGY_STATE.exec(c.body ?? '');
@@ -57,22 +62,33 @@ export function countRounds({ reviews = [], comments = [], draft = false }) {
     } catch {
       continue;
     }
-    if (!parsed || typeof parsed !== 'object' || parsed.code?.status !== 'completed') continue;
+    if (!parsed || typeof parsed !== 'object') continue;
+    if (pr != null && parsed.pr != null && Number(parsed.pr) !== Number(pr)) continue;
+    const at = (typeof parsed.completedAt === 'string' && parsed.completedAt.trim()) || c.updated_at || c.created_at || '';
+    if (parsed.security?.status === 'completed') {
+      recordSecurity(at, Math.max(0, Number(parsed.security.findings ?? 0) || 0));
+    }
+    if (parsed.code?.status !== 'completed') continue;
     const sha = typeof parsed.sha === 'string' && parsed.sha.trim() ? parsed.sha.trim() : null;
-    if (sha) {
-      const key = sha.toLowerCase();
+    const findings = (parsed.code.p0 ?? 0) > 0 || (parsed.code.p1 ?? 0) > 0;
+    agyEntries.push({ at, sha, findings });
+  }
+  agyEntries.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const seenAgyShas = new Set();
+  for (const entry of agyEntries) {
+    if (entry.sha) {
+      const key = entry.sha.toLowerCase();
       if (seenAgyShas.has(key)) continue;
       seenAgyShas.add(key);
     }
-    const findings = (parsed.code.p0 ?? 0) > 0 || (parsed.code.p1 ?? 0) > 0;
-    const outcome = { at: c.created_at, sha, findings };
-    outcomes.push(outcome);
-    agyOutcomes.push(outcome);
+    outcomes.push(entry);
+    agyOutcomes.push(entry);
   }
 
   const requests = sortedComments
     .filter((c) => {
       if (isBot(c.user)) return false;
+      if (c.author_association !== undefined && !TRUSTED_ASSOCIATIONS.has(c.author_association)) return false;
       const body = c.body ?? '';
       return !isBudgetOrAgyComment(body) && REQUEST.test(body);
     })
@@ -89,21 +105,34 @@ export function countRounds({ reviews = [], comments = [], draft = false }) {
   // 若摘要因额度用尽变成 failed（或 PR 出现额度用尽提示），且已有 Antigravity 审查完成或开审本身失败，不误算成无问题也不把 reservedNative 卡死在 true。
   let reservedNative = false;
   const summary = sortedComments.find((c) => c.user?.login === CODEX_BOT && STATE.test(c.body ?? ''));
+  let parsedSummary = {};
+  if (summary) {
+    try {
+      parsedSummary = JSON.parse(STATE.exec(summary.body)[1]) ?? {};
+    } catch {
+      parsedSummary = {};
+    }
+    const secReview = parsedSummary.security_review ?? {};
+    if (secReview.status === 'completed') {
+      recordSecurity(summary.updated_at || summary.created_at || '', secReview.has_unresolved_findings ? 1 : 0);
+    }
+  }
   const openingCounted = outcomes.some((o) => o.findings && o.at < firstRequest);
   if (summary && !openingCounted) {
-    let review = {};
-    try {
-      review = JSON.parse(STATE.exec(summary.body)[1]).code_review ?? {};
-    } catch {
-      review = {};
-    }
+    const review = parsedSummary.code_review ?? {};
     const codexFailed = review.status === 'failed' || codexQuotaLimited;
-    const agyOpening = agyOutcomes.some((o) => o.at < firstRequest);
+    const agyOpening = requests.length > 0 ? agyOutcomes.some((o) => o.at < firstRequest) : agyOutcomes.some((o) => o.at <= summary.created_at);
+    const codexCleanSameSha =
+      !requests.length &&
+      typeof review.commit_sha === 'string' &&
+      review.commit_sha.length >= 7 &&
+      outcomes.some((o) => !o.findings && o.sha && o.sha.length >= 7 && (review.commit_sha.startsWith(o.sha) || o.sha.startsWith(review.commit_sha)));
+    const codexOpeningEligible = !agyOpening && summary.created_at < firstRequest && !codexCleanSameSha;
     const codexQuotaAfterFirstRequest = quotaLimits.length > 0 && firstQuotaLimit > firstRequest;
-    const codexSilentOpeningBeforeRequest = !agyOpening && (!codexFailed || (summary.created_at < firstRequest && codexQuotaAfterFirstRequest));
-    if (review.status === 'completed' || (requests.length && codexSilentOpeningBeforeRequest)) {
+    const codexSilentOpeningBeforeRequest = !codexFailed || codexQuotaAfterFirstRequest;
+    if (codexOpeningEligible && (review.status === 'completed' || (requests.length && codexSilentOpeningBeforeRequest))) {
       outcomes.push({ at: summary.created_at, sha: requests.length ? null : (review.commit_sha ?? null), findings: false });
-    } else if (!agyOutcomes.length && !requests.length) {
+    } else if (!outcomes.length && !requests.length) {
       reservedNative = true;
     }
   }
@@ -113,12 +142,13 @@ export function countRounds({ reviews = [], comments = [], draft = false }) {
   // 还没有摘要、也没有任何结果：不是草稿就给开 PR 时自动触发的那一次留一轮
   if (!summary && !outcomes.length && !pending && !draft) reservedNative = true;
   const used = outcomes.length + (pending || reservedNative ? 1 : 0);
-  return { outcomes, pending, reservedNative, used };
+  return { outcomes, pending, reservedNative, used, securityFindings: latestSecurity?.findings ?? 0 };
 }
 
 /** 名额评论的正文（纯函数）。故意不写半角的「@codex review」或「@agy review」：这条评论自己不能触发审查 */
 export function renderBudget({ tier, rounds, head, checklist = '' }) {
   const remaining = Math.max(0, tier.rounds - rounds.used);
+  const securityFindings = rounds.securityFindings ?? 0;
   const last = rounds.outcomes[rounds.outcomes.length - 1];
   const short = (sha) => (sha ? `\`${sha.slice(0, 7)}\`` : '`?`');
   const lines = [MARKER, '### 审查名额（自动维护，规则见 docs/REVIEW.md）', ''];
@@ -128,8 +158,13 @@ export function renderBudget({ tier, rounds, head, checklist = '' }) {
   lines.push('');
   if (rounds.pending || rounds.reservedNative) {
     lines.push(`第 ${rounds.used} 轮正在审（${rounds.reservedNative ? '开 PR 时自动触发的那一次' : '有人已经申请'}），等结果，别再申请。`);
+    if (securityFindings > 0) lines.push(`注意：最近一次安全审查仍有 **${securityFindings}** 项未决安全发现（不占代码审查名额），合并前须修复或交店主裁决。`);
   } else if (last && !last.findings && last.sha && head.startsWith(last.sha)) {
-    lines.push('最新提交审过、没有问题：CI 全绿就可以合并。');
+    if (securityFindings > 0) {
+      lines.push(`**暂不能合并**：代码审查已通过，但最近一次安全审查仍有 **${securityFindings}** 项未决安全发现（不占审查名额），请修复后复核或交店主裁决。`);
+    } else {
+      lines.push('最新提交审过、没有问题：CI 全绿就可以合并。');
+    }
   } else if (remaining > 0) {
     const from = last?.sha ? last.sha.slice(0, 7) : '上一轮';
     lines.push(
@@ -139,10 +174,12 @@ export function renderBudget({ tier, rounds, head, checklist = '' }) {
       '',
       '只改了文案、注释、用例，或修的是不碰深审路径的一两行：不必复审，回复上一轮的评论写明在哪个提交修的、关掉讨论即可。',
     );
+    if (securityFindings > 0) lines.push('', `注意：最近一次安全审查仍有 **${securityFindings}** 项未决安全发现（不占代码审查名额），合并前须修复或交店主裁决。`);
   } else {
     lines.push(
       '**名额用完了**：不再申请 Codex / Antigravity 审查。还有 P0/P1 的，修好后由 CI 与作者在讨论里写明怎么验证的；同一处修了三轮还在报，先停下来重新评估实现思路（拆小 PR、换设计），拿不准的交店主。',
     );
+    if (securityFindings > 0) lines.push('', `注意：最近一次安全审查仍有 **${securityFindings}** 项未决安全发现（不占代码审查名额），合并前须修复或交店主裁决。`);
   }
   // 这次改动命中的可靠性清单（scripts/reliability.mjs，docs/VERIFICATION.md 第 3 节）：作者核对、审查优先看
   if (checklist) lines.push('', checklist);
@@ -170,7 +207,7 @@ export function budgetFor({ pull, files, reviews, comments, commits }) {
   const labels = (pull.labels ?? []).map((l) => l.name);
   const force = labels.includes('review:deep') || commits.some((m) => /\[review deep\]/i.test(m)) ? 'deep' : '';
   const tier = reviewTier(files, { force });
-  const rounds = countRounds({ reviews, comments, draft: Boolean(pull.draft) });
+  const rounds = countRounds({ reviews, comments, draft: Boolean(pull.draft), pr: pull.number ?? null });
   const remaining = Math.max(0, tier.rounds - rounds.used);
   return { tier, rounds, remaining, allowed: remaining > 0 && !rounds.pending && !rounds.reservedNative, head: pull.head.sha };
 }
