@@ -49,6 +49,22 @@ const ACTIVE = (db: Db) => db`d.doc_type = 'payment' AND d.withdrawn_at IS NULL
   AND (EXISTS (SELECT 1 FROM gf_flows a WHERE a.doc_id = d.id AND a.status = 'approved')
     OR NOT EXISTS (SELECT 1 FROM gf_flows f WHERE f.doc_id = d.id AND f.status IN ('rejected') AND f.round = (SELECT max(round) FROM gf_flows g WHERE g.doc_id = d.id)))`;
 
+/**
+ * 同一收款方、同一发票号只付一次：按账户加锁（几个账户按字典序锁，不死锁；调用方已锁住要改的那张付款单），
+ * 再查在途与已付的付款申请——重新授权在审的单按旧账户、待批的新账户都算（业财法 V2.0 第 1 批，审查第 2 轮）。
+ * 返回撞上的那张单号，没撞上返回 null。
+ */
+async function dupInvoice(tx: Tx, accounts: string[], invoiceNo: string, excludeDocId: number | null): Promise<string | null> {
+  const list = [...new Set(accounts.filter(Boolean))].sort();
+  for (const a of list) await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${a}`}, 0))`;
+  if (!invoiceNo || !list.length) return null;
+  const [dup] = await tx<{ bizNo: string }[]>`
+    SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.id <> ${excludeDocId ?? 0} AND d.payload->>'invoiceNo' = ${invoiceNo}
+      AND (d.payload->>'payeeAccount' IN ${tx(list)} OR (d.payload->'reauth'->>'status' = 'pending' AND d.payload->'reauth'->>'account' IN ${tx(list)}))
+    LIMIT 1`;
+  return dup?.bizNo ?? null;
+}
+
 async function holidays(db: Db) {
   const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= current_date - 7`;
   return new Map(rows.map((r) => [r.day, r.kind]));
@@ -146,12 +162,8 @@ async function createPayment(deps: Deps, input: PaymentInputT, actor: Actor): Pr
       if (!payeeName) throw unprocessable('GF_PAYEE', '请填收款方');
       // 同一合同串行算剩余应付；同一收款方同一发票号只付一次
       if (contract) await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_contract_pay:${contract.id}`}, 0))`;
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${payeeAccount}`}, 0))`;
-      if (input.invoiceNo) {
-        const [dup] = await tx<{ bizNo: string }[]>`
-          SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.payload->>'payeeAccount' = ${payeeAccount} AND d.payload->>'invoiceNo' = ${input.invoiceNo} LIMIT 1`;
-        if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `同一收款方、同一发票号已经有付款申请（${dup.bizNo}），不能重复支付`);
-      }
+      const dup = await dupInvoice(tx, [payeeAccount], input.invoiceNo, null);
+      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `同一收款方、同一发票号已经有付款申请（${dup}），不能重复支付`);
       let remaining: number | null = null;
       if (contract) {
         const total = Number(contract.payload.taxInclusiveCents ?? contract.amountCents ?? 0);
@@ -292,7 +304,12 @@ registerHooks('payment', {
       at: new Date().toISOString(),
     };
     const patch: Record<string, unknown> = { authorized };
-    if (reauthorized) Object.assign(patch, { payeeAccount: account, needsReconfirm: false, reauth: { ...reauth, status: 'approved' } });
+    if (reauthorized) {
+      // 换到新账户生效前再核一次：在审期间新账户上可能已有同一发票号的单（补发票、别人新建），撞了不批
+      const dup = await dupInvoice(tx, [account], String(p.invoiceNo ?? ''), doc.id);
+      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `新账户同一发票号已经有付款申请（${dup}），不能按新账户授权：请先核对发票`);
+      Object.assign(patch, { payeeAccount: account, needsReconfirm: false, reauth: { ...reauth, status: 'approved' } });
+    }
     await tx`UPDATE gf_docs SET payload = payload || ${tx.json(patch as never)}, version = version + 1 WHERE id = ${doc.id}`;
   },
   ccRoles: (doc) => (doc.payload.path === 'normal' || doc.payload.path === 'no_contract' ? [] : ['chairman', 'business_gm', 'finance_chief', 'cfo']),
@@ -526,12 +543,8 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
       if (stale && !stale.reauthorizable) throw conflict(stale.code, stale.reason);
       if (!stale && account === current) throw conflict('GF_STEP', '收款账户没有变，原授权有效，不用重新授权');
       // 换到新账户以后，同一收款方同一发票号也只付一次（与新建付款申请同一把锁）
-      if (p.invoiceNo) {
-        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${account}`}, 0))`;
-        const [dup] = await tx<{ bizNo: string }[]>`
-          SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.id <> ${id} AND d.payload->>'payeeAccount' = ${account} AND d.payload->>'invoiceNo' = ${String(p.invoiceNo)} LIMIT 1`;
-        if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `新账户同一发票号已经有付款申请（${dup.bizNo}），不能重复支付`);
-      }
+      const dup = await dupInvoice(tx, [account], String(p.invoiceNo ?? ''), id);
+      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `新账户同一发票号已经有付款申请（${dup}），不能重复支付`);
       const reauth: ReauthRecord = { status: 'pending', account, previous: current, reason: input.reason, requestedBy: req.actor.id, at: new Date().toISOString() };
       await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ reauth, needsReconfirm: true } as never)}, version = version + 1, updated_at = now() WHERE id = ${id}`;
       const fresh = await loadDoc(tx, id, true);
@@ -554,10 +567,10 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'payment') throw notFound('不是付款申请');
       if (doc.createdBy !== req.actor.id && !(await hasRole(req.actor, ['finance_reviewer'], doc))) throw forbidden('只有经办人或财务能补发票');
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_payee:${String(doc.payload.payeeAccount)}`}, 0))`;
-      const [dup] = await tx<{ bizNo: string }[]>`
-        SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx)} AND d.id <> ${id} AND d.payload->>'payeeAccount' = ${String(doc.payload.payeeAccount)} AND d.payload->>'invoiceNo' = ${invoiceNo} LIMIT 1`;
-      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `这张发票已经用在 ${dup.bizNo} 上`);
+      // 重新授权在审的：旧账户、待批的新账户都要核
+      const pending = reauthPending(doc) ? String((doc.payload.reauth as ReauthRecord).account) : '';
+      const dup = await dupInvoice(tx, [String(doc.payload.payeeAccount), pending], invoiceNo, id);
+      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `这张发票已经用在 ${dup} 上`);
       await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ invoice: 'received', invoiceNo } as never)}, backfill_open = false, version = version + 1 WHERE id = ${id}`;
     });
     return paymentView(sql, await loadDoc(sql, id), req.actor);

@@ -57,6 +57,7 @@ import {
   actFlow,
   addCc,
   docOf,
+  docScope,
   everApproved,
   gfToday,
   setGfTimezone,
@@ -427,9 +428,13 @@ async function detail(deps: Deps, actor: Actor, id: number): Promise<GfDocDetail
     cc: cc.map((c) => ({ staffName: names.get(Number(c.staffId)) ?? '', role: c.role, urgent: c.urgent, notifiedAt: iso(c.notifiedAt), readAt: iso(c.readAt) })),
     specials,
     mySeats,
-    canWithdraw: owner && !doc.withdrawnAt && !approved && flow?.status !== 'rejected',
+    // 与撤回接口一致：开始执行（付过款）的不能撤；付款的重新授权被驳回、原来批准过的可以撤回放掉占用
+    canWithdraw: owner && !doc.withdrawnAt && !doc.execStartedAt && !approved && (flow?.status !== 'rejected' || (await everApproved(db, doc.id))),
     canSubmit: owner && !doc.withdrawnAt && (flow === null || flow.status === 'returned' || flow.status === 'cancelled'),
-    canExecute: approved && !doc.archivedAt && (hooksOf(doc.docType).executor === 'seal_keeper' ? (await rolesOf(db, actor.id)).includes('seal_keeper') : owner || doc.performerId === actor.id),
+    canExecute:
+      approved &&
+      !doc.archivedAt &&
+      (hooksOf(doc.docType).executor === 'seal_keeper' ? (await rolesOf(db, actor.id, undefined, docScope(doc))).includes('seal_keeper') : owner || doc.performerId === actor.id),
   };
 }
 
@@ -966,7 +971,7 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
       await setTxTimeouts(tx);
       const doc = await bump(tx, id, version);
       if (hooksOf(doc.docType).executor === 'seal_keeper') {
-        if (!(await rolesOf(tx, req.actor.id)).includes('seal_keeper')) throw forbidden('用印、证照借还由章证管理员操作');
+        if (!(await rolesOf(tx, req.actor.id, undefined, docScope(doc))).includes('seal_keeper')) throw forbidden('用印、证照借还由章证管理员操作');
       } else if (doc.createdBy !== req.actor.id && doc.performerId !== req.actor.id) throw forbidden('只有发起人或履约执行人能推进执行');
       const flow = await latestFlow(tx, id);
       if (flow?.status !== 'approved') throw conflict('GF_NOT_APPROVED', '审批通过以后才能执行');

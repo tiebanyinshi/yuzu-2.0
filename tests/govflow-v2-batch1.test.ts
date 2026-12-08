@@ -283,6 +283,8 @@ describe('审查第 1 轮补的回归（重新授权的边界）', () => {
     const ra = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '对方换账户', payeeAccount: '6222555566660002' });
     expect(ra.status, JSON.stringify(ra.body)).toBe(200);
     const d = await doc(r.body.docId);
+    // 页面上也不给撤回按钮（与接口一致，审查第 2 轮）
+    expect(d.canWithdraw).toBe(false);
     expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/docs/${r.body.docId}/withdraw`, { version: d.version })).body.error.code).toBe('GF_EXECUTED');
     await act(ctx, c('gf_head'), r.body.docId, 1, 'reject', '新账户不对');
     // 驳回了也照旧占着：同一收款方同一发票号不能再申请一笔
@@ -291,6 +293,37 @@ describe('审查第 1 轮补的回归（重新授权的边界）', () => {
     expect((await api(ctx.app, c('gf_clerk'), 'GET', `/api/gf/payments/${r.body.docId}`)).body.canReauthorize).toBe(true);
     const again = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '核对后的新账户', payeeAccount: '6222555566660003' });
     expect(again.status, JSON.stringify(again.body)).toBe(200);
+  });
+
+  it('没付过款的单重新授权被驳回：页面上能撤回，撤回以后放掉占用', async () => {
+    const inv = `FP-${randomUUID().slice(0, 6)}`;
+    const r = await manual('6222555566664001', inv);
+    await approveAll(r.body.docId);
+    await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '对方换账户', payeeAccount: '6222555566664002' });
+    await act(ctx, c('gf_head'), r.body.docId, 1, 'reject', '不换了');
+    const d = await doc(r.body.docId);
+    expect(d.canWithdraw).toBe(true);
+    expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/docs/${r.body.docId}/withdraw`, { version: d.version })).status).toBe(200);
+    // 撤回以后发票号放开
+    expect((await manual('6222555566664001', inv)).status).toBe(200);
+  });
+
+  it('重新授权在审期间：待批的新账户上同一发票号不能再申请，也不能给这张单补上新账户已用的发票号', async () => {
+    const inv = `FP-${randomUUID().slice(0, 6)}`;
+    // 新账户上已经有一笔用了这张发票的
+    const other = await manual('6222555566665002', inv);
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+    const r = await pay({ payeeName: '合成手填收款方', payeeAccount: '6222555566665001', amountCents: yuan(1000), invoice: 'later', acceptanceBasis: '验收单 YS-9' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await approveAll(r.body.docId);
+    const ra = await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/reauthorize`, { reason: '对方换账户', payeeAccount: '6222555566665002' });
+    expect(ra.status, JSON.stringify(ra.body)).toBe(200);
+    // 补发票：旧账户上没撞，但待批的新账户上撞了
+    expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/invoice`, { invoiceNo: inv })).body.error.code).toBe('GF_DUPLICATE_PAYMENT');
+    // 反过来：这张单在审期间补了另一张发票，别人往新账户上再用这张发票也不行
+    const inv2 = `FP-${randomUUID().slice(0, 6)}`;
+    expect((await api(ctx.app, c('gf_clerk'), 'POST', `/api/gf/payments/${r.body.docId}/invoice`, { invoiceNo: inv2 })).status).toBe(200);
+    expect((await manual('6222555566665002', inv2)).body.error.code).toBe('GF_DUPLICATE_PAYMENT');
   });
 
   it('财务审核人代发起重新授权：付款发起人本人（CFO）照样回避，不能自己批自己的换户', async () => {
