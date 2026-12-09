@@ -2,7 +2,18 @@
 // 编译器没跑完（被信号终止、没有诊断却失败）不当成通过（Codex 验收 v8.1.12 报的那一条）
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型声明
-import { compilerIncomplete, compilerProblems, floatingQueries, inlineTypeImports, runNode, staleTechGrades, tapWithoutPosition, unusedFindings, wrongTerms } from '../scripts/check-code.mjs';
+import {
+  compilerIncomplete,
+  compilerProblems,
+  floatingQueries,
+  inlineTypeImports,
+  keyHitsWithoutCompare,
+  runNode,
+  staleTechGrades,
+  tapWithoutPosition,
+  unusedFindings,
+  wrongTerms,
+} from '../scripts/check-code.mjs';
 
 describe('事务里没等结果的查询', () => {
   it('单独一句 tx`…`、tx.unsafe(…)、void tx`…` 都认出来；await、return、赋值、交给 Promise.all 的放过', () => {
@@ -161,5 +172,30 @@ describe('用例里的技师等级（2026-12-08 main 红过一次）', () => {
     expect(found[0]!.text).toContain('standard');
     // 故意用旧等级的那一行写了「旧等级」的放过
     expect(staleTechGrades("await api(app, owner, 'POST', '/api/admin/technicians', { grade: 'standard' }); // 旧等级：核对被拒", ['professional'])).toEqual([]);
+  });
+});
+
+describe('锁里按操作编号查到就返回、不核对内容（2026-12-09 验收 commission-confirm-concurrent-replay-different-amount）', () => {
+  it('事务里只取一列、查到就 return 的报出来（数组下标与解构两种写法）；取了内容再比的、锁外的、没直接返回的放过', () => {
+    const code = [
+      'await sql.begin(async (tx) => {',
+      '  const again = await tx<{ id: number }[]>`SELECT id FROM commission_call_reviews WHERE client_key = ${key}`;', // 原来的写法：要认出来
+      '  if (again[0]) return Number(again[0].id);',
+      '  const [done] = await tx<{ docId: number }[]>`SELECT doc_id FROM gf_payouts WHERE client_key = ${key}`;', // 要认出来
+      '  if (done) {',
+      '    return;',
+      '  }',
+      '  const [dup] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM gf_docs WHERE client_key = ${key}`;',
+      '  if (dup) return Number(dup.id);',
+      '  const [p] = await tx<{ id: number }[]>`SELECT id FROM gf_docs WHERE client_key = ${key}`;',
+      '  if (p && p.id !== 1) throw new Error();',
+      '});',
+      'const [o] = await sql<{ id: number }[]>`SELECT id FROM gf_docs WHERE client_key = ${key}`;',
+      'if (o) return Number(o.id);',
+    ].join('\n');
+    const found = keyHitsWithoutCompare('x.ts', code) as { line: number; text: string }[];
+    expect(found.map((f) => f.line)).toEqual([2, 4]);
+    expect(found[0]!.text).toContain('commission_call_reviews');
+    expect(found[1]!.text).toContain('doc_id');
   });
 });
