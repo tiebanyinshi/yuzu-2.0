@@ -129,7 +129,7 @@ export function RoomCenterRulesCard() {
         capacityCheck: draft.capacityCheck,
         autoDirtyMinutes: minutes(draft.autoDirtyMinutes, '下钟后自动转待清'),
         designatedIdleOnly: draft.designatedIdleOnly,
-        leisure: { categoryIds: draft.leisureCategoryIds, businessTypes: splitList(draft.leisureTypes) },
+        leisure: { categoryIds: draft.leisureCategoryIds, businessTypes: splitList(draft.leisureTypes), rev: 2 },
       };
     } catch (e) {
       return setError((e as Error).message);
@@ -212,9 +212,9 @@ export function RoomCenterRulesCard() {
           />
         </Field>
         <div className="space-y-2" data-testid="rc-rule-leisure">
-          <p className="text-[13px] font-bold text-ink">按部门划分：归「休闲娱乐」的房间（房态中心只显示康美部的）</p>
+          <p className="text-[13px] font-bold text-ink">按部门划分：归「休闲娱乐」的房间（「康美养生」只显示康美的）</p>
           <p className="text-[12.5px] text-ink-3">
-            「使用计费」里的业态（派对房、宠物轰趴房、娱乐室……）本来就归休闲娱乐，在「休闲娱乐」开单计时；下面勾的房型、填的业态也归休闲娱乐，房态中心不再显示（待确认）。
+            康美养生：休息大厅、按摩房、足浴房、娱乐室（棋牌房）、SPA 房、客房；下面勾的房型、填的业态归「休闲娱乐」（侧栏「休闲娱乐」→ 房间），康美养生里不再显示，房间与历史单据都不动（待确认）。
           </p>
           {deptCats.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -235,7 +235,7 @@ export function RoomCenterRulesCard() {
               })}
             </div>
           )}
-          <Field label="另外归休闲娱乐的业态" htmlFor="rc-rule-leisure-types" hint="空间台账里的业态，多个用顿号分开（默认：电竞房）" className="max-w-md">
+          <Field label="归休闲娱乐的业态" htmlFor="rc-rule-leisure-types" hint="空间台账里的业态，多个用顿号分开（默认：派对房、宠物轰趴房、电竞房）" className="max-w-md">
             <Input id="rc-rule-leisure-types" value={draft.leisureTypes} onChange={(e) => setDraft({ ...draft, leisureTypes: e.target.value })} data-testid="rc-rule-leisure-types" />
           </Field>
         </div>

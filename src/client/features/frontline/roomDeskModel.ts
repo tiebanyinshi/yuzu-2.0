@@ -32,10 +32,13 @@ export const ROOM_KEYS: DeskKey[] = [
   { key: 'F12', name: '按状态筛', st: 'ok' },
 ];
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
-export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd' | 'wf';
+export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd' | 'wf' | 'hx';
 export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   jl: 'jl',
   记录: 'jl',
+  // 第二份文档需求 6（店主 2026-12-09）：换项目也有个直接的入口（原来只在回车的客人菜单里）
+  hx: 'hx',
+  换项目: 'hx',
   pm: 'pm',
   平面图: 'pm',
   dd: 'dd',

@@ -107,6 +107,8 @@ interface DishBase {
   diningOutlet: string | null;
   diningGroup: string;
   dishImageId: number | null;
+  dishNameEn: string;
+  dishUnit: string;
   prices: TierPrice[];
   remaining: number | null;
   emenuName: string | null;
@@ -124,7 +126,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   if (onlyIds && onlyIds.length === 0) return [];
   const rows = await db<DishBase[]>`
     SELECT i.id, i.name, i.category, i.active, i.station_id, s.name AS station_name, s.active AS station_active, i.dining_outlet, i.dining_group,
-           i.dish_image_id, ${pricesColumn(db, { base: true })} AS prices,
+           i.dish_image_id, i.dish_name_en, i.dish_unit, ${pricesColumn(db, { base: true })} AS prices,
            (SELECT d.remaining FROM dish_limits d WHERE d.item_id = i.id AND d.business_date = ${today}) AS remaining,
            ed.name AS emenu_name, ed.image_id AS emenu_image_id, ${REV(db)} AS rev, i.updated_at, i.dish_sort, i.dish_deleted_at AS deleted_at,
            i.price_mode, i.sale_windows
@@ -167,6 +169,8 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
     return {
       id: r.id,
       name: r.name,
+      nameEn: r.dishNameEn,
+      unit: r.dishUnit,
       category: r.category,
       outlet: slot.outlet,
       group: slot.group,

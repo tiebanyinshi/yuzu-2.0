@@ -84,6 +84,9 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
   pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true },
 };
 
+/** 第二份文档需求 3（店主 2026-12-09）：休闲娱乐的房间（轰趴房、电竞房……按房态看），与「康美养生」（/crm/room-center）同一个页面、只看休闲娱乐部门 */
+export const LEISURE_ROOMS_PATH = '/crm/leisure/rooms';
+
 export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
   ...MERGE_PAGES,
   order: { kind: 'dining', newAt: '/crm/new/order', tab: 'order' },

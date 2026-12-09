@@ -5,7 +5,7 @@
 // 技师的规则、提成、哪些项目需要技师仍在「后台 → 技师」（当班不会动的）。
 
 import { Link, Navigate } from 'react-router';
-import { Hourglass, Settings2 } from 'lucide-react';
+import { Hourglass, Settings2, TabletSmartphone } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { useCan, useSession } from '../../lib/session';
 import { PageHeader } from '../../components/AppShell';
@@ -83,6 +83,11 @@ export function TechnicianAdminPage() {
                 钟房
               </Link>
             )}
+            {/* 包房终端（docs/ROOM_TERMINAL.md 第 6 节）：主导航技师组放不下，从这里进；要的权限与这一页相同 */}
+            <Link to="/crm/room-terminals" className={headerLink} data-testid="tech-admin-room-terminals-link">
+              <TabletSmartphone className="size-4" />
+              包房终端
+            </Link>
             {can('technician.manage') && (
               <Link to={ADMIN_SECTIONS.technicians.path} className={headerLink} data-testid="tech-admin-rules-link">
                 <Settings2 className="size-4" />

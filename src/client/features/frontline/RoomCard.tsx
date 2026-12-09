@@ -5,7 +5,9 @@
 // 排版优化（店主 2026-11-24）：房号 + 右上角状态标签、区域与房型小字；空闲写「可排房」；维修的斜纹底。
 // 福田店整改（2026-11-26）：FT-01 点卡片直接弹出「详情与动作」（去掉右侧详情栏）；FT-08 右键（触屏长按）设置房态。
 // CRM 房态 P02–P03（店主 2026-12-08）：需求 10 卡片缩小——空闲的只有房号、房型、几人间、房态；在用的加手牌号、技师号、上钟情况，
-// 空的不占位；需求 8 派了没上的写「房号号待上钟」；需求 2 钟都做完了写几分钟后自动转待清。
+// 空的不占位；需求 8 派了没上的写待上钟；需求 2 钟都做完了写几分钟后自动转待清。
+// CRM 房态第二份文档 P01（店主 2026-12-09）：需求 2 标题行写房间号（与详情同一个写法）；需求 4 手牌只写号、不标「休息」、不另写「技师待排钟」，
+// 技师写「S401 待上钟」→ 上钟后「S401 已上钟 N 分钟」；需求 8 在用的人数只写「N 位」。
 
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
 import { elapsedText, type RoomCard as Room } from '@shared/room-center';
@@ -17,9 +19,10 @@ import { formatYuan } from '@shared/money';
 import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
-import { occupancyText, seatsLeft } from './roomDeskCrm';
+import { roomName } from './roomDeskModel';
+import { doneTechNos, occupancyText, seatsLeft, techStatusOf } from './roomDeskCrm';
 
-/** 服务中的钟还剩几分钟（超了为负） */
+/** 到某个时刻还有几分钟（超了为负） */
 const minutesLeft = (plannedEnd: string, now: number) => Math.ceil((new Date(plannedEnd).getTime() - now) / 60_000);
 
 /** 客房在住：手牌、入住与预离（钟点房是已住多久）、几位、押金 */
@@ -62,14 +65,15 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
     );
   }
   if (room.status === 'in_use') {
-    const left = room.phase === 'serving' && room.plannedEnd ? minutesLeft(room.plannedEnd, now) : null;
     const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
-    // 需求 10：在用的写客人的手牌号（姓名在详情里看）；派对房、虫洞、客房照旧
+    // 需求 10：在用的写客人的手牌号（姓名在详情里看）；第二份文档需求 4：只写号（B8202），不带「手牌」两个字
     const tags = room.guests.map((g) => g.tagCode);
+    // 第二份文档需求 4：每位技师「S401 待上钟」「S401 已上钟 12 分钟」（钟房的数据，按上钟时刻走）
+    const techs = techStatusOf(room, now);
     return (
       <>
         <p className="flex items-center gap-1.5 truncate text-[13px] font-bold text-ink" data-testid="rc-guest" title={room.guestText ?? undefined}>
-          <span className="num truncate">{tags.length ? `手牌 ${tags.join('、')}` : (room.guestText ?? '有客人')}</span>
+          <span className="num truncate">{tags.length ? tags.join('、') : (room.guestText ?? '有客人')}</span>
           {room.guests.some((g) => g.overnight) && (
             <span className="shrink-0 rounded bg-lake-soft px-1.5 text-[12px] font-semibold text-lake" data-testid="rc-overnight">
               过夜
@@ -81,58 +85,58 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
               括单
             </span>
           )}
-          {/* 8.3.57 FL5（房11）：休息大厅床位上休息的客人 */}
-          {room.guests.some((g) => g.kind === 'rest') && (
-            <span className="shrink-0 rounded bg-lake-soft px-1.5 text-[12px] font-semibold text-lake" data-testid="rc-rest">
-              休息
-            </span>
-          )}
+          {/* 第二份文档需求 4：休息大厅床位上休息的客人不再标「休息」，状态只写「在用」（详情里照旧写） */}
         </p>
-        {room.techText && (
-          <p className="truncate text-[12.5px] text-ink-2" data-testid="rc-tech">
-            技师 {room.techText}
+        {techs.length > 0 && (
+          <p className="flex flex-wrap gap-x-2.5 text-[12.5px]" data-testid="rc-tech">
+            {techs.map((t) => (
+              <span
+                key={t.sessionId}
+                className={cn('num font-semibold', t.status === 'waiting' ? 'text-ember-deep' : t.left !== null && t.left < 0 ? 'text-clay' : 'text-ink-2')}
+                data-testid={t.status === 'waiting' ? 'rc-waiting' : 'rc-serving'}
+              >
+                {t.text}
+                {t.needsCheck ? ' · 待到房核对' : ''}
+                {t.left !== null && <span className={cn('ml-1 font-normal', t.left < 0 ? 'font-bold text-clay' : 'text-ink-3')}>{t.left < 0 ? `超 ${-t.left} 分` : `剩 ${t.left} 分`}</span>}
+              </span>
+            ))}
           </p>
         )}
         {room.hotel?.stay ? (
           <StayLines stay={room.hotel.stay} now={now} />
-        ) : (
-          <p className="text-[12.5px] text-ink-2" data-testid="rc-elapsed">
-            {room.phase === 'await' ? (
-              // 8.2.37：候排（先开房、还没排技师），超过后台设的提醒时长标红
-              (() => {
-                const waited = room.since ? Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)) : 0;
-                const late = awaitAlert > 0 && waited >= awaitAlert;
-                return (
-                  <span className={cn('font-semibold', late ? 'text-clay' : 'text-ember-deep')} data-testid="rc-await" data-late={late || undefined}>
-                    待排钟 · 已等 <b className="num">{waited}</b> 分钟{late ? '，请尽快排技师' : ''}
-                  </span>
-                );
-              })()
-            ) : room.phase === 'waiting' ? (
-              // 需求 8：派了技师、还没上钟——「房号号待上钟」，技师到房核对客人以后上钟
-              <span className="font-semibold text-ember-deep" data-testid="rc-waiting">
-                {room.code}号待上钟{room.guests.some((g) => g.sessions.some((x) => x.needsTagCheck)) ? ' · 待技师到房核对' : ''}
-              </span>
-            ) : room.phase === 'done' ? (
-              <span className="font-semibold text-ember-deep" data-testid="rc-done">
-                已下钟 ·{' '}
-                {room.autoDirtyAt ? (
-                  // 需求 2：钟都做完了，到点自动按退房收尾、转待清
-                  <>
-                    <b className="num">{Math.max(0, minutesLeft(room.autoDirtyAt, now))}</b> 分后自动转待清
-                  </>
-                ) : (
-                  '待退房'
-                )}
-              </span>
-            ) : room.since ? (
-              <>
-                {room.phase === 'serving' ? '服务中 · ' : ''}已用 <b className="num">{elapsedText(room.since, now)}</b>
-                {left !== null && <span className={cn('ml-1.5', left < 0 ? 'font-bold text-clay' : 'text-ink-3')}>{left < 0 ? `超 ${-left} 分` : `剩 ${left} 分`}</span>}
-              </>
-            ) : null}
+        ) : room.phase === 'await' ? (
+          // 8.2.37：候排（先开房、还没排技师），超过后台设的提醒时长标红；第二份文档需求 4：上面不再另写「技师待排钟」
+          (() => {
+            const waited = room.since ? Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)) : 0;
+            const late = awaitAlert > 0 && waited >= awaitAlert;
+            return (
+              <p className="text-[12.5px]" data-testid="rc-elapsed">
+                <span className={cn('font-semibold', late ? 'text-clay' : 'text-ember-deep')} data-testid="rc-await" data-late={late || undefined}>
+                  待排钟 · 已等 <b className="num">{waited}</b> 分钟{late ? '，请尽快排技师' : ''}
+                </span>
+              </p>
+            );
+          })()
+        ) : room.phase === 'done' && techs.length === 0 ? (
+          <p className="text-[12.5px]" data-testid="rc-elapsed">
+            <span className="font-semibold text-ember-deep" data-testid="rc-done">
+              <span className="num">{doneTechNos(room).join('、')}</span> 已下钟 ·{' '}
+              {room.autoDirtyAt ? (
+                // 需求 2：钟都做完了，到点自动按退房收尾、转待清
+                <>
+                  <b className="num">{Math.max(0, minutesLeft(room.autoDirtyAt, now))}</b> 分后自动转待清
+                </>
+              ) : (
+                '待退房'
+              )}
+            </span>
           </p>
-        )}
+        ) : techs.length === 0 && room.since ? (
+          // 派对房、休息大厅床位上休息的客人：从开单（开房）起已经用了多久
+          <p className="text-[12.5px] text-ink-2" data-testid="rc-elapsed">
+            已用 <b className="num">{elapsedText(room.since, now)}</b>
+          </p>
+        ) : null}
         {room.orders && (
           <p className="truncate text-[12.5px] text-ink-2" data-testid="rc-orders">
             <CupSoda className="mr-1 inline size-3.5 text-lake" aria-hidden />
@@ -243,7 +247,11 @@ export function RoomCard({
         data-testid={`rc-open-${room.code}`}
       >
         <span className="flex items-center gap-2 pr-9">
-          <span className="num min-w-0 flex-1 truncate text-[18px] leading-6 font-bold text-ink">{room.code}</span>
+          {/* 第二份文档需求 2：标题行写房间号，与详情、列表同一个写法（房号，房间另有名字的跟在后面） */}
+          <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate" title={roomName(room)} data-testid="rc-no">
+            <span className="num shrink-0 text-[18px] leading-6 font-bold text-ink">{room.code}</span>
+            {room.name && room.name !== room.code && <span className="truncate text-[13px] font-semibold text-ink-2">{room.name}</span>}
+          </span>
           {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 2/4 人，空着的 4 人间），放在房号这一行，下面那行长了也看得到 */}
           {occupancyText(room) && (
             <span className={cn('num shrink-0 text-[12.5px] font-semibold', room.status === 'in_use' && seatsLeft(room) === 0 ? 'text-clay' : 'text-ink-2')} data-testid="rc-occupancy">

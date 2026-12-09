@@ -13,7 +13,7 @@ import { writeAudit } from '../lib/audit';
 import { destroyStaffSessions } from '../auth/session';
 import { unlinkCanteen } from '../modules/staffmp';
 
-const SPECIAL_ROLES = ['tablet', 'other_store', 'designer'];
+const SPECIAL_ROLES = ['tablet', 'other_store', 'designer', 'room_terminal'];
 
 export interface RetireRow {
   id: number;
