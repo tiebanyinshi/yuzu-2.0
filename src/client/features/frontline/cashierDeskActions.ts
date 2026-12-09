@@ -8,7 +8,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
 import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type CheckoutMethod, type CheckoutPreview } from '@shared/checkout';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayUntilText } from '@shared/away-lock';
+import { awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import type { MemberSummary } from '@shared/types';
@@ -42,6 +42,7 @@ import { discountAmountOf } from '@shared/bill-adjust';
 import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
+import { askAwayMinutes, askKeepAt, awayMinutesLabel, offerAwaySlip } from './cashierDeskAway';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import type { NewCard } from './cashierDeskWallet';
 import type { PayRow, usePayRows } from '../frontdesk/payments';
@@ -166,9 +167,12 @@ export function cashierDeskCommands({
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
   /**
-   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 收不收押金（回车 = 只锁牌）→ 收的问金额、怎么收；已经锁着的，再按一次就是解锁。
-   * 8.3.28 I05：默认不限时，只能人工解锁或结账时解锁（8.3.45 起不做逾期提醒）；限时的最多 4 小时、到点自动解锁。
-   * 店主 2026-12-04 FL2（收18）：押金可收可不收、和锁牌不绑在一起，有应收也能只锁牌不收钱
+   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 收不收押金（回车 = 只锁牌）→ 收的问金额、怎么收 → 手牌放在哪；
+   * 已经锁着的，再按一次就是解锁。
+   * 8.3.28 I05：默认不限时，只能人工解锁或结账时解锁（8.3.45 起不做逾期提醒）；限时的最多 4 小时。
+   * 店主 2026-12-04 FL2（收18）：押金可收可不收、和锁牌不绑在一起，有应收也能只锁牌不收钱。
+   * 收银台改版 ⑤b（cashierDeskAway.ts）：限时的到点不自动解锁（CX34，变橙、通知值班经理）；锁的时候问手牌放在哪、锁完打保管条（CX35）；
+   * 发卡台的「外出 / 返回」也跳到这一问（CX30）
    */
   const cmdAway = async (x: VisitDetail) => {
     if (x.awayLock) {
@@ -192,18 +196,9 @@ export function cashierDeskCommands({
       return;
     }
     if (depositStop()) return;
-    const label = (m: number | null) => (m === null ? '不限时' : m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时半` : `${m} 分钟`);
-    const mins = await askFor({
-      title: '锁牌外出',
-      prompt: `手牌 ${x.tag.code} 锁多久？不限时的只能人工解锁或结账时解锁；限时的最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
-      options: [
-        { label: '不限时外出', sub: '押金可收可不收；门票照常从入场计费，回来或结账时解锁', value: 'unlimited' },
-        ...[...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
-      ],
-    });
-    if (!mins) return;
-    const minutes = mins === 'unlimited' ? null : Number(mins);
-    if (minutes !== null && !AWAY_LOCK_MINUTE_OPTIONS.some((m) => m === minutes)) return;
+    const label = awayMinutesLabel;
+    const minutes = await askAwayMinutes(askFor, '锁牌外出', `手牌 ${x.tag.code} `);
+    if (minutes === undefined) return;
     const pay = await askPrepay({
       x,
       title: '锁牌外出',
@@ -215,18 +210,22 @@ export function cashierDeskCommands({
       allowNone: true,
     });
     if (!pay) return;
+    // CX35：手牌放在前台，问放在哪（打在保管条上）
+    const keepAt = await askKeepAt(askFor, '锁牌外出', `手牌 ${x.tag.code} `);
+    if (keepAt === null) return;
     const deposit = pay === 'none' ? null : { amount: pay.amount, method: pay.method, ref: '', kind: 'current_bill_prepay', ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}) };
     const paid = pay === 'none' ? '没收押金' : `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
     const done = await awayOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/away-lock`,
-      body: { clientKey: key, minutes, deposit },
+      body: { clientKey: key, minutes, deposit, keepAt },
       tagCodes: [x.tag.code],
-      summary: `锁牌外出 ${label(minutes)}，${paid}`,
+      summary: `锁牌外出 ${label(minutes)}，${paid}，手牌放在${keepAt}`,
       amount: pay === 'none' ? null : pay.amount,
     }));
     if (done) {
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁牌外出（${label(minutes)}）`, body: `${paid}；锁着期间这张牌不能再挂账` });
+      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁牌外出（${label(minutes)}）`, body: `${paid}；手牌放在${keepAt}，锁着期间这张牌不能再挂账` });
+      await offerAwaySlip(askFor, toast, '锁牌外出', [x.id]);
     }
   };
   /**

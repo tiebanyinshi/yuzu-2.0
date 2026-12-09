@@ -38,6 +38,7 @@ export const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪用',
   ar_unit_new: '新建协议单位',
+  overtime_dismiss: '取消超时提醒',
 };
 
 /**

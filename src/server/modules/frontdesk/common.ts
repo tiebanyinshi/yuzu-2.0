@@ -103,6 +103,8 @@ export const FRONTDESK_OPS = [
   'team_leave',
   // 1205-06（迁移 857）：团队换主手牌（编号记在 idempotency_keys，ref_id 是新的主手牌来访）
   'group_master',
+  // 收银台改版 CX37（迁移 937）：值班经理取消一张浴票的超时提醒（ref_id 是那次来访，编号也记在 visit_overtime_dismissals.client_key）
+  'overtime_dismiss',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -162,6 +164,7 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   group_buy_hold_remove: ['frontdesk.checkout'],
   team_leave: ['frontdesk.checkout'],
   group_master: ['frontdesk.operate'],
+  overtime_dismiss: ['frontdesk.correct'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

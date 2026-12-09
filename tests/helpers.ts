@@ -606,6 +606,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '934_pay_tx_scope_validate.sql',
   '935_stay_prepay.sql',
   '936_stay_prepay_validate.sql',
+  '937_away_keep_overtime.sql',
+  '938_away_keep_overtime_validate.sql',
   '950_inbound_shelf.sql',
   '951_inbound_shelf_validate.sql',
   '960_face_review_batch_op.sql',

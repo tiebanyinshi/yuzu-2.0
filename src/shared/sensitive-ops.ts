@@ -37,6 +37,8 @@ export const SENSITIVE_OP_KINDS = [
   'pay_tx_reuse',
   // CX75：新建的协议单位
   'ar_unit_new',
+  // CX37：取消超时提醒（PENDING_DECISIONS「开发时补的默认值」：默认列进日报，待确认）
+  'overtime_dismiss',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
@@ -71,6 +73,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪到别的手牌',
   ar_unit_new: '新建协议单位',
+  overtime_dismiss: '取消超时提醒',
 };
 
 export interface SensitiveOpItem {
@@ -146,8 +149,8 @@ function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
 }
 
-/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付）：只数笔数 */
-export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set(['ticket_override', 'visit_cancel', 'bill_unlock', 'away_overdue', 'away_no_prepay', 'ar_unit_new']);
+/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒）：只数笔数 */
+export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set(['ticket_override', 'visit_cancel', 'bill_unlock', 'away_overdue', 'away_no_prepay', 'ar_unit_new', 'overtime_dismiss']);
 
 /** 一类一句（企业微信、日结页的小结共用）：「门票降档 3 笔，金额 ¥120.00」 */
 export const sensitiveGroupText = (g: Pick<SensitiveOpGroup, 'label' | 'count' | 'amount' | 'kind'>) =>

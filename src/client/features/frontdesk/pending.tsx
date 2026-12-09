@@ -85,6 +85,8 @@ export type FrontdeskOpType =
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
   | 'team_leave'
   | 'group_master'
+  /** 取消一张浴票的超时提醒（收银台改版 CX37，对象是那位客人的来访，在收银台；值班经理） */
+  | 'overtime_dismiss'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
   | 'room_wait';
 
@@ -151,6 +153,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'group_buy_hold_remove',
   'team_leave',
   'group_master',
+  'overtime_dismiss',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -201,6 +204,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
   group_master: '团队换主手牌',
+  overtime_dismiss: '取消超时提醒',
   room_wait: '排队等房',
 };
 

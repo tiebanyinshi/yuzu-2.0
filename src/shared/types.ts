@@ -414,7 +414,9 @@ export interface SettlementAnomaly {
     | 'pay_refund_offline'
     | 'pay_tx_reuse'
     // CX75：新建的协议单位（收银台、ERP 建的都算）
-    | 'ar_unit_new';
+    | 'ar_unit_new'
+    // CX37：值班经理取消了一张浴票的超时提醒（写了原因）
+    | 'overtime_dismiss';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

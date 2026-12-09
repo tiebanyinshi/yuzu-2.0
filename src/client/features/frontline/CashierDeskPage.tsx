@@ -60,6 +60,8 @@ import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
+import { useCashierDeskAway } from './cashierDeskAway';
+import { AwayListButton, CashierDeskAwayList } from './CashierDeskAwayList';
 
 export function CashierDeskPage() {
   const session = useSession();
@@ -550,6 +552,7 @@ export function CashierDeskPage() {
       return backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' });
     }
     if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
+    if (away.run(id, op.locked)) return; // 外出清单、几人一起外出、取消超时提醒（cashierDeskAway.ts）
     if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (id === 'undo') return goTab('trail');
     if (id === 'printonly' || (id === 'print' && !open)) return printPrebill(v);
@@ -1271,6 +1274,25 @@ export function CashierDeskPage() {
     shiftReady,
   });
   const { cmd: cmdTicket, ...ticketCmd } = useTicketDowngrade({ v, changeType: changeTicketType, askFor, refreshTeam }); // 门票一键降档（8.3.31 I16）
+  // 外出清单、几人一起外出、取消超时提醒、发卡台带来的外出（收银台改版 ⑤b CX30–CX37，cashierDeskAway.ts）
+  const away = useCashierDeskAway({
+    v,
+    open,
+    tags,
+    inStore,
+    now,
+    boardAt: board.dataUpdatedAt,
+    maxCents: board.data?.rules.tagDepositMaxCents,
+    askFor,
+    toast,
+    can,
+    staffName: session.staff.displayName,
+    shiftReady,
+    refreshTeam,
+    awayOp,
+    cmdAway,
+    select,
+  });
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
@@ -1297,6 +1319,7 @@ export function CashierDeskPage() {
           </span>
         )}
         <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
+        <AwayListButton away={away} />
         <TopUpButton topUp={topUp} />
       </header>
 
@@ -1317,6 +1340,7 @@ export function CashierDeskPage() {
           ...ticketCmd.pending,
           ...teamLeave.pending,
           ...groupBuy.pending,
+          ...away.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {
@@ -1431,6 +1455,7 @@ export function CashierDeskPage() {
           codeOf={codeOf}
           setRoomDlg={setRoomDlg}
           stream={{ select, payIds, stayIds, dueShown, recharge: setRechargeId, unlock: () => void billLock.unlock(payMates) }}
+          cover={away.listOpen ? <CashierDeskAwayList away={away} now={now} /> : null}
         />
 
         {/* 右：小票（勾选的手牌此刻计价） */}

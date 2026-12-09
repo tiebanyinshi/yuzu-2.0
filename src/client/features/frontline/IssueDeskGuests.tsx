@@ -21,6 +21,7 @@ import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
 import { VisitStatusChips } from '../frontdesk/parts';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
+import { awayDeskLink, issueDeskAwayAct } from './cashierDeskAway';
 import { stayMinutes, stayText, useGuestRules, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
 
 /** 右上：在店已登记（一组一行，主牌打头） */
@@ -366,7 +367,9 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
     { name: '改类型', run: (x) => void cardCategory(x) },
     { name: '换牌', run: (x) => void cardSwap(x) },
     { name: '同行调整', run: (x) => void cardGroup(x) },
-    { name: '外出 / 返回', run: (x) => void incident(x, x.awaySince ? 'return' : 'away', { note: '' }, x.awaySince ? '外出返回' : '临时外出') },
+    // 收银台改版 CX30：外出、返回都去收银台（锁牌外出 / 解锁），打开那张手牌就进那一问；发卡台不再只标外出、不锁牌。
+    // 只有升级前只标了外出、没锁牌的那几位还在这里点返回（清掉外出标记）
+    { name: '外出 / 返回', run: (x) => (issueDeskAwayAct(x) === 'legacy_return' ? void incident(x, 'return', { note: '' }, '外出返回') : navigate(awayDeskLink(x.id))) },
     { name: '异常处置', run: (x) => void cardIncident(x) },
     { name: '带到收银台', run: (x) => navigate(`${FRONTLINE_PATHS.cashier}?v=${x.id}`) },
     { name: '打单', run: (x) => (openPrebill(x) ? undefined : toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' })) },
