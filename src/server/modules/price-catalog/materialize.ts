@@ -105,13 +105,17 @@ const DRINK_GROUP = /酒|饮料|饮品|茶|咖啡/;
 
 /**
  * 覆盖餐厅原有的菜（迁移 990，数据集勾了 replace_dishes、整份同步时）：餐厅里（不含酒水）在用的菜，没对上这份价目表里在用的零点菜品的，
- * 一律下架（不删；已开的单照旧显示原名称、原价）。水吧、果吧、要技师的项目不动。调用方已锁住对接的收银项目；这里再按 id 升序锁要下架的那几个
+ * 一律下架（不删；已开的单照旧显示原名称、原价）。水吧、果吧、要技师的项目不动。
+ * 要下架的只从 locked 里挑：调用方在一开始就把对接的收银项目与这批候选合在一起按 id 升序锁上了，这里不再另锁一批
+ * （另锁一批会与菜品导入「全部 id 升序」交叉等待，审查 P1）；锁完以后别人新建的菜不在 locked 里，这一次不动
  */
-async function retireOtherDishes(tx: Tx, keep: Set<number>): Promise<{ itemId: number; name: string }[]> {
-  const rows = await tx<{ id: number; name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
+async function retireOtherDishes(tx: Tx, keep: Set<number>, locked: Set<number>): Promise<{ itemId: number; name: string }[]> {
+  const rows = (
+    await tx<{ id: number; name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
     SELECT i.id, i.name, i.category, i.dining_outlet, i.dining_group, k.name AS station_name
     FROM service_items i JOIN kitchen_stations k ON k.id = i.station_id
-    WHERE i.active AND NOT i.technician_required AND i.dish_deleted_at IS NULL ORDER BY i.id`;
+    WHERE i.active AND NOT i.technician_required AND i.dish_deleted_at IS NULL ORDER BY i.id`
+  ).filter((r) => locked.has(Number(r.id)));
   const outlets = await loadDiningOutlets(tx);
   const off = rows.filter((r) => {
     if (keep.has(Number(r.id))) return false;
@@ -120,7 +124,6 @@ async function retireOtherDishes(tx: Tx, keep: Set<number>): Promise<{ itemId: n
   });
   if (!off.length) return [];
   const ids = off.map((r) => Number(r.id));
-  await tx`SELECT id FROM service_items WHERE id IN ${tx(ids)} ORDER BY id FOR NO KEY UPDATE`;
   await tx`UPDATE service_items SET active = false, updated_at = clock_timestamp() WHERE id IN ${tx(ids)} AND active`;
   return off.map((r) => ({ itemId: Number(r.id), name: r.name }));
 }
@@ -189,8 +192,18 @@ export async function materializeCatalog(
   });
   const wanted = opts.keys ? new Set(opts.keys) : null;
   const links = new Map((await tx<{ entryKey: string; itemId: number }[]>`SELECT entry_key, item_id FROM price_catalog_links WHERE store_id = ${storeId}`).map((l) => [l.entryKey, Number(l.itemId)]));
-  // 已对接的收银项目按 id 升序先锁上（与 syncLinkedPrices、后台价目、菜品维护同一个顺序），再逐个改分类
-  if (links.size) await tx`SELECT id FROM service_items WHERE id IN ${tx([...links.values()])} ORDER BY id FOR NO KEY UPDATE`;
+  // 已对接的收银项目按 id 升序先锁上（与 syncLinkedPrices、后台价目、菜品维护同一个顺序），再逐个改分类。
+  // 勾了「覆盖餐厅原有的菜」的整份同步：可能要下架的那批（挂了档口、在用、不要技师的）也在这一次里一起按 id 升序锁上，不分两批
+  const replacing = !!opts.replaceDishes && !wanted;
+  const lockIds = new Set(links.values());
+  if (replacing) {
+    for (const r of await tx<{ id: number }[]>`
+      SELECT i.id FROM service_items i JOIN kitchen_stations k ON k.id = i.station_id
+      WHERE i.active AND NOT i.technician_required AND i.dish_deleted_at IS NULL`) {
+      lockIds.add(Number(r.id));
+    }
+  }
+  if (lockIds.size) await tx`SELECT id FROM service_items WHERE id IN ${tx([...lockIds])} ORDER BY id FOR NO KEY UPDATE`;
   // 已有同名收银项目的（名称不管空格、大小写，恰好一个在用、还没对接、价目表里也只有一项叫这个名字）对上它，不另建（与按名称自动对接同一条规则）
   const usedItems = new Set(links.values());
   const nameKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
@@ -214,7 +227,7 @@ export async function materializeCatalog(
   };
   // 图片、英文名、单位：新对上（新建或按名称对上）的菜写上；勾了「覆盖餐厅原有的菜」的整份同步时已经对接的也照这份写一遍。
   // 平时（导别的表、改一项价）切换不动已经对接的菜，免得把菜品管理、电子菜单里后来换的图又换回去
-  const overwrite = !!opts.replaceDishes && !wanted;
+  const overwrite = replacing;
   const dress = async (id: number, e: PriceCatalogEntry) => {
     if (e.sheet !== 'dish' || !sellable(e)) return;
     const changes = await dressDish(tx, id, e, opts.staffId);
@@ -305,9 +318,9 @@ export async function materializeCatalog(
       UPDATE service_items SET active = false, updated_at = clock_timestamp()
       WHERE catalog_managed AND active AND NOT (catalog_key = ANY(${keep}::text[]))`;
     // 覆盖餐厅原有的菜：留下的是对上这份价目表里在用的零点菜品的那几个，别的餐厅菜下架
-    if (opts.replaceDishes) {
+    if (replacing) {
       const live = new Set([...byKey].filter(([, { e }]) => e.sheet === 'dish' && sellable(e)).map(([k]) => k));
-      out.retired = await retireOtherDishes(tx, new Set([...links].filter(([k]) => live.has(k)).map(([, id]) => id)));
+      out.retired = await retireOtherDishes(tx, new Set([...links].filter(([k]) => live.has(k)).map(([, id]) => id)), lockIds);
     }
   }
   return out;
