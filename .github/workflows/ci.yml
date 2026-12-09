@@ -45,6 +45,11 @@ on:
         required: true
         type: string
 
+# 只读（CodeQL #1–#12，2026-12-09）：CI 只检出代码、读事件里的标签、用缓存与制品（这两样走运行时令牌，不用 GITHUB_TOKEN），
+# 不评论、不打标签、不推送；不写这一段时令牌的权限取仓库默认值，可能带写权限。要写的另开工作流（review-budget.yml、release-tag.yml）。
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
