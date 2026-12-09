@@ -101,7 +101,7 @@ const roomsSql = (db: Db) => db`
   SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, f.code AS floor_code
   FROM spaces sp JOIN floors f ON f.id = sp.floor_id`;
 
-function sessionView(s: SessionFact, tagCode: string, at: number): TerminalSession {
+function sessionView(s: SessionFact, tagCode: string, at: number, pauseId: number | null): TerminalSession {
   const serving = s.status === 'serving';
   return {
     id: Number(s.id),
@@ -120,6 +120,7 @@ function sessionView(s: SessionFact, tagCode: string, at: number): TerminalSessi
     createdAt: s.createdAt,
     startedAt: s.startedAt,
     pausedAt: s.pausedAt,
+    pauseId: s.pausedAt ? pauseId : null,
     pausedSeconds: s.pausedSeconds,
     plannedEnd: serving ? plannedEndIso(s, at) : null,
     unitPrice: s.unitPrice,
@@ -133,11 +134,18 @@ async function roomSessions(deps: Deps, spaceId: number): Promise<{ sessions: Te
   const facts = (await loadRoomFacts(deps.sql, await businessDate(deps.sql, deps, at), [spaceId])).get(spaceId);
   const sessions: TerminalSession[] = [];
   const visitIds: number[] = [];
+  const open = (facts?.guests ?? []).flatMap((g) => g.sessions.filter((s) => s.pausedAt).map((s) => Number(s.id)));
+  const pauses = new Map<number, number>();
+  if (open.length) {
+    const rows = await deps.sql<{ id: number; sessionId: number }[]>`
+      SELECT id, session_id FROM technician_session_pauses WHERE session_id = ANY(${open}::bigint[]) AND resumed_at IS NULL`;
+    for (const r of rows) pauses.set(Number(r.sessionId), Number(r.id));
+  }
   for (const g of facts?.guests ?? []) {
     visitIds.push(Number(g.visit.id));
     for (const s of g.sessions) {
       if (s.status === 'done' || (s.spaceId !== null && Number(s.spaceId) !== spaceId)) continue;
-      sessions.push(sessionView(s, g.visit.tagCode, at.getTime()));
+      sessions.push(sessionView(s, g.visit.tagCode, at.getTime(), pauses.get(Number(s.id)) ?? null));
     }
   }
   sessions.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
@@ -287,7 +295,9 @@ export async function terminalExtend(deps: Deps, sessionId: number, raw: unknown
 }
 
 const PauseInput = z.object({ clientKey, reason: reasonOf('暂停原因', MAX_TERMINAL_NOTE) });
-const ResumeInput = z.object({ clientKey, note: noteOf(MAX_TERMINAL_NOTE) });
+/** 恢复计时带上要恢复的是哪一次暂停（视图里的 pauseId）：只结束这一次——这一次早已结束（钟房先恢复了、下钟自动结束了）就什么都不做，
+ *  以后同一张钟又暂停了，旧的恢复请求原样重提也碰不到新的那一次（Codex 审查 #355） */
+const ResumeInput = z.object({ clientKey, pauseId: z.number('请刷新后再恢复').int().positive('请刷新后再恢复'), note: noteOf(MAX_TERMINAL_NOTE) });
 
 /** 锁住这间房的一张钟单（已拿技师队列锁）；不在这间房的拒绝 */
 async function lockRoomSession(tx: Tx, sessionId: number, spaceId: number | null) {
@@ -325,28 +335,34 @@ export async function terminalPause(deps: Deps, sessionId: number, raw: unknown,
 }
 
 /**
- * 恢复计时：终端（只能恢复自己这间房的）或钟房（spaceId 为 null，note 必填）。
- * 原样重提（同一个操作编号）不再恢复一次；已经不在暂停的（钟房先恢复了、下钟时自动结束了）直接算成功
+ * 恢复计时：终端（只能恢复自己这间房的）或钟房（spaceId 为 null，note 必填），都只结束请求里点名的那一次暂停。
+ * 原样重提（同一个操作编号）不再恢复一次；那一次已经结束的（钟房先恢复了、下钟时自动结束了）终端算成功、钟房说明没在暂停——
+ * 两种都不记操作编号，所以重提时照样按「那一次已结束」处理，不会去结束以后的另一次暂停
  */
 export async function resumeSession(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext, terminal: Bound | null): Promise<void> {
   const input = parse(ResumeInput, raw);
   if (!terminal && input.note.length < 2) throw unprocessable('NOTE_REQUIRED', '钟房替终端恢复计时，请写一句说明（至少 2 个字）', { field: 'note' });
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [done] = await tx<{ sessionId: number }[]>`SELECT session_id FROM technician_session_pauses WHERE resume_key = ${input.clientKey}`;
+    const [done] = await tx<{ id: number; sessionId: number }[]>`SELECT id, session_id FROM technician_session_pauses WHERE resume_key = ${input.clientKey}`;
     if (done) {
-      if (Number(done.sessionId) !== sessionId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一张钟单，请刷新后重试');
+      if (Number(done.sessionId) !== sessionId || Number(done.id) !== input.pauseId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一次暂停，请刷新后重试');
       return;
     }
     await lockQueue(tx);
     const s = await lockRoomSession(tx, sessionId, terminal?.spaceId ?? null);
+    // 钟单已锁：这张钟的暂停记录只在钟单锁里改，读到的就是现在的状态
+    const [p] = await tx<{ sessionId: number; resumedAt: string | null }[]>`
+      SELECT session_id, resumed_at FROM technician_session_pauses WHERE id = ${input.pauseId} AND store_id = ${currentStoreId()}`;
+    if (!p || Number(p.sessionId) !== sessionId) throw notFound('这一次暂停不存在，请刷新');
+    // 这一次已经结束（钟房先恢复了、下钟时自动结束了）：终端按恢复好了算；钟房那边说清楚，免得以为是自己恢复的
+    if (p.resumedAt) {
+      if (terminal) return;
+      throw conflict('NOT_PAUSED', `钟单 ${s.sessionNo} 这一次暂停已经结束了，请刷新`);
+    }
     const at = ctx.at ?? new Date();
     const seconds = await endPauseLocked(tx, Number(s.id), ctx.actor, at, terminal ? '' : `钟房恢复：${input.note}`, input.clientKey);
-    // 已经不在暂停（钟房先恢复了、下钟时自动结束了）：终端按恢复好了算；钟房那边说清楚，免得以为是自己恢复的
-    if (seconds === null) {
-      if (terminal) return;
-      throw conflict('NOT_PAUSED', `钟单 ${s.sessionNo} 没在暂停，请刷新`);
-    }
+    if (seconds === null) throw conflict('NOT_PAUSED', `钟单 ${s.sessionNo} 没在暂停，请刷新`);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'room_terminal_resume',
@@ -567,10 +583,12 @@ export async function adminView(deps: Deps, canBind: boolean): Promise<TerminalA
     ${requestsSql(sql)} WHERE r.store_id = ${store} AND (r.status = 'pending' OR r.handled_at > now() - interval '12 hours') ORDER BY (r.status = 'pending') DESC, r.id DESC LIMIT 60`;
   const calls = await sql<CallRow[]>`
     ${callsSql(sql)} WHERE c.store_id = ${store} AND (c.status IN ('pending', 'acked') OR c.closed_at > now() - interval '12 hours') ORDER BY (c.status IN ('pending', 'acked')) DESC, c.id DESC LIMIT 60`;
-  const paused = await sql<{ sessionId: number; sessionNo: string; roomCode: string | null; roomName: string | null; techNo: string; techName: string; pausedAt: string; reason: string | null }[]>`
-    SELECT s.id AS session_id, s.session_no, coalesce(sp.bed_no, sp.code) AS room_code, sp.display_name AS room_name, t.tech_no, t.name AS tech_name, s.paused_at,
-           (SELECT p.reason FROM technician_session_pauses p WHERE p.session_id = s.id AND p.resumed_at IS NULL) AS reason
+  const paused = await sql<
+    { sessionId: number; pauseId: number; sessionNo: string; roomCode: string | null; roomName: string | null; techNo: string; techName: string; pausedAt: string; reason: string }[]
+  >`
+    SELECT s.id AS session_id, p.id AS pause_id, s.session_no, coalesce(sp.bed_no, sp.code) AS room_code, sp.display_name AS room_name, t.tech_no, t.name AS tech_name, s.paused_at, p.reason
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id LEFT JOIN spaces sp ON sp.id = s.space_id
+    JOIN technician_session_pauses p ON p.session_id = s.id AND p.resumed_at IS NULL
     WHERE s.store_id = ${store} AND s.paused_at IS NOT NULL
     ORDER BY s.paused_at`;
   let bindable: TerminalAdminView['bindable'] = null;
@@ -597,11 +615,12 @@ export async function adminView(deps: Deps, canBind: boolean): Promise<TerminalA
     calls: calls.map(callView),
     paused: paused.map((p) => ({
       sessionId: Number(p.sessionId),
+      pauseId: Number(p.pauseId),
       sessionNo: p.sessionNo,
       roomLabel: p.roomCode ? spaceLabel(p.roomCode, p.roomName) : '（没记房间）',
       techLabel: `${p.techNo} 号 ${p.techName}`,
       pausedAt: p.pausedAt,
-      reason: p.reason ?? '',
+      reason: p.reason,
     })),
     bindable,
   };

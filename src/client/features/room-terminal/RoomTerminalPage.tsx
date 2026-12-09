@@ -38,7 +38,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Spinner } from '../../components/ui';
 import { Dialog } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
-import { callOp, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
+import { callOp, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
 
 const POLL_MS = 5_000;
 const CALL_TYPE_LABELS: Record<TerminalSession['callType'], string> = { designated: '点钟', rotation: '轮钟', call: '叫钟' };
@@ -79,7 +79,11 @@ export function RoomTerminalPage() {
   const [dialog, setDialog] = useState<null | 'extend' | 'pause' | 'call' | 'bill' | 'more'>(null);
   const [undo, setUndo] = useState<{ session: TerminalSession; left: number } | null>(null);
   const speech = useSpeech();
-  const pending = terminalOps.useOps().filter((o) => o.staffId === staffId);
+  const allPending = terminalOps.useOps();
+  const pending = allPending.filter((o) => o.staffId === staffId);
+  // 正在发的加钟（本机记录在发出去的这段时间不列在「结果待确认」里）
+  const [extending, setExtending] = useState<number | null>(null);
+  const extendBlocked = (sessionId: number) => extendBlockedBy(sessionId, { counting: undo !== null, sending: extending !== null, pending: allPending });
 
   const load = useCallback(async (isLive: () => boolean = () => true) => {
     try {
@@ -121,7 +125,8 @@ export function RoomTerminalPage() {
     if (undo.left <= 0) {
       const s = undo.session;
       setUndo(null);
-      void send(extendOp(s.id, s.unitPrice!, staffId), `已加钟：${s.itemName} ${s.perClockMinutes} 分钟，${formatYuan(s.unitPrice!)} 记到客人手牌`);
+      setExtending(s.id);
+      void send(extendOp(s.id, s.unitPrice!, staffId), `已加钟：${s.itemName} ${s.perClockMinutes} 分钟，${formatYuan(s.unitPrice!)} 记到客人手牌`).finally(() => setExtending(null));
       return;
     }
     undoTimer.current = window.setTimeout(() => setUndo((u) => (u ? { ...u, left: u.left - 1 } : u)), 1000);
@@ -248,10 +253,10 @@ export function RoomTerminalPage() {
             <ServingPanel
               s={current}
               serverTime={view.serverTime}
-              busy={!!undo}
+              busy={extendBlocked(current.id)}
               onExtend={() => setDialog('extend')}
               onPause={() => setDialog('pause')}
-              onResume={() => void send(resumeOp(current.id, staffId), '已恢复计时')}
+              onResume={() => current.pauseId !== null && void send(resumeOp(current.id, current.pauseId, staffId), '已恢复计时')}
               onMore={() => setDialog('more')}
             />
           )}
@@ -351,6 +356,7 @@ export function RoomTerminalPage() {
           onClose={() => setDialog(null)}
           onConfirm={() => {
             setDialog(null);
+            if (extendBlocked(current.id)) return say('warning', '上一笔加钟还没确认，请先在上方「结果待确认」里原样重新提交核对');
             setNotice(null);
             setUndo({ session: current, left: EXTEND_UNDO_SECONDS });
           }}

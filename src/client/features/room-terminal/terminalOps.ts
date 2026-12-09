@@ -27,7 +27,7 @@ export function terminalOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'bo
     const [, id, what] = s;
     if (what === 'extend') return only(b, ['clientKey', 'expectedTotal']) && posInt(b.expectedTotal) ? `加钟（钟单 #${id}，${formatYuan(b.expectedTotal as number)}）` : null;
     if (what === 'pause') return only(b, ['clientKey', 'reason']) && text(b.reason, MAX_TERMINAL_NOTE) ? `暂停计时（钟单 #${id}：${b.reason as string}）` : null;
-    return only(b, ['clientKey', 'note']) && text(b.note, MAX_TERMINAL_NOTE) ? `恢复计时（钟单 #${id}）` : null;
+    return only(b, ['clientKey', 'pauseId', 'note']) && posInt(b.pauseId) && text(b.note, MAX_TERMINAL_NOTE) ? `恢复计时（钟单 #${id}）` : null;
   }
   if (op.url === '/api/room-terminal/requests') {
     if (!only(b, ['clientKey', 'sessionId', 'kind', 'reason', 'detail']) || !posInt(b.sessionId)) return null;
@@ -50,9 +50,20 @@ const op = (url: string, body: Body, staffId: number): NewOp => {
   return { key, method: 'POST', url, body: full, summary: terminalOpLabel({ key, method: 'POST', url, body: full }) ?? '', staffId };
 };
 
-export const extendOp = (sessionId: number, expectedTotal: number, staffId: number) => op(`/api/room-terminal/sessions/${sessionId}/extend`, { expectedTotal }, staffId);
+export const extendOp = (sessionId: number, expectedTotal: number, staffId: number) => op(extendUrl(sessionId), { expectedTotal }, staffId);
 export const pauseOp = (sessionId: number, reason: string, staffId: number) => op(`/api/room-terminal/sessions/${sessionId}/pause`, { reason }, staffId);
-export const resumeOp = (sessionId: number, staffId: number) => op(`/api/room-terminal/sessions/${sessionId}/resume`, { note: '' }, staffId);
+/** 恢复计时带上要恢复的那一次暂停：只结束这一次，旧请求重提碰不到以后的暂停 */
+export const resumeOp = (sessionId: number, pauseId: number, staffId: number) => op(`/api/room-terminal/sessions/${sessionId}/resume`, { pauseId, note: '' }, staffId);
+/** 一张钟加钟的地址（本机记录按它找这张钟有没有没确认的加钟） */
+export const extendUrl = (sessionId: number) => `/api/room-terminal/sessions/${sessionId}/extend`;
 export const requestOp = (sessionId: number, kind: TerminalRequestKind, reason: string, detail: string, staffId: number) =>
   op('/api/room-terminal/requests', { sessionId, kind, reason, detail }, staffId);
 export const callOp = (target: ServiceCallTarget, note: string, staffId: number) => op('/api/room-terminal/calls', { target, note }, staffId);
+
+/**
+ * 这张钟现在能不能再加钟（Codex 审查 #355）：5 秒倒计时里、正在发、或者本机还有这张钟没确认的加钟，都不能——
+ * 没确认以前再点是另一个操作编号的新一笔，上一笔要是已经记上了就记了两次账；只能先在「结果待确认」里原样重提核对。
+ */
+export function extendBlocked(sessionId: number, state: { counting: boolean; sending: boolean; pending: readonly Pick<LocalOp, 'url'>[] }): boolean {
+  return state.counting || state.sending || state.pending.some((o) => o.url === extendUrl(sessionId));
+}

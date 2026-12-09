@@ -183,10 +183,12 @@ describe('到房上钟', () => {
     const cs = clock.sessions.find((x) => x.id === g.sessionId)!;
     expect(cs.pausedAt).not.toBeNull();
     expect(Date.parse(cs.plannedEnd) - Date.parse(before.plannedEnd!)).toBeGreaterThanOrEqual(10 * 60_000);
+    const pauseId = (await view()).sessions.find((x) => x.id === g.sessionId)!.pauseId!;
+    expect(pauseId).toBeGreaterThan(0);
     const rkey = randomUUID();
-    const r = await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: rkey, note: '' });
+    const r = await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: rkey, pauseId, note: '' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect((await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: rkey, note: '' })).status).toBe(200);
+    expect((await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: rkey, pauseId, note: '' })).status).toBe(200);
     const s = r.body.sessions.find((x) => x.id === g.sessionId)!;
     expect(s.pausedAt).toBeNull();
     expect(s.pausedSeconds).toBeGreaterThanOrEqual(600);
@@ -256,13 +258,41 @@ describe('申请交钟房、钟房替终端恢复、呼叫服务', () => {
   it('钟房替终端恢复计时：要写说明；别的房间的终端不能恢复这一张', async () => {
     expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/start`, { technicianId: tech['02'], tagCode: g.tagCode })).status).toBe(200);
     expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/pause`, { clientKey: randomUUID(), reason: '客人临时休息' })).status).toBe(200);
-    expect((await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), note: '' })).body.error!.code).toBe('SESSION_NOT_IN_ROOM');
-    expect((await term(ctx.clerk, 'POST', `/api/room-terminals/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), note: '' })).status).toBe(422);
-    const r = await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), note: '技师忘了点' });
+    const pauseId = (await adminView()).paused.find((x) => x.sessionId === g.sessionId)!.pauseId;
+    expect((await view(rt2)).sessions.find((x) => x.id === g.sessionId)!.pauseId).toBe(pauseId);
+    expect((await term(rt1, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId, note: '' })).body.error!.code).toBe('SESSION_NOT_IN_ROOM');
+    expect((await term(ctx.clerk, 'POST', `/api/room-terminals/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId, note: '' })).body.error!.code).toBe('NOTE_REQUIRED');
+    const r = await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId, note: '技师忘了点' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.paused).toHaveLength(0);
     const [p] = await ctx.sql<{ resumeNote: string; resumedBy: number }[]>`SELECT resume_note, resumed_by FROM technician_session_pauses WHERE session_id = ${g.sessionId}`;
     expect(p).toMatchObject({ resumeNote: '钟房恢复：技师忘了点', resumedBy: ctx.clerkId });
+  });
+
+  // 重点观察：恢复请求只结束点名的那一次暂停；来源 PR #355 Codex 第 1 轮 P1
+  it('旧的恢复请求重提碰不到以后的暂停：终端那次没生效（钟房先恢复了）、钟房那次已恢复，重提都不结束新的一次', async () => {
+    const old = (await ctx.sql<{ id: number }[]>`SELECT id FROM technician_session_pauses WHERE session_id = ${g.sessionId} ORDER BY id DESC LIMIT 1`)[0]!.id;
+    // 终端点恢复时钟房已经先恢复了：算成功、不记编号
+    const tkey = randomUUID();
+    expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: tkey, pauseId: Number(old), note: '' })).status).toBe(200);
+    // 同一张钟又暂停了一次
+    expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/pause`, { clientKey: randomUUID(), reason: '客人接电话' })).status).toBe(200);
+    const fresh = (await view(rt2)).sessions.find((x) => x.id === g.sessionId)!;
+    expect(fresh.pauseId).not.toBe(Number(old));
+    // 终端原样重提上次那一笔：照旧成功，但新的这一次还在暂停
+    expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: tkey, pauseId: Number(old), note: '' })).status).toBe(200);
+    // 钟房那边上一次恢复的回答丢了、换个编号再点（还是指着旧的那一次）：说明已经结束，也不碰新的
+    expect((await term(ctx.clerk, 'POST', `/api/room-terminals/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId: Number(old), note: '技师忘了点' })).body.error!.code).toBe(
+      'NOT_PAUSED',
+    );
+    const still = (await view(rt2)).sessions.find((x) => x.id === g.sessionId)!;
+    expect(still.pausedAt).not.toBeNull();
+    expect(still.pauseId).toBe(fresh.pauseId);
+    // 别的钟单的暂停编号不认
+    expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId: 999999, note: '' })).status).toBe(404);
+    // 指着新的那一次才恢复
+    expect((await term(rt2, 'POST', `/api/room-terminal/sessions/${g.sessionId}/resume`, { clientKey: randomUUID(), pauseId: fresh.pauseId, note: '' })).status).toBe(200);
+    expect((await view(rt2)).sessions.find((x) => x.id === g.sessionId)!.pausedAt).toBeNull();
   });
 
   it('呼叫服务：同一处没完成的不重复；原样重提拿回原来那一个；前台响应、完成；终端取消', async () => {

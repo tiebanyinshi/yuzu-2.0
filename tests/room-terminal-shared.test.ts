@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { pausedMsAt, plannedEndIso, plannedEndMs } from '../src/shared/clockroom';
 import { maskTag } from '../src/shared/room-terminal';
-import { terminalOpLabel } from '../src/client/features/room-terminal/terminalOps';
+import { extendBlocked, extendOp, terminalOpLabel } from '../src/client/features/room-terminal/terminalOps';
 import { homeIsRoomTerminal } from '../src/client/lib/landing';
 import { type Permission, permissionsOf, ROLES } from '../src/shared/permissions';
 
@@ -43,7 +43,7 @@ describe('终端本机记录只认这几种请求', () => {
   it('认得的：加钟、暂停、恢复、申请、呼叫；说明按内容生成', () => {
     expect(ok('/api/room-terminal/sessions/12/extend', { expectedTotal: 19800 })).toBe('加钟（钟单 #12，¥198.00）');
     expect(ok('/api/room-terminal/sessions/12/pause', { reason: '客人去洗手间' })).toBe('暂停计时（钟单 #12：客人去洗手间）');
-    expect(ok('/api/room-terminal/sessions/12/resume', { note: '' })).toBe('恢复计时（钟单 #12）');
+    expect(ok('/api/room-terminal/sessions/12/resume', { pauseId: 7, note: '' })).toBe('恢复计时（钟单 #12）');
     expect(ok('/api/room-terminal/requests', { sessionId: 12, kind: 'void', reason: '客人临时有事', detail: '' })).toBe('申请退钟（钟单 #12：客人临时有事）');
     expect(ok('/api/room-terminal/calls', { target: 'bar', note: '续一壶茶' })).toBe('呼叫水吧（续一壶茶）');
   });
@@ -52,6 +52,8 @@ describe('终端本机记录只认这几种请求', () => {
     expect(ok('/api/frontdesk/checkouts', { expectedTotal: 1 })).toBeNull();
     expect(ok('/api/room-terminal/sessions/12/extend', { expectedTotal: 19800, itemId: 3 })).toBeNull();
     expect(ok('/api/room-terminal/sessions/12/extend', { expectedTotal: -1 })).toBeNull();
+    // 恢复计时要指明哪一次暂停（旧格式不带的不认）
+    expect(ok('/api/room-terminal/sessions/12/resume', { note: '' })).toBeNull();
     expect(ok('/api/room-terminal/requests', { sessionId: 12, kind: 'refund', reason: '退钱', detail: '' })).toBeNull();
     expect(ok('/api/room-terminal/calls', { target: 'manager', note: '' })).toBeNull();
     expect(terminalOpLabel({ key: KEY, method: 'POST', url: '/api/room-terminal/calls', body: { clientKey: 'x', target: 'bar', note: '' } })).toBeNull();
@@ -69,5 +71,20 @@ describe('登录后直接进包房终端的账号', () => {
   });
   it('别的岗位都不会被带进终端：店主虽然有这项权限，照旧进会员工作台', () => {
     for (const role of ROLES.filter((r) => r !== 'room_terminal')) expect(homeIsRoomTerminal(canOf(role)), role).toBe(false);
+  });
+});
+
+// 重点观察：上一笔加钟没确认不能再加；来源 PR #355 Codex 第 1 轮 P1
+describe('上一笔加钟没确认，不能再加一笔', () => {
+  const idle = { counting: false, sending: false, pending: [] };
+  it('倒计时里、正在发都不能再加', () => {
+    expect(extendBlocked(12, idle)).toBe(false);
+    expect(extendBlocked(12, { ...idle, counting: true })).toBe(true);
+    expect(extendBlocked(12, { ...idle, sending: true })).toBe(true);
+  });
+  it('本机还有这张钟没确认的加钟：不能再加；别的钟的、别的操作不挡', () => {
+    expect(extendBlocked(12, { ...idle, pending: [extendOp(12, 19800, 1)] })).toBe(true);
+    expect(extendBlocked(12, { ...idle, pending: [extendOp(13, 19800, 1)] })).toBe(false);
+    expect(extendBlocked(12, { ...idle, pending: [{ url: '/api/room-terminal/sessions/12/pause' }] })).toBe(false);
   });
 });

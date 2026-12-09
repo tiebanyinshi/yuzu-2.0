@@ -74,6 +74,8 @@ export interface TerminalSession {
   startedAt: string | null;
   /** 正在暂停的这一次从什么时候起；没在暂停为 null */
   pausedAt: string | null;
+  /** 正在暂停的这一次的编号（恢复计时要带上：只结束这一次，旧的恢复请求重提碰不到以后的暂停）；没在暂停为 null */
+  pauseId: number | null;
   /** 已结束的几次暂停一共多少秒 */
   pausedSeconds: number;
   /** 计划下钟（含暂停顺延到此刻）；没上钟为 null */
@@ -173,7 +175,7 @@ export interface TerminalAdminView {
   requests: TerminalAdminRequest[];
   calls: ServiceCall[];
   /** 正在暂停的钟（钟房能替终端恢复） */
-  paused: { sessionId: number; sessionNo: string; roomLabel: string; techLabel: string; pausedAt: string; reason: string }[];
+  paused: { sessionId: number; pauseId: number; sessionNo: string; roomLabel: string; techLabel: string; pausedAt: string; reason: string }[];
   /** 绑定用（有「维护技师名册」权限才给）：还没绑房间的「包房终端」账号、还没绑终端的技师房 */
   bindable: { accounts: { id: number; username: string; displayName: string }[]; rooms: TerminalRoom[] } | null;
 }

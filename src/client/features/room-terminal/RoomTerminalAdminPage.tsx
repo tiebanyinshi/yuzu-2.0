@@ -29,7 +29,7 @@ export function RoomTerminalAdminPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [reject, setReject] = useState<number | null>(null);
-  const [resume, setResume] = useState<number | null>(null);
+  const [resume, setResume] = useState<{ sessionId: number; pauseId: number } | null>(null);
   const [binding, setBinding] = useState(false);
   const [busy, setBusy] = useState(false);
   const now = useServerNow(view?.serverTime, 30_000);
@@ -300,7 +300,13 @@ export function RoomTerminalAdminPage() {
                           </p>
                         </div>
                         {dispatch && (
-                          <Button size="sm" variant="secondary" icon={<Play className="size-3.5" aria-hidden />} disabled={busy} onClick={() => setResume(p.sessionId)}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={<Play className="size-3.5" aria-hidden />}
+                            disabled={busy}
+                            onClick={() => setResume({ sessionId: p.sessionId, pauseId: p.pauseId })}
+                          >
                             恢复计时
                           </Button>
                         )}
@@ -333,7 +339,9 @@ export function RoomTerminalAdminPage() {
         confirmLabel="恢复计时"
         busy={busy}
         onClose={() => setResume(null)}
-        onConfirm={async (note) => (await act(`/api/room-terminals/sessions/${resume}/resume`, { clientKey: uuid(), note }, '已恢复计时')) && setResume(null)}
+        onConfirm={async (note) =>
+          resume && (await act(`/api/room-terminals/sessions/${resume.sessionId}/resume`, { clientKey: uuid(), pauseId: resume.pauseId, note }, '已恢复计时')) && setResume(null)
+        }
       />
       {view?.bindable && (
         <BindDialog
