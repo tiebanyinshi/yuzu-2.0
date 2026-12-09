@@ -36,9 +36,13 @@ export function pendingRequests(): Pending[] {
     return [];
   }
 }
-/** 结果确实不明、要人处理的那几笔（不含正在发的） */
+/**
+ * 结果确实不明、要人处理的那几笔（不含本页正在发的）。本机存着、本页又没在发的都算：
+ * 页面关掉、刷新时还在发的那一笔来不及标「待确认」，原来既不显示、也不拦新写入，重新填一遍就是新编号（可能重复建档），
+ * 原请求（会员资料）也一直留在这台电脑上没人处理（2026-12-09 查 CodeQL #37 时发现；tests/concierge-client.test.ts）。
+ */
 export function unresolvedPending(): Pending[] {
-  return pendingRequests().filter((p) => p.uncertain && !inFlight.has(p.requestId));
+  return pendingRequests().filter((p) => !inFlight.has(p.requestId));
 }
 function changed() {
   window.dispatchEvent(new Event('concierge-pending-changed'));
@@ -173,7 +177,8 @@ export async function conciergeFetch(url: string, init: RequestInit = {}): Promi
     const operation: Pending = {
       ...body,
       createdAt: previous?.createdAt || new Date().toISOString(),
-      uncertain: !!previous?.uncertain,
+      // 本机已经存着这个编号：要么上次没有明确结果，要么页面关掉时还在发，都是结果不明（被明确拒绝也先不删）
+      uncertain: !!previous,
     };
     putPending(operation);
     inFlight.add(operation.requestId);

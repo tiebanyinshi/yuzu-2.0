@@ -109,6 +109,17 @@ describe('管家持久操作编号与按需详情', () => {
     expect(seenWhileSending).toBe(0);
     expect(unresolvedPending().map((p) => p.requestId)).toEqual(['original-id']);
   });
+  it('页面关掉时还在发的那一笔（本机存着、没来得及标待确认）：再打开也算结果待确认，拦新写入；原编号重提被拒绝也不删', async () => {
+    // 发之前存下的样子：有编号与原请求，没有 uncertain；本页没在发（新打开的页面）
+    storage.set(`yuzu:concierge:pending:${actor}`, JSON.stringify([{ ...JSON.parse(input().body), createdAt: '2026-12-09T05:00:00.000Z' }]));
+    expect(unresolvedPending().map((p) => p.requestId)).toEqual(['original-id']);
+    const other = { method: 'POST', body: JSON.stringify({ requestId: 'second-id', action: 'createMember', payload: { name: '合成客户', cardNo: 'QA' } }) };
+    await expect(conciergeFetch('/api/concierge/workspace', other)).rejects.toThrow('尚未发送');
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockRejectedValueOnce(new ApiError(409, 'CONFLICT', 'rejected'));
+    await expect(conciergeFetch('/api/concierge/workspace', input())).rejects.toThrow();
+    expect(pendingRequests().map((p) => [p.requestId, p.uncertain])).toEqual([['original-id', true]]);
+  });
   it('有一笔结果待确认时，不发新的写入（换个编号重新填一遍也不行）；原编号原样重试可以', async () => {
     mocks.request.mockRejectedValueOnce(new UncertainError('timeout'));
     await expect(conciergeFetch('/api/concierge/workspace', input())).rejects.toThrow();
