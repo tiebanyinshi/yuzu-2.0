@@ -10,6 +10,9 @@
 //   · 摄像头打不开（店主 2026-12-07，商米终端的 QQ 浏览器上「摄像头打不开」，WebRTC 测试页却能开）：按浏览器给的错误分开写原因
 //     （没给权限、被别的应用占着、没找到、断开了），带上错误名与浏览器内核版本；带尺寸、朝向要求开不了的再不带要求开一次；
 //     加「重新打开摄像头」按钮——有的浏览器只在点过屏幕以后才让网页用摄像头，原来打不开只能拔插摄像头重试。
+//   · 还是打不开（店主 2026-12-09，同一台终端写出 NotAllowedError，「重新打开摄像头」是一个白块、看不见字，第 11.5 节）：
+//     按钮自己写明底色与字色；点它时在点按的这一下里直接申请摄像头（不等页面重画）；没给权限的再查浏览器记着的网站权限，
+//     记成「拒绝」的写明要去网站设置里改，网站权限已允许的写明去查系统给浏览器的相机权限；网站权限改成允许时自己重开。
 // 画面只交给门店系统、终端上不存。摄像头要 https（或本机）才能开；打不开时这一块写明原因，扫码照旧。
 
 import { useEffect, useRef, useState } from 'react';
@@ -35,15 +38,20 @@ function grab(video: HTMLVideoElement): string {
 
 type CamState = 'starting' | 'ready' | 'unsupported' | 'denied';
 
-/** 摄像头打不开的原因：denied 没给权限、busy 被别的应用占着、missing 没找到、ended 用着用着断开了、other 别的 */
-export type CameraTrouble = 'denied' | 'busy' | 'missing' | 'ended' | 'other';
-/** 按 getUserMedia 失败时浏览器给的错误名分（纯函数，用例里核对）；老内核的旧名字（PermissionDeniedError 等）也认 */
-export function cameraTrouble(name: string): Exclude<CameraTrouble, 'ended'> {
+/**
+ * 摄像头打不开的原因：没给权限的分三种——blocked 浏览器记着「不让本网站用」、system 网站权限是允许的却还是不让（系统没给浏览器相机权限）、
+ * denied 别的（没问就拒了、问了没点允许）；busy 被别的应用占着、missing 没找到、ended 用着用着断开了、other 别的
+ */
+export type CameraTrouble = 'blocked' | 'system' | 'denied' | 'busy' | 'missing' | 'ended' | 'other';
+/** 没给权限的错误名；老内核的旧名字也认 */
+const NOT_ALLOWED = new Set(['NotAllowedError', 'PermissionDeniedError', 'SecurityError']);
+/**
+ * 按 getUserMedia 失败时浏览器给的错误名分（纯函数，用例里核对）；老内核的旧名字（PermissionDeniedError 等）也认。
+ * permission 是浏览器记着的本网站摄像头权限（Permissions API 查到的 granted / denied / prompt；查不了是空）
+ */
+export function cameraTrouble(name: string, permission = ''): Exclude<CameraTrouble, 'ended'> {
+  if (NOT_ALLOWED.has(name)) return permission === 'denied' ? 'blocked' : permission === 'granted' ? 'system' : 'denied';
   switch (name) {
-    case 'NotAllowedError':
-    case 'PermissionDeniedError':
-    case 'SecurityError':
-      return 'denied';
     case 'NotReadableError':
     case 'TrackStartError':
     case 'AbortError':
@@ -58,7 +66,9 @@ export function cameraTrouble(name: string): Exclude<CameraTrouble, 'ended'> {
   }
 }
 const TROUBLE_TEXT: Record<CameraTrouble, string> = {
-  denied: '浏览器没让用摄像头：在浏览器的网站权限里允许本网站用摄像头，再点「重新打开摄像头」',
+  blocked: '浏览器记住了「不让本网站用摄像头」：到浏览器的网站设置里把本网站的摄像头改成允许（或清除本网站的权限），再点「重新打开摄像头」',
+  system: '本网站的摄像头权限是允许的，浏览器还是用不了：到安卓「设置 → 应用」里给这个浏览器打开相机权限，再点「重新打开摄像头」',
+  denied: '浏览器没让用摄像头：点「重新打开摄像头」，浏览器问能不能用摄像头时点「允许」',
   busy: '摄像头被别的应用占着：关掉别的在用摄像头的页面或应用，再点「重新打开摄像头」',
   missing: '没找到摄像头：检查摄像头插好了没有，再点「重新打开摄像头」',
   ended: '摄像头断开了：检查摄像头插好了没有（插回来会自己重开）',
@@ -67,6 +77,19 @@ const TROUBLE_TEXT: Record<CameraTrouble, string> = {
 /** 错误名：标准的是 DOMException，老内核给的是带 name 的普通对象 */
 function errorName(e: unknown): string {
   return e && typeof e === 'object' && 'name' in e && typeof e.name === 'string' ? e.name : '';
+}
+/** 浏览器记着的本网站摄像头权限；老内核没有 Permissions API、不认 camera 的回空 */
+async function cameraPermission(): Promise<PermissionStatus | null> {
+  try {
+    return (await navigator.permissions?.query({ name: 'camera' as PermissionName })) ?? null;
+  } catch {
+    return null;
+  }
+}
+const PERMISSION_TEXT: Record<string, string> = { granted: '网站权限：允许', denied: '网站权限：拒绝', prompt: '网站权限：要问' };
+/** 摄像头打不开时写在那一块最底下的一行（纯函数，用例里核对）：错误名 · 网站权限 · 浏览器内核，排查用 */
+export function troubleDetail(name: string, permission: string, ua: string): string {
+  return [name, PERMISSION_TEXT[permission] ?? '', browserCore(ua)].filter(Boolean).join(' · ');
 }
 /** 浏览器内核（摄像头打不开时写在那一块里，排查老终端用；纯函数，用例里核对）：「Chrome 74」，QQ 浏览器的 X5 内核加一句 */
 export function browserCore(ua: string): string {
@@ -142,6 +165,52 @@ export function sameCamera<T extends { deviceId: string; label: string }>(list: 
   return at && named.includes(at) ? at : null;
 }
 
+/** 打开摄像头：记住的那个优先，开不了用默认的；带尺寸、朝向要求开不了的不带要求再开一次 */
+interface OpenedCamera {
+  stream: MediaStream;
+  list: MediaDeviceInfo[];
+}
+const CAMERA_SIZE = { width: { ideal: 640 }, height: { ideal: 480 } };
+const notAllowed = (e: unknown) => NOT_ALLOWED.has(errorName(e));
+/**
+ * 第一次申请摄像头是同步发出的（async 函数在第一个 await 之前同步执行）：点「重新打开摄像头」时在点按的这一下里调用，
+ * 浏览器认得这是点出来的申请（有的浏览器只在点过以后才问「是否允许」）
+ */
+async function openCamera(cameraPref: { current: CameraPref | null }): Promise<OpenedCamera> {
+  const md = navigator.mediaDevices;
+  const openOne = (id?: string) => md.getUserMedia({ video: id ? { deviceId: { exact: id }, ...CAMERA_SIZE } : { facingMode: 'user', ...CAMERA_SIZE }, audio: false });
+  const idOf = (s: MediaStream) => s.getVideoTracks()[0]?.getSettings().deviceId;
+  const pref = cameraPref.current;
+  // 记住的那个摄像头不在了（拔了、换了）：用默认的；没给权限的不再换着试（免得接连问两次）
+  const keep = (e: unknown) => {
+    if (notAllowed(e)) throw e;
+    return null;
+  };
+  // 带尺寸、朝向要求开不了的（有的老内核、外接 USB 摄像头认不了这些要求）：不带要求再开一次
+  let s =
+    (pref ? await openOne(pref.id).catch(keep) : null) ??
+    (await openOne().catch((e: unknown) => {
+      if (notAllowed(e)) throw e;
+      return md.getUserMedia({ video: true, audio: false });
+    }));
+  // 给了权限以后才拿得到摄像头的名字
+  const list = (await md.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'videoinput' && d.deviceId);
+  // 记住的那个换了编号（浏览器清过数据）：按名字找回来，编号记成新的
+  const found = pref && idOf(s) !== pref.id ? sameCamera(list, pref) : null;
+  if (pref && found && found.deviceId !== idOf(s)) {
+    const again = await openOne(found.deviceId).catch(() => null);
+    if (again) {
+      s.getTracks().forEach((t) => t.stop());
+      s = again;
+    }
+  }
+  if (pref && found && idOf(s) === found.deviceId) {
+    cameraPref.current = { ...pref, id: found.deviceId, index: list.indexOf(found) };
+    writePref(CAMERA_PREF, JSON.stringify(cameraPref.current));
+  }
+  return { stream: s, list };
+}
+
 const HINT_TEXT: Record<AutoHint, string> = {
   none: '站到摄像头前，自动刷脸',
   far: '请靠近一点',
@@ -177,8 +246,10 @@ export function FacePanel({
 }) {
   const video = useRef<HTMLVideoElement | null>(null);
   const [cam, setCam] = useState<CamState>('starting');
-  /** 打不开时：哪一种、浏览器给的错误名 */
-  const [trouble, setTrouble] = useState<{ kind: CameraTrouble; name: string } | null>(null);
+  /** 打不开时：哪一种、浏览器给的错误名、浏览器记着的网站权限 */
+  const [trouble, setTrouble] = useState<{ kind: CameraTrouble; name: string; permission: string } | null>(null);
+  /** 点「重新打开摄像头」时在点按里发出的那次申请，交给下面重开摄像头的那一段接着用 */
+  const handoff = useRef<Promise<OpenedCamera> | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const cameraPref = useRef<CameraPref | null>(readCameraPref());
@@ -201,41 +272,16 @@ export function FacePanel({
     }
     let stream: MediaStream | null = null;
     let stopped = false;
+    let permission: PermissionStatus | null = null;
+    // 在网站设置里把摄像头改成允许了：自己重开
+    const onPermission = () => {
+      if (!stopped && permission?.state === 'granted') setPlug((n) => n + 1);
+    };
     setCam('starting');
     setTrouble(null);
-    const size = { width: { ideal: 640 }, height: { ideal: 480 } };
-    const md = navigator.mediaDevices;
-    const openOne = (id?: string) => md.getUserMedia({ video: id ? { deviceId: { exact: id }, ...size } : { facingMode: 'user', ...size }, audio: false });
-    const inputs = async () => (await md.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'videoinput' && d.deviceId);
-    const idOf = (s: MediaStream) => s.getVideoTracks()[0]?.getSettings().deviceId;
-    const openCamera = async (): Promise<{ stream: MediaStream; list: MediaDeviceInfo[] }> => {
-      const pref = cameraPref.current;
-      // 记住的那个摄像头不在了（拔了、换了）：用默认的
-      // 带尺寸、朝向要求开不了的（有的老内核、外接 USB 摄像头认不了这些要求）：不带要求再开一次；没给权限的不用再试
-      let s =
-        (pref ? await openOne(pref.id).catch(() => null) : null) ??
-        (await openOne().catch((e: unknown) => {
-          if (cameraTrouble(errorName(e)) === 'denied') throw e;
-          return md.getUserMedia({ video: true, audio: false });
-        }));
-      // 给了权限以后才拿得到摄像头的名字
-      const list = await inputs();
-      // 记住的那个换了编号（浏览器清过数据）：按名字找回来，编号记成新的
-      const found = pref && idOf(s) !== pref.id ? sameCamera(list, pref) : null;
-      if (pref && found && found.deviceId !== idOf(s)) {
-        const again = await openOne(found.deviceId).catch(() => null);
-        if (again) {
-          s.getTracks().forEach((t) => t.stop());
-          s = again;
-        }
-      }
-      if (pref && found && idOf(s) === found.deviceId) {
-        cameraPref.current = { ...pref, id: found.deviceId, index: list.indexOf(found) };
-        writePref(CAMERA_PREF, JSON.stringify(cameraPref.current));
-      }
-      return { stream: s, list };
-    };
-    void openCamera()
+    const opening = handoff.current ?? openCamera(cameraPref);
+    handoff.current = null;
+    void opening
       .then(async ({ stream: s, list }) => {
         if (stopped) {
           s.getTracks().forEach((t) => t.stop());
@@ -245,7 +291,7 @@ export function FacePanel({
         // 摄像头被拔掉：这一块写「摄像头打不开」，插回来（devicechange）再开
         s.getVideoTracks()[0]?.addEventListener('ended', () => {
           if (stopped) return;
-          setTrouble({ kind: 'ended', name: '' });
+          setTrouble({ kind: 'ended', name: '', permission: '' });
           setCam('denied');
         });
         if (video.current) {
@@ -257,14 +303,22 @@ export function FacePanel({
         setCameras(list);
         setCam('ready');
       })
-      .catch((e: unknown) => {
+      .catch(async (e: unknown) => {
         if (stopped) return;
         const name = errorName(e);
-        setTrouble({ kind: cameraTrouble(name), name });
+        // 没给权限的：查浏览器记着的网站权限，分清是「记住了拒绝」还是没问就拒了
+        const status = notAllowed(e) ? await cameraPermission() : null;
+        if (stopped) return;
+        setTrouble({ kind: cameraTrouble(name, status?.state), name, permission: status?.state ?? '' });
         setCam('denied');
+        if (status?.addEventListener) {
+          permission = status;
+          status.addEventListener('change', onPermission);
+        }
       });
     return () => {
       stopped = true;
+      permission?.removeEventListener('change', onPermission);
       stream?.getTracks().forEach((t) => t.stop());
     };
   }, [plug]);
@@ -419,6 +473,17 @@ export function FacePanel({
   const activeId = (video.current?.srcObject as MediaStream | null)?.getVideoTracks()[0]?.getSettings().deviceId;
   const currentCamera = cameras.find((c) => c.deviceId === activeId) ?? sameCamera(cameras, cameraPref.current) ?? cameras[0];
 
+  /** 重新打开摄像头：在点按的这一下里就发出申请（不等页面重画），再让上面那一段接着用 */
+  const reopen = () => {
+    if (typeof navigator.mediaDevices?.getUserMedia === 'function' && window.isSecureContext) {
+      const opening = openCamera(cameraPref);
+      // 万一上面那一段没接着用（页面已经关了）：失败不报到控制台
+      opening.catch(() => undefined);
+      handoff.current = opening;
+    }
+    setPlug((n) => n + 1);
+  };
+
   const working = busy || capturing;
   // 底下那条字：结果 > 不在开饭时间 > 找脸的提示
   const strip: { text: string; style: string } | null =
@@ -474,19 +539,14 @@ export function FacePanel({
               {cam === 'starting' ? '正在打开摄像头…' : cam === 'denied' ? TROUBLE_TEXT[trouble?.kind ?? 'other'] : '这台终端打不开摄像头（要用 https 打开门店系统）'}
             </p>
             {cam === 'denied' && (
-              <button
-                type="button"
-                onClick={() => setPlug((n) => n + 1)}
-                className="tap relative h-14 rounded-xl border-2 border-paper/80 px-6 text-[20px] font-bold"
-                data-testid="terminal-face-cam-retry"
-              >
+              <button type="button" onClick={reopen} className="tap relative h-14 rounded-xl bg-paper px-8 text-[20px] font-bold text-ink" data-testid="terminal-face-cam-retry">
                 重新打开摄像头
               </button>
             )}
             {cam !== 'starting' && <p className="text-[18px] opacity-80">扫饭卡码照常用</p>}
             {cam !== 'starting' && (
               <p className="text-[14px] opacity-60" data-testid="terminal-face-cam-detail">
-                {[trouble?.name, browserCore(navigator.userAgent)].filter(Boolean).join(' · ')}
+                {troubleDetail(trouble?.name ?? '', trouble?.permission ?? '', navigator.userAgent)}
               </p>
             )}
           </div>
