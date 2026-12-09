@@ -8,6 +8,7 @@ import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomTypeImportRecord, RoomTypePreview } from '../src/shared/room-types';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { readSheet } from '../src/server/lib/sheet-read';
+import { hashRequest } from '../src/server/lib/idempotency';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -227,5 +228,42 @@ describe('房型台账：跳过有问题的行（覆盖）', () => {
     expect((onlyBad.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_NOTHING_NEW');
     const noHeader = await write(['房型,总数', '跳过丁房,1间'].join('\r\n'), { confirmNew: ['跳过丁房'], skipInvalid: true });
     expect((noHeader.body as unknown as { error: { code: string } }).error.code).toBe('IMPORT_INVALID');
+  });
+});
+
+// 重点观察：切店后房型导入重提写进另一家店、skipInvalid 默认值进请求摘要；到期 2027-03-09；
+// 来源 Issue #332 room-type-import-wrong-store-on-retry、room-type-import-skip-invalid-default-false-request-hash
+describe('房型台账：切店重提与请求摘要（基线 #332）', () => {
+  it('提交时的门店与当前门店对不上拒绝（STORE_MISMATCH），什么都不写；同一家店照常', async () => {
+    const csv = TPL_CSV(['切店房,1间,,,SPA,房态中心,"S340（1间）",']);
+    const wrong = await write(csv, { confirmNew: ['切店房'], storeId: 999 });
+    expect(wrong.status).toBe(409);
+    expect((wrong.body as unknown as { error: { code: string } }).error.code).toBe('STORE_MISMATCH');
+    expect(await ctx.sql`SELECT id FROM room_categories WHERE name = '切店房'`).toHaveLength(0);
+    const ok = await write(csv, { confirmNew: ['切店房'], storeId: 1 });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+  });
+
+  it('skipInvalid 取默认值不进摘要：加它之前、之后记下的「结果待确认」原样重提都认得出；换了内容照旧拒绝', async () => {
+    const csv = TPL_CSV(['摘要房,1间,,,SPA,房态中心,"S341（1间）",']);
+    const base = { fileName: 'rt.csv', csv, mode: 'overlay', confirmNew: ['摘要房'] };
+    const pre326 = hashRequest({ ...base, replaceCount: null, clientKey: undefined });
+    const with326 = hashRequest({ ...base, replaceCount: null, skipInvalid: false, clientKey: undefined });
+    const key = randomUUID();
+    const r = await write(csv, { confirmNew: ['摘要房'] }, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const stored = async () => (await ctx.sql<{ h: string }[]>`SELECT request_hash AS h FROM idempotency_keys WHERE key = ${key}`)[0]!.h;
+    // 记下的摘要与加 skipInvalid 之前的版本一样：那时提交、升级后原样重提的认得出
+    expect(await stored()).toBe(pre326);
+    expect((await write(csv, { confirmNew: ['摘要房'] }, key)).body.replayed).toBe(true);
+    // 加了 skipInvalid、这次修之前记下的摘要（带 skipInvalid: false）：操作编号只追加，另记一个编号模拟那时记下的
+    const oldKey = randomUUID();
+    await ctx.sql`
+      INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
+      SELECT ${oldKey}, op_type, ${with326}, ref_id, staff_id FROM idempotency_keys WHERE key = ${key}`;
+    const replay = await write(csv, { confirmNew: ['摘要房'], skipInvalid: false }, oldKey);
+    expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+    expect(replay.body).toMatchObject({ replayed: true, import: { id: r.body.import.id } });
+    expect((await write(csv, { confirmNew: [] }, oldKey)).status).toBe(409);
   });
 });

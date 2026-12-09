@@ -221,6 +221,8 @@ export function RoomTypeImportCard() {
           skipInvalid: mode === 'overlay' && hasIssues && skipInvalid,
           replaceCount: mode === 'replace' ? { types: preview.replace.types, rooms: preview.replace.rooms } : null,
           clientKey,
+          // 提交时的门店：切了店再重提的服务端拒绝（STORE_MISMATCH），不写进另一家店
+          storeId: session.store.id,
         },
         summary: `房型台账 · ${ROOM_TYPE_MODE_LABELS[mode]} · ${file.fileName} · ${kept.length} 个房型`,
         staffName: session.staff.displayName,
