@@ -1,5 +1,5 @@
 // 门店主导航按业务域分组（8.1.15，《浴族系统需求汇总》系统整体，docs/YUZU_REQ_V8115.md 3.G；
-// 2026-12-09 在会员与财务之间加「客服」，docs/CS_REVIEWS.md）：八组的顺序与名字、每个页面在哪一组、按权限与功能开关筛、地址属于哪一组；ERP「返回门店」回到哪一页照旧。
+// 2026-12-09 差评评查、差评公示放在「会员」组末尾，docs/CS_REVIEWS.md）：七组的顺序与名字、每个页面在哪一组、按权限与功能开关筛、地址属于哪一组；ERP「返回门店」回到哪一页照旧。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
 import { isStoreWorkPage, storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
@@ -30,9 +30,9 @@ const OWNER: Permission[] = [
 const canOf = (perms: Permission[]) => (p: Permission) => perms.includes(p);
 
 describe('主导航的业务域', () => {
-  it('八组按需求的顺序：前台、餐饮、房态、技师、会员、客服、财务、设置；每页在对的组里', () => {
+  it('七组按需求的顺序：前台、餐饮、房态、技师、会员、财务、设置；每页在对的组里', () => {
     const nav = visibleStoreNav(canOf(OWNER), session({ permissions: OWNER }));
-    expect(nav.map((d) => d.label)).toEqual(['前台', '餐饮', '房态', '技师', '会员', '客服', '财务', '设置']);
+    expect(nav.map((d) => d.label)).toEqual(['前台', '餐饮', '房态', '技师', '会员', '财务', '设置']);
     const where = Object.fromEntries(nav.flatMap((d) => d.items.map((i) => [i.label, d.label])));
     expect(where).toMatchObject({
       发卡台: '前台',
@@ -45,8 +45,8 @@ describe('主导航的业务域', () => {
       会员: '会员',
       客户部: '会员',
       管家: '会员',
-      差评评查: '客服',
-      差评公示: '客服',
+      差评评查: '会员',
+      差评公示: '会员',
       流水: '财务',
       日结: '财务',
       交班: '财务',
@@ -59,7 +59,7 @@ describe('主导航的业务域', () => {
   it('功能没开、没有权限的入口不显示，空了的组整组不显示', () => {
     const off = visibleStoreNav(canOf(OWNER), session({ technicians: false, dining: false, rooms: false, permissions: OWNER }));
     // 房态中心（8.1.16）不看客房功能开没开：技师服务的房间、派对房、大厅都在里面
-    expect(off.map((d) => d.label)).toEqual(['前台', '房态', '会员', '客服', '财务', '设置']);
+    expect(off.map((d) => d.label)).toEqual(['前台', '房态', '会员', '财务', '设置']);
     // 休闲娱乐（8.2.20）：有房态操作就有，不看客房功能
     // 第二份文档需求 3（店主 2026-12-09）：房态中心改名「康美养生」
     expect(off.find((d) => d.label === '房态')!.items.map((i) => i.label)).toEqual(['康美养生', '休闲娱乐']);
@@ -86,8 +86,7 @@ describe('主导航的业务域', () => {
     const concierge: Permission[] = ['concierge.read', 'guide.view'];
     const nav = visibleStoreNav(canOf(concierge), session({ permissions: concierge }));
     expect(nav.map((d) => [d.label, d.items.map((i) => i.label)])).toEqual([
-      ['会员', ['管家']],
-      ['客服', ['差评公示']],
+      ['会员', ['管家', '差评公示']],
       ['设置', ['导览']],
     ]);
     // 他店查询：没有会员查看权限、有「查会员档阶」的看到「会员查询」，看得到会员的不另显示
@@ -167,13 +166,16 @@ describe('客服（2026-12-09，docs/CS_REVIEWS.md）', () => {
   it('差评评查要「差评评查」权限；差评公示全店员工都有，和导览一样不算门店的工作页面', () => {
     const staff: Permission[] = ['guide.view'];
     const nav = visibleStoreNav(canOf(staff), session({ permissions: staff }));
-    expect(nav.find((d) => d.label === '客服')!.items.map((i) => i.label)).toEqual(['差评公示']);
+    expect(nav.map((d) => [d.label, d.items.map((i) => i.label)])).toEqual([
+      ['会员', ['差评公示']],
+      ['设置', ['导览']],
+    ]);
     // 只有导览与差评公示的（只用 ERP 的后勤）：没有门店的工作页面，ERP 不多出「返回门店」
     expect(nav.flatMap((d) => d.items).filter(isStoreWorkPage)).toEqual([]);
     const cs: Permission[] = ['guide.view', 'csReview.manage'];
     const items = visibleStoreNav(canOf(cs), session({ permissions: cs })).flatMap((d) => d.items);
     expect(items.filter(isStoreWorkPage).map((i) => i.label)).toEqual(['差评评查']);
-    expect(storeDomainOf('/crm/cs-reviews/sends')).toBe('service');
+    expect(storeDomainOf('/crm/cs-reviews/sends')).toBe('members');
     expect(storePageOf('/crm/cs-reviews/review')?.label).toBe('差评评查');
     expect(storePageOf('/crm/cs-board')?.label).toBe('差评公示');
   });
