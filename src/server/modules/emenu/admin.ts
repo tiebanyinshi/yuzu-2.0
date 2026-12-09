@@ -626,7 +626,7 @@ export async function generateEmenuDraft(deps: Deps, ctx: OpContext): Promise<Em
       for (const [name, list] of byCategory) {
         const dishIds: number[] = [];
         for (const item of list) {
-          // 菜品自己的英文名、单位、图（价目表零点菜品落库时写的，迁移 990）一起带过去；没有的照旧空着、单位默认「份」
+          // 菜品自己的英文名、单位、图（价目表零点菜品落库时写的，迁移 922）一起带过去；没有的照旧空着、单位默认「份」
           const [own] = await tx<{ dishNameEn: string; dishUnit: string; dishImageId: number | null }[]>`
           SELECT dish_name_en, dish_unit, dish_image_id FROM service_items WHERE id = ${item.id}`;
           const unit = own?.dishUnit.trim() || '份';

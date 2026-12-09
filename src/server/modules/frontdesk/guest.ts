@@ -274,7 +274,7 @@ export async function sweepRiskAlerts(deps: Deps, now = new Date()): Promise<num
 export async function supplementIssuers(db: Db): Promise<SupplementIssuer[]> {
   const rows = await db<{ id: number; name: string }[]>`
     SELECT s.id, s.display_name AS name FROM staff s
-    WHERE s.active AND NOT s.system AND s.role NOT IN ('tablet', 'other_store', 'designer')
+    WHERE s.active AND NOT s.system AND s.role NOT IN ('tablet', 'other_store', 'designer', 'room_terminal')
       AND (s.role = 'owner' OR EXISTS (SELECT 1 FROM staff_stores ss WHERE ss.staff_id = s.id AND ss.store_id = ${currentStoreId()})
            OR NOT EXISTS (SELECT 1 FROM staff_stores ss WHERE ss.staff_id = s.id))
     ORDER BY s.display_name, s.id`;

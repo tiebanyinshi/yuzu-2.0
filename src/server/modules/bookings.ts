@@ -59,6 +59,7 @@ import { lockTechnicianBookings } from './booking-guard';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { eachIsolated } from '../lib/throttle';
+import { pausedMsAt } from '@shared/clockroom';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -245,13 +246,14 @@ async function technicianBusy(db: Db, ids: number[], from: number, to: number, e
       AND id <> ${excludeBookingId ?? 0}`;
   for (const b of bookings) out.get(Number(b.technicianId))?.push({ start: Date.parse(b.startsAt), end: Date.parse(b.endsAt) });
   // 钟单的 minutes 已经是全部钟数的分钟数（加钟时一起加），不再乘钟数
-  const sessions = await db<{ technicianId: number; startedAt: string | null; minutes: number }[]>`
-    SELECT s.technician_id, s.started_at, s.minutes FROM technician_sessions s
+  const sessions = await db<{ technicianId: number; startedAt: string | null; minutes: number; pausedAt: string | null; pausedSeconds: number }[]>`
+    SELECT s.technician_id, s.started_at, s.minutes, s.paused_at, s.paused_seconds FROM technician_sessions s
     WHERE s.technician_id IN ${db(ids)} AND s.status IN ('waiting', 'serving')`;
   const now = Date.now();
   for (const s of sessions) {
     const start = s.startedAt ? Date.parse(s.startedAt) : now;
-    out.get(Number(s.technicianId))?.push({ start, end: start + Number(s.minutes) * 60_000 });
+    // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长
+    out.get(Number(s.technicianId))?.push({ start, end: start + Number(s.minutes) * 60_000 + pausedMsAt(s, now) });
   }
   return out;
 }

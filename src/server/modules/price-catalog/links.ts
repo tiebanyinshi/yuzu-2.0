@@ -110,7 +110,7 @@ export async function syncLinkedPrices(tx: Tx, ctx: OpContext, opts: { keys?: st
   const [active] = await tx<{ id: number; replaceDishes: boolean }[]>`SELECT id, replace_dishes FROM price_catalog_sets WHERE store_id = ${storeId} AND status = 'active'`;
   if (!active) return [];
   const entries = await entriesOf(tx, Number(active.id));
-  // 重做第一批：先落库（没对接的新建收银项目并对上、补分类），再按对接写价；勾了「覆盖餐厅原有的菜」的整份同步时照这份写图片、英文并下架别的餐厅菜（迁移 990）
+  // 重做第一批：先落库（没对接的新建收银项目并对上、补分类），再按对接写价；勾了「覆盖餐厅原有的菜」的整份同步时照这份写图片、英文并下架别的餐厅菜（迁移 922）
   const made = await materializeCatalog(tx, entries, { keys: opts.keys, staffId: ctx.actor.id, replaceDishes: active.replaceDishes });
   if (made.dressed.length || made.retired.length) {
     await writeAudit(tx, {

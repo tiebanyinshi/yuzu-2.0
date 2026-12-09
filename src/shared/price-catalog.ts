@@ -121,7 +121,7 @@ export interface PriceCatalogEntry {
   sourceRow: number | null;
   sortOrder: number;
   /**
-   * 零点菜品的英文名、分类的英文（品牌部的表一格里「中文 换行 英文」，导入时分开存；迁移 990）。
+   * 零点菜品的英文名、分类的英文（品牌部的表一格里「中文 换行 英文」，导入时分开存；迁移 922）。
    * 只由导入写，页面上单条改价、改名不动它们；落库时写到菜品（service_items.dish_name_en）与电子菜单
    */
   nameEn?: string;
@@ -183,7 +183,7 @@ export interface PriceCatalogSetSummary {
   counts: PriceCountCheck[];
   total: { expected: number; actual: number };
   notes: Record<string, string>;
-  /** 覆盖餐厅原有的菜（迁移 990）：这份切换生效时，餐厅里没对上这份零点菜品的菜一律下架（不删） */
+  /** 覆盖餐厅原有的菜（迁移 922）：这份切换生效时，餐厅里没对上这份零点菜品的菜一律下架（不删） */
   replaceDishes: boolean;
 }
 

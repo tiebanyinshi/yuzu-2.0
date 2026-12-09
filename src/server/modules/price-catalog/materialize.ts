@@ -48,7 +48,7 @@ export interface MaterializeResult {
   skipped: { key: string; name: string; reason: string }[];
   /** 补齐了设置的原有收银项目 */
   fitted: { itemId: number; name: string; changes: string[] }[];
-  /** 写了图片、英文名、单位的菜（品牌部零点总表，迁移 990） */
+  /** 写了图片、英文名、单位的菜（品牌部零点总表，迁移 922） */
   dressed: { itemId: number; name: string; changes: string[] }[];
   /** 覆盖餐厅原有的菜：下架的（没对上这份零点菜品的餐厅菜） */
   retired: { itemId: number; name: string }[];
@@ -58,7 +58,7 @@ export interface MaterializeResult {
 const DISH_UNIT_MAX = 4;
 
 /**
- * 零点菜品的图、英文名、单位写到菜品（迁移 990）与电子菜单里只有这一个规格的那道菜。表里空着的不动（不把原来的图、英文清掉）。
+ * 零点菜品的图、英文名、单位写到菜品（迁移 922）与电子菜单里只有这一个规格的那道菜。表里空着的不动（不把原来的图、英文清掉）。
  * 调用方已按 id 升序锁住这个收银项目；电子菜单的菜随后锁（FOR UPDATE，只有电子菜单自己的保存锁它，不会反过来先锁它再锁收银项目）
  */
 async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: number): Promise<string[]> {
@@ -104,7 +104,7 @@ async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: numb
 const DRINK_GROUP = /酒|饮料|饮品|茶|咖啡/;
 
 /**
- * 覆盖餐厅原有的菜（迁移 990，数据集勾了 replace_dishes、整份同步时）：餐厅里（不含酒水）在用的菜，没对上这份价目表里在用的零点菜品的，
+ * 覆盖餐厅原有的菜（迁移 922，数据集勾了 replace_dishes、整份同步时）：餐厅里（不含酒水）在用的菜，没对上这份价目表里在用的零点菜品的，
  * 一律下架（不删；已开的单照旧显示原名称、原价）。水吧、果吧、要技师的项目不动。
  * 要下架的只从 locked 里挑：调用方在一开始就把对接的收银项目与这批候选合在一起按 id 升序锁上了，这里不再另锁一批
  * （另锁一批会与菜品导入「全部 id 升序」交叉等待，审查 P1）；锁完以后别人新建的菜不在 locked 里，这一次不动
@@ -174,7 +174,7 @@ async function fitExisting(tx: Tx, id: number, e: PriceCatalogEntry, station: ()
 export async function materializeCatalog(
   tx: Tx,
   entries: PriceCatalogEntry[],
-  opts: { keys?: string[]; staffId: number; /** 这份价目表勾了「覆盖餐厅原有的菜」（迁移 990） */ replaceDishes?: boolean },
+  opts: { keys?: string[]; staffId: number; /** 这份价目表勾了「覆盖餐厅原有的菜」（迁移 922） */ replaceDishes?: boolean },
 ): Promise<MaterializeResult> {
   const storeId = currentStoreId();
   const out: MaterializeResult = { created: 0, skipped: [], fitted: [], dressed: [], retired: [] };

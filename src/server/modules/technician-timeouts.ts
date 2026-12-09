@@ -111,10 +111,11 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
       startedAt: string | null;
       endedAt: string | null;
       prepUntil: string | null;
+      pausedSeconds: number;
     }[]
   >`
     SELECT s.session_no, s.business_date::text AS business_date, s.technician_id, i.name AS item_name, s.minutes, s.created_at, s.tag_checked_at, s.started_at, s.ended_at,
-           s.prep_until
+           s.prep_until, s.paused_seconds
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
     WHERE s.business_date BETWEEN ${from} AND ${to} AND s.status IN ('serving', 'done') AND ${storeIn(db, 't.store_id')}
     ORDER BY s.id`;
@@ -149,7 +150,8 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
       }
     }
     if (arrived && r.startedAt && r.endedAt) {
-      const extra = minutesBetween(new Date(r.startedAt), new Date(r.endedAt)) - r.minutes;
+      // 包房终端暂停计时（迁移 990）：暂停的时间不算下钟超时
+      const extra = minutesBetween(new Date(r.startedAt), new Date(r.endedAt)) - Math.round(Number(r.pausedSeconds ?? 0) / 60) - r.minutes;
       if (extra >= rules.overrunMinutes) {
         x.overrun += 1;
         x.over.push(extra);

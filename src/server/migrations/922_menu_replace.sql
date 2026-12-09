@@ -2,9 +2,9 @@
 --   ① 价目表条目存零点菜品的英文名、分类的英文与菜品图（表里一格「中文 换行 英文」、图片列是 WPS 嵌入单元格的图）；
 --   ② 菜品（service_items）自己的英文名与单位：菜品管理里显示，从价目表生成电子菜单初稿时带过去；
 --   ③ 价目表数据集加「覆盖餐厅原有的菜」：这份切换生效时，餐厅里没对上这份零点菜品的菜下架（不删）。
--- 只加列（常量默认值、可空，不重写表）；CHECK、外键先 NOT VALID，991 再 VALIDATE；新外键同时建索引。
+-- 只加列（常量默认值、可空，不重写表）；CHECK、外键先 NOT VALID，923 再 VALIDATE；新外键同时建索引。
 -- 风险已知：不改现有数据；旧条目英文都是空、没有图，旧菜品英文与单位都是空（电子菜单照旧用自己的英文与单位）。
--- 回滚：先 docs/rollback/991_menu_replace_validate.down.sql，再 docs/rollback/990_menu_replace.down.sql。
+-- 回滚：先 docs/rollback/923_menu_replace_validate.down.sql，再 docs/rollback/922_menu_replace.down.sql。
 
 ALTER TABLE price_catalog_entries
   ADD COLUMN name_en     text NOT NULL DEFAULT '',
