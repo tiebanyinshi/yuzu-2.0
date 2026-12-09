@@ -172,8 +172,14 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
     const weak = checkPasswordStrength(newPassword);
     if (weak) throw badRequest(weak, { field: 'newPassword' });
     if (newPassword === currentPassword) throw badRequest('新密码不能和现在的一样', { field: 'newPassword' });
+    // 与登录共用一份错误次数（CodeQL #35，2026-12-09，主线按店主要求改）：拿到小程序的登录也不能借改密码一直试
+    checkLock(actor.username, req.ip);
     const [row] = await sql<{ passwordHash: string }[]>`SELECT password_hash FROM staff WHERE id = ${actor.id}`;
-    if (!row || !(await verifyPassword(currentPassword, row.passwordHash))) throw badRequest('现在的密码不对', { field: 'currentPassword' });
+    if (!row || !(await verifyPassword(currentPassword, row.passwordHash))) {
+      recordFailure(actor.username, req.ip);
+      throw badRequest('现在的密码不对', { field: 'currentPassword' });
+    }
+    clearFailures(actor.username, req.ip);
     const hash = await hashPassword(newPassword);
     await sql.begin(async (tx) => {
       await tx`UPDATE staff SET password_hash = ${hash}, must_change_password = false, updated_at = now() WHERE id = ${actor.id}`;
