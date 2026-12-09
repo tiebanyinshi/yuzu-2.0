@@ -284,7 +284,7 @@ export function RoomFilterBars({ f, board, showMoney }: { f: Filters; board: Roo
                 type="button"
                 onClick={() => f.pickDept(d.key)}
                 aria-pressed={f.dept === d.key}
-                className={cn('tap h-8 rounded-full px-3 text-[13px] font-semibold', f.dept === d.key ? 'bg-ink text-paper' : 'text-ink-2')}
+                className={cn('tap relative h-8 rounded-full px-3 text-[13px] font-semibold', f.dept === d.key ? 'bg-ink text-paper' : 'text-ink-2')}
                 data-testid={`room-dept-${d.key}`}
               >
                 {d.label} <span className="num opacity-80">{f.deptCount(d.key)}</span>

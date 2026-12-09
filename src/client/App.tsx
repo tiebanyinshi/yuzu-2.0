@@ -45,6 +45,7 @@ const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage'
 // 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
+const RoomArrangePage = lazyPage(() => import('./features/frontline/RoomArrangePage').then((m) => m.RoomArrangePage));
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
 const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
 const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
@@ -594,6 +595,8 @@ const router = createBrowserRouter([
       // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
       ...replacedRoutes('clockroom', <ClockDeskPage />),
       ...replacedRoutes('rooms', <RoomDeskPage />),
+      // CRM 房态流程优化 P04 需求 12「项目安排」：几位客人一张表、一次出单（与房态中心同级，docs/CRM_ROOM_FLOW.md 第 10 节）
+      { path: 'room-arrange', element: <RoomArrangePage /> },
       // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
       ...replacedRoutes('leisure', <LeisureDeskPage />),
       newAtRoute('soldout', <SoldoutDeskPage />),

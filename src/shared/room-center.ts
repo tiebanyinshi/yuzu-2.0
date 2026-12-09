@@ -519,6 +519,8 @@ export interface RoomCheckoutPreview {
 export const MAX_ROOM_NOTE = 100;
 export const MAX_MAINTENANCE_REASON = 100;
 export const MAX_SELLER_NO = 32;
+/** 「项目安排」一次出单最多几行（CRM 房态 P04 需求 12；与房态中心一次安排几位同一个数，防敲错） */
+export const ROOM_BATCH_MAX = 12;
 /** 开始时间可以补记到多久以前（分钟）：客人已经做了一会儿才来登记 */
 export const MAX_START_BACKDATE_MINUTES = 120;
 /** 预计完成时间最远到多少天以后 */

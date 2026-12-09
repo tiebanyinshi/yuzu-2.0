@@ -89,6 +89,7 @@ import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
 import { attachOvernightPhoto, backfillRoom, overnightPhotos, registerRoomCenterRulesRoutes, revokeRoom, swapTechnician } from './room-center-futian';
 import { restOnBed } from './room-center-rest';
+import { registerBatch } from './room-center-batch';
 import { loadRoomCenterRules } from './room-center-fees';
 import { autoDirtyDue, isWormholeType, roomDepartmentOf } from '@shared/room-center-rules';
 
@@ -1033,6 +1034,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/api/room-center/rooms/:id/register', { preHandler: post }, async (req) => {
     await registerRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // CRM 房态 P04 需求 12「项目安排」：几位客人一次出单（每一行就是一次登记，同一组岗位；任何一行不过整批不出）
+  app.post('/api/room-center/arrange-batch', { preHandler: post }, async (req) => {
+    await registerBatch(deps, req.body, ctxOf(req));
     return board(req);
   });
   // 8.3.57 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房都能做）
