@@ -288,6 +288,7 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪用',
   ar_unit_new: '新建协议单位',
+  preauth: '预授权',
 };
 const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${formatYuan(p.bonus)}`;
 /** 补录隔了多久：90 → 1.5 小时 */

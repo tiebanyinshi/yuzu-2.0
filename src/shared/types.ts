@@ -414,7 +414,9 @@ export interface SettlementAnomaly {
     | 'pay_refund_offline'
     | 'pay_tx_reuse'
     // CX75：新建的协议单位（收银台、ERP 建的都算）
-    | 'ar_unit_new';
+    | 'ar_unit_new'
+    // CX23：团队负责人先离场的预授权（登记、做单、撤销）
+    | 'preauth';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

@@ -85,6 +85,8 @@ export type FrontdeskOpType =
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
   | 'team_leave'
   | 'group_master'
+  /** 团队负责人先离场的预授权登记、做单、撤销（收银台改版 CX23，对象是这个团的主手牌来访，在收银台） */
+  | 'team_preauth'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
   | 'room_wait';
 
@@ -151,6 +153,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'group_buy_hold_remove',
   'team_leave',
   'group_master',
+  'team_preauth',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -201,6 +204,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
   group_master: '团队换主手牌',
+  team_preauth: '团队预授权',
   room_wait: '排队等房',
 };
 

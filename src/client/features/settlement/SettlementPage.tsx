@@ -466,6 +466,7 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   pay_refund_offline: { label: ANOMALY_LABELS.pay_refund_offline, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
   pay_tx_reuse: { label: ANOMALY_LABELS.pay_tx_reuse, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
   ar_unit_new: { label: ANOMALY_LABELS.ar_unit_new, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
 };
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {

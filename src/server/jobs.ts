@@ -29,7 +29,7 @@ import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
 import { runAiSummaries } from './modules/ai';
 import { sweepOvertimeReminders } from './modules/frontdesk/overtime';
-import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
+import { loadTeamLeave, sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
@@ -56,6 +56,8 @@ const blobVerifyDue = every(6 * 60 * 60 * 1000);
 const blobGcDue = every(6 * 60 * 60 * 1000);
 /** 人脸 2.0 的保留与删除（FV4、FV5）：每小时一轮 */
 const faceRetentionDue = every(60 * 60 * 1000);
+/** 收银台改版 CX24：负责人先离场的团挂主超过定金 + 预授权，每 5 分钟扫一遍（每个团只通知一次） */
+const teamOverageDue = every(5 * 60 * 1000);
 
 /** 每项任务最近一次的情况（8.1.53 后端评估：运行状态接口 /api/admin/runtime 给店主看哪项在出错；按进程记，重启清零） */
 export interface JobStatus {
@@ -231,6 +233,12 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('高风险提示', '高风险提示没推完，下一分钟重试', async () => {
     const n = await sweepRiskAlerts({ sql, config }, now);
     if (n > 0) log.info(`高风险提示：推了 ${n} 条`);
+  });
+  // 团队挂主超额预警（收银台改版 CX24）：负责人先离场的团，挂主超过定金 + 预授权的通知值班经理（每个团一次，只提醒、不拦）
+  await step('团队挂主超额预警', '团队挂主超额预警没推完，下一轮重试', async () => {
+    if (!teamOverageDue(now.getTime())) return;
+    const n = await (await loadTeamLeave()).sweepTeamOverage({ sql, config }, now);
+    if (n > 0) log.info(`团队挂主超额预警：推了 ${n} 个团`);
   });
   // 桌台到点自动恢复（8.1.17 BW-2）：餐饮规则开了「到点自动恢复」的店，维修过了预计恢复时间的桌自动恢复（经办人「系统」）
   await step('桌台到点自动恢复', '桌台到点自动恢复失败，下一分钟重试', async () => {

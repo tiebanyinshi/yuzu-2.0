@@ -226,7 +226,7 @@ export async function assertDepositNotLocking(tx: Tx, depositId: number, deposit
 }
 
 /** 推给谁：值班经理、店总、店主（在职、挂在这家店的；店主不用挂店） */
-async function dutyManagers(tx: Tx): Promise<number[]> {
+export async function dutyManagers(tx: Tx): Promise<number[]> {
   const rows = await tx<{ id: number }[]>`
     SELECT s.id FROM staff s
     WHERE s.active AND NOT s.system AND s.role IN ('owner', 'store_manager', 'duty_manager')

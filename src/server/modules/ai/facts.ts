@@ -45,6 +45,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪用',
   ar_unit_new: '新建协议单位',
+  preauth: '预授权',
 };
 
 /** 当前门店某一营业日的事实包（调用方在只读快照里调） */

@@ -180,6 +180,8 @@ export type AuditAction =
   | 'group_master_changed'
   // 8.3.39 团队成员先离场（挂主走 / 自付部分收了预付 / 主手牌收了全团预付）
   | 'frontdesk_team_leave'
+  // 收银台改版 CX23：团队负责人先离场的预授权（登记、做单、撤销，detail.op 写哪一样）；CX25 负责人回来另发的普通牌记在接待发牌的审计里
+  | 'team_preauth'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'

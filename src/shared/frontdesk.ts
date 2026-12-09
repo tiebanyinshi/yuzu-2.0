@@ -648,7 +648,8 @@ export type FrontdeskOpLookup =
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
         | 'team_leave'
-        | 'group_master';
+        | 'group_master'
+        | 'team_preauth';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

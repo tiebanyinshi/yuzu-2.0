@@ -4,6 +4,7 @@
  */
 
 import type { PriceTier } from './catalog';
+import { formatYuan } from './money';
 
 /** 团队怎么买单：全部挂主手牌 / 部分挂主、其余自付 */
 export const GROUP_PAY_MODES = ['all_master', 'partial_self'] as const;
@@ -301,7 +302,47 @@ export interface TeamSplit {
   noTicketTags?: string[];
   blockers: string[];
   members: TeamSplitMember[];
+  /**
+   * 收银台改版 CX23：主手牌（负责人）先走时定金怎么估（主手牌才有；升级前的服务端没有）：全团此刻应收，套餐团再比「套餐价 × 人数」，取大的。
+   * needPrepay = 估的数 − 团里已押的现金类预付；收银员可以往上改、不能往下改
+   */
+  estimate?: TeamPrepayEstimate | null;
+  /** 收银台改版 CX24：负责人已先离场的团——挂主的合计与定金 + 预授权（没离场的、升级前的服务端为空） */
+  exposure?: TeamExposure | null;
 }
+
+/** CX23：主手牌先走的定金估算（分） */
+export interface TeamPrepayEstimate {
+  /** 全团此刻应收（在店的都算，口径同结账） */
+  teamDue: number;
+  /** 套餐每人价（清单套餐是清单合计）；没选套餐或套餐没写每人价为 null */
+  perPerson: number | null;
+  /** 人数：这个团发过的牌（撤销的不算，先走的也算） */
+  headcount: number;
+  /** 估的数：teamDue 与 perPerson × headcount 取大的 */
+  amount: number;
+}
+
+/**
+ * CX24（店主 2026-12-07）：负责人走后团员照旧能挂主，挂主超过定金或预授权额时只预警、不拦（页面提醒 + 站内通知值班经理，每个团一次）。
+ * 金额都是分
+ */
+export interface TeamExposure {
+  /** 团里挂主的合计：全部挂主的团是全团此刻应收；部分自付的团是在店各张里主手牌付的部分之和 */
+  masterCovered: number;
+  /** 押着的定金（团队主牌预付，现金类；全部挂主的团连团员押着的「预付当前消费」一起算） */
+  deposit: number;
+  /** 有效的预授权：已登记还没到期的按登记金额、已完成的按做单金额 */
+  preauth: number;
+  /** 超出多少（0 = 没超） */
+  over: number;
+  /** 已经通知过值班经理（每个团只通知一次） */
+  notified: boolean;
+}
+
+/** CX24 预警一句话（页面、通知共用） */
+export const exposureText = (e: TeamExposure) =>
+  `挂主合计 ${formatYuan(e.masterCovered)}，定金 ${formatYuan(e.deposit)}${e.preauth ? ` + 预授权 ${formatYuan(e.preauth)}` : ''}，超出 ${formatYuan(e.over)}`;
 
 /** 收银台「团队待结」：有人先离场、还没一起结账的团 */
 export interface TeamPendingItem {

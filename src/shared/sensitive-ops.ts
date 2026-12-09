@@ -37,13 +37,16 @@ export const SENSITIVE_OP_KINDS = [
   'pay_tx_reuse',
   // CX75：新建的协议单位
   'ar_unit_new',
+  // CX23：团队负责人先离场的预授权（登记、做单、撤销）
+  'preauth',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
 /**
  * 类别名；金额：降档、打折、优惠是少收的，反结账是那张结账单的金额，退项是作废的明细金额，退款单是退出去的；
  * CX70 的几类：团购是券抵的、手工电子支付与挂账是记的那一笔、押金退款与原路退回 / 线下已退是退出去的、补录是那一步的金额、
- * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）
+ * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）；
+ * 预授权（CX23）是登记的金额，做单、撤销那一行不算金额（写做了多少、为什么撤）
  */
 export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   ticket_downgrade: '门票降档',
@@ -71,6 +74,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪到别的手牌',
   ar_unit_new: '新建协议单位',
+  preauth: '预授权',
 };
 
 export interface SensitiveOpItem {
