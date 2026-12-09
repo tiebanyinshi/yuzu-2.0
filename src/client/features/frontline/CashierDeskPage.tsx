@@ -44,7 +44,7 @@ import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
+import { payRoute, remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
 import { notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, stagedCharges, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
@@ -576,9 +576,10 @@ export function CashierDeskPage() {
   const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
   const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
   const teamLeave = useTeamLeave({ v, askFor, refreshTeam, depositOp, maxCents: board.data?.rules.tagDepositMaxCents }); // 团队先离场（8.3.39 I09）
-  // 结账（回车、按钮、命令）：团队里不是主手牌的成员默认挂主离场（1205-11，cashierDeskTeamLeave.tsx）；补录纸质单、加了别组手牌的照常收款
+  // 结账（回车、按钮、命令）：团队里不是主手牌的成员默认挂主离场（1205-11，cashierDeskTeamLeave.tsx）；补录纸质单、加了别组手牌的照常收款；
+  // 结账结果待确认时直接进收款去查回，不问离场（payRoute）
   const payKey = () =>
-    v && open && !backfill.state.active && !mates.some((m) => m.merged)
+    v && payRoute({ locked: op.locked, open, backfill: backfill.state.active, merged: mates.some((m) => m.merged) }) === 'team'
       ? void teamLeave.checkout(v, { pay: startPay, payIds, mateIds: allIds, skip: (ids) => setSkip({ key: teamKey, ids }) })
       : startPay();
   const payMates = mates.filter((m) => payIds.includes(m.visitId));

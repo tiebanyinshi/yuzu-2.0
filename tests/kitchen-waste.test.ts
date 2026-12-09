@@ -302,6 +302,38 @@ describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
     const states = await ctx.sql<{ state: string }[]>`SELECT state FROM stock_usage_events WHERE waste_id = ${wasteId} ORDER BY id`;
     expect(states.map((row) => row.state)).toEqual(['netted', 'netted']);
   });
+
+  // 重点观察：升级前整单冲销后中断的旧厨房损耗批次恢复少扣；到期 2027-03-09；来源 Issue #332 legacy-kitchen-waste-batch-recovery-underconsumption
+  it('旧版本冲销后中断（同批两条撤一条、另一批也撤了）：下一轮按净数补扣没撤销的，连跑不多扣也不少扣', async () => {
+    const materialId = mat['草莓']!;
+    const before = await stock(materialId);
+    const id = (r: Awaited<ReturnType<typeof waste>>) => r.body.records[0]!.id;
+    // 第一批：撤销的 0.8 与留着的 0.2；第二批：0.1，之后也撤销
+    const undone = id(await waste({ reason: 'spoiled', subject: 'material', subjectId: materialId, qtyMilli: q(0.8) }));
+    const kept = id(await waste({ reason: 'dropped', subject: 'material', subjectId: materialId, qtyMilli: q(0.2) }));
+    await run();
+    const other = id(await waste({ reason: 'dropped', subject: 'material', subjectId: materialId, qtyMilli: q(0.1) }));
+    await run();
+    expect(await stock(materialId)).toBe(before - q(1.1));
+    const docId = await postedDocId(undone);
+    expect(await postedDocId(kept)).toBe(docId);
+    const otherDocId = await postedDocId(other);
+    expect(otherDocId).not.toBe(docId);
+    for (const w of [undone, other]) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${w}/void`, { reason: '记错了' })).status).toBe(200);
+
+    // 8.4.10–8.4.15 的做法：先整张冲销第一张单（单独提交），放回事件之前断了
+    const deps = { sql: ctx.sql, config: ctx.config } as Parameters<typeof voidDoc>[0];
+    await voidDoc(deps, docId, { reason: automaticVoidReason }, await systemStockActor(ctx.sql));
+    expect(await stock(materialId)).toBe(before - q(0.1));
+
+    await run();
+    // 第一批留着的 0.2 补扣；第二批整张冲销、补回 0.1
+    expect(await stock(materialId)).toBe(before - q(0.2));
+    await Promise.all([run(), run()]);
+    await run();
+    expect(await stock(materialId)).toBe(before - q(0.2));
+    expect((await ctx.sql`SELECT 1 FROM stock_usage_events WHERE material_id = ${materialId} AND state = 'pending'`).length).toBe(0);
+  });
 });
 
 describe('备菜到期', () => {

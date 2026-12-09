@@ -55,6 +55,15 @@ export function skipAll(mates: readonly Mate[], payByMap: Record<number, number>
 }
 
 /** 结清以后同组还没结的手牌（I06）：这次结账以前组里在店、这次没结的；加进来的别组手牌不算 */
+/**
+ * 回车、「结账」按钮、命令「结账」走哪条路（#332 cashier-pending-team-member-recovery）：一般团队成员先问「挂主离场」（team）。
+ * 这一单结账结果待确认时一律直接进收款（pay），在那里的「结果待确认」查回——不然团队副手牌按回车就弹出离场，
+ * 待确认的结账还没查回又办一笔离场。补录纸质单、加了别组手牌的照常收款
+ */
+export function payRoute(o: { locked: boolean; open: boolean; backfill: boolean; merged: boolean }): 'team' | 'pay' {
+  return !o.locked && o.open && !o.backfill && !o.merged ? 'team' : 'pay';
+}
+
 export function remainingAfter(mates: readonly Mate[], settledVisitIds: readonly (number | null)[]): Mate[] {
   const done = new Set(settledVisitIds.filter((x): x is number => x !== null));
   return mates.filter((m) => !m.merged && !done.has(m.visitId));
