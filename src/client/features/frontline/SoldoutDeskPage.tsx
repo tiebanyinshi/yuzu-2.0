@@ -496,7 +496,7 @@ export function SoldoutDeskPage() {
               </dl>
               <ul className="mt-2 grid gap-1 border-t border-dashed border-line pt-2 text-[12.5px] text-ink-2">
                 <li>每下一单自动扣，扣到 0 点单页自动停售</li>
-                <li>退菜：现在按退的份数加回（还没上的才加回、已上桌的不加回，暂未开放）</li>
+                <li>退菜：还没上桌的份数加回，已上桌的不加回（分次上菜上了几份的只加回没上的）</li>
                 <li>只管今天：每天 {cutHour}（营业日切换时间）换营业日，自动恢复不限量</li>
               </ul>
             </div>
