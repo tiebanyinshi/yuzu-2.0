@@ -114,6 +114,7 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     rules: { enabled: true, tierByGrade: false } as unknown as TechnicianRules,
     capacityCheck: true,
     designatedIdleOnly: true,
+    defaultMinutes: 60,
     now: T0,
     pendingVisit: () => false,
     ...p,

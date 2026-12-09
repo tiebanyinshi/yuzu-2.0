@@ -41,7 +41,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
-import { extensionLine, lockServiceSpace, setSessionSpaceTx } from './clockroom';
+import { extensionLine, loadClockroomRules, lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
 import {
@@ -316,8 +316,9 @@ export async function prepareRegister(
   if (picked?.catalogKey && picked.durationMinutes !== null && input.quantity !== 1) {
     throw unprocessable('CATALOG_FIXED_DURATION', `「${picked.name}」的时长由价目表带出（${picked.durationMinutes} 分钟），不能自选钟数`);
   }
-  // CRM 房态 P02 需求 6：这一单的时段（现在起项目时长 × 钟数）和这间房今天的预约重叠的拒绝
-  await assertNoBookingClash(tx, x, at, (picked?.durationMinutes ?? 60) * input.quantity, deps.config.timezone);
+  // CRM 房态 P02 需求 6：这一单的时段（现在起项目时长 × 钟数）和这间房今天的预约重叠的拒绝；项目没写时长的照派钟按钟房规则的默认分钟数
+  const perClock = picked?.durationMinutes ?? (await loadClockroomRules(tx)).defaultMinutes;
+  await assertNoBookingClash(tx, x, at, perClock * input.quantity, deps.config.timezone);
   const [guest] = await tx<{ id: number; checkedInAt: string }[]>`
     SELECT v.id, v.checked_in_at FROM visits v JOIN hand_tags t ON t.id = v.tag_id
     WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
@@ -596,7 +597,8 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
     // CRM 房态 P02 需求 6（续钟 = 文档里的「续住」）：加的这一段（从这一钟计划下钟起）和这间房今天的预约重叠的拒绝
     const [added] = await tx<{ durationMinutes: number | null }[]>`SELECT duration_minutes FROM service_items WHERE id = ${line.itemId}`;
     const base = s.startedAt ? Math.max(at.getTime(), new Date(s.startedAt).getTime() + s.minutes * 60_000) : at.getTime() + s.minutes * 60_000;
-    await assertNoBookingClash(tx, x, new Date(base), (added?.durationMinutes ?? 60) * line.quantity, deps.config.timezone);
+    const perClock = added?.durationMinutes ?? (await loadClockroomRules(tx)).defaultMinutes;
+    await assertNoBookingClash(tx, x, new Date(base), perClock * line.quantity, deps.config.timezone);
     const posted = await postChargesTx(tx, deps, ext.visitId, parse(PostInput, { clientKey: key, lines: [line], expectedTotal: input.expectedTotal }), { key, requestHash, backfill: null }, ctx, {
       session: { extendId: input.sessionId, extendAnyItem: input.itemId !== undefined },
     });

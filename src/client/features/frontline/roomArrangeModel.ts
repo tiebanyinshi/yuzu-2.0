@@ -48,6 +48,8 @@ export interface ArrangeEnv {
   rules: TechnicianRules | undefined;
   capacityCheck: boolean;
   designatedIdleOnly: boolean;
+  /** 项目没写时长时一个钟按几分钟（钟房规则，与派钟同一个） */
+  defaultMinutes: number;
   now: number;
   /** 这位客人有没有还没处理的「挂账结果待确认」 */
   pendingVisit: (visitId: number) => boolean;
@@ -103,7 +105,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     if (env.capacityCheck && room.capacity && room.capacity > 0 && earlier + 1 > room.capacity) {
       return say(row, `已达房间人数上限：${roomName(room)} 核定 ${room.capacity} 人，这一批已经排了 ${earlier} 位`);
     }
-    if (bookingClash(room, env.now, item.durationMinutes ?? 60)) {
+    if (bookingClash(room, env.now, item.durationMinutes ?? env.defaultMinutes)) {
       return say(row, `${roomName(room)} 今天有预约（${room.booking!.bookingNo}），和这一单的时段重叠，请换一间`);
     }
     let named: BoardTechnician | null = null;

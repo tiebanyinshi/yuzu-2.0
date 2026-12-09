@@ -56,7 +56,7 @@ async function atRow<T>(i: number, fn: () => T | Promise<T>): Promise<T> {
 
 type Row = { spaceId: number; input: z.infer<typeof RegisterInput>; key: string; requestHash: string };
 
-/** 每一行照登记的请求核对（手牌格式、项目、技师、合计）；同一张手牌只能占一行；同一间房排在后面的按同房加人 */
+/** 每一行照登记的请求核对（手牌格式、项目、技师、合计）；同一张手牌只能占一行（同房加人在 dispatchOrder 里按派的先后定） */
 async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row[]> {
   const rows: Row[] = [];
   const seen = new Map<string, number>();
@@ -75,13 +75,27 @@ async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row
           clientKey: key,
           sellerNo: batch.sellerNo,
           start: batch.start,
-          join: rows.some((x) => x.spaceId === spaceId),
         });
         return { spaceId, input, key, requestHash: hashRequest({ op: 'room_batch_row', batch: batch.clientKey, row: i, spaceId, ...rest }) };
       }),
     );
   }
   return rows;
+}
+
+/**
+ * 派的先后：点钟的行先、轮钟的行后（各按行的先后），点名的技师不会先被轮钟派走；页面照同样的先后算轮钟派给谁。
+ * 同一间房先派的那一行开房，后派的按同房加人——不按行的先后：轮钟的行写在点钟的前面时，是点钟的那一行先进房
+ */
+function dispatchOrder(rows: Row[]): number[] {
+  const order = [...rows.keys()].sort((x, y) => Number(rows[x]!.input.callType === 'rotation') - Number(rows[y]!.input.callType === 'rotation') || x - y);
+  const entered = new Set<number>();
+  for (const i of order) {
+    const r = rows[i]!;
+    r.input = { ...r.input, join: entered.has(r.spaceId) };
+    entered.add(r.spaceId);
+  }
+  return order;
 }
 
 /** 这几位客人开着的登记单（休息大厅床位上做完的那种会在登记时收尾）：逐行核对以前先按 id 升序锁住 */
@@ -96,6 +110,7 @@ async function lockOpenRegistrations(tx: Tx, tags: string[]) {
 export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
   const batch = parse(BatchRegisterInput, raw);
   const rows = await parseRows(batch);
+  const order = dispatchOrder(rows);
   const { clientKey: key, ...payload } = batch;
   const requestHash = hashRequest({ op: 'room_batch_register', ...payload });
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
@@ -118,8 +133,7 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
     );
     const billIds = [...new Set([...visits.values()].map((v) => Number(v.billId)))].sort((a, b) => a - b);
     await tx`SELECT id FROM bills WHERE id IN ${tx(billIds)} ORDER BY id FOR UPDATE`;
-    // 点钟的行先派、轮钟的行后派（各按行的先后）：点名的技师不会先被轮钟派走；轮钟按此刻的排位派给空闲的（页面照同样的先后算好给人核对）
-    const order = [...rows.keys()].sort((x, y) => Number(rows[x]!.input.callType === 'rotation') - Number(rows[y]!.input.callType === 'rotation') || x - y);
+    // 按派的先后（dispatchOrder）：轮钟按此刻的排位派给空闲的（页面照同样的先后算好给人核对）
     for (const i of order) {
       const r = rows[i]!;
       await atRow(i, () => finishRegister(tx, deps, plans[i]!, { key: r.key, requestHash: r.requestHash, at, today, ctx }));

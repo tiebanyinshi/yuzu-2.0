@@ -201,7 +201,7 @@ export function useArrange(c: ArrangeCtx) {
     const waits = c.board?.waits;
     const mine = (r: Room) => heldFor(waits, r)?.visitId === cur.guest.visitId;
     // 需求 6：这一单的时段里有预约的不推荐；需求 11：休闲娱乐的房间不在房态中心排
-    const minutes = it?.durationMinutes ?? 60;
+    const minutes = it?.durationMinutes ?? c.clock?.rules.defaultMinutes ?? 60;
     const nowMs = serverNowMs();
     const usable = (r: Room) => canHost(r) && r.department !== 'leisure' && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
     const party = comingOf(cur);

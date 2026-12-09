@@ -211,6 +211,32 @@ describe('需求 6 重房检查', () => {
     await ctx.sql`UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancel_reason = '合成：收掉' WHERE booking_no IN ('YY-SYN-1', 'YY-SYN-2')`;
     for (const code of ['S401', 'S404']) await release(code);
   });
+
+  it('项目没写时长：按钟房规则的默认分钟数算这一单的时段（与派钟同一个），不按 60 分钟', async () => {
+    const today = (await board()).businessDate;
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '推拿（不定时）', category: '推拿', technicianRequired: true, price: 9900 });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    const loose = made.body.items.find((i: { name: string }) => i.name === '推拿（不定时）').id as number;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { defaultMinutes: 90 })).status).toBe(200);
+    await ctx.sql`
+      INSERT INTO bookings (booking_no, kind, source, status, guest_name, guests, space_id, starts_at, ends_at, business_date, created_by, client_key, request_hash, confirmed_by, confirmed_at)
+      VALUES ('YY-SYN-3', 'space', 'phone', 'confirmed', '电话客人', 1, ${spaceId.S402!}, now() + interval '75 minutes', now() + interval '180 minutes', ${today},
+              ${ctx.clerkId}, ${randomUUID()}, ${'a'.repeat(64)}, ${ctx.clerkId}, now())`;
+    try {
+      const a = await enter();
+      // 一个钟 90 分钟：75 分钟以后的预约在这一钟里面
+      const r = await register('S402', { tagCode: a.tagCode, itemId: loose, technicianId: tech['01'], expectedTotal: 9900 });
+      expect(r.status, JSON.stringify(r.body)).toBe(409);
+      expect(r.body.error.code).toBe('ROOM_BOOKED');
+      // 默认改回 60 分钟：做得完，照常
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { defaultMinutes: 60 })).status).toBe(200);
+      expect((await register('S402', { tagCode: a.tagCode, itemId: loose, technicianId: tech['01'], expectedTotal: 9900 })).status).toBe(200);
+    } finally {
+      if ((await room('S402')).status === 'in_use') await release('S402');
+      await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { defaultMinutes: 60 });
+      await ctx.sql`UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancel_reason = '合成：收掉' WHERE booking_no = 'YY-SYN-3'`;
+    }
+  });
 });
 
 describe('需求 9 点钟只派当班、空闲的技师', () => {
@@ -309,6 +335,18 @@ describe('需求 12「项目安排」一次出单', () => {
     const changed = await batch([row(a.tagCode, 'S402', tech['01']!)], key);
     expect(changed.status).toBe(409);
     for (const code of ['S401', 'S403']) await release(code);
+  });
+
+  it('同一间房：轮钟的行写在点钟的前面——点钟的先派、先进房，轮钟的那位按同房加人，照样出单', async () => {
+    const [a, b] = [await enter(), await enter()];
+    const rotation = (await idleQueue([tech['01']!]))[0]!;
+    const r = await batch([row(a.tagCode, 'S401', rotation.id, 'rotation'), row(b.tagCode, 'S401', tech['01']!)]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const s401 = await room('S401');
+    expect(s401.guests.map((g) => g.tagCode).sort()).toEqual([a.tagCode, b.tagCode].sort());
+    expect(s401.guests.find((g) => g.tagCode === a.tagCode)!.sessions[0]!.techNo).toBe(rotation.techNo);
+    expect(s401.guests.find((g) => g.tagCode === b.tagCode)!.sessions[0]!.techNo).toBe('01');
+    await release('S401');
   });
 
   it('任何一行不过整批不出：第 3 行超了核定人数 →「第 3 行：」、details.row = 3，前两行也没出', async () => {
