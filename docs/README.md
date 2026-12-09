@@ -479,6 +479,7 @@
 - [`releases/v8.4.57.md`](releases/v8.4.57.md)：v8.4.57 · 依赖安全告警：react-router 升到 8.5.3，小程序测试工具换掉有漏洞的 minimist、phin
 - [`releases/v8.4.58.md`](releases/v8.4.58.md)：v8.4.58 · v8.4.56 验收 P1：一家店的自动任务出错拖住另一家店，与同类逐条隔离
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
+- [`releases/v8.4.60.md`](releases/v8.4.60.md)：v8.4.60 · CodeQL 清单：平面图 DXF 与 UI 工作台 SVG 的格式识别不再正则回溯，CI 令牌只读
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 - [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 
