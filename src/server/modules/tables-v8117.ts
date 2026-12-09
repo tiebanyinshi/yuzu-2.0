@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import type { Deps } from '../lib/context';
 import { AppError } from '../lib/errors';
 import { currentStoreId, forEachStore } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 import { loadDiningRules } from './dining';
 import { systemAutoActor } from './system-staff';
 import { restoreTable } from './tables-v8115';
@@ -34,16 +35,21 @@ export async function sweepTableRestores(deps: Deps, now = new Date()): Promise<
       ORDER BY id`;
     if (due.length === 0) return;
     const actor = await systemAutoActor(deps.sql);
-    for (const t of due) {
-      try {
-        const r = await restoreTable(deps, Number(t.id), { clientKey: autoRestoreKey(Number(t.id), t.stateSince) }, { actor, at: now }, { dueAt: now });
-        if (!r.replayed) n += 1;
-      } catch (error) {
-        // 刚被人恢复了、又报修了还没到点：这一桌不动，接着下一桌
-        if (error instanceof AppError && (error.code === 'TABLE_NOT_MAINTENANCE' || error.code === 'MAINTENANCE_NOT_DUE')) continue;
-        throw error;
-      }
-    }
+    // 一桌恢复不了（别的错，整笔回滚、下一分钟重来）不耽误后面的
+    await eachIsolated(
+      due,
+      async (t) => {
+        try {
+          const r = await restoreTable(deps, Number(t.id), { clientKey: autoRestoreKey(Number(t.id), t.stateSince) }, { actor, at: now }, { dueAt: now });
+          if (!r.replayed) n += 1;
+        } catch (error) {
+          // 刚被人恢复了、又报修了还没到点：这一桌不动，接着下一桌
+          if (error instanceof AppError && (error.code === 'TABLE_NOT_MAINTENANCE' || error.code === 'MAINTENANCE_NOT_DUE')) return;
+          throw error;
+        }
+      },
+      (t) => `桌台 ${t.id}`,
+    );
   });
   return n;
 }

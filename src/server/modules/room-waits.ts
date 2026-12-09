@@ -26,6 +26,7 @@ import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { assertNotFenced, fenceKey, isFenced } from '../lib/fences';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId, forEachStore } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
@@ -230,43 +231,61 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
     const f = facts.get(spaceId);
     return !!f && freeForWait(f, usage.businessTypes);
   };
-  // 留着的房间不空了：放回排队（排队的先后不变）
+  // 一间放不回、留不成（整笔回滚、下一分钟重来）不耽误后面的；两步都做完再把错误抛给任务记日志
   const kept = new Set<number>();
-  for (const w of waits.filter((x) => x.status === 'held')) {
-    const spaceId = Number(w.heldSpaceId);
-    if (free(spaceId)) {
-      kept.add(spaceId);
-      continue;
-    }
-    await db.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockRoomStates(tx, [spaceId]);
-      const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
-      if (now && freeForWait(now, usage.businessTypes)) return;
-      await tx`UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}`;
-    });
-  }
-  const slots: RoomSlot[] = [...facts.values()]
-    .filter((f) => !kept.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes))
-    .map((f) => ({ spaceId: Number(f.space.id), categoryId: categoryOf(f.space) }));
-  const plan = planHolds(
-    waits.filter((w) => w.status === 'waiting').map((w) => ({ id: Number(w.id), rooms: roomsOf(w) })),
-    slots,
-  );
   let n = 0;
-  for (const [waitId, spaceId] of plan) {
-    n += await db.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockRoomStates(tx, [spaceId]);
-      const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
-      if (!now || !freeForWait(now, usage.businessTypes)) return 0;
-      const rows = await tx`
-        UPDATE room_waits SET status = 'held', held_space_id = ${spaceId}, held_at = ${at}
-        WHERE id = ${waitId} AND status = 'waiting'
-          AND NOT EXISTS (SELECT 1 FROM room_waits o WHERE o.held_space_id = ${spaceId} AND o.status = 'held')`;
-      return rows.count;
-    });
-  }
+  // 留着的房间不空了：放回排队（排队的先后不变）
+  const release = () =>
+    eachIsolated(
+      waits.filter((x) => x.status === 'held'),
+      async (w) => {
+        const spaceId = Number(w.heldSpaceId);
+        if (free(spaceId)) {
+          kept.add(spaceId);
+          return;
+        }
+        await db.begin(async (tx) => {
+          await setTxTimeouts(tx);
+          await lockRoomStates(tx, [spaceId]);
+          const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
+          if (now && freeForWait(now, usage.businessTypes)) return;
+          await tx`UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}`;
+        });
+      },
+      (w) => `放回等房 ${w.id}`,
+    );
+  // 空着的房间按排队先后留给等房的客人
+  const hold = () => {
+    const slots: RoomSlot[] = [...facts.values()]
+      .filter((f) => !kept.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes))
+      .map((f) => ({ spaceId: Number(f.space.id), categoryId: categoryOf(f.space) }));
+    const plan = planHolds(
+      waits.filter((w) => w.status === 'waiting').map((w) => ({ id: Number(w.id), rooms: roomsOf(w) })),
+      slots,
+    );
+    return eachIsolated(
+      plan,
+      async ([waitId, spaceId]) => {
+        n += await db.begin(async (tx) => {
+          await setTxTimeouts(tx);
+          await lockRoomStates(tx, [spaceId]);
+          const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
+          if (!now || !freeForWait(now, usage.businessTypes)) return 0;
+          const rows = await tx`
+            UPDATE room_waits SET status = 'held', held_space_id = ${spaceId}, held_at = ${at}
+            WHERE id = ${waitId} AND status = 'waiting'
+              AND NOT EXISTS (SELECT 1 FROM room_waits o WHERE o.held_space_id = ${spaceId} AND o.status = 'held')`;
+          return rows.count;
+        });
+      },
+      ([waitId, spaceId]) => `等房 ${waitId} 留房间 ${spaceId}`,
+    );
+  };
+  await eachIsolated(
+    [release, hold],
+    (step) => step(),
+    (step) => (step === release ? '放回排队' : '留房'),
+  );
   return n;
 }
 

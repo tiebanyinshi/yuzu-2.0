@@ -8,6 +8,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 // 只引用类型（编译后不留 import），不会与 db.ts 循环引用
 import type { Db, Fragment, Tx } from '../db';
+import { eachIsolated } from './throttle';
 
 export const DEFAULT_STORE_ID = 1;
 
@@ -55,10 +56,15 @@ export async function inRowStore<T>(tx: Tx, storeId: number, fn: () => Promise<T
   return runInStore(storeId, fn);
 }
 
-/** 每家启用的门店各跑一次（自动任务）：只有本店时就是直接跑一次，与以往一样 */
+/**
+ * 每家启用的门店各跑一次（自动任务）：只有本店时就是直接跑一次，与以往一样。
+ * 一家店出错不耽误别的店（`lib/throttle` 的 `eachIsolated`）：每家照跑，全部跑完再把错误抛给任务记日志
+ */
 export async function forEachStore(sql: Db, fn: (storeId: number) => Promise<void>): Promise<void> {
   const stores = await sql<{ id: number }[]>`SELECT id FROM stores WHERE active ORDER BY id`;
-  for (const s of stores.length ? stores : [{ id: DEFAULT_STORE_ID }]) {
-    await runInStore(Number(s.id), () => fn(Number(s.id)));
-  }
+  await eachIsolated(
+    (stores.length ? stores : [{ id: DEFAULT_STORE_ID }]).map((s) => Number(s.id)),
+    (storeId) => runInStore(storeId, () => fn(storeId)),
+    (storeId) => `门店 ${storeId}`,
+  );
 }

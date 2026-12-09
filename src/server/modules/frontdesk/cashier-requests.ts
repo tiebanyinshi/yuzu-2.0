@@ -26,6 +26,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
+import { eachIsolated } from '../../lib/throttle';
 import { parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { systemAutoStaffId } from '../system-staff';
@@ -209,7 +210,7 @@ export async function submitRequest(deps: Deps, raw: unknown, ctx: OpContext): P
     if (c.status !== 'completed') throw conflict('CHECKOUT_VOIDED', `结账单 ${c.checkoutNo} 已反结账`);
     if (input.kind === 'void') amount = c.totalAmount;
     // 过了时限还挂着的先记失效（不然唯一索引挡着新申请）；扫描每分钟也会记
-    await expireDue(tx, deps, at, input.checkoutId);
+    await expireDue(tx, deps, at, { checkoutId: input.checkoutId });
     const date = await businessDate(tx, deps, at);
     const requestNo = await nextDocNo(tx, 'cashier_request', 'SQ', date);
     let id: number;
@@ -427,12 +428,13 @@ export async function cancelRequest(deps: Deps, id: number, ctx: OpContext): Pro
   return getRequest(deps.sql, id);
 }
 
-/** 过了时限还没处理的记失效、通知申请人（checkoutId 只处理这一张结账单的）；返回记了几张 */
-async function expireDue(tx: Tx, deps: Deps, now: Date, checkoutId?: number): Promise<number> {
+/** 过了时限还没处理的记失效、通知申请人（checkoutId 只处理这一张结账单的，requestId 只处理这一张申请）；返回记了几张 */
+async function expireDue(tx: Tx, deps: Deps, now: Date, only: { checkoutId?: number; requestId?: number } = {}): Promise<number> {
   const due = await tx<{ id: number; requestNo: string; kind: CashierRequestKind; requestedBy: number; checkoutNo: string }[]>`
     SELECT r.id, r.request_no, r.kind, r.requested_by, c.checkout_no FROM cashier_requests r JOIN checkouts c ON c.id = r.checkout_id
     WHERE r.store_id = ${currentStoreId()} AND r.status = 'pending' AND r.expires_at <= ${now}
-      ${checkoutId !== undefined ? tx`AND r.checkout_id = ${checkoutId}` : tx``}
+      ${only.checkoutId !== undefined ? tx`AND r.checkout_id = ${only.checkoutId}` : tx``}
+      ${only.requestId !== undefined ? tx`AND r.id = ${only.requestId}` : tx``}
     ORDER BY r.id LIMIT 200 FOR UPDATE OF r SKIP LOCKED`;
   if (!due.length) return 0;
   const staffId = await systemAutoStaffId(tx);
@@ -453,14 +455,25 @@ async function expireDue(tx: Tx, deps: Deps, now: Date, checkoutId?: number): Pr
   return due.length;
 }
 
-/** 每分钟：过了时限还没处理的申请记失效并通知申请人 */
+/**
+ * 每分钟：过了时限还没处理的申请记失效并通知申请人。
+ * 一张一个事务：一张记不上（整笔回滚、下一分钟重来）不耽误后面的（以前整批一个事务，一张出错全批都记不上）
+ */
 export async function sweepCashierRequests(deps: Deps, now = new Date()): Promise<number> {
   let n = 0;
   await forEachStore(deps.sql, async () => {
-    n += await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      return expireDue(tx, deps, now);
-    });
+    const due = await deps.sql<{ id: number }[]>`
+      SELECT id FROM cashier_requests WHERE store_id = ${currentStoreId()} AND status = 'pending' AND expires_at <= ${now} ORDER BY id LIMIT 200`;
+    await eachIsolated(
+      due,
+      async (d) => {
+        n += await deps.sql.begin(async (tx) => {
+          await setTxTimeouts(tx);
+          return expireDue(tx, deps, now, { requestId: Number(d.id) });
+        });
+      },
+      (d) => `收银申请 ${d.id}`,
+    );
   });
   return n;
 }

@@ -15,6 +15,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { currentStoreId, forEachStore } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 import { businessDate, hashRequest, runIdempotent, saveKey, setTxTimeouts } from './frontdesk';
 import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, statusMap, syncLeaveToday, writeStatus } from './clockroom';
 import { scheduleOn } from './technician-day';
@@ -93,7 +94,14 @@ export async function sweepLeaveReturns(deps: Pick<Deps, 'sql' | 'config'>, now 
       SELECT id, technician_id FROM technician_leaves
       WHERE store_id = ${currentStoreId()} AND status = 'approved' AND auto_return AND returned_at IS NULL AND to_date < ${today}
       ORDER BY to_date, id LIMIT 200`;
-    for (const d of due) if (await returnOne(deps.sql, Number(d.id), Number(d.technicianId), today, now)) n += 1;
+    // 一张上不了牌（整笔回滚、下一分钟重来）不耽误后面的
+    await eachIsolated(
+      due,
+      async (d) => {
+        if (await returnOne(deps.sql, Number(d.id), Number(d.technicianId), today, now)) n += 1;
+      },
+      (d) => `休假单 ${d.id}`,
+    );
   });
   return n;
 }

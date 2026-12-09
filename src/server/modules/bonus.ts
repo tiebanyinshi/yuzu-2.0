@@ -11,6 +11,7 @@ import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { AppError } from '../lib/errors';
+import { eachIsolated } from '../lib/throttle';
 import { loadSettings } from './settings';
 import { applyBalance, lockMember, nextDocNo, type LockedMember } from './wallet-core';
 
@@ -187,8 +188,13 @@ export async function sweepExpiredBonus(deps: Deps, at: Date = new Date(), limit
   const due = await deps.sql<{ memberId: number }[]>`
     SELECT DISTINCT member_id FROM bonus_lots WHERE remaining > 0 AND expires_at <= ${at} ORDER BY member_id LIMIT ${limit}`;
   let done = 0;
-  for (const { memberId } of due) {
-    if (await expireMemberBonus(deps, memberId, at)) done += 1;
-  }
+  // 一位会员作废不了（比如余额对不上被记账拦下，整笔回滚、下一分钟重来）不耽误后面的会员
+  await eachIsolated(
+    due,
+    async ({ memberId }) => {
+      if (await expireMemberBonus(deps, memberId, at)) done += 1;
+    },
+    ({ memberId }) => `会员 ${memberId}`,
+  );
   return done;
 }

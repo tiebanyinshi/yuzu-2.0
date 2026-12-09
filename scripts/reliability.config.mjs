@@ -299,6 +299,17 @@ export const RELIABILITY = [
     source: 'AGENTS.md「开发约定」；docs/BACKEND_REVIEW_V8148.md',
   },
   {
+    id: 'R38',
+    title: '每分钟的任务一条失败拖住后面的',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/\bforEachStore\(|export async function sweep\w*\(/],
+    check:
+      '逐条处理的（一家店、一张单、一位会员）用 `lib/throttle` 的 `eachIsolated`：一条一直失败不拖住后面的，全部跑完再把错误抛给任务记日志；整批一个事务的改成一条一个事务（一条出错不让整批回滚）；记数放在事务提交以后。只有要按先后、前一条没成后面就不能做的才用裸循环，并写明原因。跑 `tests/job-isolation.test.ts`，新任务补一条「编号小的那条一直失败、后面的照样处理」的用例（写法见 `tests/tech-prep-1208.test.ts` 的两家店那一条）。',
+    source: 'docs/VERIFICATION.md 第 6 节（v8.4.56 验收双店对照：一家店的自动上钟一直写不进去，另一家店每分钟都被跳过）',
+  },
+  {
     id: 'R22',
     title: '新接口的分页',
     line: '主线',

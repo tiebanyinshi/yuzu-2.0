@@ -20,6 +20,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
+import { eachIsolated } from '../../lib/throttle';
 import { idParam, parse } from '../../lib/validate';
 import { systemAutoStaffId } from '../system-staff';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
@@ -53,9 +54,14 @@ async function sweepStore(deps: Deps, now: Date): Promise<number> {
       AND NOT EXISTS (SELECT 1 FROM visit_overtime_dismissals o WHERE o.visit_id = v.id AND o.hours >= lv.hours)
     ORDER BY v.id LIMIT 500`;
   let n = 0;
-  for (const d of due) {
-    if (await remindOne(sql, deps, Number(d.id), now)) n += 1;
-  }
+  // 一位记不上（整笔回滚、下一分钟重来）不耽误后面的
+  await eachIsolated(
+    due,
+    async (d) => {
+      if (await remindOne(sql, deps, Number(d.id), now)) n += 1;
+    },
+    (d) => `来访 ${d.id}`,
+  );
   return n;
 }
 

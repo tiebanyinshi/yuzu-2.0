@@ -16,6 +16,7 @@ import type { Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { currentStoreId, forEachStore } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 import { setTxTimeouts } from '../lib/tx';
 import { businessDate } from './frontdesk';
 import { autoDirtyLastEnd, bumpRoomVersion, loadRoomFacts, logRoomEvent, statusOfFacts, type RoomFacts } from './room-center-core';
@@ -49,20 +50,25 @@ export async function settleAutoDirty(deps: Pick<Deps, 'sql' | 'config'>, at = n
   const [facts, usage] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db)]);
   const queued = await queuedVisits(db, [...facts.values()].flatMap(visitIdsOf));
   let n = 0;
-  for (const [id, f] of facts) {
-    const service = roomKindOf(f.space.businessType, usage.businessTypes) === 'service';
-    const lastEnd = statusOfFacts(f).inUse && !visitIdsOf(f).some((v) => queued.has(v)) ? autoDirtyLastEnd(f, service) : null;
-    const stamped = { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null };
-    if (lastEnd === null) {
-      if (stamped.from) await db`UPDATE space_room_states SET auto_dirty_from = NULL, auto_dirty_at = NULL WHERE space_id = ${id} AND auto_dirty_from = ${stamped.from}`;
-      continue;
-    }
-    const due = autoDirtyDue(lastEnd, rules.autoDirtyMinutes, stamped)!;
-    if (!stamped.from || new Date(stamped.from).getTime() !== new Date(lastEnd).getTime()) {
-      await db`UPDATE space_room_states SET auto_dirty_from = ${new Date(lastEnd)}, auto_dirty_at = ${new Date(due)} WHERE space_id = ${id}`;
-    }
-    if (new Date(due).getTime() <= at.getTime()) n += await autoCheckout(deps, id, at, today, rules.autoDirtyMinutes);
-  }
+  // 一间退不了房（整笔回滚、下一分钟重来）不耽误后面的
+  await eachIsolated(
+    facts,
+    async ([id, f]) => {
+      const service = roomKindOf(f.space.businessType, usage.businessTypes) === 'service';
+      const lastEnd = statusOfFacts(f).inUse && !visitIdsOf(f).some((v) => queued.has(v)) ? autoDirtyLastEnd(f, service) : null;
+      const stamped = { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null };
+      if (lastEnd === null) {
+        if (stamped.from) await db`UPDATE space_room_states SET auto_dirty_from = NULL, auto_dirty_at = NULL WHERE space_id = ${id} AND auto_dirty_from = ${stamped.from}`;
+        return;
+      }
+      const due = autoDirtyDue(lastEnd, rules.autoDirtyMinutes, stamped)!;
+      if (!stamped.from || new Date(stamped.from).getTime() !== new Date(lastEnd).getTime()) {
+        await db`UPDATE space_room_states SET auto_dirty_from = ${new Date(lastEnd)}, auto_dirty_at = ${new Date(due)} WHERE space_id = ${id}`;
+      }
+      if (new Date(due).getTime() <= at.getTime()) n += await autoCheckout(deps, id, at, today, rules.autoDirtyMinutes);
+    },
+    ([id]) => `房间 ${id}`,
+  );
   return n;
 }
 
