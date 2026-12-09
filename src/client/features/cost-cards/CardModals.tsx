@@ -3,7 +3,8 @@
 
 import { useState } from 'react';
 import { COST_BOARD_LABELS, yuanText, type CostCard, type CostCardIssue } from '@shared/cost-cards';
-import { useCc, type CcCtx } from './cc-context';
+import { uuid } from '../../lib/utils';
+import { failText, unsettledText, useCc, useUnsettled, writeOp, type CcCtx } from './cc-context';
 import {
   CardPrint,
   CHANNEL_LABELS,
@@ -15,7 +16,6 @@ import {
   Ic,
   LinesTable,
   Modal,
-  recordSend,
   SendBlock,
   SendButtons,
   SendSuccess,
@@ -25,19 +25,46 @@ import {
 } from './cc-kit';
 
 type Host = ReturnType<typeof useHost>;
+type SendTarget = { cardId: number } | { issueId: number };
 
-/** 发出去（打开邮件 / 复制）并记一条转交；没填收件人、复制不了时返回 false */
-async function sendOut(cc: CcCtx, host: Host, target: { cardId: number } | { issueId: number }, channel: SendChannel, to: string, text: { subject: string; body: string }): Promise<boolean> {
+/** 这一张卡（这一次出单）还有没结论的转交记录 */
+function useSendPending(cc: CcCtx, target: SendTarget): boolean {
+  return useUnsettled(cc, 'cost_card_send', (op) => {
+    const b = op.body as Partial<Record<'cardId' | 'issueId', number>> | null;
+    return 'cardId' in target ? b?.cardId === target.cardId : b?.issueId === target.issueId;
+  });
+}
+
+/**
+ * 发出去（打开邮件 / 复制）并记一条转交；没填收件人、复制不了、上一次转交还没结论时返回 false。
+ * 转交记录和别的写入一样带操作编号、先存本机再发（lib/erpPending）：没收到结果时在页面上方「结果待确认」里查回、原样重提或确认作废，
+ * 有结论以前这张卡（这一次出单）不再记新的转交
+ */
+async function sendOut(cc: CcCtx, host: Host, pending: boolean, target: SendTarget, channel: SendChannel, to: string, text: { subject: string; body: string }): Promise<boolean> {
   if (!to) {
     host.toast('请填写收件人', 'info');
+    return false;
+  }
+  if (pending) {
+    host.toast(unsettledText('转交'), 'info');
     return false;
   }
   if (!(await deliver(channel, to, text))) {
     host.toast('这台设备没能复制，请用「导出」存成表格再发', 'info');
     return false;
   }
-  const warn = await recordSend(target, channel, to);
-  if (warn) host.toast(warn, 'info');
+  const what = 'cardId' in target ? '成本卡' : '出单表';
+  try {
+    await writeOp(cc, {
+      type: 'cost_card_send',
+      url: '/api/erp/cost-cards/sends',
+      body: { clientKey: uuid(), ...target, channel, recipient: to },
+      summary: `转交${what} · ${CHANNEL_LABELS[channel]} · ${to}`,
+    });
+  } catch (e) {
+    // 邮件已经打开、内容已经复制，照样算发出去了；只是转交记录没记上或还不确定
+    host.toast(failText(e, '转交记录'), 'info');
+  }
   void cc.refresh();
   return true;
 }
@@ -48,9 +75,10 @@ export function GeneratedModal({ card }: { card: CostCard }) {
   const host = useHost();
   const [busy, setBusy] = useState<SendChannel | null>(null);
   const [sent, setSent] = useState<{ channel: SendChannel; to: string; at: string } | null>(null);
+  const sendPending = useSendPending(cc, { cardId: card.id });
   const send = async (channel: SendChannel, to: string) => {
     setBusy(channel);
-    const ok = await sendOut(cc, host, { cardId: card.id }, channel, to, cardText(card, cc.fmt));
+    const ok = await sendOut(cc, host, sendPending, { cardId: card.id }, channel, to, cardText(card, cc.fmt));
     setBusy(null);
     if (ok) setSent({ channel, to, at: new Date().toISOString() });
   };
@@ -166,9 +194,10 @@ export function SendCardModal({ card }: { card: CostCard }) {
   const host = useHost();
   const [to, setTo] = useState(card.sentTo ?? '');
   const [busy, setBusy] = useState<SendChannel | null>(null);
+  const sendPending = useSendPending(cc, { cardId: card.id });
   const send = async (channel: SendChannel, recipient: string) => {
     setBusy(channel);
-    const ok = await sendOut(cc, host, { cardId: card.id }, channel, recipient, cardText(card, cc.fmt));
+    const ok = await sendOut(cc, host, sendPending, { cardId: card.id }, channel, recipient, cardText(card, cc.fmt));
     setBusy(null);
     if (!ok) return;
     host.close();
@@ -188,6 +217,7 @@ export function BillModal({ issue, cards }: { issue: CostCardIssue; cards: reado
   const host = useHost();
   const [busy, setBusy] = useState<SendChannel | null>(null);
   const [sent, setSent] = useState<{ channel: SendChannel; to: string } | null>(null);
+  const sendPending = useSendPending(cc, { issueId: issue.id });
   const centsOf = new Map(issue.cards.map((c) => [c.cardId, c]));
   const rows = cards.filter((c) => centsOf.has(c.id)).map((c) => ({ card: c, cents: centsOf.get(c.id)!.cents, lines: centsOf.get(c.id)!.lineCount }));
   const text = () => ({
@@ -201,7 +231,7 @@ export function BillModal({ issue, cards }: { issue: CostCardIssue; cards: reado
   });
   const send = async (channel: SendChannel, to: string) => {
     setBusy(channel);
-    const ok = await sendOut(cc, host, { issueId: issue.id }, channel, to, text());
+    const ok = await sendOut(cc, host, sendPending, { issueId: issue.id }, channel, to, text());
     setBusy(null);
     if (ok) setSent({ channel, to });
   };

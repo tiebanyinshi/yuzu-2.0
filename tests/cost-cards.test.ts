@@ -252,8 +252,8 @@ describe('成本卡：建单、出单、删除、转交', () => {
     expect((await addItem({ board: 'dining', name: '生抽', unit: 'ml', pack: '瓶', sizeMilli: 500_000, priceCents: 900 })).status).toBe(200);
   });
 
-  it('结果待确认：六种写入的编号查得回；没登记的可以确认作废，之后原请求到达被拒绝', async () => {
-    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete']));
+  it('结果待确认：七种写入的编号查得回；没登记的可以确认作废，之后原请求到达被拒绝', async () => {
+    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send']));
     const lostCard = randomUUID();
     expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${lostCard}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: false, abandoned: true });
     expect((await card({ board: 'dining', name: '晚到', lines: [{ itemId: item['土豆']!.id, qtyMilli: 1000 }] }, chef, lostCard)).body.error.code).toBe('OP_ABANDONED');
@@ -263,6 +263,17 @@ describe('成本卡：建单、出单、删除、转交', () => {
     const lostPrice = randomUUID();
     expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${lostPrice}/abandon`, { type: 'cost_item_price' })).body).toMatchObject({ found: false, abandoned: true });
     expect((await reprice(item['牛肉']!.id, 7000, 6600, buyer, lostPrice)).body.error.code).toBe('OP_ABANDONED');
+    // 转交记录（Codex 审查 50ea1f1）：没记上的确认作废以后，原请求晚到也不记；记上了的查得回、不能作废
+    const lostSend = randomUUID();
+    const send = { cardId: beefCard.id, channel: 'wx', recipient: '厨师长' };
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${lostSend}/abandon`, { type: 'cost_card_send' })).body).toMatchObject({ found: false, abandoned: true });
+    expect((await api(ctx.app, chef, 'POST', '/api/erp/cost-cards/sends', { clientKey: lostSend, ...send })).body.error.code).toBe('OP_ABANDONED');
+    const sentKey = randomUUID();
+    const sent = await api(ctx.app, chef, 'POST', '/api/erp/cost-cards/sends', { clientKey: sentKey, ...send });
+    expect(sent.status).toBe(200);
+    expect((await api(ctx.app, chef, 'GET', `/api/erp/ops/${sentKey}?type=cost_card_send`)).body).toMatchObject({ found: true, refId: sent.body.id });
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${sentKey}/abandon`, { type: 'cost_card_send' })).body).toMatchObject({ found: true, abandoned: false });
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${randomUUID()}/abandon`, { type: 'cost_card_send' })).status).toBe(403);
     const k = randomUUID();
     await addItem({ board: 'daily', name: '拖鞋', unit: 'pc', pack: '双', sizeMilli: 1000, priceCents: 300, pcLabel: '双' }, buyer, k);
     expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${k}/abandon`, { type: 'cost_item' })).body).toMatchObject({ found: true, abandoned: false });

@@ -92,12 +92,12 @@
 | `POST /`                       | 那个板块或全部           | 建卡（`cost_card`）：服务端按此刻的采购价算                                    |
 | `POST issues`                  | 所选卡的板块或全部       | 一键出单（`cost_card_issue`）                                                  |
 | `POST :id/delete`              | 那个板块或全部           | 删卡（`cost_card_void`，原因记「删除」）：自己建的，或有「全部」的删别人的     |
-| `POST sends`                   | 任一板块或全部           | 记一条转交：卡要看得到；出单表只有出单的人或「全部」                           |
+| `POST sends`                   | 任一板块或全部           | 记一条转交（`cost_card_send`）：卡要看得到；出单表只有出单的人或「全部」       |
 | `POST items`                   | 填单换价或全部           | 新增原料（`cost_item`）                                                        |
 | `PUT items/:id/price`          | 同上                     | 改采购价（`cost_item_price`）：带原价，回给能看的卡里用到它的有几张            |
 | `POST items/:id/delete`        | 同上                     | 删除原料（`cost_item_delete`）                                                 |
 
-写入都带操作编号，页面没收到结果时进「结果待确认」（`sendErpOp` + `ErpPendingPanel`：查回、原样重提或确认作废）。加锁顺序见 `LOCKING.md`「成本卡」。
+写入都带操作编号，页面没收到结果时进「结果待确认」（`sendErpOp` + `ErpPendingPanel`：查回、原样重提或确认作废）；同一类写入（建卡、出单、同一张卡或同一次出单的转交）在本机还没结论以前，页面不让用新编号再提交（出过单的卡还能再出单，新编号会多出一单；Codex 审查 50ea1f1）。加锁顺序见 `LOCKING.md`「成本卡」。
 
 ### 10.2 权限（CC16–CC18）
 

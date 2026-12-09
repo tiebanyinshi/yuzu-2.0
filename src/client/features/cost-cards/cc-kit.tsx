@@ -4,9 +4,8 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { describeDate } from '@shared/labels';
 import { COST_BOARD_LABELS, milliText, yuanText, type CostBoard, type CostCard, type CostCardLine } from '@shared/cost-cards';
-import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { cn, downloadBlob, uuid } from '../../lib/utils';
+import { cn, downloadBlob } from '../../lib/utils';
 
 // ───────────────────────── 图标（照样稿的线条图标） ─────────────────────────
 
@@ -611,16 +610,6 @@ export async function deliver(channel: SendChannel, recipient: string, text: { s
     return true;
   }
   return copyText(text.body);
-}
-
-/** 记一条转交（带操作编号，同一编号重发不会多记）；记不上只提示，不影响已经打开的邮件或复制好的内容 */
-export async function recordSend(target: { cardId: number } | { issueId: number }, channel: SendChannel, recipient: string): Promise<string | null> {
-  try {
-    await api.post('/api/erp/cost-cards/sends', { clientKey: uuid(), ...target, channel, recipient });
-    return null;
-  } catch (e) {
-    return e instanceof UncertainError ? '转交记录还不确定记上没有，可以稍后在历史记录里看「已发送」' : `转交记录没记上：${errorMessage(e)}`;
-  }
 }
 
 /** 样稿的「转交」块：收件人、发送到邮箱、转发到微信 */

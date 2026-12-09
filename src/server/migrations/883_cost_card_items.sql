@@ -8,7 +8,7 @@
 --   cost_card_sends：成本卡、出单表转交给谁（邮箱 / 微信）的记录，只追加；卡上的「已发送」按它显示。
 -- 卡的删除照旧是作废（cost_cards.voided_at，原因记「删除」）；新卡不再回写 cost_cards.issue_id（出单记在 cost_card_issue_cards），
 --   所以出过单的新卡也能删除（样稿如此）；迁移 880 那一版出过单的旧卡照旧不能删除。
--- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_item、cost_item_price、cost_item_delete（不照旧名单重建）；约束先 NOT VALID，884 再校验。
+-- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_item、cost_item_price、cost_item_delete、cost_card_send（不照旧名单重建）；约束先 NOT VALID，884 再校验。
 -- 权限：「成本卡：建卡」（costcard.create）拆成四个板块各一项（costcard.dining / ent / kangmei / daily），外联部另有「成本卡：填单换价」（costcard.price）；
 --   岗位建议权限、后台岗位权限（settings.role_permissions / position_permissions）、个人微调（staff.permission_adjust）里的 costcard.create 一起换：
 --   餐饮部、出品部的岗位换成餐饮板块，娱乐部换成娱乐板块，康美部换成康美板块，别的岗位与按角色的调整换成四个板块（原来就能建所有板块的卡）；
@@ -149,7 +149,7 @@ BEGIN
     END IF;
     IF position('''cost_item''' IN expression) = 0 THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', t, t || '_op_type_check');
-      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''cost_item'', ''cost_item_price'', ''cost_item_delete'')) NOT VALID', t, t || '_op_type_check', expression);
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''cost_item'', ''cost_item_price'', ''cost_item_delete'', ''cost_card_send'')) NOT VALID', t, t || '_op_type_check', expression);
     END IF;
   END LOOP;
 END $$;

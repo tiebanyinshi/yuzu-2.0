@@ -102,14 +102,14 @@ describe('迁移 883 / 884 · 成本卡权限按板块', () => {
     expect(await adjust(front!.id)).toEqual({ add: ['recharge.create'], remove: BOARDS });
     expect(await adjust(plain!.id)).toEqual({ add: BOARDS });
 
-    // 约束：原来的类型照旧在，追加三个新类型，884 校验过
+    // 约束：原来的类型照旧在，追加四个新类型，884 校验过
     for (const [before, table] of [
       [fences0, 'op_fences'],
       [keys0, 'idempotency_keys'],
     ] as const) {
       const after = await constraint(table);
       for (const k of before.def.match(/'[a-z_]+'/g) ?? []) expect(after.def).toContain(k);
-      for (const k of ['cost_item', 'cost_item_price', 'cost_item_delete']) expect(after.def).toContain(`'${k}'`);
+      for (const k of ['cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send']) expect(after.def).toContain(`'${k}'`);
       expect(after.validated).toBe(true);
     }
   });

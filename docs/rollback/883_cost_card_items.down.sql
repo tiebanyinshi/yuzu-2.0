@@ -10,10 +10,10 @@ BEGIN
   END IF;
 END $$;
 ALTER TABLE op_fences DISABLE TRIGGER op_fences_append_only;
-DELETE FROM op_fences WHERE op_type IN ('cost_item', 'cost_item_price', 'cost_item_delete');
+DELETE FROM op_fences WHERE op_type IN ('cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send');
 ALTER TABLE op_fences ENABLE TRIGGER op_fences_append_only;
 ALTER TABLE idempotency_keys DISABLE TRIGGER idempotency_keys_append_only;
-DELETE FROM idempotency_keys WHERE op_type IN ('cost_item', 'cost_item_price', 'cost_item_delete');
+DELETE FROM idempotency_keys WHERE op_type IN ('cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send');
 ALTER TABLE idempotency_keys ENABLE TRIGGER idempotency_keys_append_only;
 DO $$
 DECLARE
@@ -23,7 +23,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['idempotency_keys', 'op_fences'] LOOP
     SELECT pg_get_expr(conbin, conrelid) INTO expression FROM pg_constraint WHERE conrelid = t::regclass AND conname = t || '_op_type_check';
     IF expression IS NOT NULL THEN
-      expression := replace(expression, ' OR (op_type = ANY (ARRAY[''cost_item''::text, ''cost_item_price''::text, ''cost_item_delete''::text]))', '');
+      expression := replace(expression, ' OR (op_type = ANY (ARRAY[''cost_item''::text, ''cost_item_price''::text, ''cost_item_delete''::text, ''cost_card_send''::text]))', '');
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', t, t || '_op_type_check');
       EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (%s)', t, t || '_op_type_check', expression);
     END IF;

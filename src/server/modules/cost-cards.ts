@@ -6,7 +6,7 @@
 // · 一键出单：勾选的卡一起出，出单号 RCyyyymmdd-NNNN，记每张卡出单时按现价的成本（cost_card_issue_cards）；出过单的卡还能再出（样稿如此）。
 // · 删除：作废那张卡（原因记「删除」）；只管自己板块的人只能删自己建的，「成本卡：全部」能删别人建的。
 // · 转交：记一条转交记录（cost_card_sends），卡上显示「已发送」；邮件与微信由页面打开本机的邮件、分享（服务端不代发）。
-// · 写入带操作编号，查回、确认作废走 ERP 那一套（cost_card、cost_card_issue、cost_card_void、cost_item、cost_item_price、cost_item_delete）。
+// · 写入带操作编号，查回、确认作废走 ERP 那一套（cost_card、cost_card_issue、cost_card_void、cost_item、cost_item_price、cost_item_delete、cost_card_send）。
 //
 // 锁（docs/LOCKING.md「成本卡」）：
 //   · 建卡：操作编号（咨询锁）→ 用到的原料按 id 升序 FOR SHARE（与删除、改价串行）→ 单号计数 → 插入卡与行。
@@ -555,7 +555,7 @@ const SendInput = z
   })
   .refine((v) => (v.cardId === null) !== (v.issueId === null), '要转交哪一张卡或哪一次出单');
 
-/** 记一条转交：操作编号（咨询锁）→ 同编号记过的原样返回 → 核对看得到 → 插入 */
+/** 记一条转交：操作编号（咨询锁）→ 同编号记过的原样返回 → 没被确认作废 → 核对看得到 → 插入 */
 export async function recordCostCardSend(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const { clientKey, ...body } = parse(SendInput, raw);
   const requestHash = hashRequest(body);
@@ -567,6 +567,7 @@ export async function recordCostCardSend(deps: Deps, raw: unknown, ctx: OpContex
       if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次转交上了，请刷新页面后重新发送');
       return { id: Number(done.id), replayed: true };
     }
+    await assertNotFenced(tx, clientKey, 'cost_card_send', erpOpAbandoned);
     if (body.cardId !== null) {
       const [c] = await tx<{ board: CostBoard; voidedAt: string | null }[]>`SELECT board, voided_at FROM cost_cards WHERE id = ${body.cardId} AND store_id = ${currentStoreId()}`;
       if (!c || c.voidedAt) throw notFound('这张成本卡不在了，请刷新');

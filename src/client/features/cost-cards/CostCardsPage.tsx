@@ -26,7 +26,7 @@ import { PriceHistView, PriceView } from './PriceViews';
 import { TodayView } from './TodayView';
 import './cost-cards.css';
 
-const PENDING_TYPES: readonly ErpOpType[] = ['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete'];
+const PENDING_TYPES: readonly ErpOpType[] = ['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send'];
 
 const TABS: Record<CcView, { label: string; sub: string; icon: IconName }> = {
   calc: { label: '我要建单', sub: '点原料出成本', icon: 'list' },

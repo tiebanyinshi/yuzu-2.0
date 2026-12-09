@@ -474,10 +474,11 @@ export const ERP_OP_TYPES = [
   'cost_card',
   'cost_card_issue',
   'cost_card_void',
-  // 成本卡按店主样稿重做（迁移 883）：新增原料、改采购价、删除原料
+  // 成本卡按店主样稿重做（迁移 883）：新增原料、改采购价、删除原料；转交记录
   'cost_item',
   'cost_item_price',
   'cost_item_delete',
+  'cost_card_send',
   // 8.0.21 开票申请（前台、财务申请；动的是给客人开的发票）
   'invoice_request',
   // 8.0.21 网银流水导入
@@ -633,6 +634,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   cost_item: '新增原料',
   cost_item_price: '原料换价',
   cost_item_delete: '删除原料',
+  cost_card_send: '成本卡转交',
   invoice_request: '开票申请',
   bank_import: '网银流水导入',
   payment_batch: '批量付款',

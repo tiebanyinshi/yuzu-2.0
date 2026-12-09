@@ -18,7 +18,7 @@ import {
 } from '@shared/cost-cards';
 import { parseQty } from '@shared/quantity';
 import { cn, uuid } from '../../lib/utils';
-import { failText, useCc, writeOp, type Draft } from './cc-context';
+import { failText, unsettledText, useCc, useUnsettled, writeOp, type Draft } from './cc-context';
 import { BoardIc, boardCls, ConfirmModal, Ic, useHost } from './cc-kit';
 import { GeneratedModal } from './CardModals';
 
@@ -58,6 +58,7 @@ export function CalcView({
   const [nameBad, setNameBad] = useState(false);
   const [shelfBad, setShelfBad] = useState(false);
   const [saving, setSaving] = useState(false);
+  const cardPending = useUnsettled(cc, 'cost_card');
   /** 正在输的用量（失去焦点后按存下的数重写） */
   const [typing, setTyping] = useState<Record<number, string>>({});
   const nameRef = useRef<HTMLInputElement>(null);
@@ -145,6 +146,7 @@ export function CalcView({
       return;
     }
     setHint(false);
+    if (cardPending) return host.toast(unsettledText('建卡'), 'info');
     setSaving(true);
     const clientKey = uuid();
     const name = draft.name.trim();

@@ -2,10 +2,10 @@
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026（「成本卡：全部」与「填单换价」都有）。
 //   · 整屏页面（不套 ERP 侧栏），顶栏常显实例标识与版本；
 //   · 填单换价新增原料、改价 → 我要建单点原料出成本 → 当日汇总一键出单 → 历史记录看卡、删除；
-//   · 建单没收到结果（网关回 504）：刷新后「结果待确认」里还有这一笔，原样重提只建一张；回复丢了（502）的先自动查回；
+//   · 建单没收到结果（网关回 504）：结果没定以前再点「生成」不另建一张；刷新后「结果待确认」里还有这一笔，原样重提只建一张；回复丢了（502）的先自动查回；
 //   · 外联部只看到「填单换价」「价格浮动」两页（样稿里供应链看到的板块）。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { afterPasswordChange, passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -128,6 +128,16 @@ test.describe('成本卡', () => {
     });
     await page.getByTestId('cc-generate').click();
     await expect(page.getByText('这张成本卡还不确定成功没有').first()).toBeVisible();
+    // 结果没定以前再点「生成」：不换个编号再建一张（Codex 审查 50ea1f1），提示先去「结果待确认」
+    let posts = 0;
+    const countPost = (r: Request) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/erp/cost-cards') posts += 1;
+    };
+    page.on('request', countPost);
+    await page.getByTestId('cc-generate').click();
+    await expect(page.getByText('上一次建卡还不确定成功没有').first()).toBeVisible();
+    page.off('request', countPost);
+    expect(posts).toBe(0);
     await page.reload();
     const pending = page.getByTestId('erp-pending');
     await expect(pending).toContainText(cut);

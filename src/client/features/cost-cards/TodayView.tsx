@@ -4,7 +4,7 @@ import { useState, type Dispatch, type SetStateAction } from 'react';
 import { COST_BOARD_LABELS, yuanText, type CostCard, type CostCardIssue } from '@shared/cost-cards';
 import { LoadFailed } from '../../components/LoadFailed';
 import { cn, uuid } from '../../lib/utils';
-import { failText, useCc, writeOp, type Owner } from './cc-context';
+import { failText, unsettledText, useCc, useUnsettled, writeOp, type Owner } from './cc-context';
 import { boardCls, dayText, downloadCsv, Ic, useHost } from './cc-kit';
 import { BillModal, CardDetailModal } from './CardModals';
 import { OwnerSeg } from './HistoryView';
@@ -27,12 +27,14 @@ export function TodayView({
   const cc = useCc();
   const host = useHost();
   const [billing, setBilling] = useState(false);
+  const issuePending = useUnsettled(cc, 'cost_card_issue');
   const selected = list.filter((c) => sel[c.id]);
   const sum = selected.reduce((n, c) => n + c.totalCents, 0);
   const day = dayText(cc.today);
 
   const bill = async () => {
     if (!selected.length) return host.toast('先勾选要出单的成本卡', 'info');
+    if (issuePending) return host.toast(unsettledText('出单'), 'info');
     setBilling(true);
     const clientKey = uuid();
     try {

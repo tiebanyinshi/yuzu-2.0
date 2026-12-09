@@ -4,7 +4,7 @@ import { createContext, useContext } from 'react';
 import type { CostBoard, CostItem } from '@shared/cost-cards';
 import type { ErpOpType } from '@shared/erp';
 import { errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp } from '../../lib/erpPending';
+import { sendErpOp, useErpRecorded, type ErpPendingOp } from '../../lib/erpPending';
 import type { CcFmt } from './cc-kit';
 
 export type CcView = 'calc' | 'today' | 'history' | 'price' | 'hist';
@@ -50,6 +50,17 @@ export interface Draft {
 export function writeOp<T>(cc: CcCtx, op: { type: ErpOpType; url: string; method?: 'POST' | 'PUT'; body: { clientKey: string } & Record<string, unknown>; summary: string }): Promise<T> {
   return sendErpOp<T>({ key: op.body.clientKey, type: op.type, url: op.url, method: op.method, body: op.body, summary: op.summary, staffName: cc.me.name, staffId: cc.me.id });
 }
+
+/**
+ * 本人在这台电脑上这一类写入还没结论的（含正在路上的）：查回有结论或确认作废以前，不许用新编号再提交同一件事
+ * （AGENTS.md「只能原样重提，或经服务端确认作废后再重新填写」；出过单的卡还能再出单，新编号会多出一单）
+ */
+export function useUnsettled(cc: CcCtx, type: ErpOpType, match: (op: ErpPendingOp) => boolean = () => true): boolean {
+  return useErpRecorded([type]).some((op) => (op.staffId === undefined || op.staffId === cc.me.id) && match(op));
+}
+
+/** 上一笔还没结论时点了同一件事 */
+export const unsettledText = (what: string) => `上一次${what}还不确定成功没有：先在页面上方「结果待确认」里查回，或确认作废以后再${what}`;
 
 /** 写入失败时给人看的一句话：结果不确定的指到「结果待确认」 */
 export function failText(e: unknown, what: string): string {
