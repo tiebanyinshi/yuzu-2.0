@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
 import { CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
 import { closedTextOf, entryOf, faceEntryOf, faceQuiet, faceShownOf, faceToSettle, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
-import { browserCore, cameraTrouble, sameCamera } from '../src/client/features/canteen-terminal/FacePanel';
+import { browserCore, cameraTrouble, sameCamera, troubleDetail } from '../src/client/features/canteen-terminal/FacePanel';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
   ({
@@ -148,6 +148,26 @@ describe('摄像头打不开写清原因（店主 2026-12-07，商米终端的 Q
       ),
     ).toBe('Chrome 66 · X5 内核 · QQ 浏览器 9.0');
     expect(browserCore('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Safari/604.1')).toBe('');
+  });
+});
+
+describe('没给权限再分清是哪一种（店主 2026-12-09，同一台终端写出 NotAllowedError）', () => {
+  it('浏览器记着「拒绝」：去网站设置里改；网站权限是允许的：去查系统给浏览器的相机权限；要问、查不了：点重新打开', () => {
+    expect(cameraTrouble('NotAllowedError', 'denied')).toBe('blocked');
+    expect(cameraTrouble('PermissionDeniedError', 'denied')).toBe('blocked');
+    expect(cameraTrouble('NotAllowedError', 'granted')).toBe('system');
+    expect(cameraTrouble('NotAllowedError', 'prompt')).toBe('denied');
+    expect(cameraTrouble('NotAllowedError', '')).toBe('denied');
+    // 别的错误不看网站权限
+    expect(cameraTrouble('NotReadableError', 'denied')).toBe('busy');
+    expect(cameraTrouble('NotFoundError', 'granted')).toBe('missing');
+  });
+  it('最底下那一行：错误名 · 网站权限 · 浏览器内核；没有的不写', () => {
+    const qq = 'Mozilla/5.0 (Linux; U; Android 11; zh-cn; D3 Build/RKQ1) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 MQQBrowser/9.0 Mobile Safari/537.36';
+    expect(troubleDetail('NotAllowedError', 'denied', qq)).toBe('NotAllowedError · 网站权限：拒绝 · QQ 浏览器 9.0');
+    expect(troubleDetail('NotAllowedError', 'prompt', qq)).toBe('NotAllowedError · 网站权限：要问 · QQ 浏览器 9.0');
+    expect(troubleDetail('NotAllowedError', '', qq)).toBe('NotAllowedError · QQ 浏览器 9.0');
+    expect(troubleDetail('', '', 'curl/8')).toBe('');
   });
 });
 
