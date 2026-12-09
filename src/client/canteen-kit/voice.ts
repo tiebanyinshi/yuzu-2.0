@@ -83,8 +83,8 @@ export interface YuzuVoice {
   /** 没点过屏幕也试着念（例如从「我的」点「再看一遍」进来的，已经点过了）；浏览器不让就等员工点 */
   autoSay: (i: number) => void;
   stop: () => void;
-  /** 开、关声音（打开时接着念第 i 句） */
-  toggle: (i: number) => void;
+  /** 开、关声音（打开时接着念第 i 句；不给就不念，扫码播报打开时不出声，店主 2026-12-09） */
+  toggle: (i?: number) => void;
   /**
    * 在点击里先让浏览器允许出声，不念任何一句（扫码播报用：结果是扫到码时才有的，不在点击里，
    * iPhone 要先在点的那一下里出过一声，之后才肯念）。念不出来的手机什么也不做。
@@ -242,13 +242,13 @@ export function useYuzuVoice(lines: readonly string[], options: YuzuVoiceOptions
   );
 
   const toggle = useCallback(
-    (i: number) => {
+    (i?: number) => {
       saveVoicePref(!on, prefKey);
       setOn(!on);
       if (on) {
         stop();
         setBlocked(false);
-      } else say(i);
+      } else if (i !== undefined) say(i);
     },
     [on, prefKey, say, stop],
   );
