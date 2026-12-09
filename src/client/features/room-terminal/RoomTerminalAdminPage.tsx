@@ -7,7 +7,7 @@
 
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router';
-import { Link2, Play, RefreshCw, Unlink2 } from 'lucide-react';
+import { IdCard, Link2, Play, RefreshCw, Unlink2 } from 'lucide-react';
 import { SERVICE_CALL_STATUS_LABELS, SERVICE_CALL_TARGET_LABELS, TERMINAL_REQUEST_LABELS, TERMINAL_REQUEST_STATUS_LABELS, type TerminalAdminView } from '@shared/room-terminal';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -61,6 +61,8 @@ export function RoomTerminalAdminPage() {
   };
 
   const dispatch = can('technician.dispatch');
+  // 响应、完成呼叫（BT8）：钟房、前台接待、客房的岗位（与接口同一组权限）；只维护名册的只看
+  const canCall = dispatch || can('frontdesk.operate') || can('room.operate');
   const pendingRequests = view?.requests.filter((r) => r.status === 'pending').length ?? 0;
   const openCalls = view?.calls.filter((c) => c.status === 'pending' || c.status === 'acked').length ?? 0;
 
@@ -71,6 +73,14 @@ export function RoomTerminalAdminPage() {
         subtitle={view ? `${view.terminals.length} 台终端 · 待处理申请 ${pendingRequests} 条 · 未完成呼叫 ${openCalls} 个` : '技师房里的平板：到房上钟、加钟、暂停计时、呼叫服务、换技师等申请'}
         actions={
           <div className="flex gap-2">
+            <Link
+              to="/crm/technicians"
+              className="flex h-11 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3.5 text-[13.5px] font-bold text-ink-2 hover:border-ink-3"
+              data-testid="rta-tech-admin-link"
+            >
+              <IdCard className="size-4" aria-hidden />
+              技师管理
+            </Link>
             <Button variant="ghost" icon={<RefreshCw className="size-4" aria-hidden />} onClick={() => void load()}>
               刷新
             </Button>
@@ -262,7 +272,7 @@ export function RoomTerminalAdminPage() {
                               {c.note || '没写说明'} · {formatTime(c.createdAt)}（{Math.max(0, Math.round((now - Date.parse(c.createdAt)) / 60_000))} 分钟前）
                             </p>
                           </div>
-                          {open ? (
+                          {open && canCall ? (
                             <div className="flex gap-2">
                               {c.status === 'pending' && (
                                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(`/api/room-terminals/calls/${c.id}/ack`, {}, '已响应')} data-testid={`rta-ack-${c.id}`}>

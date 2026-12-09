@@ -751,10 +751,10 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
   // 后台：钟房看、处理；绑定与解绑要「维护技师名册」
   const dispatch = guard('technician.dispatch');
   const manage = guard('technician.manage');
-  const callers = guardAny('technician.dispatch', 'frontdesk.operate', 'room.operate', 'room.housekeep');
+  const callers = guardAny('technician.dispatch', 'frontdesk.operate', 'room.operate');
   const admin = (req: FastifyRequest) => adminView(deps, can(req.actor, 'technician.manage'));
 
-  app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.housekeep') }, async (req) => admin(req));
+  app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate') }, async (req) => admin(req));
   app.post('/api/room-terminals', { preHandler: manage }, async (req) => {
     await bindTerminal(deps, req.body, ctxOf(req));
     return admin(req);
