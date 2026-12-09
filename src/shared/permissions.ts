@@ -269,9 +269,15 @@ export const PERMISSIONS = {
   // 8.0.20 布草洗涤（docs/ERP_V8020.md 第 4 节）
   'linen.read': { roles: ['owner', 'store_manager'], duties: ['stock', 'cost', 'payable', 'approve'] },
   'linen.manage': { roles: ['owner', 'store_manager'], duties: ['stock'] },
-  // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md，CC6、CC10 待确认）：建卡、出单、看全部卡与原料折算单价；餐饮、出品、娱乐、康美四个部门的岗位默认就有
-  'costcard.create': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost', 'purchase'] },
-  /** 作废别人建的卡（管理者）；第三批的管理者看板也用它 */
+  // 成本卡系统（店主 2026-12-09 按样稿重做，docs/COST_CARDS.md 第 10 节，CC15）：四个板块各一项，各部门只管自己板块的成本卡（建单、当日汇总一键出单、历史记录）；
+  // 餐饮部、出品部的岗位默认有餐饮，娱乐部有娱乐，康美部有康美；每日用品没有默认的部门（待确认），在后台「岗位权限」里给
+  'costcard.dining': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.ent': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.kangmei': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.daily': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  /** 填单换价（新增、删除原料，改采购价）与价格浮动：样稿里「供应链」的两页，外联部默认就有 */
+  'costcard.price': { roles: ['owner', 'store_manager'], duties: ['cost', 'purchase'] },
+  /** 样稿里的「管理者」：四个板块的建单、汇总、历史都能看，删别人建的卡，也能填单换价；管理者看板也用它 */
   'costcard.all': { roles: ['owner', 'store_manager'], duties: ['cost'] },
   // 8.1.9 签赠（docs/GIFTS_V819.md 第 2.5 节，SZ2–SZ4）：台账、发放、能被选作授权人、维护知识库与配置
   'gift.read': { roles: ['owner', 'store_manager', 'account_manager'], duties: ['concierge', 'concierge_manager'] },
@@ -675,8 +681,12 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'asset.read': '资产与易耗：看资产卡片与盘点',
   'linen.read': '布草洗涤：看布草数量、单据与洗涤费对账',
   'linen.manage': '布草洗涤：维护品类，开送洗、收回、新增、报废单',
-  'costcard.create': '成本卡：从原料货架建成本卡（看得到原料折算单价）、一键出单、看历史',
-  'costcard.all': '成本卡：作废别人建的卡、看全公司成本卡汇总',
+  'costcard.dining': '成本卡：餐饮板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.ent': '成本卡：娱乐板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.kangmei': '成本卡：康美板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.daily': '成本卡：每日用品板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.price': '成本卡：填单换价（新增、删除原料，改采购价）、看价格浮动',
+  'costcard.all': '成本卡：管理者（四个板块都能建单、看汇总与历史，删别人建的卡，也能填单换价）',
   'gift.read': '签赠：看签赠台账（明细、按授权人、按个人、占比）',
   'gift.issue': '签赠：给会员发放签赠券（要选授权人）',
   'gift.authorize': '签赠：能被选作签赠的授权人',
@@ -883,7 +893,11 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'asset.manage',
       'linen.read',
       'linen.manage',
-      'costcard.create',
+      'costcard.dining',
+      'costcard.ent',
+      'costcard.kangmei',
+      'costcard.daily',
+      'costcard.price',
       'costcard.all',
     ],
   },
