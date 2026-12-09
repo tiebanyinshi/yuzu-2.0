@@ -270,6 +270,8 @@ describe('CX23 预授权', () => {
       ['AB1234', 'completed', 'DONE01', 180_000, null],
     ]);
     expect(await preauths('open=1')).toEqual([]);
+    // 清单只列有界的集合：不给团、也不是只列登记着的，拒绝
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/team-preauths')).status).toBe(400);
     // 保护函数：登记的内容不能改、不能删、不能改回登记
     await expect(ctx.sql`UPDATE team_preauths SET amount_cents = 1 WHERE id = ${first.id}`).rejects.toThrow(/不能修改/);
     await expect(ctx.sql`UPDATE team_preauths SET status = 'registered' WHERE id = ${second.id}`).rejects.toThrow(/不能修改/);

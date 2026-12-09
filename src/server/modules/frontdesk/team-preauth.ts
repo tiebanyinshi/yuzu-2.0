@@ -211,7 +211,10 @@ export async function voidPreauth(deps: Deps, id: number, raw: unknown, ctx: OpC
 
 export function registerTeamPreauthRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const ListQuery = z.object({ groupId: z.coerce.number().int().positive().optional(), open: z.enum(['1', '0']).optional() });
+  // 只列有界的集合：一个团的，或者还登记着的；不给条件的全量历史不提供（可靠性清单 R22：新接口不无界地列历史）
+  const ListQuery = z
+    .object({ groupId: z.coerce.number().int().positive().optional(), open: z.enum(['1', '0']).optional() })
+    .refine((q) => q.groupId !== undefined || q.open === '1', { message: '请指定团（groupId）或只列还登记着的（open=1）' });
   app.get('/api/frontdesk/team-preauths', { preHandler: guard('frontdesk.read') }, async (req) => {
     const q = parse(ListQuery, req.query);
     return { preauths: await listPreauths(sql, { groupId: q.groupId, open: q.open === '1' }) };
