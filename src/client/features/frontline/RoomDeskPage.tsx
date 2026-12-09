@@ -29,7 +29,7 @@ import type { ServiceItem } from '@shared/types';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import type { RoomOrderOutlet } from '@shared/room-orders';
-import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
+import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
 import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
@@ -47,14 +47,16 @@ import { TodayBookings } from './TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { canSeeRooms } from './FrontlineNav';
-import { FRONTLINE_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
+import { LeisureSwitch } from './LeisureSwitch';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { RoomTimelineBox } from './RoomDeskTimeline';
-import { RoomFilterBars, useRoomFilters } from './RoomDeskFilters';
+import { DEPARTMENT_LABELS, RoomFilterBars, useRoomFilters } from './RoomDeskFilters';
+import type { RoomDepartment } from '@shared/room-center-rules';
 import { OpErrorNotice } from './roomDeskConflicts';
 import { GuestProfileBox } from './roomDeskGuest';
-import { bookingProblem, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, type ResumeAt } from './roomDeskMerge';
+import { bookingProblem, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, tabElsewhere, type ResumeAt } from './roomDeskMerge';
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
@@ -95,7 +97,11 @@ type Later = 'menu' | 'checkin' | 'checkout' | 'housekeep' | 'open' | 'end' | 'c
 /** 客房详情「换日子」那一问：敲的是日期（「2026-11-01 2026-11-30」至少 8 个字，手快时像慢的读卡器），这一问里不认刷卡 */
 const RANGE_ASK = '客房详情 · 换日子';
 
-export function RoomDeskPage() {
+/**
+ * dept：这一页是哪个部门（板块）——侧栏「康美养生」（/crm/room-center）与休闲娱乐的「房间」（/crm/leisure/rooms）是同一个页面，
+ * 只看各自部门的房间（第二份文档需求 3，店主 2026-12-09）
+ */
+export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const session = useSession();
   const toast = useToast();
   const can = useCan();
@@ -144,7 +150,10 @@ export function RoomDeskPage() {
   const showMoney = !board?.statusOnly;
   // 筛选（RoomDeskFilters.tsx）：地址上的 ?tab= ?status= ?overnight=1 ?zone= 照旧版认，改了写回地址（R-13）
   const [params, setParams] = useSearchParams();
-  const f = useRoomFilters({ board, rooms, now, gridNow, showMoney, params, setParams, no });
+  // 第二份文档需求 3：旧链接 ?dept=leisure、或地址上的房型页签全在另一个部门的，带着地址跳到那一页（下面 return 之前）
+  const away = dept === 'kangmei' && params.get('dept') === 'leisure' ? 'leisure' : board ? tabElsewhere(params, board, dept) : null;
+  const leaving = !!away && away !== dept;
+  const f = useRoomFilters({ board, rooms, now, gridNow, showMoney, params, setParams, no, dept, leaving });
   const { shown, cats } = f;
   const sel = shown.find((r) => r.key === selKey) ?? rooms.find((r) => r.key === selKey) ?? null;
   /** 点房间卡片：选中（open 时光标回到输入框）。不随敲字变，房间卡片那一片敲字时不重画（RoomGrid） */
@@ -180,6 +189,19 @@ export function RoomDeskPage() {
       );
     }
   };
+  /**
+   * 第二份文档需求 8：详情里直接切换一位客人过夜 / 不过夜；
+   * 与登记同一组岗位（钟房派钟 + 前台操作），服务端同样核对
+   */
+  const canNight = dispatcher && can('frontdesk.operate');
+  /** 第二份文档需求 8：详情里切换过夜（带操作编号，与换技师、换房同一类 space_dispatch：超时进「结果待确认」，详情里那块照常处理） */
+  const toggleNight = async (r: Room, g: RoomGuestView) => {
+    if (r.spaceId === null || moves.busy || moves.locked) return;
+    const to = g.overnight ? '不过夜' : '过夜';
+    const ok = await moves.run('overnight', { visitId: g.visitId, overnight: !g.overnight }, `过夜（${r.code}）手牌 ${g.tagCode}：改为${to}`);
+    if (ok) say(`手牌 ${g.tagCode} 改为${to}`, g.overnight ? '钟都做完以后照后台设的分钟数自动转待清' : '过夜的客人钟做完不自动转待清，第二天前台退房', r.key);
+  };
+
   const arrange = useArrange({
     kit,
     board,
@@ -731,6 +753,7 @@ export function RoomDeskPage() {
     if (cmd === 'dj') return sel.status === 'in_use' ? void setShowOrders((x) => !x) : no(`${roomName(sel)}现在没有客人`, '点单记录看的是房里现在的客人');
     if (cmd === 'cd') return sel.status === 'in_use' ? orderVoid.voidLine(sel) : no(`${roomName(sel)}现在没有客人`, '撤的是房里现在的客人点的');
     if (cmd === 'cf') return sel.usage ? hotel.cancelUsage(sel) : ops.revoke(sel);
+    if (cmd === 'hx') return sel.status === 'in_use' ? ops.changeItem(sel) : no(`${roomName(sel)}现在${ROOM_STATUS_LABELS[sel.status]}`, stateHint(sel));
     if (cmd === 'ft') return ops.changeState(sel, roomState);
     if (cmd === 'ch') return hotel.revertState(sel);
   };
@@ -954,6 +977,12 @@ export function RoomDeskPage() {
 
   // 8.3.23 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
   if (!canSeeRooms(session, can)) return <Navigate to="/crm" replace />;
+  // 第一份文档时休闲娱乐是这一页里的一个开关（?dept=leisure）：旧地址跳到休闲娱乐的「房间」，别的查询参数照带
+  if (leaving) {
+    const rest = new URLSearchParams(params);
+    rest.delete('dept');
+    return <Navigate to={`${away === 'leisure' ? LEISURE_ROOMS_PATH : FRONTLINE_PATHS.rooms}${rest.size ? `?${rest.toString()}` : ''}`} replace />;
+  }
   if (boardQ.isError && !board) return <LoadFailed title="房态没取到" onRetry={() => void boardQ.refetch()} />;
   const fresh = recent && Date.now() - recent.at < 120_000 ? recent : null;
   const { need, mainText } = arrange;
@@ -973,6 +1002,7 @@ export function RoomDeskPage() {
         { key: 'F2', name: '加钟', on: openSessionsOf(sel).some((x) => x.s.status === 'serving'), why: '只有在钟上的能加钟' },
         { key: 'F3', name: '加项目', on: sel.guests.some((g) => g.registrationId !== null), why: '房里没有登记的客人' },
         { key: 'F4', name: '换技师', on: openSessionsOf(sel).some((x) => ops.swapLeft(x.s) > 0), why: '没有能换技师的项目（超过时限的不能换）' },
+        { key: 'hx', name: '换项目', on: openSessionsOf(sel).length > 0, why: '房里没有待上钟、在钟上的项目', run: () => void runCommand('hx') },
         { key: 'F5', name: '上钟 / 下钟', on: openSessionsOf(sel).length > 0 && dispatcher, why: '房里没有待上钟、在钟上的项目' },
         {
           key: 'F6',
@@ -1034,7 +1064,11 @@ export function RoomDeskPage() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="room-desk">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
-        <h1 className="text-[16px] font-bold">房态</h1>
+        {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
+        <h1 className="text-[16px] font-bold" data-testid="room-desk-title">
+          {DEPARTMENT_LABELS[dept]}
+        </h1>
+        {dept === 'leisure' && <LeisureSwitch at="rooms" />}
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
@@ -1049,13 +1083,21 @@ export function RoomDeskPage() {
             </div>
           ) : (
             <>
-              {board && <TagAlertsBar alerts={board.tagAlerts} onOpen={openAlertRoom} onHandle={(a) => void handleAlert(a)} busyId={alertBusy} />}
-              <AwaitLateBar rooms={awaitLate} minutes={board?.awaitTechAlertMinutes ?? 0} onOpen={(key) => openRoom(rooms.find((r) => r.key === key))} />
+              {/* 第二份文档需求 3：两页各管各的部门——提醒、候排超时只列这一页部门的房间；排队等房、没有房间的钟（技师房的事）只在康美养生 */}
               {board && (
+                <TagAlertsBar
+                  alerts={board.tagAlerts.filter((a) => (rooms.find((r) => a.spaceId !== null && r.spaceId === a.spaceId)?.department ?? 'kangmei') === dept)}
+                  onOpen={openAlertRoom}
+                  onHandle={(a) => void handleAlert(a)}
+                  busyId={alertBusy}
+                />
+              )}
+              <AwaitLateBar rooms={awaitLate.filter((r) => r.department === dept)} minutes={board?.awaitTechAlertMinutes ?? 0} onOpen={(key) => openRoom(rooms.find((r) => r.key === key))} />
+              {board && dept === 'kangmei' && (
                 <WaitsBar waits={board.waits} rooms={rooms} now={now} busyId={waitBusy} readOnly={board.statusOnly} onArrange={(w, r) => void arrangeWait(w, r)} onCancel={(w) => void cancelWait(w)} />
               )}
               {board && !board.statusOnly && <WaitPendings exceptVisitId={order?.guest.visitId ?? null} staffName={session.staff.displayName} onResolved={() => refresh()} />}
-              <LooseClocksBar loose={loose} now={now} />
+              {dept === 'kangmei' && <LooseClocksBar loose={loose} now={now} />}
               <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
                   <Skeleton className="h-40" />
@@ -1158,7 +1200,21 @@ export function RoomDeskPage() {
             </OrderBox>
           ) : sel ? (
             <>
-              <RoomDetailBox room={sel} now={now} dispatchedAt={dispatchedAt} acts={acts} showMoney={showMoney} canBook={can('booking.manage')}>
+              <RoomDetailBox
+                room={sel}
+                now={now}
+                dispatchedAt={dispatchedAt}
+                acts={acts}
+                showMoney={showMoney}
+                canBook={can('booking.manage')}
+                onOvernight={canNight ? (g) => void toggleNight(sel, g) : undefined}
+                overnightBusy={moves.busy || moves.locked}
+                orderActs={
+                  dispatcher && !board?.statusOnly
+                    ? { move: (x) => void ops.move(sel, x.g), swap: (x) => void ops.swapTech(sel, x), change: (x) => void ops.changeItem(sel, x), swapLeft: (x) => ops.swapLeft(x.s) }
+                    : undefined
+                }
+              >
                 <PendingPanel op={state.op} onResolved={() => state.resolved()} />
                 <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
                 <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />

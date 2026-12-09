@@ -81,7 +81,9 @@ export const DEFAULT_ROOM_CATEGORIES: { name: string; source: RoomSource; busine
   { name: 'SPA 房', source: 'service', businessTypes: ['SPA'], sortOrder: 30 },
   { name: '休息大厅', source: 'hall', businessTypes: ['休息大厅', '休息区', '休息厅'], sortOrder: 40 },
   { name: '宠物轰趴房', source: 'party', businessTypes: ['宠物轰趴房'], sortOrder: 50 },
-  { name: '派对房', source: 'party', businessTypes: ['派对房', '娱乐室'], sortOrder: 60 },
+  // 第二份文档需求 3（店主 2026-12-09）：娱乐室（棋牌房）归康美养生、派对房归休闲娱乐，默认分成两个房型（已经建好的店照旧，页签按部门写业态）
+  { name: '派对房', source: 'party', businessTypes: ['派对房'], sortOrder: 60 },
+  { name: '娱乐室', source: 'party', businessTypes: ['娱乐室'], sortOrder: 65 },
   { name: '客房', source: 'hotel', businessTypes: ['客房'], sortOrder: 70 },
 ];
 

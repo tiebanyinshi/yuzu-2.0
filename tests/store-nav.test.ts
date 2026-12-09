@@ -2,7 +2,7 @@
 // 七组的顺序与名字、每个页面在哪一组、按权限与功能开关筛、地址属于哪一组；ERP「返回门店」回到哪一页照旧。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
-import { storeDomainOf, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
+import { storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
 
 type Session = Parameters<typeof visibleStoreNav>[1];
 
@@ -38,7 +38,8 @@ describe('主导航的业务域', () => {
       收银台: '前台',
       预约: '前台',
       餐饮: '餐饮',
-      房态中心: '房态',
+      康美养生: '房态',
+      休闲娱乐: '房态',
       钟房: '技师',
       会员: '会员',
       客户部: '会员',
@@ -57,10 +58,15 @@ describe('主导航的业务域', () => {
     // 房态中心（8.1.16）不看客房功能开没开：技师服务的房间、派对房、大厅都在里面
     expect(off.map((d) => d.label)).toEqual(['前台', '房态', '会员', '财务', '设置']);
     // 休闲娱乐（8.2.20）：有房态操作就有，不看客房功能
-    expect(off.find((d) => d.label === '房态')!.items.map((i) => i.label)).toEqual(['房态中心', '休闲娱乐']);
-    // 只管打扫的后勤：房态这一组只有房态中心（原来的「客房」页并进来了）
+    // 第二份文档需求 3（店主 2026-12-09）：房态中心改名「康美养生」
+    expect(off.find((d) => d.label === '房态')!.items.map((i) => i.label)).toEqual(['康美养生', '休闲娱乐']);
+    // 只管打扫的后勤：房态这一组是康美养生（原来的「客房」页并进来了）与休闲娱乐的房间（没有开单权限，直接进「房间」那一页）
     const housekeep: Permission[] = ['room.housekeep'];
-    expect(visibleStoreNav(canOf(housekeep), session({ permissions: housekeep })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['房态中心']);
+    const hk = visibleStoreNav(canOf(housekeep), session({ permissions: housekeep })).flatMap((d) => d.items);
+    expect(hk.map((i) => [i.label, i.to])).toEqual([
+      ['康美养生', '/crm/room-center'],
+      ['休闲娱乐', '/crm/leisure/rooms'],
+    ]);
     // 后勤（库存、采购、财务也是后勤，都有「客房打扫、维修」）：客房功能没开时没有房态中心，只用 ERP 的人不多出门店入口（CI e2e/inventory.spec.ts）
     expect(visibleStoreNav(canOf(housekeep), session({ rooms: false, permissions: housekeep }))).toEqual([]);
     const kitchen: Permission[] = ['room.housekeep', 'dining.kitchen'];
@@ -68,10 +74,11 @@ describe('主导航的业务域', () => {
     // 钟房、收银的岗位客房功能没开也有
     for (const perm of ['technician.dispatch', 'frontdesk.checkout', 'room.operate'] as Permission[]) {
       const perms: Permission[] = ['room.housekeep', perm];
-      expect(visibleStoreNav(canOf(perms), session({ rooms: false, permissions: perms })).flatMap((d) => d.items.map((i) => i.label))).toContain('房态中心');
+      expect(visibleStoreNav(canOf(perms), session({ rooms: false, permissions: perms })).flatMap((d) => d.items.map((i) => i.label))).toContain('康美养生');
     }
     expect(storeDomainOf('/crm/room-center')).toBe('rooms');
-    expect(storePageOf('/crm/room-center')?.label).toBe('房态中心');
+    expect(storePageOf('/crm/room-center')?.label).toBe('康美养生');
+    expect(storeDomainOf('/crm/leisure/rooms')).toBe('rooms');
     // 只有管家职责的后勤：会员这一组只剩「管家」，加上所有岗位都能看的导览
     const concierge: Permission[] = ['concierge.read', 'guide.view'];
     const nav = visibleStoreNav(canOf(concierge), session({ permissions: concierge }));
@@ -84,6 +91,32 @@ describe('主导航的业务域', () => {
     expect(visibleStoreNav(canOf(lookup), session({ permissions: lookup })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['会员查询']);
     const both: Permission[] = ['member.lookup', 'member.read'];
     expect(visibleStoreNav(canOf(both), session({ permissions: both })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['会员']);
+  });
+
+  it('子页面按自己的入口准入：休闲娱乐的房间不落到「休闲娱乐」开单页的权限上；每个入口自己的地址都认到自己（Codex 审查 #354）', () => {
+    expect(storePageOf('/crm/leisure/rooms')?.to).toBe('/crm/leisure/rooms');
+    expect(storePageOf('/crm/leisure')?.to).toBe('/crm/leisure');
+    // 没有开单权限、看得到「休闲娱乐」入口的岗位（打扫、派钟、收银、水吧果吧点单）点进去不被送回首页；开单的也进得去（从页头「房间」过来）
+    for (const perm of ['room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit', 'room.operate'] as Permission[]) {
+      expect(storePageDenied('/crm/leisure/rooms', canOf([perm])), perm).toBe(false);
+    }
+    // 开单页照旧只认开单权限；看不了房态的岗位两页都进不去
+    expect(storePageDenied('/crm/leisure', canOf(['room.housekeep']))).toBe(true);
+    expect(storePageDenied('/crm/leisure', canOf(['room.operate']))).toBe(false);
+    expect(storePageDenied('/crm/leisure/rooms', canOf(['member.read']))).toBe(true);
+    // 看得到的入口都进得去：每个岗位导航里的每一项，按门店外壳的准入都放行（不只看导航显示不显示）
+    const roles: Permission[][] = [
+      OWNER,
+      ['room.housekeep'],
+      ['technician.dispatch'],
+      ['frontdesk.checkout'],
+      ['dining.orderWater'],
+      ['dining.orderFruit'],
+      ['member.lookup'],
+      ['concierge.read', 'guide.view'],
+    ];
+    for (const perms of roles)
+      for (const i of visibleStoreNav(canOf(perms), session({ permissions: perms })).flatMap((d) => d.items)) expect(storePageDenied(i.to, canOf(perms)), `${perms.join('+')} → ${i.to}`).toBe(false);
   });
 
   it('地址属于哪一组：子页面也算；会员工作台只认「/crm」（店主 2026-11-24 起 CRM 在 /crm 下面）；改密码这类不属于任何一组', () => {

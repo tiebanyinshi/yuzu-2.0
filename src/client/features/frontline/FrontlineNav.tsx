@@ -60,7 +60,7 @@ function useFrontlinePages() {
     { to: FRONTLINE_PATHS.cashier, key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
     { to: FRONTLINE_PATHS.order, key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
     // 前端线第二波：房态、钟房（谁看得到照旧版的入口）
-    { to: FRONTLINE_PATHS.rooms, key: 'rooms' as PageKey, name: '房态', icon: BedDouble, show: canSeeRooms(session, can) },
+    { to: FRONTLINE_PATHS.rooms, key: 'rooms' as PageKey, name: '康美养生', icon: BedDouble, show: canSeeRooms(session, can) },
     { to: FRONTLINE_PATHS.clockroom, key: 'clockroom' as PageKey, name: '钟房', icon: Hourglass, show: session.technicians && can('technician.dispatch') },
     // 第三波第 1 组：休闲娱乐（照旧版入口：room.operate）、沽清（需求方 12-01 定：有点单权限的也能看，改要厨房出品权限）
     { to: FRONTLINE_PATHS.leisure, key: 'leisure' as PageKey, name: '休闲娱乐', icon: Gamepad2, show: can('room.operate') },

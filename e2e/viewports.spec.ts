@@ -239,7 +239,7 @@ test.describe('视口冒烟', () => {
       await expectFits(page);
       if (!isMobile) {
         const nav = page.getByRole('navigation', { name: '主导航' });
-        await expectNavFits(page, ['发卡台', '收银台', '钟房', '餐饮', '房态中心', '会员', '流水', '日结', '交班', 'CRM 设置']);
+        await expectNavFits(page, ['发卡台', '收银台', '钟房', '餐饮', '康美养生', '会员', '流水', '日结', '交班', 'CRM 设置']);
         await expectNavRoomForTwoLineTag(nav);
       }
       await page.goto('/admin/rooms');
