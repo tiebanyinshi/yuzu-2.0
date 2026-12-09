@@ -10,6 +10,7 @@ import { clockIn } from '../lib/dates';
 import { conflict } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { guestName, type RoomFacts } from './room-center-core';
+import { plannedEndMs } from '@shared/clockroom';
 
 /** 一张冲突的单：在用的客人（钟单号，候排的是登记号）或预约（预约号） */
 export interface RoomConflict {
@@ -32,7 +33,8 @@ export function guestConflicts(x: { room: RoomFacts; label: string }): RoomConfl
     const first = g.sessions[0];
     const from = g.registration ? ms(g.registration.openedAt) : Math.min(...g.sessions.map((s) => ms(s.createdAt)));
     const live = g.sessions.filter((s) => s.status !== 'done');
-    const ends = live.map((s) => (s.startedAt ? ms(s.startedAt) + s.minutes * 60_000 : null));
+    // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长
+    const ends = live.map((s) => plannedEndMs(s, Date.now()));
     const to = live.length === 0 ? null : ends.some((e) => e === null) ? null : Math.max(...(ends as number[]));
     const name = guestName(g.visit);
     return {
@@ -83,10 +85,10 @@ export async function assertNoBookingClash(db: Db | Tx, x: { room: RoomFacts; la
 }
 
 /** 这几张钟从现在起还要占房多久（分钟）：在钟上的按计划下钟，还没上的按钟长；一张都没有的按 60 分钟算 */
-export function remainingMinutes(sessions: { status: string; startedAt: string | null; minutes: number }[], at: Date): number {
+export function remainingMinutes(sessions: { status: string; startedAt: string | null; minutes: number; pausedAt?: string | null; pausedSeconds?: number | null }[], at: Date): number {
   const live = sessions.filter((s) => s.status !== 'done');
   if (live.length === 0) return 60;
-  return Math.max(1, ...live.map((s) => (s.startedAt ? Math.ceil((ms(s.startedAt) + s.minutes * 60_000 - at.getTime()) / 60_000) : s.minutes)));
+  return Math.max(1, ...live.map((s) => (s.startedAt ? Math.ceil((plannedEndMs(s, at.getTime())! - at.getTime()) / 60_000) : s.minutes)));
 }
 
 /**

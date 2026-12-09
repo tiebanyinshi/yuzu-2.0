@@ -54,7 +54,8 @@ function serviceOf(t: BoardTechnician, sessions: BoardSession[], now: number): R
   const s = sessions.find((x) => x.id === t.busy!.sessionId);
   if (!s) return null;
   const started = s.status === 'serving' && s.startedAt ? new Date(s.startedAt).getTime() : null;
-  const end = started === null ? null : started + s.minutes * 60_000;
+  // 包房终端暂停计时（迁移 990）：看板的计划下钟已经顺延了暂停的时长
+  const end = started === null ? null : s.plannedEnd ? new Date(s.plannedEnd).getTime() : started + s.minutes * 60_000;
   return {
     sessionId: s.id,
     itemName: s.itemName,
