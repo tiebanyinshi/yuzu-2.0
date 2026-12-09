@@ -86,6 +86,11 @@ export interface PriceCatalogEntry {
   section: string;
   category: string;
   code: string;
+  /**
+   * 项目编码（店主 2026-12-09《ERP 供应链模块优化》需求 11）：板块前缀 + 顺序号，全系统唯一，生成后不变（改名、改价都不变），
+   * 不能手改。导入预览里的条目还没有；门票、夜间票、餐票不在价目表里管，没有
+   */
+  itemCode?: string | null;
   name: string;
   priceMode: PriceMode;
   /** 单价，或双价的专业价（分） */
@@ -252,7 +257,8 @@ export function entryFacts(e: PriceCatalogEntry, yuan: (cents: number) => string
 export function matchesPriceSearch(e: PriceCatalogEntry, q: string): boolean {
   const t = q.replace(/\s+/g, '').toLowerCase();
   if (!t) return true;
-  return [e.name, e.code, e.category, e.section, ...e.roomNumbers].some((s) => s.replace(/\s+/g, '').toLowerCase().includes(t));
+  // 项目编码（2026-12-09 需求 11）也能搜
+  return [e.name, e.code, e.itemCode ?? '', e.category, e.section, ...e.roomNumbers].some((s) => s.replace(/\s+/g, '').toLowerCase().includes(t));
 }
 
 /** 草稿与生效对比用的键：同一张表、同一个板块 / 餐段、同一个分类里同名的算同一项 */
@@ -439,6 +445,14 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   }
   return [...new Set(out)];
 }
+
+/**
+ * 项目编码的板块前缀（需求 11，待确认 ES5）：门店 MD、娱乐 YL、房型 FX、菜品 CP、按摩及助浴 AM（拼音首字母）。
+ * 编码一旦发出去就不变，前缀要在第一次上线前定好；库里只按板块记顺序号（price_item_code_counters）
+ */
+export const PRICE_ITEM_CODE_PREFIX: Record<PriceSheet, string> = { store: 'MD', entertainment: 'YL', room: 'FX', dish: 'CP', massage: 'AM' };
+/** 第 n 号 → 编码：前缀 + 至少 4 位顺序号（YL0001；过了 9999 照样往上数） */
+export const priceItemCode = (sheet: PriceSheet, n: number): string => `${PRICE_ITEM_CODE_PREFIX[sheet]}${String(n).padStart(4, '0')}`;
 
 /** 名称重复的键：同一张表、同一个板块 / 餐段、同一个分类里，不分大小写、不管空格 */
 export const priceNameKey = (e: Pick<PriceCatalogEntry, 'sheet' | 'section' | 'category' | 'name'>) => `${e.sheet}|${e.section}|${e.category}|${e.name.replace(/\s+/g, '').toLowerCase()}`;

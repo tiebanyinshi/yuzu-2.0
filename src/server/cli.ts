@@ -123,6 +123,7 @@ import { writeAudit } from './lib/audit';
 import { migrate } from './migrate';
 import { dbReport, formatDbReport } from './ops/db-report';
 import { ensureMembershipLive, runMembershipDaily } from './modules/membership';
+import { backfillPriceItemCodes } from './modules/price-catalog';
 import { catalogImportPreview, importCatalog, runBenefitsDaily, runVisitChallenges } from './modules/benefits';
 import { seedDemo, DEMO_PASSWORD } from './seed';
 import { seedInventoryDemo } from './seed-inventory';
@@ -557,6 +558,8 @@ async function prepareDb(sql: Sql, config: AppConfig, log?: (msg: string) => voi
   const applied = await migrate(sql, log);
   const live = await ensureMembershipLive({ sql, config });
   if (live) (log ?? console.log)(`会员体系 v2 上线：${live.graded} 位已有会员按累计充值定档（营业日 ${live.businessDate}）`);
+  // 价目表项目编码（2026-12-09 需求 11）：迁移后给还没编码的条目补一次，有编码的不动；与启动时那一次是同一个函数
+  await backfillPriceItemCodes(sql, log ?? console.log);
   return applied;
 }
 

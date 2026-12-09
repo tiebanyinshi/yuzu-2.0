@@ -269,6 +269,17 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
     [entries, sheet, section, q, only],
   );
   const columns: DataColumn<PriceCatalogEntry>[] = [
+    // 项目编码（2026-12-09 需求 11）：系统生成、跨版本不变
+    {
+      key: 'itemCode',
+      header: '项目编码',
+      cell: (e) => (
+        <span className="num font-semibold whitespace-nowrap text-ink-2" data-testid={`price-entry-code-${e.id}`}>
+          {e.itemCode ?? '—'}
+        </span>
+      ),
+      dataLabel: '项目编码',
+    },
     {
       key: 'where',
       header: '分类',
@@ -277,7 +288,7 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
       ),
       dataLabel: '分类',
     },
-    { key: 'code', header: '编号', cell: (e) => <span className="num text-ink-3">{e.code}</span>, dataLabel: '编号' },
+    { key: 'code', header: '原始编号', cell: (e) => <span className="num text-ink-3">{e.code}</span>, dataLabel: '原始编号' },
     {
       key: 'name',
       header: '名称',

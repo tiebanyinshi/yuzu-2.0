@@ -18,7 +18,7 @@ interface SetRow {
   retiredAt: string | null;
 }
 
-export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
+export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
   audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version`;
 
@@ -32,6 +32,7 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
     section: String(r.section),
     category: String(r.category),
     code: String(r.code),
+    itemCode: r.itemCode == null ? null : String(r.itemCode),
     name: String(r.name),
     priceMode: r.priceMode as PriceCatalogEntry['priceMode'],
     priceCents: num(r.priceCents),
@@ -128,6 +129,7 @@ export const rowOf = (setId: number, e: PriceCatalogEntry) => ({
   section: e.section,
   category: e.category,
   code: e.code,
+  item_code: e.itemCode ?? null,
   name: e.name,
   price_mode: e.priceMode,
   price_cents: e.priceCents,

@@ -22,12 +22,13 @@ import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
 import { readXlsx, XlsxReadError } from '../../lib/xlsx-read';
 import { exportPriceCatalog, priceCategoryChecks } from './checks';
+import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
 import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
-export { activePriceCatalog };
+export { activePriceCatalog, backfillPriceItemCodes };
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
@@ -128,7 +129,9 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json({ ...keptNotes, ...p.notes })}, ${ctx.actor.id}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
-    const rows = [...kept, ...p.entries];
+    // 项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
+    const coded = await assignItemCodes(tx, [...kept, ...p.entries], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
+    const rows = coded.entries;
     for (let i = 0; i < rows.length; i += 100) {
       await tx`INSERT INTO price_catalog_entries ${tx(rows.slice(i, i + 100).map((e) => rowOf(setId, e)) as never[])}`;
     }
@@ -145,6 +148,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
         total: p.total.actual,
         ...(f.sheet ? { sheet: f.sheet } : {}),
         replacedDraft: old ? Number(old.id) : null,
+        newItemCodes: coded.created.length,
       },
       ip: ctx.ip,
     });

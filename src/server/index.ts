@@ -5,6 +5,7 @@ import { ensureInitialOwner } from './bootstrap';
 import { loadConfig } from './config';
 import { createSql } from './db';
 import { migrate } from './migrate';
+import { backfillPriceItemCodes } from './modules/price-catalog';
 import { runMinuteJobs, type JobLog } from './jobs';
 import { checkDevicesOnce, recoverJobs, resumeWaitingJobs } from './modules/devices';
 import { dispatchKitchenTickets } from './modules/kitchen-print';
@@ -41,6 +42,8 @@ async function main() {
   const live = await ensureMembershipLive({ sql, config });
   if (live) console.log(`会员体系 v2 上线：${live.graded} 位已有会员按累计充值定档（营业日 ${live.businessDate}）`);
   await ensureInitialOwner(sql, config, (msg) => console.log(msg));
+  // 价目表的项目编码（2026-12-09《ERP 供应链模块优化》需求 11，迁移 990）：存量条目一次补号（做过的不再做），记审计
+  await backfillPriceItemCodes(sql, (msg) => console.log(msg));
   await purgeExpiredSessions(sql);
 
   const app = await buildApp(sql, config);
