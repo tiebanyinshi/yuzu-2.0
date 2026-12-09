@@ -41,6 +41,8 @@ export interface TableSession {
   tagCode: string;
   tableName: string;
   guests: number;
+  /** 只填桌号的：下单前核对桌号时门店系统答的时刻（checkedAt），下单时带回 seenAt（#332）；断网的、带手牌的没有 */
+  seenAt?: string;
 }
 
 interface SavedState {
