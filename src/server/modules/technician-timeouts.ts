@@ -20,6 +20,9 @@ import { loadTechnicians } from './technicians';
 import { loadClockroomRules } from './clockroom';
 import { withReportScope } from './stores';
 
+/** 算准备超时的界线（12.08 第 2 批）：泡池准备期派的钟按记下的准备截止（过了才算），其余照叫号到房的超时分钟 */
+const isLate = (calledAt: Date, until: Date, prepUntil: string | null, lateMinutes: number) =>
+  prepUntil ? until.getTime() > new Date(prepUntil).getTime() : until.getTime() - calledAt.getTime() >= lateMinutes * 60_000;
 const minutesBetween = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime() - a.getTime()) / 60_000));
 const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
 
@@ -45,10 +48,11 @@ export async function callLog(db: Db, date: string): Promise<CallLog> {
       status: CallLogRow['status'];
       staffName: string;
       recalls: number;
+      prepUntil: string | null;
     }[]
   >`
     SELECT s.id AS session_id, s.session_no, s.technician_id, t.tech_no, t.name AS tech_name, h.code AS tag_code, i.name AS item_name, s.call_type,
-           coalesce(sp.bed_no, sp.code) AS room, s.created_at, s.tag_checked_at, s.started_at, s.ended_at, s.status, st.display_name AS staff_name,
+           coalesce(sp.bed_no, sp.code) AS room, s.created_at, s.tag_checked_at, s.started_at, s.ended_at, s.status, st.display_name AS staff_name, s.prep_until,
            (SELECT count(*)::int FROM technician_calls c WHERE c.session_id = s.id AND c.kind = 'manual') AS recalls
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN service_items i ON i.id = s.item_id JOIN staff st ON st.id = s.created_by LEFT JOIN spaces sp ON sp.id = s.space_id
@@ -74,7 +78,7 @@ export async function callLog(db: Db, date: string): Promise<CallLog> {
       calledAt: called.toISOString(),
       arrivedAt: arrived?.toISOString() ?? null,
       minutes,
-      late: counted && until.getTime() - called.getTime() >= rules.callLateMinutes * 60_000,
+      late: counted && isLate(called, until, r.prepUntil, rules.callLateMinutes),
       status: r.status,
       staffName: r.staffName,
       recalls: r.recalls,
@@ -106,9 +110,11 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
       tagCheckedAt: string | null;
       startedAt: string | null;
       endedAt: string | null;
+      prepUntil: string | null;
     }[]
   >`
-    SELECT s.session_no, s.business_date::text AS business_date, s.technician_id, i.name AS item_name, s.minutes, s.created_at, s.tag_checked_at, s.started_at, s.ended_at
+    SELECT s.session_no, s.business_date::text AS business_date, s.technician_id, i.name AS item_name, s.minutes, s.created_at, s.tag_checked_at, s.started_at, s.ended_at,
+           s.prep_until
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
     WHERE s.business_date BETWEEN ${from} AND ${to} AND s.status IN ('serving', 'done') AND ${storeIn(db, 't.store_id')}
     ORDER BY s.id`;
@@ -137,7 +143,7 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
     if (arrived) {
       const m = minutesBetween(new Date(r.createdAt), arrived);
       x.prep.push(m);
-      if (arrived.getTime() - new Date(r.createdAt).getTime() >= rules.callLateMinutes * 60_000) {
+      if (isLate(new Date(r.createdAt), arrived, r.prepUntil, rules.callLateMinutes)) {
         x.prepLate += 1;
         sessions.push({ ...base, kind: 'prep', minutes: m });
       }

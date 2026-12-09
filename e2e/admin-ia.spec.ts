@@ -139,7 +139,8 @@ test.describe('8.0.17 后台的信息架构', () => {
     await tabs('/admin/tags', ['前台规则', '客人与提醒', '手牌池', '黑名单', '批量添加与导入']);
     await tabs('/admin/dining', ['餐饮规则', '档口与出品', '桌台']);
     await tabs('/admin/rooms', ['客房规则', '房型与房价', '房间', '渠道']);
-    await tabs('/admin/catalog', ['消费项目', '全品类价目表', '门票', '充值套餐']);
+    // 12.08 第 3 批：「技师项目正式表」（正式表核对与分类快捷键）排在全品类价目表后面
+    await tabs('/admin/catalog', ['消费项目', '全品类价目表', '技师项目正式表', '门票', '充值套餐']);
     await tabs('/admin/devices', ['设备登记表', '打印任务与设备事件', '按采购清单导入']);
     await tabs('/admin/opening', ['会员余额期初', '旧系统逐笔流水']);
     // 8.0.19：批量发券、无记名券挪到门店「会员工作台 → 发券」（e2e/store-entries.spec.ts）

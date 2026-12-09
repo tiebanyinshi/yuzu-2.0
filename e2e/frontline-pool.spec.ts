@@ -4,6 +4,7 @@
 //      敲一样都对不上的有提示；F9（等候）提示暂未开放；F2 提示在这一页没有用；
 //   ② 完整流程（会派钟、下钟，只在门店电脑跑）：自己建的技师类型「E2E前端线·男汤」「E2E前端线·女汤」、技师、价目表「泡池」分类的项目 →
 //      敲手牌 → 输首字母 → 不刷工牌直接回车 = 轮钟派给轮到的 → 点「刚刚」选中他按 F5 下钟 → 再开一单输工号 = 点钟 → 回车下钟；
+//      （12.08 第 2 批：门店开着泡池准备期时派的钟先「准备中」，下钟之前先按一下 F5 / 回车确认到岗上钟）
 //      女宾手牌在男汤：右下问一句，Esc 不下单；再来一次回车确认能接着下单；
 //   ③ 刷卡（需求方 2026-12-01，只在门店电脑跑）：给这条用例的客人、另一位在店客人和一位技师绑专用的芯片号（E2ECC 开头），
 //      键盘式读卡器（快、慢）：第一步滴手牌 = 敲牌号，框里不留卡号；同一单再滴「本次已刷」；还没选项目滴工牌提示先输项目；
@@ -166,6 +167,17 @@ async function tearDown(page: Page, kinds: string[] | null, tags: string[]) {
   if (kinds) await send(page, 'put', '/api/technician-admin/kinds', { kinds: kinds.filter((k) => !OUR_KINDS.includes(k)) });
 }
 
+/**
+ * 12.08 第 2 批（docs/TECH_COMMISSION_1208.md 第 5 节）：门店开着泡池准备期时，泡池派的钟先「准备中」，
+ * 选中他按一下（F5 或回车）= 确认到岗上钟，再按一下才下钟；关着的照旧派了就在做
+ */
+async function confirmArrival(page: Page, key: 'F5' | 'Enter' = 'F5') {
+  if (!(await clockOf(page)).rules.prepEnabled) return;
+  await expect(page.getByTestId('pool-recent')).toContainText('到了选中他回车确认才上钟计时');
+  await page.keyboard.press(key);
+  await expect(page.getByTestId('pool-recent')).toContainText('到岗上钟');
+}
+
 /** 看板上这一边（男汤 / 女汤）有没有泡池的队：类型清单或在职技师的类型里带「男汤」「女汤」的 */
 const hasPoolQueue = (clock: ClockroomBoard, side: '男汤' | '女汤') => [...clock.kinds, ...clock.technicians.filter((t) => t.active).map((t) => t.kind)].some((k) => k.includes(side));
 
@@ -302,12 +314,15 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(recent).toContainText(`手牌 ${tagA} ${ITEM.name} 派给 ${nextNo}`);
       await expect(recent).toContainText('轮钟');
       await expect(recent).toContainText('¥88.00 挂到手牌');
-      await expect(page.getByTestId(`pool-row-${nextNo}`)).toHaveAttribute('data-state', '在做');
+      const prep = (await clockOf(page)).rules.prepEnabled;
+      await expect(page.getByTestId(`pool-row-${nextNo}`)).toHaveAttribute('data-state', prep ? '准备中' : '在做');
       await expect(page.getByTestId('pool-order-tag')).toContainText('刷手牌或输牌号');
 
-      // 点「刚刚」选中他，F5 下钟
+      // 点「刚刚」选中他；开着准备期的先 F5 确认到岗（上钟计时），再 F5 下钟
       await recent.click();
       await expect(page.getByTestId('pool-tech')).toContainText(nextNo);
+      await confirmArrival(page);
+      await expect(page.getByTestId(`pool-row-${nextNo}`)).toHaveAttribute('data-state', '在做');
       await page.keyboard.press('F5');
       await expect(recent).toContainText(`${nextNo} ${TECHS.find((t) => t.techNo === nextNo)!.name} 下钟（手牌 ${tagA}`);
       await expect(page.getByTestId(`pool-row-${nextNo}`)).not.toHaveAttribute('data-state', '在做');
@@ -322,6 +337,7 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(recent).toContainText(`手牌 ${tagB} ${ITEM.name} 派给 P72`);
       await expect(recent).toContainText('点钟');
       await expect(page.getByTestId('pool-tech')).toContainText('P72');
+      await confirmArrival(page, 'Enter');
       await page.keyboard.press('Enter');
       await expect(recent).toContainText('P72 E2E前端线搓背乙 下钟');
 
@@ -337,6 +353,7 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(page.getByTestId('pool-input')).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(recent).toContainText(`手牌 ${tagA} ${ITEM.name} 派给`);
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText(`下钟（手牌 ${tagA} ${ITEM.name}`);
 
@@ -346,6 +363,7 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(page.getByTestId('pool-order-item')).toContainText(ITEM_FOOT.name);
       await page.keyboard.press('Enter');
       await expect(recent).toContainText(`手牌 ${tagA} ${ITEM_FOOT.name} 派给`);
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText(`下钟（手牌 ${tagA} ${ITEM_FOOT.name}`);
 
@@ -401,6 +419,7 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(page.getByTestId('pool-tech')).toContainText(KIND_X);
       const p73 = (await clockOf(page)).technicians.find((t) => t.techNo === 'P73')!;
       expect((await clockOf(page)).sessions.find((x) => x.technicianId === p73.id)?.callType).toBe('designated');
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText('P73 E2E前端线足疗丁 下钟');
       // 女汤那一队的 P75 在男汤也能点钟派（问同一句）
@@ -410,6 +429,7 @@ test.describe('前端线 · 泡池（新版）', () => {
       await expect(page.getByTestId('pool-ask')).toContainText(`P75 E2E前端线搓背丙 是「${KIND_F}」的，不在这一队`);
       await page.keyboard.press('Enter');
       await expect(recent).toContainText(`手牌 ${tagB} ${ITEM.name} 派给 P75`);
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText('P75 E2E前端线搓背丙 下钟');
 
@@ -468,6 +488,7 @@ test.describe('前端线 · 泡池（新版）· 没有泡池的队', () => {
       const recent = page.getByTestId('pool-recent');
       await expect(recent).toContainText(`手牌 ${tag} ${ITEM.name} 派给 P73 E2E前端线足疗丁（点钟）`);
       await expect(page.getByTestId('pool-tech')).toContainText('P73');
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText('P73 E2E前端线足疗丁 下钟');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
@@ -589,6 +610,7 @@ test.describe('前端线 · 泡池（新版）· 刷卡', () => {
       await expect(recent).toContainText(`手牌 ${tagA} ${ITEM.name} 派给 P72`);
       await expect(recent).toContainText('点钟');
       await expect(input).toHaveValue('');
+      await confirmArrival(page);
       await page.keyboard.press('F5');
       await expect(recent).toContainText('P72 E2E前端线搓背乙 下钟');
       await expect(page.getByText(/没有找到「E2ECC/)).toHaveCount(0);

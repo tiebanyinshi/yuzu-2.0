@@ -6,7 +6,11 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { defaultTier, isCareItem, PRICE_TIERS, sortTiers, STRENGTHS, tierPrice, type PriceTier, type TierPrice } from '@shared/catalog';
+import { CATEGORY_HOTKEYS, CLOCK_KINDS, defaultTier, isCareItem, PRICE_TIERS, sortTiers, STRENGTHS, tierPrice, type CategoryHotkeys, type PriceTier, type TierPrice } from '@shared/catalog';
+import { MAX_PREP_MINUTES } from '@shared/clockroom';
+import { saveRuleSetting } from '../lib/rule-settings';
+import { settingRow } from '../lib/store-settings';
+import { ctxOf } from '../lib/context';
 import type { Catalog, RechargePlan, ServiceItem } from '@shared/types';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
@@ -46,6 +50,9 @@ const ItemInput = z
     /** 各档价格；某一档不提供时为 null 或不填 */
     prices: z.object({ standard: tierPriceInput, professional: tierPriceInput, premium: tierPriceInput }).optional(),
     durationMinutes: durationInput.default(null),
+    /** 钟型、准备分钟（12.08）：不带时新建为空、编辑时保持原值（旧页面不带这两项） */
+    clockKind: z.enum(CLOCK_KINDS, '钟型应为单钟或双钟').nullable().optional(),
+    prepMinutes: z.number().int('准备时长要写整数分钟').min(1, '准备时长至少 1 分钟').max(MAX_PREP_MINUTES, `准备时长最多 ${MAX_PREP_MINUTES} 分钟`).nullable().optional(),
     gender: genderInput.default(null),
     strength: z.enum(STRENGTHS, '力道应为轻柔、适中或强劲').nullable().default(null),
     essentialOil: z.boolean().default(false),
@@ -73,10 +80,10 @@ const ItemInput = z
     tiers: prices ? PRICE_TIERS.flatMap((tier) => (prices[tier] ? [{ tier, price: prices[tier]! }] : [])) : price !== undefined ? [{ tier: 'standard' as const, price }] : [],
   }))
   .refine((v) => v.tiers.length > 0, '请至少填写一档价格');
-type ItemData = z.output<typeof ItemInput>;
+export type ItemData = z.output<typeof ItemInput>;
 
 const ITEM_COLUMNS = (db: Db, base = false) => db`
-  i.id, i.name, i.category, i.price, i.duration_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
+  i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
   i.technician_required, i.room_category_ids, i.room_space_ids, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
@@ -94,18 +101,18 @@ export async function loadCatalog(db: Db, includeInactive = false, base = includ
   const plans = await db<RechargePlan[]>`
     SELECT id, name, pay_amount, bonus_amount, bonus_valid_days, note, active, sort_order FROM recharge_plans
     ${includeInactive ? db`` : db`WHERE active`} ORDER BY active DESC, sort_order, pay_amount, id`;
-  return { plans, items: await loadItems(db, includeInactive, base) };
+  return { plans, items: await loadItems(db, includeInactive, base), categoryKeys: await loadCategoryKeys(db) };
 }
 
 /** 写入项目与各档价格（调用方开事务）；默认档价格同步写入 service_items.price */
-async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> & { tiers: TierPrice[] }): Promise<number> {
+export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> & { tiers: TierPrice[] }): Promise<number> {
   const price = tierPrice(i.tiers, defaultTier(i.tiers)!)!;
   let itemId = id;
   if (itemId === null) {
     const [row] = await tx<{ id: number }[]>`
-      INSERT INTO service_items (name, category, price, duration_minutes, gender, strength, essential_oil, heat_therapy, popular,
+      INSERT INTO service_items (name, category, price, duration_minutes, clock_kind, prep_minutes, gender, strength, essential_oil, heat_therapy, popular,
                                  technician_required, note, active, sort_order, catalog_code, room_category_ids, room_space_ids)
-      VALUES (${i.name}, ${i.category}, ${price}, ${i.durationMinutes}, ${i.gender}, ${i.strength}, ${i.essentialOil},
+      VALUES (${i.name}, ${i.category}, ${price}, ${i.durationMinutes}, ${i.clockKind ?? null}, ${i.prepMinutes ?? null}, ${i.gender}, ${i.strength}, ${i.essentialOil},
               ${i.heatTherapy}, ${i.popular}, ${i.technicianRequired ?? isCareItem(i.category, i.name)}, ${i.note}, ${i.active}, ${i.sortOrder}, ${i.code ?? null},
               ${i.roomCategoryIds ?? []}::bigint[], ${i.roomSpaceIds ?? []}::bigint[])
       RETURNING id`;
@@ -116,6 +123,8 @@ async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> &
              gender = ${i.gender}, strength = ${i.strength}, essential_oil = ${i.essentialOil}, heat_therapy = ${i.heatTherapy},
              popular = ${i.popular}, ${i.technicianRequired === undefined ? tx`` : tx`technician_required = ${i.technicianRequired},`}
              ${i.code === undefined ? tx`` : tx`catalog_code = ${i.code},`}
+             ${i.clockKind === undefined ? tx`` : tx`clock_kind = ${i.clockKind},`}
+             ${i.prepMinutes === undefined ? tx`` : tx`prep_minutes = ${i.prepMinutes},`}
              ${i.roomCategoryIds === undefined ? tx`` : tx`room_category_ids = ${i.roomCategoryIds}::bigint[],`}
              ${i.roomSpaceIds === undefined ? tx`` : tx`room_space_ids = ${i.roomSpaceIds}::bigint[],`}
              note = ${i.note}, active = ${i.active}, sort_order = ${i.sortOrder}, updated_at = now()
@@ -167,7 +176,20 @@ async function assertCodeFree(tx: Tx, code: string | null | undefined, selfId: n
 
 const samePrices = (a: TierPrice[], b: TierPrice[]) => a.length === b.length && sortTiers(a).every((p, k) => p.tier === sortTiers(b)[k]!.tier && p.price === sortTiers(b)[k]!.price);
 
+/** 分类的数字快捷键（12.08 第 3 批，全公司一份）：分类名 → '1'–'9'，一个数字只给一个分类；空 = 按分类先后 1–9 */
+const CategoryKeysInput = z
+  .record(z.string().trim().min(1).max(16, '分类最多 16 个字'), z.enum(CATEGORY_HOTKEYS, '快捷键是 1–9 的一个数字'))
+  .refine((v) => Object.keys(v).length <= CATEGORY_HOTKEYS.length, '最多设 9 个分类')
+  .refine((v) => new Set(Object.values(v)).size === Object.values(v).length, '一个数字只能给一个分类');
+export async function loadCategoryKeys(db: Db): Promise<CategoryHotkeys> {
+  return (await settingRow<CategoryHotkeys>(db, 'item_category_keys'))?.value ?? {};
+}
+
 export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
+  app.put('/api/admin/catalog/category-keys', { preHandler: guard('catalog.manage') }, async (req) => ({
+    categoryKeys: await saveRuleSetting(sql, 'item_category_keys', loadCategoryKeys, () => parse(CategoryKeysInput, req.body ?? {}), ctxOf(req)),
+  }));
+
   app.get('/api/catalog', { preHandler: guard('member.read') }, async (req) => {
     const all = (req.query as { all?: string }).all === '1';
     return loadCatalog(sql, all);

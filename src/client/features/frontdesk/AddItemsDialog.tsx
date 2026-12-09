@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, HandHeart, Minus, Plus, Trash2 } from 'lucide-react';
-import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
+import { categoryHotkeyMap, itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import { ZONE_LABELS, type BuyCode, type VisitDetail } from '@shared/frontdesk';
 import { parseYuan } from '@shared/money';
 import { technicianText, type CallType } from '@shared/technicians';
@@ -116,6 +116,8 @@ export function AddItemsDialog({
 
   const items = useMemo(() => (catalog.data?.items ?? []).filter((i) => i.active), [catalog.data]);
   const tabs = useMemo(() => itemCategoryTabs(items), [items]);
+  // 12.08 第 3 批：分类的数字快捷键（后台「价目与套餐」里设，没设的按先后 1–9）
+  const hotkeys = useMemo(() => categoryHotkeyMap(tabs, catalog.data?.categoryKeys), [tabs, catalog.data?.categoryKeys]);
   const shown = search.trim() ? items.filter((i) => matchesItemSearch(i, search)) : category === ALL_CATEGORIES ? items : items.filter((i) => itemCategoryKey(i) === category);
 
   const locked = op.locked;
@@ -283,7 +285,7 @@ export function AddItemsDialog({
                 />
               )}
               <Input className="mb-2" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜项目名称或编号" aria-label="搜项目" data-testid="add-items-search" />
-              {!search.trim() && <CategoryTabs tabs={tabs} value={category} onChange={setCategory} total={items.length} testId="add-items-categories" />}
+              {!search.trim() && <CategoryTabs tabs={tabs} value={category} onChange={setCategory} total={items.length} testId="add-items-categories" hotkeys={hotkeys} bareDigits={!inline} />}
               {catalog.isPending ? (
                 <Skeleton className="h-40" />
               ) : catalog.isError && !catalog.data ? (

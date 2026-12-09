@@ -32,9 +32,10 @@ import { locateSession, locateSessionEnd, locateSignIn, locateSignOut } from './
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertSpaceNotInMaintenance } from './room-state';
-import { applyItemChange, assertCanVoidSession, voidAnchor } from './clockroom-change';
+import { applyItemChange, assertCanVoidSession, mixedSessionMinutes, voidAnchor } from './clockroom-change';
 import { awayInfo } from './clockroom-away';
 import { releaseQueued } from './room-center-queue';
+import { markPrepLateOnStart, prepDeadline } from './clockroom-prep';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -214,6 +215,8 @@ export interface SessionPostOptions {
     minutes?: number;
     /** 8.2.37 第五项：要技师到房核对手牌才开始计时——钟单先是待上钟，不立即上钟（startNow 不管用） */
     tagCheck?: boolean;
+    /** 12.08 第 2 批：泡池派的钟，门店开着准备期时先进「准备中」 */
+    prep?: boolean;
   };
   /** 按实际时间补录的纸质单：钟单直接记为已下钟，不动排位 */
   backfill?: boolean;
@@ -314,8 +317,8 @@ export async function attachSessions(
   const today = await businessDate(tx, deps, at);
   const durations = new Map(
     (
-      await tx<{ id: number; durationMinutes: number | null; name: string }[]>`
-      SELECT id, duration_minutes, name FROM service_items WHERE id IN ${tx([...new Set(args.lines.map((l) => l.itemId))])}`
+      await tx<{ id: number; durationMinutes: number | null; prepMinutes: number | null; name: string }[]>`
+      SELECT id, duration_minutes, prep_minutes, name FROM service_items WHERE id IN ${tx([...new Set(args.lines.map((l) => l.itemId))])}`
     ).map((r) => [r.id, r]),
   );
   const perClock = (itemId: number) => durations.get(itemId)?.durationMinutes ?? rules.defaultMinutes;
@@ -448,6 +451,9 @@ export async function attachSessions(
       }
       start = !!options.dispatch?.startNow && !busyIds.has(t.id) && !options.dispatch?.tagCheck;
     }
+    // 12.08 第 2 批：泡池派钟先进「准备中」，记下准备截止，确认到岗才上钟（clockroom-prep.ts）
+    const prepUntil = start && options.dispatch?.prep ? await prepDeadline(tx, rules, item.prepMinutes, args.visitId, at) : null;
+    if (prepUntil) start = false;
 
     // 排位：轮钟派钟时排到队尾（默认）；点钟按规则不动牌 / 算一轮；「点钟期间轮到就排尾」在派轮钟时处理排在前面、正在上点钟的技师
     const before = status.queueKey;
@@ -499,9 +505,9 @@ export async function attachSessions(
       bookingId,
       () => tx<{ id: number }[]>`
       INSERT INTO technician_sessions (session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, business_date,
-                                       queue_key_before, created_by, created_at, started_by, started_at, space_id, booking_id, tag_check)
+                                       queue_key_before, created_by, created_at, started_by, started_at, space_id, booking_id, tag_check, prep_until)
       VALUES (${sessionNo}, ${t.id}, ${args.visitId}, ${l.itemId}, ${l.callType}, ${l.quantity}, ${minutes}, ${start ? 'serving' : 'waiting'}, ${date},
-              ${before}, ${actor.id}, ${at}, ${start ? actor.id : null}, ${start ? at : null}, ${space?.id ?? null}, ${bookingId}, ${!!options.dispatch?.tagCheck})
+              ${before}, ${actor.id}, ${at}, ${start ? actor.id : null}, ${start ? at : null}, ${space?.id ?? null}, ${bookingId}, ${!!options.dispatch?.tagCheck}, ${prepUntil})
       RETURNING id`,
     );
     await logEvent(tx, {
@@ -558,21 +564,6 @@ export const lockSession = async (tx: Tx, id: number) =>
              tag_check, tag_checked_at
       FROM technician_sessions WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`
   )[0];
-
-/**
- * 钟单挂了不同项目时（房态中心加钟另选项目，PC27）按有效明细各自项目的时长合计；只挂过钟单本身那个项目的返回 null（照原来的算法）。
- * 「挂过」连已作废的明细一起看：作废了另选的那一行以后，剩下的也要按项目时长重算，不能再按平均每钟（Codex 审查 9101d88）。
- */
-export async function mixedSessionMinutes(tx: Tx, sessionId: number, itemId: number): Promise<number | null> {
-  const [mixed] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM bill_lines WHERE session_id = ${sessionId} AND item_id IS DISTINCT FROM ${itemId}`;
-  if (!mixed || mixed.n === 0) return null;
-  const rules = await loadClockroomRules(tx);
-  const [r] = await tx<{ minutes: number }[]>`
-    SELECT coalesce(sum(l.quantity * coalesce(i.duration_minutes, ${rules.defaultMinutes})), 0)::int AS minutes
-    FROM bill_lines l LEFT JOIN service_items i ON i.id = l.item_id
-    WHERE l.session_id = ${sessionId} AND l.status = 'active'`;
-  return r!.minutes;
-}
 
 /**
  * 钟单的明细作废之后：还剩有效明细时按剩下的钟数改钟单；一条都不剩时钟单作废（没上钟为取消，上了钟为被退钟），
@@ -650,6 +641,7 @@ export async function startSession(deps: Deps, id: number, ctx: OpContext) {
       SELECT session_no FROM technician_sessions WHERE technician_id = ${s.technicianId} AND status = 'serving' AND id <> ${s.id}`;
     if (other) throw conflict('TECHNICIAN_BUSY', `这位技师还在钟单 ${other.sessionNo} 上，请先下钟`);
     await tx`UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${ctx.actor.id} WHERE id = ${s.id}`;
+    await markPrepLateOnStart(tx, s.id, at);
     await logEvent(tx, { technicianId: s.technicianId, sessionId: s.id, kind: 'start', staffId: ctx.actor.id, businessDate: await businessDate(tx, deps, at), at });
     // 实时位置（v0.7.17）：技师与客人在钟单记的房间
     await locateSession(tx, s.id, 'session_start', { at, staffId: ctx.actor.id });
@@ -1357,7 +1349,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
            m.name AS member_name, v.guest_label, s.item_id, i.name AS item_name, s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at,
            s.space_id, s.space_version, coalesce(sp.bed_no, sp.code) AS space_code, sp.display_name AS space_name,
            EXISTS (SELECT 1 FROM technician_session_changes c WHERE c.session_id = s.id OR c.new_session_id = s.id) AS changed,
-           (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check
+           (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check, s.prep_until, s.prep_late
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN visits v ON v.id = s.visit_id
     JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = s.item_id LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN spaces sp ON sp.id = s.space_id
@@ -1419,6 +1411,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
       space: spaceId !== null ? { id: spaceId, code: spaceCode!, displayName: spaceName! } : null,
       createdAt: new Date(s.createdAt).toISOString(),
       startedAt: s.startedAt ? new Date(s.startedAt).toISOString() : null,
+      prepUntil: s.prepUntil ? new Date(s.prepUntil).toISOString() : null,
       plannedEnd: s.startedAt ? new Date(new Date(s.startedAt).getTime() + s.minutes * 60_000).toISOString() : null,
       guest: memberName ?? (guestLabel || `${ZONE_LABELS[s.zone].title}散客`),
     })),
@@ -1448,6 +1441,8 @@ export const DispatchInput = z.object({
   technicianId: z.number().int().positive(),
   callType: z.enum(CALL_TYPES),
   startNow: z.boolean().default(true),
+  /** 12.08 第 2 批：泡池派的（门店开着准备期时先进「准备中」，确认到岗才上钟） */
+  prep: z.boolean().optional(),
   skipReason: z.string().trim().max(100, '原因最多 100 字').optional(),
   /** 服务的房间（v0.7.16，可不选）；不带时与升级前的请求完全相同（幂等摘要不变） */
   spaceId: z
