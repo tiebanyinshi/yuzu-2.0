@@ -3,7 +3,8 @@
  * 右栏常驻（照 demo）：「刚刚」、选中的师傅、这一单（下面一排能点的项目，触屏不用打字，合并前补的）、等候（暂未开放）。
  */
 import type { ReactNode } from 'react';
-import { techFilterOf, type BoardSession, type BoardTechnician } from '@shared/clockroom';
+import { prepText, techFilterOf, type BoardSession, type BoardTechnician } from '@shared/clockroom';
+import { itemDurationText } from '@shared/catalog';
 import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide } from '@shared/pool';
 import { CALL_TYPE_LABELS, gradeName } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -22,6 +23,12 @@ export function rowLook(t: BoardTechnician, s: BoardSession | null, isNext: bool
   if (t.busy && s) {
     const left = minutesLeft(s, now);
     const what = `${s.itemName} · 手牌 ${s.tagCode}`;
+    // 12.08 第 2 批：泡池派的钟先「准备中」，倒计时到确认到岗；过了截止标红
+    const prep = prepText(s, now);
+    if (prep) {
+      const over = prep.startsWith('准备超时');
+      return { label: over ? '准备超时' : '准备中', tone: over ? 'bg-clay-soft text-clay' : 'bg-yuzu-soft text-yuzu-deep', text: what, sub: `${prep} · 到岗后选中回车确认上钟`, over };
+    }
     if (s.status === 'waiting') return { label: '待上钟', tone: 'bg-paper-3 text-ink-2', text: what, sub: `派了还没上钟 · ${CALL_TYPE_LABELS[s.callType]}`, over: false };
     const start = s.startedAt ? ` · ${formatTime(s.startedAt)} 上钟` : '';
     if (left !== null && left < 0) return { label: '超时', tone: 'bg-clay-soft text-clay', text: what, sub: `下钟超时 ${-left} 分钟 · ${CALL_TYPE_LABELS[s.callType]}${start}`, over: true };
@@ -197,7 +204,7 @@ export function TechBox({ t, s, queue, isNext, now, acts }: { t: BoardTechnician
             <Row k="在做">
               {s.itemName} · 手牌 {s.tagCode}
             </Row>
-            <Row k="上钟">{s.startedAt ? `${formatTime(s.startedAt)}（${CALL_TYPE_LABELS[s.callType]}）` : `还没上钟（${CALL_TYPE_LABELS[s.callType]}）`}</Row>
+            <Row k="上钟">{s.startedAt ? `${formatTime(s.startedAt)}（${CALL_TYPE_LABELS[s.callType]}）` : `${prepText(s, now) ?? '还没上钟'}（${CALL_TYPE_LABELS[s.callType]}）`}</Row>
             {left !== null && <Row k={left < 0 ? '超时' : '还要'}>{<span className={cn(left < 0 && 'font-semibold text-clay')}>{Math.abs(left)} 分钟</span>}</Row>}
           </>
         )}
@@ -256,7 +263,7 @@ export function OrderBox({
             <>
               <b>{item.name}</b>
               {tierLabel ? `（${tierLabel}）` : ''} {unit !== null && <Money cents={unit} size="key" />}
-              <span className="block text-[12px] text-ink-3">{item.durationMinutes ? `${item.durationMinutes} 分钟 · ` : ''}派了挂到手牌</span>
+              <span className="block text-[12px] text-ink-3">{itemDurationText(item)} · 派了挂到手牌</span>
             </>
           ) : (
             itemsHint
@@ -299,6 +306,7 @@ export function ItemChips({ items, selectedId, disabled, onPick }: { items: Serv
           data-testid={`pool-item-${i.id}`}
         >
           <span className="truncate">{i.name}</span>
+          <span className="text-[12px] font-normal text-ink-3">{itemDurationText(i)}</span>
           {i.prices[0] && <Money cents={i.prices[0].price} className="text-[12.5px] text-ink-2" />}
         </button>
       ))}

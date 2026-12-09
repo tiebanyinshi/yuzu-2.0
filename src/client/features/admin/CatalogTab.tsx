@@ -1,7 +1,21 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { isCareItem, itemTags, PRICE_TIERS, STRENGTH_LABELS, STRENGTHS, tierPrice, type PriceTier, type Strength } from '@shared/catalog';
+import {
+  CLOCK_KIND_LABELS,
+  CLOCK_KINDS,
+  isCareItem,
+  itemDurationText,
+  itemTags,
+  PRICE_TIERS,
+  STRENGTH_LABELS,
+  STRENGTHS,
+  tierPrice,
+  type ClockKind,
+  type PriceTier,
+  type Strength,
+} from '@shared/catalog';
+import { MAX_PREP_MINUTES } from '@shared/clockroom';
 import { tierLabelsOf } from '@shared/technicians';
 import { centsToInput, parseYuan } from '@shared/money';
 import { PRICE_MOVED_CATEGORY_CODES } from '@shared/price-catalog';
@@ -20,6 +34,7 @@ import { useSession } from '../../lib/session';
 import { StorePricesCard } from './StorePricesCard';
 import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
+import { OfficialTablePane } from './OfficialTablePane';
 import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
 import type { ItemRooms } from '@shared/room-waits';
 
@@ -32,6 +47,8 @@ const CATALOG_TABS = [
   { key: 'items', label: '消费项目' },
   // 全品类价目表（店主 2026-11-22，docs/PRICE_CATALOG.md）：导入、条数对照、列表与搜索、草稿与生效对比
   { key: 'full', label: '全品类价目表' },
+  // 汤崎技师项目正式表（店主 2026-12-08，docs/TECH_COMMISSION_1208.md 第 6 节）：时长、单钟/双钟、分类快捷键
+  { key: 'official', label: '技师项目正式表' },
   { key: 'tickets', label: '门票' },
   { key: 'plans', label: '充值套餐' },
 ];
@@ -91,7 +108,7 @@ export function CatalogTab() {
                       </span>
                       {(i.durationMinutes || tags.length > 0 || i.gender || i.technicianRequired) && (
                         <span className="block truncate text-[12px] text-ink-3">
-                          {[i.durationMinutes ? `${i.durationMinutes} 分钟` : '', i.gender ? `仅${i.gender === 'female' ? '女宾' : '男宾'}` : '', i.technicianRequired ? '需要技师' : '', ...tags]
+                          {[i.durationMinutes ? itemDurationText(i) : '', i.gender ? `仅${i.gender === 'female' ? '女宾' : '男宾'}` : '', i.technicianRequired ? '需要技师' : '', ...tags]
                             .filter(Boolean)
                             .join(' · ')}
                         </span>
@@ -119,6 +136,9 @@ export function CatalogTab() {
       </SubPane>
       <SubPane tab="full">
         <PriceCatalogPane />
+      </SubPane>
+      <SubPane tab="official">
+        <OfficialTablePane />
       </SubPane>
       <SubPane tab="tickets">
         <TicketTypesCard />
@@ -315,6 +335,9 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
   const [category, setCategory] = useState('');
   const [prices, setPrices] = useState<Record<PriceTier, string>>({ standard: '', professional: '', premium: '' });
   const [duration, setDuration] = useState('');
+  /** 钟型、准备分钟（12.08）：单钟 / 双钟；泡池派钟后的准备分钟，空 = 按区域、门店默认 */
+  const [clockKind, setClockKind] = useState<'none' | ClockKind>('none');
+  const [prep, setPrep] = useState('');
   const [gender, setGender] = useState<'any' | 'male' | 'female'>('any');
   const [strength, setStrength] = useState<'none' | Strength>('none');
   const [essentialOil, setEssentialOil] = useState(false);
@@ -350,6 +373,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
       premium: i && tierPrice(i.prices, 'premium') !== null ? centsToInput(tierPrice(i.prices, 'premium')!) : '',
     });
     setDuration(i?.durationMinutes ? String(i.durationMinutes) : '');
+    setClockKind(i?.clockKind ?? 'none');
+    setPrep(i?.prepMinutes ? String(i.prepMinutes) : '');
     setGender(i?.gender ?? 'any');
     setStrength(i?.strength ?? 'none');
     setEssentialOil(i?.essentialOil ?? false);
@@ -385,6 +410,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     if (PRICE_TIERS.every((t) => !tierCents[t])) return setError('请至少填写一档价格');
     const minutes = duration.trim() ? Number(duration) : null;
     if (minutes !== null && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) return setError('时长应为 1–1440 分钟');
+    const prepMinutes = prep.trim() ? Number(prep) : null;
+    if (prepMinutes !== null && (!Number.isInteger(prepMinutes) || prepMinutes < 1 || prepMinutes > MAX_PREP_MINUTES)) return setError(`准备时长应为 1–${MAX_PREP_MINUTES} 分钟`);
     setSaving(true);
     setError(null);
     try {
@@ -393,6 +420,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
         category,
         prices: tierCents,
         durationMinutes: minutes,
+        clockKind: clockKind === 'none' ? null : clockKind,
+        prepMinutes,
         gender: gender === 'any' ? null : gender,
         strength: strength === 'none' ? null : strength,
         essentialOil,
@@ -515,6 +544,21 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
             ]}
           />
         </Field>
+        {needsTechnician && (
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_160px]">
+            <Field label="钟型" hint="正式表时长后面的括号；新增项目、加钟、泡池选项目时写「70 分钟 · 单钟」">
+              <Segmented
+                value={clockKind}
+                onChange={setClockKind}
+                ariaLabel="钟型"
+                options={[{ value: 'none' as const, label: '不标' }, ...CLOCK_KINDS.map((k) => ({ value: k, label: CLOCK_KIND_LABELS[k] }))]}
+              />
+            </Field>
+            <Field label="泡池准备（分钟）" htmlFor="c-prep" hint="空着按区域、门店默认">
+              <Input id="c-prep" inputMode="numeric" value={prep} onChange={(e) => setPrep(e.target.value.replace(/[^\d]/g, ''))} className="num" placeholder="默认" data-testid="item-prep" />
+            </Field>
+          </div>
+        )}
         {needsTechnician && (
           <Field label="能在哪些房间做" hint="都不勾 = 哪间技师房、床位都能做；勾了的，房态中心只推荐这些房间，没有空的就排队等房">
             {roomOptions.error ? (

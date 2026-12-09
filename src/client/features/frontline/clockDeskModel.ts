@@ -5,7 +5,7 @@
  * 第二组：给空闲 / 在钟上的叫号，按项目分类与多个工种叠加筛、按状态排，取消休假，暂离中直接下牌、休假中停牌，休假自填原因与选不选「休完自动上牌」，休假单「去销假」。
  */
 import type { BookingDetail } from '@shared/bookings';
-import { TECH_FILTER_LABELS, TECH_STATUS_ORDER, techFilterOf, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type PendingLine } from '@shared/clockroom';
+import { prepText, TECH_FILTER_LABELS, TECH_STATUS_ORDER, techFilterOf, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type PendingLine } from '@shared/clockroom';
 import { LEAVE_TYPE_LABELS, leaveRangeText, servesCategory, type LeaveType } from '@shared/technician-admin';
 import { formatTime } from '../../lib/utils';
 
@@ -57,9 +57,16 @@ const LATE_MINUTES = 5;
  * 一张待上钟的钟单：这位技师手上还有一个在钟上的，就是「在等上一钟」（照旧版，不算晚）；
  * 否则写派了几分钟，到了 5 分钟标出来
  */
-export function waitingLook(s: Pick<BoardSession, 'technicianId' | 'createdAt'>, techs: readonly Pick<BoardTechnician, 'id' | 'busy'>[], now: number) {
+export function waitingLook(
+  s: Pick<BoardSession, 'technicianId' | 'createdAt'> & Partial<Pick<BoardSession, 'prepUntil'>>,
+  techs: readonly Pick<BoardTechnician, 'id' | 'busy'>[],
+  now: number,
+): { queued: boolean; waited: number; late: boolean; prep?: string } {
   const queued = techs.find((t) => t.id === s.technicianId)?.busy?.status === 'serving';
   const waited = Math.max(0, Math.floor((now - Date.parse(s.createdAt)) / 60_000));
+  // 12.08 第 2 批：泡池准备期派的按准备截止算晚不晚
+  const prep = prepText({ status: 'waiting', prepUntil: s.prepUntil ?? null }, now);
+  if (prep) return { queued: false, waited, late: now > Date.parse(s.prepUntil!), prep };
   return { queued, waited, late: !queued && waited >= LATE_MINUTES };
 }
 

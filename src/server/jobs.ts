@@ -42,6 +42,7 @@ import { runBlobGcScheduled } from './modules/blob-gc';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepQueuedClocks } from './modules/room-center-queue';
+import { sweepPrepOverdue } from './modules/clockroom-prep';
 import { sweepRoomWaits } from './modules/room-waits';
 import { sweepAutoDirty } from './modules/room-center-auto';
 
@@ -206,6 +207,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('排队的钟', '排队的钟没派完，下一分钟重试', async () => {
     const n = await sweepQueuedClocks({ sql, config });
     if (n > 0) log.info(`排队的钟：派出 ${n} 个`);
+  });
+  // 泡池准备期（12.08 第 2 批）：过了准备截止还没确认到岗的，按门店规则提醒、标迟到或自动上钟
+  await step('泡池准备超时', '泡池准备超时没处理完，下一分钟重试', async () => {
+    const n = await sweepPrepOverdue({ sql, config }, now);
+    if (n > 0) log.info(`泡池准备超时：处理 ${n} 张钟单`);
   });
   // 排队等房（1206-05）：空出来的房间按排队先后留给项目对得上的客人；客人离店的从队里拿掉；留着的房间不空了放回排队
   await step('排队等房', '排队等房没留完，下一分钟重试', async () => {

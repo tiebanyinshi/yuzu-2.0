@@ -114,7 +114,7 @@ const KEYS: { key: string; name: string; st: 'ok' | 'wait' }[] = [
 const TAB_KEYS_HINT: Partial<Record<TabKey, string>> = {
   pending: '待派钟页签里：回车或 F9 补派',
   serving: '上钟中页签里：回车看这位技师；下钟、加钟在房态做',
-  waiting: '待上钟页签里：回车或 F5 重叫',
+  waiting: '待上钟页签里：回车或 F5 重叫；准备中的回车是确认到岗',
   log: '钟房日志只能看；敲字筛记录',
 };
 /** 暂离的原因（照 demo 的三个） */
@@ -670,6 +670,18 @@ export function ClockDeskPage() {
     const t = techs.find((x) => x.id === s.technicianId);
     if (t) await call(t, s);
   };
+  // 确认到岗（12.08 第 2 批）：泡池派的钟在「准备中」，技师到了按回车（或点「确认到岗」）上钟，从这一刻起计时
+  const arriveWaiting = async (s: BoardSession) => {
+    const t = techs.find((x) => x.id === s.technicianId);
+    try {
+      await api.post(`/api/clockroom/sessions/${s.id}/start`);
+      await boardQ.refetch();
+      if (t) say(t, `${label(t)} 到岗上钟`, `手牌 ${s.tagCode} ${s.itemName}；从现在起计时、计提成`);
+    } catch (e) {
+      await boardQ.refetch();
+      fail('没上钟', e);
+    }
+  };
   const openServing = () => {
     const s = servingList[Math.min(servCur, servingList.length - 1)];
     if (!s) return no('现在没有技师在钟上');
@@ -736,7 +748,10 @@ export function ClockDeskPage() {
     if (kit.ask) return kit.enter();
     if (tab === 'pending') return void runPending();
     if (tab === 'serving') return openServing();
-    if (tab === 'waiting') return void callWaiting();
+    if (tab === 'waiting') {
+      const s = waitingList[Math.min(waitCur, waitingList.length - 1)];
+      return void (s?.prepUntil ? arriveWaiting(s) : callWaiting());
+    }
     if (roll.mode) return roll.enter();
     if (tab !== 'techs') return;
     if (typedAll) return signInAll();
@@ -963,6 +978,10 @@ export function ClockDeskPage() {
                 onCall={(x) => {
                   setWaitCur(waitingList.indexOf(x));
                   void callWaiting(x);
+                }}
+                onArrive={(x) => {
+                  setWaitCur(waitingList.indexOf(x));
+                  void arriveWaiting(x);
                 }}
               />
             )
@@ -1256,7 +1275,7 @@ export function ClockDeskPage() {
                       : tab === 'serving'
                         ? '↑ ↓ 选一个钟，回车看这位技师；按 Tab 换页签'
                         : tab === 'waiting'
-                          ? '↑ ↓ 选一个钟，回车或 F5 重叫；按 Tab 换页签'
+                          ? '↑ ↓ 选一个钟，回车或 F5 重叫（准备中的回车是确认到岗）；按 Tab 换页签'
                           : tab === 'log'
                             ? '敲工号、名字或字筛钟房日志；Esc 清掉'
                             : '这个页签暂未开放；按 Tab 回到技师牌'
