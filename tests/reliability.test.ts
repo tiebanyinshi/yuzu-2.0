@@ -185,6 +185,10 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R36', 'src/client/features/frontline/cashierDeskPrepay.ts', '  const payable = total - prepaidCents;', true],
     ['R36', 'src/client/features/dining/DiningPage.tsx', '  const payable = total - prepaidCents;', false],
     ['R37', 'src/client/features/frontline/orderDeskCart.ts', '    setDraft(empty);', true],
+    // 每分钟的任务：新写的按店跑、新的扫描函数
+    ['R38', 'src/server/modules/frontdesk/overtime.ts', '  await forEachStore(deps.sql, async () => {', true],
+    ['R38', 'src/server/modules/bonus.ts', 'export async function sweepExpiredBonus(deps: Deps, at: Date = new Date()): Promise<number> {', true],
+    ['R38', 'src/server/modules/bonus.ts', '  const due = await dueMembers(deps);', false],
   ];
   it.each(cases)('%s %s：%s', (id, path, line, expected) => {
     expect(ids([plus(path, line)]).includes(id)).toBe(expected);

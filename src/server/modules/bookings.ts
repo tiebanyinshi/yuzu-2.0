@@ -58,6 +58,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lockTechnicianBookings } from './booking-guard';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, forEachStore } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -862,32 +863,38 @@ async function sweepStoreBookings(sql: Sql, now: Date): Promise<{ cancelled: num
     ORDER BY id`;
   let cancelled = 0;
   let noShow = 0;
-  for (const d of due) {
-    await sql.begin(async (tx) => {
-      const [b] = await tx<{ status: string; source: string; kind: BookingKind; bookingNo: string; businessDate: string; startsAt: Date; holdUntil: Date | null }[]>`
+  // 一张处理不了（整笔回滚、下一分钟重来）不耽误后面的；记数在提交以后
+  await eachIsolated(
+    due,
+    async (d) => {
+      const done = await sql.begin(async (tx): Promise<'cancelled' | 'no_show' | null> => {
+        const [b] = await tx<{ status: string; source: string; kind: BookingKind; bookingNo: string; businessDate: string; startsAt: Date; holdUntil: Date | null }[]>`
         SELECT status, source, kind, booking_no, business_date::text AS business_date, starts_at, hold_until FROM bookings WHERE id = ${d.id} FOR UPDATE`;
-      if (!b || (b.status !== 'pending' && b.status !== 'confirmed')) return;
-      // 锁住以后按最新的时间再核对一次（刚改过时间的不动）
-      const t = now.getTime();
-      const start = new Date(b.startsAt).getTime();
-      const unconfirmed = b.status === 'pending' && b.source === 'mp' && start - rules.confirmLeadMinutes * 60_000 <= t;
-      const missed = b.kind === 'room' ? !!b.holdUntil && new Date(b.holdUntil).getTime() <= t : start + rules.noShowMinutes * 60_000 <= t;
-      if (!unconfirmed && !missed) return;
-      const staffId = await systemStaffId(tx);
-      // 还没确认的小程序预约（停机后两个条件同时到了也一样）：自动取消，不算顾客爽约
-      if (unconfirmed) {
-        await tx`
+        if (!b || (b.status !== 'pending' && b.status !== 'confirmed')) return null;
+        // 锁住以后按最新的时间再核对一次（刚改过时间的不动）
+        const t = now.getTime();
+        const start = new Date(b.startsAt).getTime();
+        const unconfirmed = b.status === 'pending' && b.source === 'mp' && start - rules.confirmLeadMinutes * 60_000 <= t;
+        const missed = b.kind === 'room' ? !!b.holdUntil && new Date(b.holdUntil).getTime() <= t : start + rules.noShowMinutes * 60_000 <= t;
+        if (!unconfirmed && !missed) return null;
+        const staffId = await systemStaffId(tx);
+        // 还没确认的小程序预约（停机后两个条件同时到了也一样）：自动取消，不算顾客爽约
+        if (unconfirmed) {
+          await tx`
           UPDATE bookings SET status = 'cancelled', cancelled_at = ${now}, cancel_reason = ${`开始前 ${rules.confirmLeadMinutes} 分钟还没确认，自动取消`}, version = version + 1
           WHERE id = ${d.id}`;
-        cancelled += 1;
-        await writeAudit(tx, { staffId, action: 'booking_cancel', targetType: 'booking', targetId: Number(d.id), detail: { bookingNo: b.bookingNo, auto: true }, businessDate: b.businessDate });
-      } else {
+          await writeAudit(tx, { staffId, action: 'booking_cancel', targetType: 'booking', targetId: Number(d.id), detail: { bookingNo: b.bookingNo, auto: true }, businessDate: b.businessDate });
+          return 'cancelled';
+        }
         await tx`UPDATE bookings SET status = 'no_show', no_show_at = ${now}, version = version + 1 WHERE id = ${d.id}`;
-        noShow += 1;
         await writeAudit(tx, { staffId, action: 'booking_no_show', targetType: 'booking', targetId: Number(d.id), detail: { bookingNo: b.bookingNo, auto: true }, businessDate: b.businessDate });
-      }
-    });
-  }
+        return 'no_show';
+      });
+      if (done === 'cancelled') cancelled += 1;
+      if (done === 'no_show') noShow += 1;
+    },
+    (d) => `预约 ${d.id}`,
+  );
   return { cancelled, noShow };
 }
 

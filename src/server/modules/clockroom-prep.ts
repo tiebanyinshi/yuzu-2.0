@@ -13,6 +13,7 @@ import type { Sql, Tx } from '../db';
 import type { Deps } from '../lib/context';
 import { AppError } from '../lib/errors';
 import { forEachStore, currentStoreId } from '../lib/store-context';
+import { eachIsolated } from '../lib/throttle';
 import { businessDate, setTxTimeouts } from './frontdesk';
 import { loadClockroomRules, lockQueue, lockSession, logEvent, startLocked } from './clockroom';
 import { recordCall, spokenRoom } from './clock-calls';
@@ -89,16 +90,14 @@ export async function sweepPrepOverdue(deps: Pick<Deps, 'sql' | 'config'>, now =
       SELECT id, prep_until, created_by FROM technician_sessions
       WHERE status = 'waiting' AND prep_until IS NOT NULL AND prep_overdue_at IS NULL AND prep_until <= ${now} AND store_id = ${currentStoreId()}
       ORDER BY id LIMIT 200`;
-    // 一张出错（整笔回滚、下一分钟重来）不耽误后面的；处理完再把第一个错误抛给任务记日志
-    let failed: unknown = null;
-    for (const d of due) {
-      try {
+    // 一张出错（整笔回滚、下一分钟重来）不耽误后面的；处理完再把错误抛给任务记日志
+    await eachIsolated(
+      due,
+      async (d) => {
         if (await handleOverdue(deps, d, now)) n += 1;
-      } catch (e) {
-        failed ??= e;
-      }
-    }
-    if (failed !== null) throw failed;
+      },
+      (d) => `钟单 ${d.id}`,
+    );
   });
   return n;
 }
