@@ -221,6 +221,31 @@ describe('先用最早到期的批次；到期作废', () => {
     await allChecksOk(today);
   });
 
+  it('一位会员一直作废不了，不耽误编号在后面的会员（验收 v8.4.56 双店对照的同类：每分钟的任务一条失败拖住后面的）', async () => {
+    const base = Date.now() - 31 * DAY;
+    const bad = await createMember(ctx, '作废不了', '19900007107');
+    const good = await createMember(ctx, '照常作废', '19900007108');
+    for (const m of [bad, good]) await recharge(deps, planRecharge(m.id, plan30, 50000, 5000), { actor: owner, at: at(0, base) });
+    await ctx.sql.unsafe(`CREATE OR REPLACE FUNCTION test_break_bonus_expiry() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated member failure'; END $$`);
+    await ctx.sql.unsafe(`CREATE TRIGGER test_break_bonus_expiry BEFORE INSERT ON bonus_expiries FOR EACH ROW WHEN (NEW.member_id = ${Number(bad.id)}) EXECUTE FUNCTION test_break_bonus_expiry()`);
+    // 打开详情也会去作废（会盖住扫描漏掉的），这里直接查库
+    const bonusOf = async (id: number) => Number((await ctx.sql<{ b: number }[]>`SELECT bonus_balance AS b FROM members WHERE id = ${id}`)[0]!.b);
+    try {
+      // 编号小的那位每一轮都失败（照样把错误交给任务记日志），后面那位第一轮就作废
+      await expect(sweepExpiredBonus(deps)).rejects.toThrow(/simulated member failure/);
+      expect(await bonusOf(good.id)).toBe(0);
+      await expect(sweepExpiredBonus(deps)).rejects.toThrow(/simulated member failure/);
+      expect(await bonusOf(bad.id)).toBe(5000);
+    } finally {
+      await ctx.sql.unsafe(`DROP TRIGGER IF EXISTS test_break_bonus_expiry ON bonus_expiries`);
+      await ctx.sql.unsafe(`DROP FUNCTION IF EXISTS test_break_bonus_expiry()`);
+    }
+    // 故障去掉以后下一轮补上
+    expect(await sweepExpiredBonus(deps)).toBe(1);
+    expect((await balanceOf(ctx, bad.id)).bonus).toBe(0);
+    await allChecksOk(today);
+  });
+
   it('并发：扫描、打开详情与消费同时处理同一位会员，只作废一次，余额与批次一致', async () => {
     const m = await createMember(ctx, '并发作废', '19900007106');
     await recharge(deps, planRecharge(m.id, plan30, 50000, 5000), { actor: owner, at: at(-35) });

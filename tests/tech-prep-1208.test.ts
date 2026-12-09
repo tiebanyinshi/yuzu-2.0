@@ -247,6 +247,52 @@ describe('泡池准备期（第 2 批）', () => {
     expect((await rules({ prepOverdue: 'late' })).status).toBe(200);
   });
 
+  it('两家店：一家店的自动上钟一直写不进去，不耽误另一家店（验收 v8.4.56 双店对照）', async () => {
+    expect((await rules({ prepOverdue: 'start' })).status).toBe(200);
+    const [b] = await ctx.sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('PS2', '泡池乙店', 1) RETURNING id`;
+    const storeB = Number(b!.id);
+    // 本店（编号小，每分钟先跑）：这张一直上不了钟
+    const a = await enter();
+    await dispatch({ visitId: a, itemId: pool, technicianId: tech['71'], expectedTotal: 8800, prep: true });
+    const sa = await sessionOf(a);
+    await overdue(sa.id, 4);
+    // 乙店：一张正常过了截止的（在本店派出来再挪到乙店；乙店没有自己的钟房规则，照本店的「自动上钟」）
+    const c = await enter();
+    await dispatch({ visitId: c, itemId: pool, technicianId: tech['72'], expectedTotal: 8800, prep: true });
+    const sc = await sessionOf(c);
+    await overdue(sc.id, 3);
+    const due = (await rowOf(sc.id)).prepUntil!;
+    await ctx.sql`UPDATE technician_sessions SET store_id = ${storeB} WHERE id = ${sc.id}`;
+    const id = Number(sa.id);
+    await ctx.sql.unsafe(`CREATE OR REPLACE FUNCTION test_break_prep_start() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated store failure'; END $$`);
+    await ctx.sql.unsafe(
+      `CREATE TRIGGER test_break_prep_start BEFORE UPDATE ON technician_sessions FOR EACH ROW WHEN (NEW.id = ${id} AND NEW.status = 'serving') EXECUTE FUNCTION test_break_prep_start()`,
+    );
+    try {
+      // 本店连续两轮都失败（照样把错误交给任务记日志），乙店第一轮就上钟、从截止起计时
+      await expect(sweepPrepOverdue({ sql: ctx.sql, config: ctx.config })).rejects.toThrow(/simulated store failure/);
+      const rc = await rowOf(sc.id);
+      expect(rc.status).toBe('serving');
+      expect(Date.parse(rc.startedAt!)).toBe(Date.parse(due));
+      await expect(sweepPrepOverdue({ sql: ctx.sql, config: ctx.config })).rejects.toThrow(/simulated store failure/);
+      const ra = await rowOf(sa.id);
+      expect(ra.status).toBe('waiting');
+      expect(ra.prepOverdueAt).toBeNull();
+      expect((await rowOf(sc.id)).status).toBe('serving');
+    } finally {
+      await ctx.sql.unsafe(`DROP TRIGGER IF EXISTS test_break_prep_start ON technician_sessions`);
+      await ctx.sql.unsafe(`DROP FUNCTION IF EXISTS test_break_prep_start()`);
+      await ctx.sql`UPDATE technician_sessions SET store_id = 1 WHERE id = ${sc.id}`;
+      await ctx.sql`UPDATE stores SET active = false WHERE id = ${storeB}`;
+    }
+    // 故障去掉以后本店那张也上钟（下一分钟照样扫到）
+    await sweepPrepOverdue({ sql: ctx.sql, config: ctx.config });
+    expect((await rowOf(sa.id)).status).toBe('serving');
+    await release(sa.id);
+    await release(sc.id);
+    expect((await rules({ prepOverdue: 'late' })).status).toBe(200);
+  });
+
   it('作废了的准备中钟单不再处理', async () => {
     const a = await enter();
     await dispatch({ visitId: a, itemId: pool, technicianId: tech['72'], expectedTotal: 8800, prep: true });

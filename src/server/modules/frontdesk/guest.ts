@@ -29,6 +29,7 @@ import { checkDateRange } from '../../lib/dates';
 import { conflict, unprocessable } from '../../lib/errors';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { currentStoreId, forEachStore, storeIn } from '../../lib/store-context';
+import { eachIsolated } from '../../lib/throttle';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { assertOpen, businessDate, lockVisits, setTxTimeouts } from './common';
@@ -226,9 +227,11 @@ export async function sweepRiskAlerts(deps: Deps, now = new Date()): Promise<num
     const rules = await loadGuestRules(deps.sql);
     if (rules.risk.notify === 'page') return;
     const level = rules.risk.notify;
-    for (const row of await listRiskAlerts(deps.sql)) {
-      for (const reason of row.risk.reasons) {
-        if (row.notified.includes(reason)) continue;
+    // 一条推不了（整笔回滚、下一分钟重来）不耽误后面的
+    const todo = (await listRiskAlerts(deps.sql)).flatMap((row) => row.risk.reasons.filter((reason) => !row.notified.includes(reason)).map((reason) => ({ row, reason })));
+    await eachIsolated(
+      todo,
+      async ({ row, reason }) => {
         const sent = await deps.sql.begin(async (tx) => {
           await setTxTimeouts(tx);
           const staff = await tx<{ id: number }[]>`
@@ -258,8 +261,9 @@ export async function sweepRiskAlerts(deps: Deps, now = new Date()): Promise<num
           return true;
         });
         if (sent) n += 1;
-      }
-    }
+      },
+      ({ row, reason }) => `来访 ${row.visitId}（${reason}）`,
+    );
   });
   return n;
 }

@@ -23,7 +23,7 @@
   - 错误边界 `components/ErrorBoundary`；
   - 存文件 `lib/utils` 的 `downloadBlob` / `downloadCsvRows`；
   - 服务端的过载保护、频率限制、访问网段在 `lib/protect`（新的「问连没连上」类接口加进它的 `PROBE_PATHS`，对外不用登录的接口放在 `/api/public/` 下）。
-  - 后端底座（8.1.48 / 8.1.52，`docs/BACKEND_REVIEW_V8148.md`）：新端口用 `lib/http-kit`（请求编号、日志脱敏、统一错误出口、服务密钥比对 `sharedKeyMatcher`，换密钥期间的旧密钥放进 `<名字>_PREVIOUS`）；开带时限的事务用 `lib/tx` 的 `withTx`；「隔一阵才跑一次」的任务用 `lib/throttle` 的 `every`；接口的输入直接 `parse(模式, req.body)`，不写 `req.body as X`（`check:gov` 的 `request-cast` 只降不升）。
+  - 后端底座（8.1.48 / 8.1.52，`docs/BACKEND_REVIEW_V8148.md`）：新端口用 `lib/http-kit`（请求编号、日志脱敏、统一错误出口、服务密钥比对 `sharedKeyMatcher`，换密钥期间的旧密钥放进 `<名字>_PREVIOUS`）；开带时限的事务用 `lib/tx` 的 `withTx`；「隔一阵才跑一次」的任务用 `lib/throttle` 的 `every`；每分钟的任务逐条处理（一家店、一张单、一位会员）用同一处的 `eachIsolated`——一条一直失败不拖住后面的，全部跑完再把错误抛给任务记日志（`forEachStore` 已经用它；v8.4.56 验收，可靠性清单 R38）；接口的输入直接 `parse(模式, req.body)`，不写 `req.body as X`（`check:gov` 的 `request-cast` 只降不升）。
   - 8.1.56 起：别的领域只引用 `src/server/modules/<领域>/index.ts`，不直接引用它的内部文件（`check:gov` 的 `module-internal` 只降不升，要用的先在那个领域的 `index.ts` 导出）；页面要按错误码分别处理的码登记在 `src/shared/error-codes.ts`（`tests/error-codes.test.ts` 核对）；手机号、银行账号的打码用 `src/shared/mask.ts`；采购商城的对外接口改了要重新生成 `docs/contracts/mall-api.json`（`tests/mall-contract.test.ts`）。
   - 分页（8.1.56）：**新接口一律用游标**——查询参数 `before`（上一页最后一条的编号或时刻）+ `limit`（默认 50，上限 200），返回 `{ items, nextCursor }`，`nextCursor` 为 `null` 表示没有了；不新写 `offset` 或 `page/pageSize`。旧接口的三种写法不动（页面已经照着用）。
 

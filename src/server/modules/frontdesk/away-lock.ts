@@ -24,6 +24,7 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
+import { eachIsolated } from '../../lib/throttle';
 import { parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { lockPaymentShift, openShiftOf } from '../shifts';
@@ -278,40 +279,45 @@ export async function sweepAwayLocks(deps: Deps, now = new Date()): Promise<numb
       SELECT visit_id FROM visit_tag_locks
       WHERE store_id = ${currentStoreId()} AND released_at IS NULL AND due_notified_at IS NULL AND lock_until <= ${now}
       ORDER BY lock_until LIMIT 200`;
-    for (const d of due) {
-      const done = await deps.sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        const visit = (await lockVisits(tx, [Number(d.visitId)])).get(Number(d.visitId));
-        if (!visit) return false;
-        // 锁住来访以后再核对：等锁期间客人回来解了、结了账、别的进程已经通知过的不动
-        const [l] = await tx<{ id: number; lockUntil: Date | null; amount: number | null; keepAt: string; dueNotifiedAt: Date | null }[]>`
+    // 一把锁通知不了（整笔回滚、下一分钟重来）不耽误后面的
+    await eachIsolated(
+      due,
+      async (d) => {
+        const done = await deps.sql.begin(async (tx) => {
+          await setTxTimeouts(tx);
+          const visit = (await lockVisits(tx, [Number(d.visitId)])).get(Number(d.visitId));
+          if (!visit) return false;
+          // 锁住来访以后再核对：等锁期间客人回来解了、结了账、别的进程已经通知过的不动
+          const [l] = await tx<{ id: number; lockUntil: Date | null; amount: number | null; keepAt: string; dueNotifiedAt: Date | null }[]>`
           SELECT l.id, l.lock_until, t.amount, l.keep_at, l.due_notified_at FROM visit_tag_locks l LEFT JOIN tag_deposits t ON t.id = l.tag_deposit_id
           WHERE l.visit_id = ${visit.id} AND l.released_at IS NULL FOR UPDATE OF l`;
-        // 不限时外出（lock_until 空）不提醒（店主 2026-12-04 CQ2）
-        if (!l || !l.lockUntil || l.dueNotifiedAt || new Date(l.lockUntil).getTime() > now.getTime()) return false;
-        await tx`UPDATE visit_tag_locks SET due_notified_at = ${now} WHERE id = ${l.id}`;
-        const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
-        const until = new Date(l.lockUntil);
-        const hm = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: deps.config.timezone }).format(until);
-        await writeAudit(tx, {
-          staffId: await systemAutoStaffId(tx),
-          action: 'tag_away_due',
-          targetType: 'visit',
-          targetId: visit.id,
-          detail: { lockId: Number(l.id), visitNo: visit.visitNo, tagCode: tag!.code, lockUntil: until.toISOString(), auto: true },
-          businessDate: await businessDate(tx, deps, now),
+          // 不限时外出（lock_until 空）不提醒（店主 2026-12-04 CQ2）
+          if (!l || !l.lockUntil || l.dueNotifiedAt || new Date(l.lockUntil).getTime() > now.getTime()) return false;
+          await tx`UPDATE visit_tag_locks SET due_notified_at = ${now} WHERE id = ${l.id}`;
+          const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
+          const until = new Date(l.lockUntil);
+          const hm = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: deps.config.timezone }).format(until);
+          await writeAudit(tx, {
+            staffId: await systemAutoStaffId(tx),
+            action: 'tag_away_due',
+            targetType: 'visit',
+            targetId: visit.id,
+            detail: { lockId: Number(l.id), visitNo: visit.visitNo, tagCode: tag!.code, lockUntil: until.toISOString(), auto: true },
+            businessDate: await businessDate(tx, deps, now),
+          });
+          await notify(tx, await dutyManagers(tx), {
+            kind: 'system',
+            title: `外出到点：手牌 ${tag!.code}`,
+            body: `手牌 ${tag!.code} 限时外出锁到 ${hm}，已到点，客人还没回来（${l.amount ? `预付 ${formatYuan(Number(l.amount))}` : '没收预付'}${l.keepAt ? `，手牌放在${l.keepAt}` : ''}）。牌照旧锁着、不自动解锁，请前台跟进；客人回来在收银台解锁`,
+            link: `/crm/cashier?v=${visit.id}`,
+            ref: { type: 'visit_tag_lock', id: Number(l.id) },
+          });
+          return true;
         });
-        await notify(tx, await dutyManagers(tx), {
-          kind: 'system',
-          title: `外出到点：手牌 ${tag!.code}`,
-          body: `手牌 ${tag!.code} 限时外出锁到 ${hm}，已到点，客人还没回来（${l.amount ? `预付 ${formatYuan(Number(l.amount))}` : '没收预付'}${l.keepAt ? `，手牌放在${l.keepAt}` : ''}）。牌照旧锁着、不自动解锁，请前台跟进；客人回来在收银台解锁`,
-          link: `/crm/cashier?v=${visit.id}`,
-          ref: { type: 'visit_tag_lock', id: Number(l.id) },
-        });
-        return true;
-      });
-      if (done) n += 1;
-    }
+        if (done) n += 1;
+      },
+      (d) => `来访 ${d.visitId}`,
+    );
   });
   return n;
 }
