@@ -192,6 +192,8 @@ export function CashierDeskPage() {
   const setSkip = (x: { key: string; ids: number[] }) =>
     setPicks({ key: x.key, map: Object.fromEntries(mates.filter((m) => !payByMap[m.visitId]).map((m) => [m.visitId, x.ids.includes(m.visitId) ? 'skip' : 'leave'])) });
   const setChoice = (id: number, c: MateChoice) => setPicks({ key: teamKey, map: { ...pickMap, [id]: c } });
+  /** 问过「加入本单」的几张都算滴过（CX10）：默认结账离场，不然加进来了却「这次不管」，收不到它的钱 */
+  const markScanned = (ids: readonly number[]) => setScanned((s) => [...s, ...ids.filter((id) => !s.includes(id))]);
   // 滴过的记下来（Tab 换焦点不算）；换了一组只留这一组里的
   useEffect(() => {
     if (selectedId && !tabbed.current) setScanned((s) => (s.includes(selectedId) ? s : [...s, selectedId]));
@@ -826,6 +828,7 @@ export function CashierDeskPage() {
         const had = x.key === key ? x.tags : [];
         return { key, tags: [...had, ...plan.rows.filter((r) => !had.some((h) => h.visitId === r.visitId))] };
       });
+      markScanned(plan.rows.map((r) => r.visitId));
       inputRef.current?.blur();
       toast(plan.notice);
     });
@@ -1144,7 +1147,10 @@ export function CashierDeskPage() {
     setCardUses,
     setPerk,
     setReduce: adjust.setReduce,
-    setExtra,
+    setExtra: (x: { key: string; tags: Mate[] }) => {
+      setExtra(x);
+      markScanned(x.tags.map((t) => t.visitId));
+    },
     askPin: member.askPin,
     setSwapDlg,
     setTicketDlg,
