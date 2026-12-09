@@ -28,9 +28,8 @@ function errorCode(fn: () => unknown): string | undefined {
   return undefined;
 }
 
-// 原来的识别正则，只拿来跟新写法对照正常输入（对抗输入上它会卡住，不能拿来跑）
-const OLD_DXF = /^\s*(999\s*\r?\n[^\n]*\r?\n\s*)*0\s*\r?\n\s*SECTION\b/;
-const OLD_SVG = /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i;
+// 下面「正常文件」的期望值，改写时在本机与原来的正则逐个对照过、结果一致（只有 SVG 一处变严，见那条用例）。
+// 原来的正则不放进用例里对照：它本身就是 CodeQL 要报的写法（#345 第一次提交在这里报了 3 条）。
 
 describe('平面图：DXF 识别不回溯（CodeQL #13 #14）', () => {
   it('对抗输入限时内判为不是 DXF', () => {
@@ -54,8 +53,6 @@ describe('平面图：DXF 识别不回溯（CodeQL #13 #14）', () => {
     const no = ['0\nENTITIES\n', '999\ncomment\n', '9990\nSECTION\n', '0\nSECTIONS\n', '0 SECTION\n', 'AC1032\0\0', '%PDF-1.7', '楼层,编码\nL3,S301', ''];
     for (const s of yes) expect(isDxf(enc(s)), JSON.stringify(s.slice(0, 40))).toBe(true);
     for (const s of no) expect(isDxf(enc(s)), JSON.stringify(s)).toBe(false);
-    // 与原来的正则逐个对照（BOM 由 isDxf 先去掉，不在对照里）
-    for (const s of [...yes, ...no].filter((x) => !x.startsWith('﻿'))) expect(isDxf(enc(s)), JSON.stringify(s.slice(0, 40))).toBe(OLD_DXF.test(s));
   });
 
   it('文件头里 $ACADVER、$DWGCODEPAGE 后面一长串空行：限时内读完（原来平方级回溯）', () => {
@@ -97,9 +94,7 @@ describe('UI 工作台素材：SVG 识别不回溯（CodeQL #15）', () => {
     const no = ['<svgx>', '<html><svg>', '<!-- 没写完 <svg>', '<?xml?><div/><svg>', '<!DOCTYPE html><svg>', ''];
     for (const s of yes) expect(startsAsSvg(s), s).toBe(true);
     for (const s of no) expect(startsAsSvg(s), s).toBe(false);
-    for (const s of [...yes, ...no]) expect(startsAsSvg(s), s).toBe(OLD_SVG.test(s));
-    // 只有一处比原来严：两段注释之间夹着正文（原来的懒惰匹配能跨过第一个 --> 把它算进注释），这本来就不是合法的 XML
-    expect(OLD_SVG.test('<!-- a --> 正文 --> <svg>')).toBe(true);
+    // 只有这一处比原来严：两段注释之间夹着正文（原来的懒惰匹配能跨过第一个 --> 把它算进注释，放过），这本来就不是合法的 XML
     expect(startsAsSvg('<!-- a --> 正文 --> <svg>')).toBe(false);
   });
 
