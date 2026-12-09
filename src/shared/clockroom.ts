@@ -56,10 +56,11 @@ export interface ClockroomRules {
 
 export const PREP_OVERDUE = ['remind', 'late', 'start'] as const;
 export type PrepOverdue = (typeof PREP_OVERDUE)[number];
+/** 后台选项上的叫法（短，手机上一排放得下；做法写在那一行的说明里） */
 export const PREP_OVERDUE_LABELS: Record<PrepOverdue, string> = {
-  remind: '只提醒（再叫一次号）',
+  remind: '只提醒',
   late: '提醒并标迟到',
-  start: '自动上钟（从截止那一刻起计时）',
+  start: '自动上钟',
 };
 /** 准备分钟最多 60 */
 export const MAX_PREP_MINUTES = 60;

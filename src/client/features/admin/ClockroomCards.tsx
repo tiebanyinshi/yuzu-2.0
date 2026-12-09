@@ -245,14 +245,14 @@ export function ClockroomRulesCard() {
         )}
         {row(
           '泡池准备期',
-          '12.08：泡池派钟先进「准备中」，不计时、不计提成；技师到了在泡池选中回车（或钟房「待上钟」页签回车）确认到岗才上钟。准备分钟：项目里设了的按项目，男宾区、女宾区单独设了的按区域，其余按这里的默认。过了还没确认到岗的，每分钟检查一次，按下面的办法处理。',
-          <div className="grid gap-2 text-[13px] text-ink-3">
+          '12.08：泡池派钟先进「准备中」，不计时、不计提成；技师到了在泡池选中回车（或钟房「待上钟」页签回车）确认到岗才上钟。准备分钟：项目里设了的按项目，男宾区、女宾区单独设了的按区域，其余按这里的默认。过了还没确认到岗的，每分钟检查一次：「只提醒」再叫一次号；「提醒并标迟到」再叫一次号并记迟到；「自动上钟」从截止那一刻起计时。',
+          <div className="grid max-w-full min-w-0 gap-2 text-[13px] text-ink-3">
             <Segmented
               ariaLabel="泡池准备期"
               value={onOff(draft.prepEnabled)}
               onChange={(v) => set({ prepEnabled: v === 'on' })}
               options={[
-                { value: 'on', label: '先准备、到岗再上钟', disabled: !editable },
+                { value: 'on', label: '先准备再上钟', disabled: !editable },
                 { value: 'off', label: '派了就上钟', disabled: !editable },
               ]}
             />
