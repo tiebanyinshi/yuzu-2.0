@@ -25,8 +25,10 @@ export function dxfText(raw: string): string {
 function decode(bytes: Uint8Array): string {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder('utf-8').decode(bytes.subarray(3));
   const head = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 64 * 1024)));
-  const ver = /\$ACADVER\s*\r?\n\s*1\s*\r?\n\s*(AC\d{4})/.exec(head)?.[1] ?? '';
-  const page = /\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*(\S+)/.exec(head)?.[1]?.toUpperCase() ?? '';
+  // 换行前只许空格、制表符（[ \t]*，不写 \s*）：\s* 也吃换行，与后面的 \r?\n\s* 抢同一串空行，
+  // 一长串空行时平方级回溯（64 KB 的文件头卡两秒；2026-12-09 跟 CodeQL #13 #14 一起查出来的同类）
+  const ver = /\$ACADVER[ \t]*\r?\n\s*1[ \t]*\r?\n\s*(AC\d{4})/.exec(head)?.[1] ?? '';
+  const page = /\$DWGCODEPAGE[ \t]*\r?\n\s*3[ \t]*\r?\n\s*(\S+)/.exec(head)?.[1]?.toUpperCase() ?? '';
   let enc = 'utf-8';
   if (ver && ver < 'AC1021') {
     if (page === 'ANSI_936') enc = 'gbk';
@@ -41,13 +43,30 @@ function decode(bytes: Uint8Array): string {
   }
 }
 
+/**
+ * 文件头是不是 ASCII DXF：跳过空行与开头的 999 注释（组码 999 + 一行注释），接着是组码 0、再是 SECTION。
+ * 逐行看，不用嵌套量词的正则：原来的 /^\s*(999\s*\r?\n[^\n]*\r?\n\s*)*0…SECTION/ 遇到不是 DXF 的文件头会指数级回溯，
+ * 上传一张平面图就能把服务卡住（CodeQL #13 #14，2026-12-09；tests/redos-1209.test.ts）。
+ */
 export function isDxf(bytes: Uint8Array): boolean {
   const head = new TextDecoder('latin1')
     .decode(bytes.subarray(0, 4096))
     .replace(/^﻿/, '')
     .replace(/^\xEF\xBB\xBF/, '');
-  // 开头可能有 999 注释
-  return /^\s*(999\s*\r?\n[^\n]*\r?\n\s*)*0\s*\r?\n\s*SECTION\b/.test(head);
+  const lines = head.split('\n');
+  let i = 0;
+  const skipBlank = () => {
+    while (i < lines.length && lines[i]!.trim() === '') i++;
+  };
+  skipBlank();
+  while (lines[i]?.trim() === '999') {
+    i += 2;
+    skipBlank();
+  }
+  if (lines[i]?.trim() !== '0') return false;
+  i++;
+  skipBlank();
+  return /^\s*SECTION\b/.test(lines[i] ?? '');
 }
 
 function pairsOf(text: string): Pair[] {
