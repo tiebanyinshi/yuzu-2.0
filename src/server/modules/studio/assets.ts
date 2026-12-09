@@ -61,6 +61,36 @@ function webpSize(b: Buffer): [number, number] | null {
   return null;
 }
 
+const SVG_SPACE = /\s*/y;
+const SVG_XML_DECL = /<\?xml[^>]*>/iy;
+const SVG_DOCTYPE = /<!DOCTYPE svg[^>]*>/iy;
+const SVG_ROOT = /<svg[\s>]/iy;
+
+/** re 在 text 的第 at 个字符处匹配上了就返回匹配完的位置，没匹配上返回 -1（re 带 y 标志，只在这个位置试） */
+function matchAt(re: RegExp, text: string, at: number): number {
+  re.lastIndex = at;
+  return re.test(text) ? re.lastIndex : -1;
+}
+
+/**
+ * 开头是不是 SVG：前面可以有 XML 声明、几段注释、DOCTYPE，然后是 <svg。按位置往后看，不用嵌套量词的正则：
+ * 原来的 /^\s*(<\?xml…)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE…)?<svg/ 遇到一串 <!----><!----> 会指数级回溯，
+ * 两百字节就能把服务卡住好几秒（CodeQL #15，2026-12-09；tests/redos-1209.test.ts）。注释到第一个 --> 为止。
+ */
+export function startsAsSvg(text: string): boolean {
+  let i = matchAt(SVG_SPACE, text, 0);
+  const decl = matchAt(SVG_XML_DECL, text, i);
+  if (decl >= 0) i = matchAt(SVG_SPACE, text, decl);
+  while (text.startsWith('<!--', i)) {
+    const end = text.indexOf('-->', i + 4);
+    if (end < 0) return false;
+    i = matchAt(SVG_SPACE, text, end + 3);
+  }
+  const doctype = matchAt(SVG_DOCTYPE, text, i);
+  if (doctype >= 0) i = matchAt(SVG_SPACE, text, doctype);
+  return matchAt(SVG_ROOT, text, i) >= 0;
+}
+
 /** SVG：viewBox 或 width / height（只认数字） */
 function svgSize(text: string): [number, number] | null {
   const vb = /viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i.exec(text);
@@ -89,7 +119,7 @@ export function parseStudioAsset(base64: string): ParsedAsset {
     size = webpSize(bytes);
   } else {
     const text = bytes.toString('utf8');
-    if (!/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(text) || !/<\/svg>\s*$/i.test(text)) {
+    if (!startsAsSvg(text) || !/<\/svg>\s*$/i.test(text)) {
       throw unprocessable('ASSET_TYPE', '只收 PNG、JPG、WebP、SVG 图片');
     }
     const bad = SVG_FORBIDDEN.filter((f) => f.re.test(text)).map((f) => f.why);
