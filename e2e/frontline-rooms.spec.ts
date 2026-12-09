@@ -1439,7 +1439,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
     }
   });
 
-  test('详情里每一单下面有换房、换技师、换项目（第二份文档需求 6）：换房直接只换这一位、钟不变；换技师、换项目打开原来的那一步；动作栏有 hx 换项目', async ({ page }, testInfo) => {
+  test('详情里每一单下面有换房、换技师、换项目（第二份文档需求 6）：换房直接只换这一位、钟不变；换技师、换项目打开原来的那一步；动作栏有 hx 换项目；过夜开关（需求 8）', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、换房，只在门店电脑尺寸跑一次');
     const ids = await preparePair(page);
     const itemId = await ensureItem(page, ITEM);
@@ -1456,6 +1456,11 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
       await typeEnter(page, PAIR[0]);
       await expect(page.getByTestId('room-acts')).toContainText('换项目');
+      // 需求 8：详情里每位客人一个过夜开关（带操作编号，与改房态同一类）
+      await expect(page.getByTestId(`room-detail-overnight-${a}`)).toHaveAttribute('aria-checked', 'false');
+      await page.getByTestId(`room-detail-overnight-${a}`).click();
+      await expect(page.getByTestId(`room-detail-overnight-${a}`)).toHaveAttribute('aria-checked', 'true');
+      expect((await cardBySpace(page, ids[0]!)).guests.find((g) => g.tagCode === a)!.overnight).toBe(true);
       const ask = page.getByTestId('room-ask');
       // 换技师、换项目：打开的就是原来 F4、回车菜单里的那一步，带着这一单（不用再选哪一位）
       await page.getByTestId(`room-detail-swap-${sa.id}`).click();

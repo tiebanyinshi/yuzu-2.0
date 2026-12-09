@@ -624,30 +624,36 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
 // ───────────────────────── 过夜 / 不过夜（CRM 房态 第二份文档 需求 8） ─────────────────────────
 
 export const RoomOvernightInput = z.object({
+  clientKey,
   /** 哪一位客人（房里登记了的来访） */
   visitId: z.number('请选择客人').int().positive('请选择客人'),
-  /** 改成过夜还是不过夜（设成这个值；原样重提照样是这个值，不另记） */
+  /** 改成过夜还是不过夜（设成这个值，不是来回切） */
   overnight: z.boolean('请选择过夜还是不过夜'),
 });
 
+const nightText = (v: boolean) => (v ? '过夜' : '不过夜');
+
 /**
  * 在详情里直接切换这一位客人「过夜 / 不过夜」：只改登记单上的过夜标记（下钟转待清、卡片「过夜」、留宿照片都照它），不动钟、账、房态。
- * 设成一个值（不是来回切），重提、两台同时点结果一样，所以不用操作编号；和原来一样的不写。留痕：审计 room_center_overnight（前后、经办人）。
- * 加锁：房态行（并房的一起）→ 登记单（照房态中心的总顺序，只改登记单一行）
+ * 带操作编号（space_state，与改房态同一类；超时进「结果待确认」，按编号查回那一条房间事件）：同一编号原样重提只做一次；
+ * 新编号设成已经是的那个值拒绝（OVERNIGHT_UNCHANGED，多半是别的终端刚改过）。
+ * 留痕：房间事件「改安排」（手牌、改前 → 改后，房间历史里看得到）与审计 room_center_overnight（改前、改后、登记单、经办人）。
+ * 加锁：操作编号 → 房态行（并房的一起）→ 登记单（照房态中心的总顺序，只改登记单一行）
  */
-export async function setRoomOvernight(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<{ changed: boolean }> {
-  const input = parse(RoomOvernightInput, raw);
-  return deps.sql.begin(async (tx) => {
-    const at = ctx.at ?? new Date();
-    const today = await businessDate(tx, deps, at);
+export async function setRoomOvernight(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
+  const { clientKey: key, ...input } = parse(RoomOvernightInput, raw);
+  await runRoomOp(deps, ctx, { key, opType: 'space_state', requestHash: hashRequest({ op: 'room_overnight', spaceId, ...input }) }, async (tx, at, today) => {
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     const guest = x.room.guests.find((g) => Number(g.visit.id) === input.visitId);
     if (!guest?.registration) throw conflict('GUEST_NOT_IN_ROOM', `这位客人不在 ${x.label}（可能刚换了房或已经退房），请刷新`);
     if (!asksOvernight(x.kind, x.room.space.businessType)) throw unprocessable('OVERNIGHT_NOT_HERE', `${x.label} 不登记过夜（只有按摩房、足浴房、SPA 房问）`);
     const [reg] = await tx<{ overnight: boolean }[]>`SELECT overnight FROM room_registrations WHERE id = ${guest.registration.id} FOR UPDATE`;
-    if (!reg || reg.overnight === input.overnight) return { changed: false };
+    if (!reg) throw conflict('GUEST_NOT_IN_ROOM', `这位客人不在 ${x.label}，请刷新`);
+    if (reg.overnight === input.overnight) throw conflict('OVERNIGHT_UNCHANGED', `手牌 ${guest.visit.tagCode} 已经是「${nightText(input.overnight)}」了（可能别的终端刚改过），请刷新`);
     await tx`UPDATE room_registrations SET overnight = ${input.overnight} WHERE id = ${guest.registration.id}`;
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
+    const summary = `${nightText(reg.overnight)} → ${nightText(input.overnight)}`;
+    const eventId = await logRoomEvent(tx, { spaceId, kind: 'amend', detail: { tag: guest.visit.tagCode, summary, reason: '' }, staffId: ctx.actor.id, at });
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'room_center_overnight',
@@ -657,7 +663,7 @@ export async function setRoomOvernight(deps: Deps, spaceId: number, raw: unknown
       ip: ctx.ip,
       businessDate: today,
     });
-    return { changed: true };
+    return eventId;
   });
 }
 

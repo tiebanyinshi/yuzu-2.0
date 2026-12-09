@@ -193,20 +193,13 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
    * 第二份文档需求 8：详情里直接切换一位客人过夜 / 不过夜（设成一个值，重提结果一样，不走「结果待确认」）；
    * 与登记同一组岗位（钟房派钟 + 前台操作），服务端同样核对
    */
-  const [nightBusy, setNightBusy] = useState(false);
   const canNight = dispatcher && can('frontdesk.operate');
+  /** 第二份文档需求 8：详情里切换过夜（带操作编号，与改房态同一类：超时进「结果待确认」，详情里那块照常处理） */
   const toggleNight = async (r: Room, g: RoomGuestView) => {
-    if (r.spaceId === null || nightBusy) return;
-    setNightBusy(true);
-    try {
-      await api.post(`/api/room-center/rooms/${r.spaceId}/overnight`, { visitId: g.visitId, overnight: !g.overnight });
-      refresh();
-      say(`手牌 ${g.tagCode} 改为${g.overnight ? '不过夜' : '过夜'}`, g.overnight ? '钟都做完以后照后台设的分钟数自动转待清' : '过夜的客人钟做完不自动转待清，第二天前台退房', r.key);
-    } catch (e) {
-      fail('过夜没改成', e);
-    } finally {
-      setNightBusy(false);
-    }
+    if (r.spaceId === null || state.busy || state.locked) return;
+    const to = g.overnight ? '不过夜' : '过夜';
+    const ok = await state.run('overnight', { visitId: g.visitId, overnight: !g.overnight }, `过夜（${r.code}）手牌 ${g.tagCode}：改为${to}`);
+    if (ok) say(`手牌 ${g.tagCode} 改为${to}`, g.overnight ? '钟都做完以后照后台设的分钟数自动转待清' : '过夜的客人钟做完不自动转待清，第二天前台退房', r.key);
   };
 
   const arrange = useArrange({
@@ -1215,7 +1208,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 showMoney={showMoney}
                 canBook={can('booking.manage')}
                 onOvernight={canNight ? (g) => void toggleNight(sel, g) : undefined}
-                overnightBusy={nightBusy}
+                overnightBusy={state.busy || state.locked}
                 orderActs={
                   dispatcher && !board?.statusOnly
                     ? { move: (x) => void ops.move(sel, x.g), swap: (x) => void ops.swapTech(sel, x), change: (x) => void ops.changeItem(sel, x), swapLeft: (x) => ops.swapLeft(x.s) }

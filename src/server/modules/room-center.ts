@@ -796,7 +796,7 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
     case 'queue':
       return queueEventText(d, s, n('amount') ? formatYuan(n('amount')) : '');
     case 'amend':
-      return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, `原因：${s('reason')}`]);
+      return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, s('reason') ? `原因：${s('reason')}` : '']);
   }
 }
 

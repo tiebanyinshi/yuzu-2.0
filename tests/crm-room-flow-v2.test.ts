@@ -63,7 +63,8 @@ const rules = async (patch: Partial<RoomCenterRules>) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomCenterRules;
 };
-const night = (code: string, visitId: number, overnight: boolean, who: string | null = ctx.clerk) => api(ctx.app, who, 'POST', on(code, 'overnight'), { visitId, overnight });
+const night = (code: string, visitId: number, overnight: boolean, who: string | null = ctx.clerk, clientKey: string = randomUUID()) =>
+  api(ctx.app, who, 'POST', on(code, 'overnight'), { clientKey, visitId, overnight });
 const audits = async () => ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = 'room_center_overnight' ORDER BY id`;
 
 beforeAll(async () => {
@@ -92,13 +93,14 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 describe('需求 8 过夜独立一项，详情里直接切换', () => {
-  it('默认不过夜；切成过夜随登记单保存、看板与卡片照它、留痕（前后、经办人）；同一个值再提不另记；钟做完了过夜的不倒计时转待清', async () => {
+  it('默认不过夜；切成过夜随登记单保存、看板与卡片照它、留痕（前后、经办人，房间历史一条「改安排」）；同一编号原样重提只做一次、新编号设成同一个值拒绝；钟做完了过夜的不倒计时转待清', async () => {
     const a = await enter();
     expect((await register('S501', { tagCode: a.tagCode, technicianId: tech['01'] })).status).toBe(200);
     expect((await room('S501')).guests[0]!.overnight).toBe(false);
     const v0 = (await room('S501')).version;
 
-    const r = await night('S501', a.visitId, true);
+    const key = randomUUID();
+    const r = await night('S501', a.visitId, true, ctx.clerk, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const s = await room('S501');
     expect(s.guests[0]!.overnight).toBe(true);
@@ -106,9 +108,18 @@ describe('需求 8 过夜独立一项，详情里直接切换', () => {
     expect((await ctx.sql<{ overnight: boolean }[]>`SELECT overnight FROM room_registrations WHERE visit_id = ${a.visitId} AND status = 'open'`)[0]!.overnight).toBe(true);
     expect((await audits()).map((x) => x.detail)).toEqual([expect.objectContaining({ tag: a.tagCode, before: false, after: true })]);
 
-    // 原样再提（两台同时点、重提）：结果一样，不另记
-    expect((await night('S501', a.visitId, true)).status).toBe(200);
+    const hist = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.S501}/history`)).body as { rows: { text: string }[] };
+    expect(hist.rows.map((x) => x.text)).toContainEqual(`手牌 ${a.tagCode} 改安排：不过夜 → 过夜`);
+
+    // 同一编号原样重提（超时后重提）：只做一次；同一编号换了内容拒绝；新编号设成已经是的值（别的终端刚改过）拒绝
+    expect((await night('S501', a.visitId, true, ctx.clerk, key)).status).toBe(200);
     expect(await audits()).toHaveLength(1);
+    expect((await night('S501', a.visitId, false, ctx.clerk, key)).status).toBe(409);
+    const same = await night('S501', a.visitId, true);
+    expect(same.status).toBe(409);
+    expect(same.body.error.code).toBe('OVERNIGHT_UNCHANGED');
+    expect(await audits()).toHaveLength(1);
+    expect((await room('S501')).guests[0]!.overnight).toBe(true);
 
     // 钟做完：过夜的不倒计时；改回不过夜就照规则倒计时
     expect((await finish(s.guests[0]!.sessions[0]!.id)).status).toBe(200);
