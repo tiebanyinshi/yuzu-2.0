@@ -17,7 +17,7 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Dialog } from '../../components/Overlay';
 import type { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { api, ApiError, errorMessage, isRejected, UncertainError } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { uuid } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
@@ -148,7 +148,8 @@ function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: 
     } catch (e) {
       setError(errorMessage(e));
       setOldPin('');
-      if (e instanceof ApiError) setKey(uuid());
+      // 服务端明确没处理的才换新编号；超时、断网、5xx 留着原编号，再提交是同一笔
+      if (isRejected(e)) setKey(uuid());
     } finally {
       setBusy(false);
     }
@@ -288,7 +289,7 @@ export function useDeskMember(o: {
       toast({ tone: 'success', title: `会员「${r.member?.name ?? ''}」${what}挂到手牌 ${x.tag.code}`, body: '储值、会员折扣、券按会员重新算' });
       return true;
     } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定挂到手牌 ${x.tag.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就再刷一次（重复挂不会出错）` });
+      if (!isRejected(e)) toast({ tone: 'error', title: `不确定挂到手牌 ${x.tag.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就再刷一次（重复挂不会出错）` });
       else fail(e, '会员没挂上');
       return e instanceof ApiError ? e : false;
     }

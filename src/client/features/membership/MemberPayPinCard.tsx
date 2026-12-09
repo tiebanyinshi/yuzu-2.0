@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound } from 'lucide-react';
 import { PAY_PIN_EVENT_LABELS, PAY_PIN_MAX_FAILURES, type PayPinDetail } from '@shared/member-pin';
 import type { MemberDetail } from '@shared/types';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { ReasonDialog } from '../../components/ReasonDialog';
@@ -39,8 +39,14 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
       setKey(uuid());
       toast({ tone: 'success', title: `「${member.name}」的消费密码取消了`, body: '储值付款不用密码，直到重新设；这一笔进日报' });
     } catch (e) {
-      if (e instanceof ApiError) setKey(uuid());
-      toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
+      // 服务端明确没处理的才换新编号；超时、断网、5xx 结果不确定，留着原编号，再点一次原样重提（服务端按编号认，不会取消两次）
+      if (isRejected(e)) {
+        setKey(uuid());
+        toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
+      } else {
+        void qc.invalidateQueries({ queryKey: pinKey(member.id) });
+        toast({ tone: 'error', title: '取消密码结果待确认', body: `${errorMessage(e)}；先看上面密码状态，没取消的再点一次「取消密码」，会按原编号重提` });
+      }
     } finally {
       setBusy(false);
     }
