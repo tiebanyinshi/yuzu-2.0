@@ -11,6 +11,7 @@ import {
   Building2,
   Boxes,
   ClipboardCheck,
+  Archive,
   ClipboardList,
   FileOutput,
   FileSignature,
@@ -55,6 +56,7 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 
 const ICONS: Record<ErpModuleKey, LucideIcon> = {
   inventory: Boxes,
+  info: Archive,
   purchasing: ShoppingCart,
   requests: ClipboardList,
   shop: Store,

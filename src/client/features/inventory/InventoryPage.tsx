@@ -1,5 +1,6 @@
-import { NavLink, Navigate, useParams } from 'react-router';
-import { Archive, ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageMinus, PackageOpen } from 'lucide-react';
+import { NavLink, Navigate, useLocation, useParams } from 'react-router';
+import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageOpen } from 'lucide-react';
+import { INFO_PATH } from '@shared/erp';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -9,12 +10,10 @@ import { CostTab } from './CostTab';
 import { DispatchTab } from './DispatchTab';
 import { DocsTab } from './DocsTab';
 import { GiftsTab } from './GiftsTab';
-import { MasterTab } from './MasterTab';
 import { useInvSettings, useWarehouses } from './queries';
 import { TransfersTab } from './TransfersTab';
 import { StockTab } from './StockTab';
 import { SummaryTab } from './SummaryTab';
-import { UsageTab } from './UsageTab';
 
 const TABS = [
   { key: 'stock', label: '库存', icon: Boxes },
@@ -30,22 +29,24 @@ const TABS = [
   { key: 'gifts', label: '赠品台账', icon: Gift },
   // 门店间调拨（8.0.22）：有第二家店（门店主仓）时才有
   { key: 'transfers', label: '调拨', icon: ArrowRightLeft },
-  // 用料与扣料、成本（8.0.20，docs/ERP_V8020.md）
-  { key: 'usage', label: '用料与扣料', icon: PackageMinus },
+  // 成本（8.0.20，docs/ERP_V8020.md）。用料与扣料、档案 2026-12-09 挪到「信息管理」（《ERP 供应链模块优化》需求 4）
   { key: 'cost', label: '成本', icon: Calculator },
-  { key: 'master', label: '档案', icon: Archive },
 ] as const;
+// 挪走的页签：旧地址跳到信息管理（带着查询参数：入库页「新建物料」用 /inventory/master?name=…&returnTo=…）
+const MOVED: Record<string, string> = { master: INFO_PATH, usage: `${INFO_PATH}/usage` };
 type TabKey = (typeof TABS)[number]['key'];
 
 export function InventoryPage() {
   const can = useCan();
   const settings = useInvSettings();
   const { tab = 'stock' } = useParams<{ tab?: TabKey }>();
+  const { search } = useLocation();
   // 成本只给有「看成本」权限的人；别的页签要「查看库存」。有「看成本」没有「查看库存」的（店总默认如此）只有「成本」一个页签
   const read = can('inventory.read');
   const warehouses = useWarehouses(read);
   const multiStore = (warehouses.data ?? []).some((w) => w.kind === 'store_main');
   const tabs = TABS.filter((t) => (t.key === 'cost' ? can('inventory.cost') : t.key === 'transfers' ? read && (multiStore || tab === 'transfers') : read));
+  if (read && MOVED[tab]) return <Navigate to={`${MOVED[tab]}${search}`} replace />;
   if (tabs.length === 0) return <Navigate to="/crm" replace />;
   if (!tabs.some((t) => t.key === tab)) return <Navigate to={tabs[0]!.key === 'stock' ? '/inventory' : `/inventory/${tabs[0]!.key}`} replace />;
   return (
@@ -72,9 +73,7 @@ export function InventoryPage() {
       {tab === 'alerts' && <AlertsTab />}
       {tab === 'gifts' && <GiftsTab />}
       {tab === 'transfers' && <TransfersTab />}
-      {tab === 'usage' && <UsageTab />}
       {tab === 'cost' && <CostTab />}
-      {tab === 'master' && <MasterTab />}
     </>
   );
 }

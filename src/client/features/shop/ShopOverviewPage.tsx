@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Bell, Building2, CheckCircle2, ClipboardCheck, Package, ShoppingCart, Sparkles, Tag, Truck } from 'lucide-react';
-import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
+import { MATERIAL_ARCHIVE_PATH, SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import type { ShopCatalog, ShopOverview } from '@shared/shop';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -79,7 +79,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
       value: d.counts.suppliers,
       sub: `已准入 ${d.counts.admittedSuppliers} 家`,
       delta: `近 7 日 +${d.recent.suppliersWeek}`,
-      to: `${BASE}/suppliers`,
+      to: `${SUPPLIER_ARCHIVE_PATH}?view=shop`,
       icon: <Building2 className="size-4 text-pine" />,
     },
     {
@@ -97,7 +97,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
       value: d.counts.totalTodos,
       sub: `SKU ${d.todos.pendingSkus} · 改价 ${d.todos.pendingSkuChanges} · 准入 ${d.todos.pendingSuppliers}`,
       delta: `近 7 日新需求 ${d.recent.requestsWeek} 单`,
-      to: d.todos.pendingSkus + d.todos.pendingSkuChanges > 0 ? `${BASE}/skus` : `${BASE}/suppliers`,
+      to: d.todos.pendingSkus + d.todos.pendingSkuChanges > 0 ? `${BASE}/skus` : `${SUPPLIER_ARCHIVE_PATH}?view=shop`,
       icon: <Bell className={cn('size-4', d.counts.totalTodos > 0 ? 'text-clay' : 'text-pine')} />,
       accent: d.counts.totalTodos > 0,
     },
@@ -169,7 +169,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
             </div>
             <span className={cn('text-[18px] font-bold', d.todos.pendingSkuChanges > 0 ? 'text-clay' : 'text-ink-3')}>{d.todos.pendingSkuChanges}</span>
           </Link>
-          <Link to={`${BASE}/suppliers`} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
+          <Link to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
             <div>
               <p className="text-[13px] font-semibold text-ink">供应商准入待审</p>
               <p className="text-[12.5px] text-ink-3">未准入供应商 SKU 自动拦截</p>

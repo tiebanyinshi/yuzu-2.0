@@ -50,7 +50,7 @@ interface Req {
 test.describe('8.0.17 ERP 采购流程图', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
-  test('流程进度：流程 A 到货超期、流程 B 询价缺报价；筛选；点环节去单据；需求单与采购单详情里嵌着同一条流程', async ({ page }) => {
+  test('流程：流程 A 到货超期、流程 B 询价缺报价（接口）；流程进度页的旧地址回到采购单；需求单、采购单、询价单详情里嵌着同一条流程', async ({ page }) => {
     test.setTimeout(120_000);
     await login(page, 'linlan');
     const api = page.request;
@@ -183,9 +183,8 @@ test.describe('8.0.17 ERP 采购流程图', () => {
       // 规则临时改成「全部需求单」都要主管确认（别的用例把询价门槛改成多少都不影响这一条），结束时改回去
       await api.put('/api/inventory/purchase-rules', { data: { deptConfirm: 'all' } });
 
-      // ① 库存 → 档案 → 部门：给这个部门选主管
-      await page.goto('/inventory/master');
-      await page.getByRole('radio', { name: '部门' }).click();
+      // ① 信息管理 → 部门档案（2026-12-09 起；原「库存 → 档案 → 部门」）：给这个部门选主管
+      await page.goto('/erp/info/departments');
       await expect(page.getByTestId('department-head-hint')).toBeVisible();
       await page.getByTestId(`department-head-${deptName}`).selectOption(String(zhouyi.id));
       await expect.poll(async () => (await getJson<Dept[]>(api, '/api/inventory/departments')).find((d) => d.id === dept.id)!.head?.id).toBe(zhouyi.id);

@@ -229,7 +229,7 @@ export function PurchaseRulesCard() {
         <Field
           label="哪些需求单要部门主管先确认"
           htmlFor="pr-dept-confirm"
-          hint="8.0.17：主管确认以后采购才能审核通过。估价 = 各行参考价 × 数量（没填参考价的行不算）；主管在「库存 → 档案 → 部门」里设，没设主管的部门不拦"
+          hint="8.0.17：主管确认以后采购才能审核通过。估价 = 各行参考价 × 数量（没填参考价的行不算）；主管在「信息管理 → 部门档案」里设，没设主管的部门不拦"
         >
           <Select
             id="pr-dept-confirm"

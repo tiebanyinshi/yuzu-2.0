@@ -44,7 +44,7 @@ export function ErpSettingsPage() {
         {has('inventory') && (
           <SubPane tab="inventory" lazy className="space-y-5">
             <InventoryRules />
-            {/* 8.0.20：按用料扣库存的开关（「库存 → 用料与扣料」顶上是同一张卡片） */}
+            {/* 8.0.20：按用料扣库存的开关（「信息管理 → 用料与扣料」顶上是同一张卡片） */}
             <UsageRulesCard />
           </SubPane>
         )}

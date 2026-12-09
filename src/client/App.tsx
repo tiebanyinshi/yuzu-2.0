@@ -141,6 +141,7 @@ const PaymentRequestPage = lazyPage(() => import('./features/payments/PaymentReq
 const PaymentRequestFormPage = lazyPage(() => import('./features/payments/PaymentRequestFormPage').then((m) => m.PaymentRequestFormPage));
 const DocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DocFormPage));
 const InventoryPage = lazyPage(() => import('./features/inventory/InventoryPage').then((m) => m.InventoryPage));
+const InfoPage = lazyPage(() => import('./features/inventory/InfoPage').then((m) => m.InfoPage));
 const TodoPage = lazyPage(() => import('./features/inventory/TodoPage').then((m) => m.TodoPage));
 const ApprovalsPage = lazyPage(() => import('./features/approvals/ApprovalsPage').then((m) => m.ApprovalsPage));
 const PurchasingPage = lazyPage(() => import('./features/purchasing/PurchasingPage').then((m) => m.PurchasingPage));
@@ -505,6 +506,8 @@ const router = createBrowserRouter([
           { path: 'petty/uses', element: <PettyUsesPage /> },
           { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
           { path: 'requests', element: <RequestsPage /> },
+          // 信息管理（店主 2026-12-09《ERP 供应链模块优化》需求 4）：物料、供应商、部门档案与用料扣料
+          { path: 'info/:tab?', element: <InfoPage /> },
           // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
           { path: 'shop/*', element: <ShopPage /> },
           { path: 'dept-stock', element: <DeptStockPage /> },

@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, FileText, Search, Store as StoreIcon } from 'lucide-react';
+import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import { formatYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 import { formatTaxRate, SHOP_SKU_STATUS_LABELS, type ShopCatalog, type ShopSupplierDetail, type ShopSupplierRow } from '@shared/shop';
@@ -137,8 +138,8 @@ export function ShopSuppliersPage({ catalog }: { catalog: ShopCatalog }) {
             <option value="inactive">已停用</option>
           </Select>
         </div>
-        <Link to="/inventory/master" className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
-          前往 ERP 档案维护准入与证照
+        <Link to={SUPPLIER_ARCHIVE_PATH} className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
+          去「档案维护」办准入与证照
           <ExternalLink className="size-3.5" />
         </Link>
       </div>
@@ -280,8 +281,8 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           {d.admission !== 'approved' && (
             <Notice tone="warning" title={`准入状态：${badge?.text ?? d.admission}`}>
               {d.admissionNote || '该供应商当前未通过准入，其关联 SKU 在商城中将统一拦截不可下单。'} 发起准入或登记证照请前往{' '}
-              <Link to="/inventory/master" className="font-semibold text-pine hover:underline">
-                ERP 供应商档案 →
+              <Link to={SUPPLIER_ARCHIVE_PATH} className="font-semibold text-pine hover:underline">
+                供应商档案维护 →
               </Link>
             </Notice>
           )}
@@ -344,7 +345,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           <div className="space-y-2">
             <h4 className="text-[13.5px] font-bold text-ink">资质证照（{d.licenses.length}）</h4>
             {d.licenses.length === 0 ? (
-              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在 ERP「库存 → 档案 → 供应商」补充营业执照与资质。</p>
+              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在「信息管理 → 供应商档案 → 档案维护」补充营业执照与资质。</p>
             ) : (
               <ul className="divide-y divide-line rounded-lg border border-line">
                 {d.licenses.map((l) => (

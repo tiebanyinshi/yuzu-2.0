@@ -1,5 +1,5 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { FileText, Plus, Search, Upload } from 'lucide-react';
@@ -34,34 +34,23 @@ import { SupplierBankSection } from './SupplierBank';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
 
-type Section = 'materials' | 'suppliers' | 'departments';
+export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
 
-export function MasterTab() {
+/**
+ * 档案的一块（物料 / 供应商 / 部门）。2026-12-09（《ERP 供应链模块优化》需求 4，docs/ERP_SUPPLY_1209.md 第 5 节）起
+ * 不再是「库存 → 档案」里的三段切换，而是「信息管理」的三个页签，每个页签里还是原来那一块。
+ */
+export function MasterSection({ section, extra }: { section: MasterSectionKey; extra?: ReactNode }) {
   const can = useCan();
-  const [section, setSection] = useState<Section>('materials');
   const editable = can('inventory.master');
   return (
-    <>
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-5 py-3 md:px-7">
-        <Segmented<Section>
-          size="sm"
-          value={section}
-          onChange={setSection}
-          ariaLabel="档案"
-          options={[
-            { value: 'materials', label: '物料' },
-            { value: 'suppliers', label: '供应商' },
-            { value: 'departments', label: '部门' },
-          ]}
-        />
-        <p className="text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
-      </div>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7">
-        {section === 'materials' && <Materials editable={editable} />}
-        {section === 'suppliers' && <Suppliers editable={editable} />}
-        {section === 'departments' && <Departments editable={editable} />}
-      </div>
-    </>
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid={`info-${section}`}>
+      <p className="mb-3 text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
+      {extra}
+      {section === 'materials' && <Materials editable={editable} />}
+      {section === 'suppliers' && <Suppliers editable={editable} />}
+      {section === 'departments' && <Departments editable={editable} />}
+    </div>
   );
 }
 

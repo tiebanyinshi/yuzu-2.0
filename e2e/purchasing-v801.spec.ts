@@ -119,8 +119,7 @@ test.describe('8.0.1 采购组整改的新页面', () => {
       },
     });
     expect(save.status(), await save.text()).toBe(200);
-    await page.goto('/inventory/master');
-    await page.getByRole('radio', { name: '供应商' }).click();
+    await page.goto('/erp/info/suppliers');
     await page
       .getByRole('button', { name: new RegExp(s.name) })
       .first()

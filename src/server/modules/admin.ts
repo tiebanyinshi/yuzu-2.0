@@ -1206,7 +1206,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     pending: true,
     section: 'rules',
     href: '/erp/settings/inventory',
-    hint: '库存不够不拦结账与出品，欠着的列在「库存 → 用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设',
+    hint: '库存不够不拦结账与出品，欠着的列在「信息管理 → 用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设',
     current: [sur.enabled],
     dflt: [DEFAULT_STOCK_USAGE_RULES.enabled],
     metaKey: 'stock_usage_rules',

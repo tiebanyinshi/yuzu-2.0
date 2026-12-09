@@ -10,12 +10,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Building2, ClipboardList, Download, Eye, LayoutDashboard, PencilLine, Search, ShoppingCart, Store as StoreIcon, Warehouse, X } from 'lucide-react';
+import { ArrowLeft, ClipboardList, Download, Eye, LayoutDashboard, PencilLine, Search, ShoppingCart, Store as StoreIcon, Warehouse, X } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { MALL_GROUP_LABELS, MALL_REQUEST_GROUPS, type MallDisplayStatus, type MallRequest, type MallRequestBrief, type MallRequestGroup } from '@shared/mall';
 import { isTerminatedRequest } from '@shared/mall-fix';
-import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
+import { MATERIAL_ARCHIVE_PATH, SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type RequestPriority } from '@shared/requests';
 import {
   buildCompareOffers,
@@ -54,7 +54,6 @@ import { ImageThumbs } from '../../components/Images';
 import { SkuAdmin } from './SkuAdmin';
 
 const ShopComparePage = lazyPage(() => import('./ShopComparePage').then((m) => m.ShopComparePage));
-const ShopSuppliersPage = lazyPage(() => import('./ShopMasterPages').then((m) => m.ShopSuppliersPage));
 const ShopOverviewPage = lazyPage(() => import('./ShopOverviewPage').then((m) => m.ShopOverviewPage));
 const ShopCheckoutView = lazyPage(() => import('./ShopCheckoutView').then((m) => m.ShopCheckoutView));
 
@@ -153,7 +152,6 @@ export function ShopPage() {
     { to: `${BASE}/pool`, label: '需求池', icon: <Warehouse className="size-4" />, show: !!c?.me.canPool },
     { to: `${BASE}/overview`, label: '后台总览', icon: <LayoutDashboard className="size-4" />, show: canAdminView, badge: todoCount, testId: 'shop-tab-overview' },
     { to: `${BASE}/skus`, label: 'SKU 维护', icon: <Warehouse className="size-4" />, show: canAdminView },
-    { to: `${BASE}/suppliers`, label: '供应商档案', icon: <Building2 className="size-4" />, show: canAdminView },
   ];
   const active = (to: string) => (to === BASE ? path === '' || path.startsWith('item') || path.startsWith('compare') : `${BASE}/${path}`.startsWith(to));
   const nav = (
@@ -205,7 +203,8 @@ export function ShopPage() {
   else if (path.startsWith('mine/') || path.startsWith('pool/')) body = <RequestDetail id={Number(path.split('/')[1])} cart={cart} setCart={setCart} c={q.data} />;
   else if (path === 'overview') body = canAdminView ? <ShopOverviewPage catalog={q.data} /> : <Navigate to={BASE} replace />;
   else if (path === 'skus') body = <SkuAdmin catalog={q.data} />;
-  else if (path === 'suppliers') body = canAdminView ? <ShopSuppliersPage catalog={q.data} /> : <Navigate to={BASE} replace />;
+  // 供应商档案（8.1.50）：2026-12-09《ERP 供应链模块优化》需求 4 并进「信息管理 → 供应商档案」的「商城报价与 SKU」视图
+  else if (path === 'suppliers') body = <Navigate to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} replace />;
   // 物料主档（8.1.50）：店主 2026-12-09《ERP 供应链模块优化》需求 1 与库存的物料档案去重，只留物料档案一份（商品图、批量改分类也挪过去了）
   else if (path === 'materials') body = <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
   else body = <Navigate to={BASE} replace />;

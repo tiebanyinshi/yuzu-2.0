@@ -217,7 +217,7 @@ function BuildTab({ opts, onSaved }: { opts: CostCardOptions; onSaved: () => voi
           )}
         </div>
         {shelf.length === 0 ? (
-          <p className="py-8 text-center text-[13px] text-ink-3">{opts.materials.length === 0 ? '还没有物料：请供应链先在「库存 → 档案」里加原料' : '没有找到这样原料'}</p>
+          <p className="py-8 text-center text-[13px] text-ink-3">{opts.materials.length === 0 ? '还没有物料：请供应链先在「信息管理 → 物料档案」里加原料' : '没有找到这样原料'}</p>
         ) : (
           <ul className="scroll-thin grid max-h-[60dvh] grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2 overflow-y-auto overscroll-contain" data-testid="cc-shelf">
             {shelf.map((m) => {

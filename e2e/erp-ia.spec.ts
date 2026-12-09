@@ -34,7 +34,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     // 链接里可能带着待办的数字
     await expect(group('审批')).toHaveText([/^审批中心/]);
     // 8.0.20 加了布草洗涤，8.1.32 加了采购商城（8.1.50 排到第一），2026-12-06 加了成本卡；8.1.9 加的零采备用金 8.1.42 并进了「费用与备用金」
-    await expect(group('供应链')).toHaveText([/^采购商城/, /^库存/, /^采购(\d|$)/, /^采购需求单/, /^本部门小仓/, /^资产与易耗/, /^布草洗涤/, /^成本卡/]);
+    await expect(group('供应链')).toHaveText([/^采购商城/, /^库存/, /^信息管理/, /^采购(\d|$)/, /^采购需求单/, /^本部门小仓/, /^资产与易耗/, /^布草洗涤/, /^成本卡/]);
     await expect(group('财务')).toHaveText([/^付款/, /应付货款/, /费用与备用金/, /发票台账/, /^开票/, /应收与挂账/, /银行流水/]);
     await expect(group('合同')).toHaveText([/合同/]);
     await expect(page.getByTestId('erp-nav-settings')).toHaveText('ERP 设置');
@@ -207,5 +207,42 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await page.getByTestId('rule-go-inventory_cycle_rules.stocktake').click();
     await expect(page).toHaveURL(/\/erp\/settings\/inventory$/);
     await expect(page.getByLabel('每月盘点日')).toBeVisible();
+  });
+
+  test('信息管理（2026-12-09 需求 4）：物料、供应商、部门档案与用料扣料四个页签；库存里没有「档案」「用料与扣料」，旧地址带着参数跳过来', async ({ page }) => {
+    await login(page, 'linlan');
+    await page.goto('/erp/info');
+    await expect(page.getByTestId('erp-nav-info')).toHaveClass(/nav-on/);
+    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['物料档案', '供应商档案', '部门档案', '用料与扣料']);
+    await expect(page.getByTestId('info-materials')).toBeVisible();
+    for (const [tab, testId] of [
+      ['suppliers', 'info-suppliers'],
+      ['departments', 'departments'],
+      ['usage', 'usage-tab'],
+    ] as const) {
+      await page.getByTestId(`info-tab-${tab}`).click();
+      await expect(page).toHaveURL(new RegExp(`/erp/info/${tab}$`));
+      await expect(page.getByTestId(testId)).toBeVisible({ timeout: 20_000 });
+    }
+    // 库存的页签里没有这两个了
+    await page.goto('/inventory');
+    await expect(page.getByRole('link', { name: '档案', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '用料与扣料', exact: true })).toHaveCount(0);
+    // 旧地址：入库页「新建物料」带的参数原样带过去（物料档案的新增对话框预填名称）
+    await page.goto('/inventory/master?new=1&name=%E4%BF%A1%E6%81%AF%E7%AE%A1%E7%90%86%E9%AA%8C%E6%94%B6&return=%2Finventory');
+    await expect(page.getByRole('dialog', { name: '新增物料' })).toBeVisible();
+    await expect(page).toHaveURL(/\/erp\/info(\?|$)/);
+    await expect(page.getByRole('dialog', { name: '新增物料' }).getByRole('textbox', { name: '名称', exact: true })).toHaveValue('信息管理验收');
+    await page.goto('/inventory/usage');
+    await expect(page).toHaveURL(/\/erp\/info\/usage$/);
+    // 采购商城原来的「供应商档案」并进来做第二个视图（商城报价与 SKU），商城的页签里没有了
+    await page.goto('/erp/shop/suppliers');
+    await expect(page).toHaveURL(/\/erp\/info\/suppliers\?view=shop$/);
+    await expect(page.getByTestId('shop-suppliers-page')).toBeVisible({ timeout: 20_000 });
+    await page.getByRole('radiogroup', { name: '供应商档案的视图' }).getByRole('radio', { name: '档案维护' }).click();
+    await expect(page).toHaveURL(/\/erp\/info\/suppliers$/);
+    await expect(page.getByTestId('info-suppliers')).toBeVisible();
+    await page.goto('/erp/shop');
+    await expect(page.getByRole('link', { name: '供应商档案', exact: true })).toHaveCount(0);
   });
 });
