@@ -547,7 +547,8 @@ export async function refundOverScan(tx: Tx, a: { txId: number; amountCents: num
     action: 'pay_terminal',
     targetType: 'pay_transaction',
     targetId: a.txId,
-    detail: { op: 'refund_overscan', outTradeNo: t!.outTradeNo, amountCents: a.amountCents, checkoutNo: a.checkoutNo },
+    // refundId：日报按它看这笔原路退成没有（没退成改线下已退的不在「收款中原路退回」重复记金额，#332）
+    detail: { op: 'refund_overscan', outTradeNo: t!.outTradeNo, amountCents: a.amountCents, checkoutNo: a.checkoutNo, refundId: id },
     businessDate: a.date,
   });
   return id;
@@ -665,7 +666,7 @@ export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, a
       action: 'pay_terminal',
       targetType: 'pay_transaction',
       targetId: txId,
-      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: left, reason: input.reason },
+      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: left, reason: input.reason, refundId: id },
       ip,
       // CX70：进那一天的日报「收款中原路退回」
       businessDate: await refundDate(tx, deps),

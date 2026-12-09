@@ -422,6 +422,8 @@ export interface SettlementAnomaly {
   amount: number | null;
   /** 经办人（CX71 日报按收银员分）；加这一项以前确认的日结快照里没有 */
   staffName?: string | null;
+  /** 经办人编号：按经办人分按它分，同名的两个人不并成一个（#332）；之前的没有 */
+  staffId?: number | null;
 }
 
 export interface SettlementTotals {
