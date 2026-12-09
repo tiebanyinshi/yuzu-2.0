@@ -118,6 +118,7 @@ export function TemplateCanvas({
   langOn = true,
   onBoxes,
   onParts,
+  bleed,
 }: {
   doc: StudioDoc;
   surface: StudioSurfaceDef;
@@ -151,6 +152,8 @@ export function TemplateCanvas({
   onBoxes?: (boxes: ReadonlyMap<string, Box>) => void;
   /** 选中的那一块里各元素量到的框与字的样子（右边属性栏用） */
   onParts?: (parts: ReadonlyMap<string, PartInfo>) => void;
+  /** 目标设备的出血（8.4.x，docs/STUDIO_DEVICE.md）：设计稿两边多画这一圈，与那台平板上看到的一样 */
+  bleed?: { x: number; y: number };
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -520,19 +523,21 @@ export function TemplateCanvas({
   /** 正拖着（或拉着大小）：画的时候每一帧都会走到这里（改动一推版面就重画） */
   const dragging = !!drag.current?.moved;
   const background = colorValue(menuScreen.background, surface.cssVar);
+  const framed = !!bleed && (bleed.x > 0 || bleed.y > 0);
   const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components };
 
   return (
     <div
-      style={{ position: 'relative', width: W * scale, height: H * scale }}
-      className="shadow-[0_8px_30px_rgb(0_0_0/0.18)]"
+      style={{ position: 'relative', width: W * scale, height: H * scale, margin: framed ? `${(bleed?.y ?? 0) * scale}px ${(bleed?.x ?? 0) * scale}px` : undefined, flexShrink: 0 }}
+      className={framed ? undefined : 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]'}
       data-testid="studio-template-canvas"
       data-mode={mode}
       data-scope={scope.page ? 'page' : 'layout'}
     >
-      <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars}>
+      <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars} bleed={bleed} className={framed ? 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]' : undefined}>
         <LangProvider value={lang}>
-          <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, background, overflow: 'hidden' }}>
+          {framed && <div aria-hidden style={{ position: 'absolute', left: -bleed!.x, top: -bleed!.y, right: -bleed!.x, bottom: -bleed!.y, background }} />}
+          <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, background, overflow: framed ? 'visible' : 'hidden' }}>
             <StudioNodes nodes={menuScreen.nodes} ctx={ctx} />
           </div>
         </LangProvider>

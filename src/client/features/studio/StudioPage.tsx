@@ -5,10 +5,10 @@
 // 草稿每改一步自动存（带版本号，别处改过时拒绝、提示刷新）；撤销、重做在本机，最多 200 步。
 // 发布、回滚带操作编号，接进「结果待确认」（断网时查回、重提或作废）；发布前跑检查，红的拦下。
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker, useNavigate, useParams } from 'react-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, Ellipsis, Eye, History, Languages, LogOut, Maximize2, MessageSquare, Minus, Package, Plus, Redo2, Send, TriangleAlert, Undo2 } from 'lucide-react';
+import { CheckCircle2, Clock, Eye, History, Languages, LogOut, MessageSquare, Package, Redo2, Send, TriangleAlert, Undo2 } from 'lucide-react';
 import { formatWindow, periodWindow, type EmenuMenu, type EmenuPeriodKey } from '@shared/emenu';
 import {
   checkStudioDoc,
@@ -41,6 +41,9 @@ import { useToast } from '../../components/Toast';
 import { Button, Skeleton, Textarea } from '../../components/ui';
 import { StudioCanvas } from './Canvas';
 import { emenuEditorBlocks, flatPages } from './emenuBlocks';
+import { dropPages } from './menuSync';
+import { MenuSyncBar, useMenuSync } from './MenuSyncBar';
+import { MoreMenu, ToolButton, useTargetDevice, Wide, ZoomControls } from './toolbar';
 import { useDocHistory } from './history';
 import {
   componentIdOf,
@@ -52,6 +55,7 @@ import {
   isComponentScreen,
   makeComponentFrom,
   geometryRules,
+  growTextBox,
   insertNode,
   makeEllipse,
   makeFrame,
@@ -75,76 +79,6 @@ import { DishStatePanel, SlotPanel, TemplatesPanel } from './templatePanels';
 import { useTplEditor } from './tplEditor';
 
 type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
-const ZOOMS = [0.5, 0.75, 1, 1.25] as const;
-
-function ToolButton({ title, onClick, disabled, children, active, testId }: { title: string; onClick: () => void; disabled?: boolean; children: ReactNode; active?: boolean; testId?: string }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        'tap relative flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12.5px] text-ink-2 hover:bg-paper-2 disabled:opacity-35',
-        active && 'bg-pine-tint text-pine',
-      )}
-      data-testid={testId}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** 顶栏上按钮的字：宽屏（1400 以上）才显示，窄一点只留图标（按钮有说明） */
-const Wide = ({ children }: { children: ReactNode }) => <span className="hidden min-[1400px]:inline">{children}</span>;
-
-/** 顶栏的「更多」：不常用的几样收在这里（点外面或按 Esc 收起） */
-function MoreMenu({ items }: { items: { key: string; label: string; hint: string; icon: ReactNode; onClick: () => void }[] }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('pointerdown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open]);
-  return (
-    <div ref={ref} className="relative">
-      <ToolButton title="更多：中英文案、设计包" onClick={() => setOpen((o) => !o)} active={open} testId="studio-more">
-        <Ellipsis className="size-4" /> <Wide>更多</Wide>
-      </ToolButton>
-      {open && (
-        <div className="absolute right-0 top-9 z-40 w-64 rounded-lg border border-line bg-card p-1 shadow-lg" data-testid="studio-more-menu">
-          {items.map((it) => (
-            <button
-              key={it.key}
-              type="button"
-              className="flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left hover:bg-paper-2"
-              onClick={() => {
-                setOpen(false);
-                it.onClick();
-              }}
-              data-testid={`studio-open-${it.key}`}
-            >
-              <span className="mt-0.5 text-ink-3">{it.icon}</span>
-              <span>
-                <span className="block text-[13px] text-ink">{it.label}</span>
-                <span className="block text-[12px] leading-snug text-ink-3">{it.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 const isEditable = (el: Element | null) => !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable);
 
@@ -162,12 +96,15 @@ export function StudioPage() {
   const isEmenu = surface === 'emenu';
   const phone = def.kind === 'phone';
   // 平板菜单的画布用真实的菜单画菜单页、顶栏；手机界面的功能块画示意，不用菜单。
-  // 时段（8.1.5，PP8）：画布上按现在 / 早餐 / 午餐 / 晚餐 / 全部分类看，只是预览、不改平板
-  const [periodView, setPeriodView] = useState<'now' | EmenuPeriodKey | 'all'>('now');
+  // 时段（8.1.5，PP8）：画布上按现在 / 早餐 / 午餐 / 晚餐 / 全部分类看，只是预览、不改平板。
+  // 8.4.x（品牌部第 3 条）起默认看全部分类：按「现在」看时，不在这一段的分类（只供早餐的，下午打开）整个看不到，画布上就成了「还没有排菜」
+  const [periodView, setPeriodView] = useState<'now' | EmenuPeriodKey | 'all'>('all');
   const menuQ = useQuery({
     queryKey: ['studio', 'menu', periodView],
     queryFn: () => api.get<EmenuMenu>(periodView === 'now' ? '/api/studio/emenu/menu' : `/api/studio/emenu/menu?period=${periodView}`),
     staleTime: 60_000,
+    // 后台改完切回这个窗口：再取一次（「重新同步」也行）
+    refetchOnWindowFocus: true,
     enabled: isEmenu,
     placeholderData: keepPreviousData,
   });
@@ -191,13 +128,17 @@ export function StudioPage() {
   // 点下的位置记着是哪一屏：换了屏就不算（回到那一屏还在）
   const commentDraft = commentDraftAt && commentDraftAt.screen === screen ? commentDraftAt : null;
   const [activeComment, setActiveComment] = useState<number | null>(null);
-  const [zoom, setZoom] = useState<'fit' | (typeof ZOOMS)[number]>('fit');
+  const [zoom, setZoom] = useState<'fit' | number>('fit');
+  // 平板菜单按哪台目标设备画（默认 11 寸 2388 × 1668、264 ppi，8.4.x）：设计稿两边画出这台平板多出来的出血，与平板上看到的一样
+  const { device, setDevice, devStage } = useTargetDevice();
   const [lang, setLang] = useState<'zh' | 'en'>('zh');
   const [big, setBig] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [dialog, setDialog] = useState<null | 'publish' | 'versions' | 'preview' | 'copy' | 'pack'>(null);
   const tplMode = isEmenu && left === 'templates';
   const textRef = useRef<HTMLTextAreaElement>(null);
+  // 画布上直接改字的那一段（8.4.x）：双击文字或刚加上一段示例字时打开
+  const [inlineId, setInlineId] = useState<string | null>(null);
   const clipboard = useRef<StudioNode[]>([]);
 
   // 第一次取到草稿：放进编辑器（之后不再被服务端的覆盖，除非刷新）。
@@ -307,20 +248,36 @@ export function StudioPage() {
 
   // ── 选中的那一屏、检查 ──
   const assetSizes = useMemo(() => new Map((assetsQ.data ?? []).map((a) => [a.id, a.size])), [assetsQ.data]);
+  // 图片的像素大小（8.4.x）：查图片在目标平板上会不会发糊
+  const assetDims = useMemo(() => new Map((assetsQ.data ?? []).flatMap((a) => (a.width && a.height ? [[a.id, { w: a.width, h: a.height }] as const] : []))), [assetsQ.data]);
   // 单独改过的页在检查里写成「热菜 第 2 页」（8.4.x）
   const pageNames = useMemo(() => Object.fromEntries(flatPages(menuQ.data ?? null).map((f) => [pageKeyOf(f.category.id, f.pageNo), `${f.category.name} 第 ${f.pageNo + 1} 页`])), [menuQ.data]);
   const issues: StudioIssue[] = useMemo(
-    () => checkStudioDoc(doc, { assets: assetsQ.data ? assetSizes : undefined, langSwitch: stateQ.data?.langSwitch ?? true, pageNames }),
-    [doc, assetSizes, assetsQ.data, stateQ.data?.langSwitch, pageNames],
+    () =>
+      checkStudioDoc(doc, {
+        assets: assetsQ.data ? assetSizes : undefined,
+        langSwitch: stateQ.data?.langSwitch ?? true,
+        pageNames,
+        assetDims: isEmenu ? assetDims : undefined,
+        device: isEmenu ? device : undefined,
+      }),
+    [doc, assetSizes, assetsQ.data, stateQ.data?.langSwitch, pageNames, assetDims, isEmenu, device],
   );
   const red = issues.filter((i) => i.level === 'error').length;
   // 手机界面在工作台里画：那个界面自己的样式表不在这里，主题色、字体全写上（员工食堂的默认值也要）
   const vars = useMemo(() => themeVars(doc, phone), [doc, phone]);
+  // 后台排了什么、画布按哪个时段看、菜单页空着时的说明、重新同步（8.4.x，品牌部第 3 条）
+  const sync = useMenuSync(isEmenu, periodView, menuQ);
+  const { emptyHint } = sync;
   const blocks = useMemo(
-    () => (isEmenu ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates, pages: doc.pages }) : phoneEditorBlocks(def)),
-    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates, doc.pages],
+    () => (isEmenu ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates, pages: doc.pages, emptyHint }) : phoneEditorBlocks(def)),
+    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates, doc.pages, emptyHint],
   );
   const flat = useMemo(() => flatPages(menuQ.data ?? null), [menuQ.data]);
+  // 后台删了页、换了时段以后画布上的页少了：停在最后一页（不残留看不到的那一页）
+  useEffect(() => {
+    if (pageIndex > 0 && pageIndex >= flat.length) setPageIndex(Math.max(0, flat.length - 1));
+  }, [flat.length, pageIndex]);
 
   // ── 缩放：适应画布区域 ──
   const area = useRef<HTMLDivElement>(null);
@@ -333,8 +290,14 @@ export function StudioPage() {
     return () => ro.disconnect();
   }, [loaded]);
   // 平板：整屏放得下；手机：按宽放（屏往下长，画布区域上下滚）
-  const fit = phone ? Math.max(0.5, Math.min(1.5, (areaSize.w - 48) / def.size.w)) : Math.max(0.2, Math.min((areaSize.w - 48) / def.size.w, (areaSize.h - 48) / def.size.h));
+  // 平板按目标设备的整块屏幕（设计稿 + 两边出血）放得下
+  const bleed = isEmenu ? devStage.bleed : undefined;
+  const frameW = isEmenu ? devStage.frame.w : def.size.w;
+  const frameH = isEmenu ? devStage.frame.h : def.size.h;
+  const fit = phone ? Math.max(0.5, Math.min(1.5, (areaSize.w - 48) / def.size.w)) : Math.max(0.2, Math.min((areaSize.w - 48) / frameW, (areaSize.h - 48) / frameH));
   const scale = zoom === 'fit' ? fit : zoom;
+  /** 1:1：屏幕上一个实际像素 = 目标平板上一个实际像素（按这台电脑屏幕的像素倍数换算） */
+  const oneToOne = devStage.devicePerDesign / (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1);
 
   // ── 操作 ──
   /**
@@ -342,7 +305,7 @@ export function StudioPage() {
    * （文字、框宽撑满、高跟内容……），自由摆放的框里放在框的中间。
    */
   const insert = useCallback(
-    (node: StudioNode) => {
+    (node: StudioNode, opts: { edit?: boolean } = {}) => {
       const d0 = latest.current;
       const sel = selection.length === 1 ? findNode(d0, screen, selection[0]!) : null;
       let into = sel && sel.node.type === 'frame' && node.type !== 'block' ? sel.node : null;
@@ -361,7 +324,9 @@ export function StudioPage() {
       if (into && !flow) n = { ...n, x: round1(Math.max(0, (into.w - n.w) / 2)), y: round1(Math.max(0, (into.h - n.h) / 2)) } as StudioNode;
       change((d) => insertNode(d, screen, n, undefined, into?.id));
       setSelection([n.id]);
-      setLeft('layers');
+      // 文字（8.4.x）：左边停在「插入」好接着加；加的是示例字时马上在画布上打开改字的小窗
+      if (n.type !== 'text') setLeft('layers');
+      setInlineId(n.type === 'text' && opts.edit ? n.id : null);
       setRight('props');
     },
     [change, screen, selection, def, toast],
@@ -379,6 +344,14 @@ export function StudioPage() {
     change((d) => removeNodes(d, screen, removable));
     setSelection([]);
   }, [selection, screen, change, def.blocks, toast]);
+  /** 复制一份（⌘/Ctrl+D、右边「复制一份」）：放在原来的旁边，选中新的 */
+  const duplicateSelection = useCallback(() => {
+    const r = duplicateNodes(latest.current, screen, selection, def);
+    if (r.ids.length) {
+      history.set(r.doc);
+      setSelection(r.ids);
+    } else if (selection.length) toast({ tone: 'info', title: '功能块不能复制（每一屏只有一个），可以挪、改样子' });
+  }, [screen, selection, def, history, toast]);
   const nudge = useCallback(
     (dx: number, dy: number) => {
       // 自动排列里的一块：方向键换先后（← ↑ 往前排，→ ↓ 往后排）
@@ -457,7 +430,23 @@ export function StudioPage() {
     },
     [tpl],
   );
-
+  /**
+   * 去「版式」改菜单页的第 index 页（8.4.x，品牌部第 3 条）：那一页的版式、只改这一页，选中点到的那一块（那个元素）。
+   * 菜单页上双击、右边「改这一页里的每一块」、同步条里点缺东西的菜都走这里。
+   */
+  const openPageInTemplates = useCallback(
+    (index: number, slot?: string | null, part?: string | null) => {
+      const at = flat[index];
+      setLeft('templates');
+      setScreen('menu');
+      setSelection([]);
+      setRight('props');
+      if (!at) return;
+      tpl.goTo({ layout: at.page.layout, page: pageKeyOf(at.category.id, at.pageNo), slot: slot ?? '', part: part ?? undefined });
+      if (!slot) tpl.select(null);
+    },
+    [flat, tpl],
+  );
   // ── 快捷键（照 Figma 的习惯） ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -491,11 +480,7 @@ export function StudioPage() {
         if (selection.length === 1) componentOps.make(selection[0]!);
       } else if (mod && k === 'd') {
         e.preventDefault();
-        const r = duplicateNodes(latest.current, screen, selection, def);
-        if (r.ids.length) {
-          history.set(r.doc);
-          setSelection(r.ids);
-        }
+        duplicateSelection();
       } else if (mod && k === 'c') {
         clipboard.current = selection.map((id) => findNode(latest.current, screen, id)?.node).filter((n): n is StudioNode => !!n && n.type !== 'block');
       } else if (mod && k === 'v') {
@@ -724,16 +709,7 @@ export function StudioPage() {
           <Redo2 className="size-4" />
         </ToolButton>
         <div className="mx-1 h-5 w-px bg-line" />
-        <ToolButton title="缩小" onClick={() => setZoom(ZOOMS.filter((z) => z < scale - 0.01).at(-1) ?? 0.5)}>
-          <Minus className="size-4" />
-        </ToolButton>
-        <span className="w-11 text-center text-[12px] tabular-nums text-ink-3">{Math.round(scale * 100)}%</span>
-        <ToolButton title="放大" onClick={() => setZoom(ZOOMS.find((z) => z > scale + 0.01) ?? 1.25)}>
-          <Plus className="size-4" />
-        </ToolButton>
-        <ToolButton title="适应窗口" onClick={() => setZoom('fit')} active={zoom === 'fit'}>
-          <Maximize2 className="size-4" />
-        </ToolButton>
+        <ZoomControls zoom={zoom} scale={scale} onZoom={setZoom} device={isEmenu ? device : null} onDevice={setDevice} oneToOne={oneToOne} />
         <div className="flex-1" />
         <span
           className={cn('mr-2 shrink-0 whitespace-nowrap text-[12px]', status === 'error' || status === 'conflict' ? 'text-clay' : 'text-ink-3')}
@@ -804,6 +780,28 @@ export function StudioPage() {
           </Button>
         </div>
       )}
+      {isEmenu && loaded && (screen === 'menu' || tplMode) && (
+        <MenuSyncBar
+          catalog={sync.catalog}
+          menu={menuQ.data ?? null}
+          doc={doc}
+          viewLabel={sync.viewLabel}
+          syncing={sync.syncing}
+          failed={sync.failed}
+          onSync={() => void sync.refresh()}
+          onShowAll={
+            periodView === 'all'
+              ? undefined
+              : () => {
+                  setPeriodView('all');
+                  setPageIndex(0);
+                  tpl.setPageNo(0);
+                }
+          }
+          onJump={(i) => (tplMode ? openPageInTemplates(i) : setPageIndex(i))}
+          onDropStale={(keys) => change((d) => dropPages(d, keys))}
+        />
+      )}
       <ErpPendingPanel types={['studio_publish']} className="mx-3 mt-2" onFound={() => void qc.invalidateQueries({ queryKey: ['studio'] })} />
 
       <div className="flex min-h-0 flex-1">
@@ -873,7 +871,7 @@ export function StudioPage() {
         {/* 画布 */}
         <main
           ref={area}
-          className={cn('flex min-w-0 flex-1 justify-center overflow-auto p-6', phone ? 'items-start' : 'items-center')}
+          className={cn('flex min-w-0 flex-1 justify-center-safe overflow-auto p-6', phone ? 'items-start' : 'items-center-safe')}
           onPointerDown={(e) => {
             if (e.target !== e.currentTarget) return;
             setSelection([]);
@@ -904,6 +902,7 @@ export function StudioPage() {
               langOn={menuQ.data?.rules.langSwitch !== false}
               onBoxes={tpl.setBoxes}
               onParts={tpl.setParts}
+              bleed={bleed}
               scale={scale}
               lang={lang}
               big={big}
@@ -935,6 +934,33 @@ export function StudioPage() {
                 window.setTimeout(() => textRef.current?.focus(), 30);
               }}
               onMeasure={(m) => (measuredRef.current = m)}
+              onEditInline={(id) => {
+                setSelection([id]);
+                setRight('props');
+                setInlineId(id);
+              }}
+              inlineId={inlineId}
+              onInlineText={(id, text) =>
+                change((d) => {
+                  // 字长了框跟着长（只长不缩），不折到下一行、不被裁掉
+                  const f = findNode(d, screen, id);
+                  const grow = f && f.node.type === 'text' && !f.flow ? growTextBox(f.node, text, def.size.w) : null;
+                  return updateNodes(d, screen, { [id]: { text, ...grow } });
+                }, `${id}.inline`)
+              }
+              onInlineDone={() => setInlineId(null)}
+              onOpenBlock={
+                isEmenu
+                  ? (block, at) => {
+                      if (block === 'menu.header') {
+                        openTemplates(EMENU_HEADER_LAYOUT);
+                        if (at.slot) tpl.select(at.slot);
+                      } else openPageInTemplates(pageIndex, at.slot, at.part);
+                    }
+                  : undefined
+              }
+              bleed={bleed}
+              device={isEmenu ? device : undefined}
               overlay={
                 <CommentPins
                   comments={commentsQ.data ?? []}
@@ -999,9 +1025,10 @@ export function StudioPage() {
                   selection={selection}
                   onChange={change}
                   onDelete={deleteSelection}
+                  onDuplicate={duplicateSelection}
                   onLayer={(dir) => selection[0] && change((d) => moveLayer(d, screen, selection[0]!, dir))}
                   textRef={textRef}
-                  onOpenTemplates={isEmenu ? openTemplates : undefined}
+                  onOpenTemplates={isEmenu ? (l) => (l ? openTemplates(l) : openPageInTemplates(pageIndex)) : undefined}
                   components={componentOps}
                 />
               )

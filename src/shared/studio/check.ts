@@ -8,6 +8,7 @@ import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slot
 import { findPartDef } from './emenu-edit';
 import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
+import { deviceStage, imageUpscale, type EmenuDevice } from './devices';
 import { STUDIO_SURFACE_DEFS, themeColor, type StudioBlockDef, type StudioPropDef, type StudioSurfaceDef } from './surfaces';
 
 export interface StudioIssue {
@@ -246,7 +247,13 @@ export interface StudioCheckContext {
   langSwitch?: boolean;
   /** 单独改过的页叫什么（页的编号 → 「热菜 第 2 页」，8.4.x）；不给时写「分类 3 · 第 2 页」 */
   pageNames?: Readonly<Record<string, string>>;
+  /** 素材的像素大小（编号 → 宽高，8.4.x）与目标设备：平板菜单里查图片在这台平板上会不会发糊；不给就不查 */
+  assetDims?: ReadonlyMap<string, { w: number; h: number }>;
+  device?: EmenuDevice;
 }
+
+/** 图片在目标平板上被拉大超过这么多倍就提醒（拉大 1.5 倍以内肉眼看不太出来） */
+export const IMAGE_UPSCALE_WARN = 1.5;
 
 const MB = 1024 * 1024;
 
@@ -285,6 +292,20 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
         const size = ctx.assets.get(n.asset);
         if (size === undefined) add('error', `「${n.name || n.id}」用的图片不在素材库里`, screenDef.key, n.id);
         else if (size > MB) add('warn', `「${n.name || n.id}」的图片大于 1 MB，平板打开会慢一些`, screenDef.key, n.id);
+      }
+      if (n.type === 'image' && def.kind === 'tablet' && ctx.device && ctx.assetDims) {
+        const dim = ctx.assetDims.get(n.asset);
+        const zoom = n.zoom ?? 1;
+        const up = dim ? imageUpscale(ctx.device, dim, n, n.fit, zoom) : 0;
+        if (dim && up > IMAGE_UPSCALE_WARN) {
+          const k = deviceStage(ctx.device).devicePerDesign * zoom;
+          add(
+            'warn',
+            `「${n.name || n.id}」的图片只有 ${dim.w} × ${dim.h}，在${ctx.device.label}（${ctx.device.px.w} × ${ctx.device.px.h}）上要拉大 ${up.toFixed(1)} 倍，会发糊：这么大的框建议换一张至少 ${Math.ceil(n.w * k)} × ${Math.ceil(n.h * k)} 的图`,
+            screenDef.key,
+            n.id,
+          );
+        }
       }
       if (n.type === 'text') {
         if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim()) add('warn', `「${n.name || n.text.zh.slice(0, 10)}」没填英文：切到 EN 时显示中文`, screenDef.key, n.id);

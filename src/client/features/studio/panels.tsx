@@ -10,6 +10,7 @@ import {
   ChevronsUp,
   Circle,
   Columns3,
+  Copy,
   Database,
   Eye,
   EyeOff,
@@ -55,6 +56,7 @@ import {
   makeField,
   makeFrame,
   makeInstance,
+  makePresetText,
   makeRect,
   makeText,
   moveOutOfFrame,
@@ -62,6 +64,7 @@ import {
   renameComponent,
   round1,
   screenOf,
+  TEXT_PRESETS,
 } from './model';
 
 const SHADOW_LABELS: Record<(typeof SHADOWS)[number], string> = { none: '无', sm: '轻', md: '中', lg: '重' };
@@ -326,9 +329,12 @@ export function InsertPanel({
   doc: StudioDoc;
   screen: string;
   surface: StudioSurfaceDef;
-  onInsert: (node: StudioNode) => void;
+  /** edit：加上以后马上在画布上打开改字的小窗（8.4.x） */
+  onInsert: (node: StudioNode, opts?: { edit?: boolean }) => void;
   components?: ComponentOps;
 }) {
+  const [quickZh, setQuickZh] = useState('');
+  const [quickEn, setQuickEn] = useState('');
   const cx = surface.size.w / 2;
   const cy = surface.size.h / 2;
   const nodes = screenOf(doc, screen).nodes;
@@ -355,8 +361,62 @@ export function InsertPanel({
     const node = makeBlock(b, cx - b.size.w / 2, cy - b.size.h / 2, ref ? { x: ref.x, y: ref.y } : undefined);
     onInsert(ref && ref.type === 'block' ? ({ ...node, w: ref.w, h: ref.h, props: { ...ref.props } } as StudioNode) : node);
   };
+  /** 文字（8.4.x，品牌部第 2 条）：点一种样子就加一段；输入框里打了字就用打的字，没打就加示例字并马上在画布上打开改字的小窗 */
+  const addText = (key: (typeof TEXT_PRESETS)[number]['key']) => {
+    const typed = quickZh.trim().length > 0;
+    onInsert(makePresetText(key, cx, cy, t, { zh: quickZh, en: quickEn, phone }), { edit: !typed });
+    setQuickZh('');
+    setQuickEn('');
+  };
   return (
     <div className="space-y-4" data-testid="studio-insert">
+      <div data-testid="studio-insert-texts">
+        <PanelTitle aside={<span className="text-[12px] text-ink-3">起始页、菜单页都能加</span>}>文字</PanelTitle>
+        <textarea
+          className={cn(inputCls, 'h-16 resize-none py-1.5')}
+          value={quickZh}
+          maxLength={2000}
+          disabled={full}
+          placeholder="先在这里打字（可不填）：再点下面一种样子加到画布上"
+          onChange={(e) => setQuickZh(e.target.value)}
+          onKeyDown={(e) => {
+            // ⌘/Ctrl+Enter：按「正文」加上
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              addText('body');
+            }
+          }}
+          data-testid="studio-quick-text"
+        />
+        <input
+          className={cn(inputCls, 'mt-1')}
+          value={quickEn}
+          maxLength={2000}
+          disabled={full}
+          placeholder="English（可不填，切到 EN 时显示）"
+          onChange={(e) => setQuickEn(e.target.value)}
+          data-testid="studio-quick-text-en"
+        />
+        <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+          {TEXT_PRESETS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              disabled={full}
+              title={`加一段${p.label}（${p.font === 'en' ? '英文字体' : '中文字体'} ${p.size} 号）`}
+              className="flex h-12 flex-col items-center justify-center rounded-md border border-line bg-card text-ink-2 hover:border-pine hover:text-pine disabled:opacity-40"
+              onClick={() => addText(p.key)}
+              data-testid={`studio-insert-text-${p.key}`}
+            >
+              <span className={cn('leading-none', p.weight >= 700 ? 'text-[15px] font-bold' : p.weight >= 500 ? 'text-[13.5px] font-medium' : 'text-[12.5px]')}>
+                {p.key === 'english' ? 'Aa' : p.key === 'price' ? '¥38' : '文'}
+              </span>
+              <span className="mt-1 text-[12px]">{p.label}</span>
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[12px] leading-snug text-ink-3">加上以后在画布上拖着挪、拉角改大小；双击改字，右边改字体、字号、粗细、行高、字距、对齐、颜色、底色。</p>
+      </div>
       <div>
         <PanelTitle>基本元素</PanelTitle>
         <div className="grid grid-cols-2 gap-1.5">
@@ -366,7 +426,7 @@ export function InsertPanel({
               type="button"
               disabled={full}
               className="flex h-14 flex-col items-center justify-center gap-1 rounded-md border border-line bg-card text-[12px] text-ink-2 hover:border-pine hover:text-pine disabled:opacity-40"
-              onClick={() => onInsert(b.make())}
+              onClick={() => onInsert(b.make(), { edit: b.key === 'text' })}
               data-testid={`studio-insert-${b.key}`}
             >
               {b.icon}
@@ -876,6 +936,7 @@ export function PropsPanel({
   selection,
   onChange,
   onDelete,
+  onDuplicate,
   onLayer,
   textRef,
   onOpenTemplates,
@@ -887,6 +948,8 @@ export function PropsPanel({
   selection: string[];
   onChange: (fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => void;
   onDelete: () => void;
+  /** 复制一份（8.4.x）：功能块不能复制 */
+  onDuplicate?: () => void;
   onLayer: (dir: 'up' | 'down' | 'top' | 'bottom') => void;
   textRef: React.RefObject<HTMLTextAreaElement | null>;
   /** 菜单页这一块：去左边「版式」改里面每一块的位置（8.1.2） */
@@ -1358,6 +1421,17 @@ export function PropsPanel({
             data-testid="studio-move-out"
           >
             <LogOut className="size-3.5" /> 移出框（放到「{nodeLabel(f.parent, surface)}」后面）
+          </button>
+        )}
+        {onDuplicate && n.type !== 'block' && !(cid && !f.parent) && (
+          <button
+            type="button"
+            title="⌘/Ctrl+D"
+            className="tap relative flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-line text-[12.5px] text-ink-2 hover:border-pine hover:text-pine"
+            onClick={onDuplicate}
+            data-testid="studio-duplicate"
+          >
+            <Copy className="size-3.5" /> 复制一份
           </button>
         )}
         <button
