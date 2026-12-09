@@ -108,6 +108,8 @@ export const FRONTDESK_OPS = [
   'visit_pay_by',
   // 收银台改版 CX23（迁移 939）：团队负责人先离场的预授权登记、做单、撤销（ref_id 是这个团的主手牌来访），在收银台处理
   'team_preauth',
+  // 收银台改版 CX37（迁移 937）：值班经理取消一张浴票的超时提醒（ref_id 是那次来访，编号也记在 visit_overtime_dismissals.client_key）
+  'overtime_dismiss',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -171,6 +173,7 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   member_detach: ['frontdesk.checkout'],
   visit_pay_by: ['frontdesk.checkout'],
   team_preauth: ['frontdesk.checkout'],
+  overtime_dismiss: ['frontdesk.correct'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

@@ -147,20 +147,28 @@ export interface MemberRisk {
 
 // ───────────── 发牌后的异常 ─────────────
 
-/** 超时在店的三级：12 / 24 / 72 小时（黄 / 橙 / 红，都配文字） */
-export const OVERSTAY_TIERS = [
-  { hours: 72, level: 3, label: '超 72 小时' },
-  { hours: 24, level: 2, label: '超 24 小时' },
-  { hours: 12, level: 1, label: '超 12 小时' },
-] as const;
+/** 一张浴票多长（收银台改版 CX37，店主 2026-12-07）：24 小时；每到一张新浴票开始（满 24、48 小时……）提醒一次 */
+export const BATH_TICKET_HOURS = 24;
 
-/** 在店多少分钟 → 超时等级与文字；不到 12 小时返回 null */
-export function overstayOf(minutes: number): { level: 1 | 2 | 3; label: string; hours: number } | null {
-  const t = OVERSTAY_TIERS.find((x) => minutes >= x.hours * 60);
-  return t ? { level: t.level, label: t.label, hours: t.hours } : null;
+/** 在店多少分钟 → 此刻这一张浴票从满几小时起（24、48……）；还在第一张（不满 24 小时）为 null */
+export function bathTicketHoursOf(minutes: number): number | null {
+  const n = Math.floor(minutes / (BATH_TICKET_HOURS * 60));
+  return n >= 1 ? n * BATH_TICKET_HOURS : null;
 }
 
-/** overtime 超时提醒（8.1.17 BW-1）：到 12 / 24 / 72 小时由每分钟的任务记一条（经办人「系统」），不能在页面上登记 */
+/**
+ * 超时在店（CX37 起按浴票，取代 8.1.15 的 12 / 24 / 72 小时三级）：每到一张新浴票开始就标红提醒，在店与外出一样；
+ * 值班经理「取消本次提醒」以后（dismissedHours 到了这一张）不再标红、只写第几张，下一张浴票开始时照旧标红。
+ * 不满 24 小时返回 null
+ */
+export function overstayOf(minutes: number, dismissedHours = 0): { hours: number; ticketNo: number; label: string; dismissed: boolean } | null {
+  const hours = bathTicketHoursOf(minutes);
+  if (hours === null) return null;
+  const ticketNo = hours / BATH_TICKET_HOURS + 1;
+  return { hours, ticketNo, label: `第 ${ticketNo} 张浴票`, dismissed: dismissedHours >= hours };
+}
+
+/** overtime 超时提醒（8.1.17 BW-1；CX37 起按浴票）：满 24、48……小时由每分钟的任务记一条（经办人「系统」），不能在页面上登记 */
 /** away_overdue 外出逾期（8.3.28 I05）：不限时外出满 4 / 20 / 24 小时由每分钟的任务记一条（经办人「系统」），不能在页面上登记 */
 export const INCIDENT_KINDS = ['remind', 'surcharge', 'report', 'away', 'return', 'unsettled', 'overtime', 'away_overdue'] as const;
 export type IncidentKind = (typeof INCIDENT_KINDS)[number];
@@ -199,7 +207,7 @@ export interface VisitIncident {
   assigneeId: number | null;
   assigneeName: string | null;
   resolved: { note: string; byName: string; at: string } | null;
-  /** 超时提醒是哪一级（12 / 24 / 72 小时，8.1.17）；别的种类为 null */
+  /** 超时提醒是哪一张浴票（满 24、48……小时，收银台改版 CX37；8.1.17 三档时记的 12 小时照旧在）；别的种类为 null */
   overtimeHours: number | null;
   /** 外出逾期（8.3.28 I05）：哪一把外出锁、满几小时的那一级（4 / 20 / 24）；别的种类为 null */
   awayLockId?: number | null;

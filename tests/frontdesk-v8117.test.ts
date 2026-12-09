@@ -1,7 +1,8 @@
 // 8.1.17 前台（docs/FRONTDESK_V8117.md）：
 //   · BW-12「流水」的订单详情：与结账单同一个部件——接口带上「优惠与赠送」与经办人、每一行的「赠」「券」「折」、所属部门与摊到的优惠；
 //     「流水」的权限照旧（查看当日流水、历史营业日）；
-//   · BW-1 超时加收按小时先填好（前台规则「每超 1 小时 ¥X」），到 12 / 24 / 72 小时每分钟的任务在「异常待办」里记「超时提醒」（经办人「系统」）。
+//   · BW-1 超时加收按小时先填好（前台规则「每超 1 小时 ¥X」），每分钟的任务在「异常待办」里记「超时提醒」（经办人「系统」）；
+//     收银台改版 CX37（店主 2026-12-07）起按浴票：满 24、48、72……小时各记一次，取代原来的 12 / 24 / 72 小时三档。
 // 退菜按出品口在 tests/dining-voids-v8117.test.ts，桌台提醒在 tests/tables-reminders-v8117.test.ts，本店价在 tests/store-prices-v8117.test.ts。
 
 import { randomUUID } from 'node:crypto';
@@ -138,7 +139,7 @@ describe('BW-1 超时加收按小时先填好', () => {
   });
 });
 
-describe('BW-1 超时提醒：12 / 24 / 72 小时进「异常待办」', () => {
+describe('BW-1 超时提醒（CX37 起按浴票：满 24、48……小时）进「异常待办」', () => {
   const at = (hours: number) => new Date(Date.now() + hours * 3_600_000);
   const sweep = (hours: number) => sweepOvertimeReminders({ sql: ctx.sql, config: ctx.config }, at(hours));
   const todos = async () => (await api<IncidentTodoList>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/incidents/todos')).body.todos;
@@ -146,21 +147,23 @@ describe('BW-1 超时提醒：12 / 24 / 72 小时进「异常待办」', () => {
   let first = { id: 0, code: '' };
   let second = { id: 0, code: '' };
 
-  it('到 12 小时记一条「超时提醒」，经办人写「系统」；再跑、几个进程同时跑都只记一次', async () => {
+  it('满 24 小时（第 2 张浴票开始）记一条「超时提醒」，经办人写「系统」；12 小时不再记；再跑、几个进程同时跑都只记一次', async () => {
     // 只数这两位的（别的用例留下的在店客人也会被记，所以总数用「至少」）
     first = await enter(null, []);
     second = await enter(null, []);
-    expect(await sweep(11.9)).toBe(0);
-    const counted = await sweep(12.5);
+    expect(await sweep(12.5)).toBe(0);
+    expect(await sweep(23.9)).toBe(0);
+    const counted = await sweep(24.5);
     expect(counted).toBeGreaterThanOrEqual(2);
     const mine = (await todos()).filter((t) => t.visitId === first.id || t.visitId === second.id);
     expect(mine.map((t) => [t.tagCode, t.kind, t.overtimeHours, t.createdByName])).toEqual([
-      [first.code, 'overtime', 12, '系统'],
-      [second.code, 'overtime', 12, '系统'],
+      [first.code, 'overtime', 24, '系统'],
+      [second.code, 'overtime', 24, '系统'],
     ]);
-    expect(mine[0]!.note).toContain('12 小时');
-    expect(await sweep(12.5)).toBe(0);
-    const both = await Promise.all([sweep(12.6), sweep(12.6)]);
+    expect(mine[0]!.note).toContain('24 小时');
+    expect(mine[0]!.note).toContain('第 2 张浴票');
+    expect(await sweep(24.5)).toBe(0);
+    const both = await Promise.all([sweep(24.6), sweep(24.6)]);
     expect(both).toEqual([0, 0]);
     const [rows] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM visit_incidents WHERE visit_id = ${first.id} AND kind = 'overtime'`;
     expect(rows!.n).toBe(1);
@@ -175,41 +178,41 @@ describe('BW-1 超时提醒：12 / 24 / 72 小时进「异常待办」', () => {
     const [audit] = await ctx.sql<{ name: string; detail: Record<string, unknown> }[]>`
       SELECT s.display_name AS name, a.detail FROM audit_logs a JOIN staff s ON s.id = a.staff_id
       WHERE a.action = 'visit_incident' AND a.target_id = ${String(first.id)} AND a.detail ->> 'kind' = 'overtime'`;
-    expect(audit).toMatchObject({ name: '系统', detail: { hours: 12, auto: true } });
+    expect(audit).toMatchObject({ name: '系统', detail: { hours: 24, auto: true } });
   });
 
-  it('跨到 24 小时：两个进程同时跑只记一条，12 小时那条被盖过、不再算待办；停机后一下子到 72 小时只记 72 小时那一级', async () => {
-    const runs = await Promise.all([sweep(24.5), sweep(24.5)]);
+  it('跨到 48 小时（第 3 张浴票）：两个进程同时跑只记一条，24 小时那条被盖过、不再算待办；停机后一下子到 100 小时只记 96 小时那一张', async () => {
+    const runs = await Promise.all([sweep(48.5), sweep(48.5)]);
     expect(runs.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(2);
     const list = await ctx.sql<{ visitId: number; hours: number }[]>`
       SELECT visit_id, overtime_hours AS hours FROM visit_incidents WHERE kind = 'overtime' AND visit_id IN ${ctx.sql([first.id, second.id])} ORDER BY visit_id, overtime_hours`;
     expect(list.map((r) => [Number(r.visitId), r.hours])).toEqual([
-      [first.id, 12],
       [first.id, 24],
-      [second.id, 12],
+      [first.id, 48],
       [second.id, 24],
+      [second.id, 48],
     ]);
     const mine = (await todos()).filter((t) => t.visitId === first.id);
-    expect(mine.map((t) => t.overtimeHours)).toEqual([24]);
+    expect(mine.map((t) => t.overtimeHours)).toEqual([48]);
     const inc = await incidentsOf(first.id);
     expect(inc.filter((i) => i.kind === 'overtime').map((i) => [i.overtimeHours, isOpenTodo(i, inc, true)])).toEqual([
-      [12, false],
-      [24, true],
+      [24, false],
+      [48, true],
     ]);
-    // 一下子到 100 小时：只记 72 小时这一级
+    // 一下子到 100 小时：只记 96 小时这一张（第 5 张浴票），中间的 72 小时不补记
     expect(await sweep(100)).toBeGreaterThanOrEqual(2);
     const levels = await ctx.sql<{ hours: number }[]>`SELECT overtime_hours AS hours FROM visit_incidents WHERE kind = 'overtime' AND visit_id = ${first.id} ORDER BY id`;
-    expect(levels.map((l) => l.hours)).toEqual([12, 24, 72]);
+    expect(levels.map((l) => l.hours)).toEqual([24, 48, 96]);
   });
 
   it('超时提醒能指派、写处理结果（只写一次）；客人离店以后自动不算待办；页面上不能自己登记这一种', async () => {
-    const t72 = (await todos()).find((t) => t.visitId === first.id)!;
-    expect(t72.overtimeHours).toBe(72);
-    const assigned = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t72.id}/assign`, { assigneeId: ctx.clerkId });
+    const t96 = (await todos()).find((t) => t.visitId === first.id)!;
+    expect(t96.overtimeHours).toBe(96);
+    const assigned = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/assign`, { assigneeId: ctx.clerkId });
     expect(assigned.status, JSON.stringify(assigned.body)).toBe(200);
-    const resolved = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t72.id}/resolve`, { note: '客人续住，已提醒结账时间' });
+    const resolved = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '客人续住，已提醒结账时间' });
     expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t72.id}/resolve`, { note: '再写一次' })).status).toBe(409);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '再写一次' })).status).toBe(409);
     expect((await todos()).some((t) => t.visitId === first.id)).toBe(false);
     // 第二位结账离店：他的超时提醒不再算待办
     expect((await todos()).some((t) => t.visitId === second.id)).toBe(true);

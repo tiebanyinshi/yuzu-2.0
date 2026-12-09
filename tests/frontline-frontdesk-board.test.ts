@@ -83,10 +83,14 @@ describe('页头「高风险」与在店已登记的色标', () => {
     expect(highRiskCount(tags, NOW, { risk: { ...RULES.risk, stayHours: 0, amountCents: 0 } })).toBe(0);
   });
 
-  it('超 12 小时、高风险、外出、锁牌外出、有异常待办的要标；刚进店、什么都没有的不标', () => {
+  it('满 24 小时（第 2 张浴票，收银台改版 CX37 取代超 12 小时）、高风险、外出、锁牌外出、有异常待办的要标；刚进店、什么都没有的不标', () => {
     expect(visitMarked(visit(1), NOW, RULES)).toBe(false);
     expect(visitMarked(visit(1, { checkedInAt: hoursAgo(11.9) }), NOW, RULES)).toBe(false);
-    expect(visitMarked(visit(1, { checkedInAt: hoursAgo(12) }), NOW, RULES)).toBe(true);
+    // 不按在店时长算高风险（stayHours 0）时只看浴票：12 小时不再标，满 24 小时标
+    const noStayRisk = { risk: { ...RULES.risk, stayHours: 0 } };
+    expect(visitMarked(visit(1, { checkedInAt: hoursAgo(12) }), NOW, noStayRisk)).toBe(false);
+    expect(visitMarked(visit(1, { checkedInAt: hoursAgo(23.9) }), NOW, noStayRisk)).toBe(false);
+    expect(visitMarked(visit(1, { checkedInAt: hoursAgo(24) }), NOW, noStayRisk)).toBe(true);
     expect(visitMarked(visit(1, { amountCents: 200_000 }), NOW, RULES)).toBe(true);
     expect(visitMarked(visit(1, { awaySince: hoursAgo(0.5) }), NOW, RULES)).toBe(true);
     expect(visitMarked(visit(1, { awayLockUntil: hoursAgo(-1) }), NOW, RULES)).toBe(true);

@@ -420,7 +420,9 @@ export interface SettlementAnomaly {
     | 'member_detach'
     | 'member_pin_cancel'
     // CX23：团队负责人先离场的预授权（登记、做单、撤销）
-    | 'preauth';
+    | 'preauth'
+    // CX37：值班经理取消了一张浴票的超时提醒（写了原因）
+    | 'overtime_dismiss';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

@@ -790,6 +790,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       awayLockUntil: Date | null;
       awayLocked: boolean | null;
       openTodos: number | null;
+      overtimeDismissedHours: number | null;
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
@@ -812,6 +813,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            EXISTS (SELECT 1 FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
+           -- 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张浴票不再标红）
+           (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) AS overtime_dismissed_hours,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
            v.guest_category
@@ -860,6 +863,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           awayLockUntil: r.awayLockUntil ? new Date(r.awayLockUntil).toISOString() : null,
           awayLocked: !!r.awayLocked,
           openTodos: r.openTodos ?? 0,
+          overtimeDismissedHours: r.overtimeDismissedHours ?? 0,
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
           guestCategory: categoryOf(r.guestCategory ?? '', guestRules),
@@ -983,6 +987,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const backfill = normalizeMark(v.backfill);
   const deposits = await depositsOf(db, [v.id]);
   const awayLock = v.status === 'open' ? await awayLockOf(db, v.id) : null;
+  // 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张不再标红）
+  const [dismissed] = await db<{ hours: number | null }[]>`SELECT max(hours) AS hours FROM visit_overtime_dismissals WHERE visit_id = ${v.id}`;
 
   let group: VisitDetail['group'] = null;
   if (v.groupId) {
@@ -1199,6 +1205,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     lines,
     deposits,
     awayLock,
+    overtimeDismissedHours: Number(dismissed?.hours ?? 0),
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
     ...memberExtras,
@@ -1250,6 +1257,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'visit_pay_by',
     // 收银台改版 CX23：团队预授权（编号记在这个团的主手牌来访上）
     'team_preauth',
+    // 收银台改版 CX37：取消超时提醒，编号记在那次来访上
+    'overtime_dismiss',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

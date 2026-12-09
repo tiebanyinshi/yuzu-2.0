@@ -49,6 +49,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
   preauth: '预授权',
+  overtime_dismiss: '取消超时提醒',
 };
 
 /** 当前门店某一营业日的事实包（调用方在只读快照里调） */

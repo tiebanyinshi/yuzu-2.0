@@ -43,6 +43,8 @@ export const SENSITIVE_OP_KINDS = [
   'member_pin_cancel',
   // CX23：团队负责人先离场的预授权（登记、做单、撤销）
   'preauth',
+  // CX37：取消超时提醒（PENDING_DECISIONS「开发时补的默认值」：默认列进日报，待确认）
+  'overtime_dismiss',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
@@ -82,6 +84,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
   preauth: '预授权',
+  overtime_dismiss: '取消超时提醒',
 };
 
 export interface SensitiveOpItem {
@@ -157,7 +160,7 @@ function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
 }
 
-/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付）：只数笔数 */
+/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒……）：只数笔数 */
 export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set([
   'ticket_override',
   'visit_cancel',
@@ -168,6 +171,7 @@ export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set([
   'member_phone_attach',
   'member_detach',
   'member_pin_cancel',
+  'overtime_dismiss',
 ]);
 
 /** 一类一句（企业微信、日结页的小结共用）：「门票降档 3 笔，金额 ¥120.00」 */

@@ -213,16 +213,16 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepRoomWaits({ sql, config }, now);
     if (n > 0) log.info(`排队等房：留了 ${n} 间房`);
   });
-  // 超时提醒（8.1.17 BW-1）：在店到了 12 / 24 / 72 小时的客人，在「异常待办」里记一条（每一级只记一次，经办人「系统」）
+  // 超时提醒（8.1.17 BW-1；收银台改版 CX37 起按浴票）：每到一张新浴票开始（满 24、48……小时）在「异常待办」里记一条（每一张只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {
     const n = await sweepOvertimeReminders({ sql, config }, now);
     if (n > 0) log.info(`超时提醒：记了 ${n} 条`);
   });
   // 高风险提示（8.2.3，docs/V8223_FRONTDESK.md 第 5 条）：在店超过设定小时数、挂账超过设定金额的客人，按设定推给值班经理或店总（每位每样一次）
-  // 锁牌外出（8.2.7）：到时间（最多 4 小时）还锁着的自动解锁，推给值班经理一级
-  await step('锁牌外出到时间', '锁牌外出到时间的自动解锁失败，下一分钟重试', async () => {
+  // 锁牌外出到点（8.2.7；收银台改版 CX34 起不自动解锁）：限时外出到点还锁着的，通知值班经理一次（每把锁只通知一次）
+  await step('锁牌外出到时间', '锁牌外出到点的通知没发完，下一分钟重试', async () => {
     const n = await sweepAwayLocks({ sql, config }, now);
-    if (n > 0) log.info(`锁牌外出到时间：自动解锁 ${n} 张`);
+    if (n > 0) log.info(`锁牌外出到点：通知了 ${n} 张`);
   });
   // 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.45 去掉 8.3.28 的「外出逾期提醒」）
   // 收银申请（8.2.30）：24 小时没人处理的记失效并通知申请人

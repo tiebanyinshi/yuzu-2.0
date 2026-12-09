@@ -9,6 +9,7 @@ import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BillLine, type Bo
 import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
+import { awayDueMinutes } from '@shared/away-lock';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import { stayMinutes } from '../frontdesk/queries';
@@ -57,6 +58,10 @@ export const CMDS: readonly Cmd[] = [
   { id: 'ticket', name: '改票种', key: '' },
   { id: 'deposit', name: '押金', key: '' },
   { id: 'away', name: '锁牌外出', key: '' },
+  // 收银台改版 ⑤b（CX31、CX32、CX37）：外出清单、几个人一起外出、取消本次超时提醒（cashierDeskAway.ts）
+  { id: 'awayList', name: '外出清单', key: '' },
+  { id: 'awayGroup', name: '几人一起外出', key: '', alias: ['一起外出'] },
+  { id: 'overtime', name: '取消超时提醒', key: '' },
   { id: 'stay', name: '买单不离场', key: '⇧空格' },
   { id: 'benefit', name: '权益', key: '' },
   { id: 'gift', name: '发放签赠', key: '' },
@@ -77,7 +82,7 @@ export function cmdHit(c: Cmd, raw: string, word: string): boolean {
 }
 
 /** 这一单结账结果待确认时不能用的命令：都会再收（或退）客人的钱（CX47：先查回，不要再收钱） */
-export const LOCKED_CMDS: ReadonlySet<string> = new Set(['deposit', 'prepay', 'stay', 'refund', 'away', 'single', 'leave']);
+export const LOCKED_CMDS: ReadonlySet<string> = new Set(['deposit', 'prepay', 'stay', 'refund', 'away', 'awayGroup', 'single', 'leave']);
 /**
  * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
  * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
@@ -353,10 +358,11 @@ export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; ref: string 
 export const riskOf = (t: BoardTag, now: number, amountLimit: number = DEFAULT_GUEST_RULES.risk.amountCents): string[] => {
   const x = t.visit;
   if (!x) return [];
-  const over = overstayOf(stayMinutes(x.checkedInAt, now));
+  // CX37：到了新的一张浴票、值班经理没取消这一张的提醒才算；CX34：限时外出到点写「外出到点」
+  const over = overstayOf(stayMinutes(x.checkedInAt, now), x.overtimeDismissedHours);
   return [
-    ...(over ? [over.label] : []),
-    ...(x.awayLocked || x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
+    ...(over && !over.dismissed ? [over.label] : []),
+    ...(x.awayLocked || x.awayLockUntil ? [awayDueMinutes(x.awayLockUntil, now) === null ? '锁牌外出' : '外出到点'] : x.awaySince ? ['外出中'] : []),
     ...(x.openTodos > 0 ? [`异常待办 ${x.openTodos}`] : []),
     ...(amountLimit > 0 && x.amountCents >= amountLimit ? ['挂账多'] : []),
   ];

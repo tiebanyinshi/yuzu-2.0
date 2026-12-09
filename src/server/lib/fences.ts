@@ -206,6 +206,8 @@ export const FENCED_OPS = [
   'visit_pay_by',
   // 收银台改版 CX23（迁移 939）：团队预授权的登记、做单、撤销（编号记在 idempotency_keys，ref_id 是这个团的主手牌来访；登记的编号也记在 team_preauths.client_key）
   'team_preauth',
+  // 收银台改版 CX37（迁移 937）：取消超时提醒（编号记在 idempotency_keys，ref_id 是那次来访，也记在 visit_overtime_dismissals.client_key）
+  'overtime_dismiss',
   // 1206-05（迁移 872，Codex #291 第 1 轮）：排队等房（编号记在排队上 room_waits.client_key，不进 idempotency_keys）
   'room_wait',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）

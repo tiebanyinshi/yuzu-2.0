@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, ShieldAlert, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
-import { awayUntilText } from '@shared/away-lock';
+import { awayDueMinutes, awayUntilText } from '@shared/away-lock';
 import { tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { categoryMark, highRiskOf } from '@shared/frontdesk-v8223';
@@ -122,10 +122,10 @@ export function StatusChip({ tone, icon, children, className, title, testId }: {
 }
 
 /**
- * 超时在店的三级（8.1.15，docs/FRONTDESK_RISK_V8115.md 第 4.1 节）：超 12 小时黄、超 24 小时橙、超 72 小时红，
- * 都配文字与图标，不单靠颜色区分。原来的「超 6 小时」柚黄提示并进这三级，不到 12 小时不标。
+ * 超时在店（收银台改版 CX37 起按浴票，取代 8.1.15 的 12 / 24 / 72 小时三级）：每到一张新浴票开始（满 24、48……小时）标红「第 N 张浴票」，
+ * 在店与外出一样；值班经理取消了这一张的提醒以后改成灰底（字照写），下一张浴票开始时照旧标红。都配文字与图标，不单靠颜色区分
  */
-const OVERSTAY_TONE: Record<1 | 2 | 3, StatusTone> = { 1: 'yuzu', 2: 'ember', 3: 'clay' };
+const overstayTone = (dismissed: boolean): StatusTone => (dismissed ? 'neutral' : 'clay');
 
 /**
  * 一位在店客人现在的几样状态：超时在店、临时外出、有没处理完的异常待办；都没有时什么也不出。
@@ -137,14 +137,26 @@ export function VisitStatusChips({
   chipClass,
   testId,
 }: {
-  visit: { checkedInAt: string; awaySince: string | null; awayLockUntil?: string | null; awayLocked?: boolean; openTodos: number; guestCategory?: string; amountCents?: number };
+  visit: {
+    checkedInAt: string;
+    awaySince: string | null;
+    awayLockUntil?: string | null;
+    awayLocked?: boolean;
+    openTodos: number;
+    guestCategory?: string;
+    amountCents?: number;
+    /** CX37：值班经理取消过的超时提醒到第几小时 */
+    overtimeDismissedHours?: number;
+  };
   now: number;
   /** 每个小标另加的样式（手牌卡片底下排成整行的色带） */
   chipClass?: string;
   /** 浏览器用例用：三样分别是 `${testId}-overstay`、`-away`、`-todo` */
   testId?: string;
 }) {
-  const over = overstayOf(stayMinutes(visit.checkedInAt, now));
+  const over = overstayOf(stayMinutes(visit.checkedInAt, now), visit.overtimeDismissedHours);
+  // CX34：限时外出到点不自动解锁，变橙
+  const due = awayDueMinutes(visit.awayLockUntil ?? null, now);
   const rules = useGuestRules();
   const mark = categoryMark(visit.guestCategory, rules);
   const risk = visit.amountCents === undefined ? null : highRiskOf(stayMinutes(visit.checkedInAt, now), visit.amountCents, rules);
@@ -162,25 +174,25 @@ export function VisitStatusChips({
       )}
       {over && (
         <StatusChip
-          tone={OVERSTAY_TONE[over.level]}
+          tone={overstayTone(over.dismissed)}
           icon={<AlarmClock className="size-4 shrink-0" />}
           className={chipClass}
-          title={`在店 ${stayText(visit.checkedInAt, now)}`}
+          title={`在店 ${stayText(visit.checkedInAt, now)}，满 ${over.hours} 小时开始第 ${over.ticketNo} 张浴票${over.dismissed ? '（这一张的提醒值班经理已取消）' : '，请去看看客人、提醒结账或续时'}`}
           testId={testId && `${testId}-overstay`}
         >
           {over.label}
         </StatusChip>
       )}
       {visit.awayLocked || visit.awayLockUntil ? (
-        // 锁牌外出（8.2.7）：锁着期间不能挂账，到点自动解锁；8.3.28 起另有不限时外出（只能人工解锁）
+        // 锁牌外出（8.2.7）：锁着期间不能挂账；8.3.28 起另有不限时外出（只能人工解锁）；CX34 起限时的到点不自动解锁、变橙
         <StatusChip
-          tone="clay"
+          tone={due === null ? 'clay' : 'ember'}
           icon={<LockKeyhole className="size-4 shrink-0" />}
           className={chipClass}
-          title={`锁牌外出，${awayUntilText(visit.awayLockUntil ?? null, formatTime)}；锁着不能挂账，客人回来在收银台解锁`}
+          title={`锁牌外出，${awayUntilText(visit.awayLockUntil ?? null, formatTime)}${due === null ? '' : `，已到点 ${due} 分钟，不自动解锁`}；锁着不能挂账，客人回来在收银台解锁`}
           testId={testId && `${testId}-away-lock`}
         >
-          锁牌 {visit.awayLockUntil ? formatTime(visit.awayLockUntil) : '不限时'}
+          {due === null ? `锁牌 ${visit.awayLockUntil ? formatTime(visit.awayLockUntil) : '不限时'}` : `外出到点 ${formatTime(visit.awayLockUntil!)}`}
         </StatusChip>
       ) : (
         visit.awaySince && (
@@ -217,7 +229,7 @@ export function TagCard({
 }) {
   const v = tag.visit;
   const style = ZONE_STYLE[tag.zone];
-  const over = v ? overstayOf(stayMinutes(v.checkedInAt, now)) : null;
+  const over = v ? overstayOf(stayMinutes(v.checkedInAt, now), v.overtimeDismissedHours) : null;
   const out = outOf(tag);
   const state = v ? (v.awaySince ? '在店（临时外出）' : '在店') : tag.locked ? '锁定' : out ? TAG_SERVICE_LABELS[out] : '空闲';
   return (

@@ -90,6 +90,8 @@ export type FrontdeskOpType =
   | 'visit_pay_by'
   /** 团队负责人先离场的预授权登记、做单、撤销（收银台改版 CX23，对象是这个团的主手牌来访，在收银台） */
   | 'team_preauth'
+  /** 取消一张浴票的超时提醒（收银台改版 CX37，对象是那位客人的来访，在收银台；值班经理） */
+  | 'overtime_dismiss'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
   | 'room_wait';
 
@@ -159,6 +161,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'member_detach',
   'visit_pay_by',
   'team_preauth',
+  'overtime_dismiss',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -212,6 +215,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   member_detach: '撤下会员',
   visit_pay_by: '设 / 撤代付',
   team_preauth: '团队预授权',
+  overtime_dismiss: '取消超时提醒',
   room_wait: '排队等房',
 };
 

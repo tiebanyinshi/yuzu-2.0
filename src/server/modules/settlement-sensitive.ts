@@ -5,9 +5,11 @@
 //   · 新建协议单位是 CX75（③b）；没入账的钱挪作他用是 CX54（④b）；
 //     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）；
 //     预授权是 CX23（⑥，团队负责人先离场）：登记、做单、撤销各一行，登记那一行记金额。
+//   · ⑤b 加「取消超时提醒」（CX37，值班经理取消一张浴票的提醒，写了原因）：默认列进日报，待确认（PENDING_DECISIONS「开发时补的默认值」）。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
+import { BATH_TICKET_HOURS } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { SettlementAnomaly } from '@shared/types';
 import type { Db } from '../db';
@@ -225,6 +227,23 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
             description: `手牌 ${a.tagCode} 锁牌外出，没收预付 · ${a.staffName ?? ''}`,
           },
     );
+  }
+
+  // 取消超时提醒（CX37）：值班经理取消的那一张浴票、原因（这一天取消的）
+  const dismissals = await db<{ at: string; visitNo: string; tagCode: string; hours: number; reason: string; staffName: string }[]>`
+    SELECT d.created_at AS at, v.visit_no, t.code AS tag_code, d.hours, d.reason, s.display_name AS staff_name
+    FROM visit_overtime_dismissals d JOIN visits v ON v.id = d.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN staff s ON s.id = d.created_by
+    WHERE d.business_date = ${date} AND d.store_id = ${sid()} ORDER BY d.created_at, d.id`;
+  for (const d of dismissals) {
+    out.push({
+      kind: 'overtime_dismiss',
+      at: d.at,
+      docNo: d.visitNo,
+      memberName: null,
+      amount: null,
+      staffName: d.staffName,
+      description: `手牌 ${d.tagCode} 第 ${Number(d.hours) / BATH_TICKET_HOURS + 1} 张浴票（满 ${d.hours} 小时）的超时提醒取消了 · ${d.reason} · ${d.staffName}`,
+    });
   }
 
   // 扫码收款的退款：收款中没入账就整笔原路退回的；结账多扫自动退回的（CX52）；原路退失败、改成线下已退的

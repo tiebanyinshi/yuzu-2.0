@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）中间一栏：页签「消费明细 / 操作记录 / 历史账单」；结清、速查、补单台、收款时多出来的那几块也在这一栏。
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
+import type { ReactNode } from 'react';
 import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
 import { awayUntilText } from '@shared/away-lock';
 import { minutesText } from '@shared/benefits';
@@ -120,6 +121,7 @@ export function CashierDeskBill({
   codeOf,
   setRoomDlg,
   stream,
+  cover,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -202,9 +204,12 @@ export function CashierDeskBill({
   codeOf: (id: number) => string;
   /** 结账前提醒里的退房、结束使用框开着没有（开着时不认刷卡） */
   setRoomDlg: (open: boolean) => void;
+  /** 收银台改版 CX31：外出清单在中栏打开时盖住明细（关掉回到明细） */
+  cover?: ReactNode;
 }) {
   const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
   const mateStream = useMateStream(v, open, mates, stream, pickLine);
+  if (cover) return cover;
   return (
     <section className="flex min-h-0 min-w-0 flex-1 basis-[420px] flex-col rounded-[14px] border border-line bg-card" data-testid="bill-main">
       <div role="tablist" aria-label="中间面板" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-4 py-2">

@@ -470,6 +470,7 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   member_detach: { label: ANOMALY_LABELS.member_detach, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
   member_pin_cancel: { label: ANOMALY_LABELS.member_pin_cancel, tone: 'clay', icon: Lock, iconClass: 'bg-clay-soft text-clay' },
   preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  overtime_dismiss: { label: ANOMALY_LABELS.overtime_dismiss, tone: 'yuzu', icon: Hourglass, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
 };
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {

@@ -162,6 +162,9 @@ export type AuditAction =
   | 'tag_deposit_received'
   | 'tag_away_locked'
   | 'tag_away_unlocked'
+  // 收银台改版 CX34：限时外出到点（不解锁，通知值班经理一次）；CX37：值班经理取消一张浴票的超时提醒
+  | 'tag_away_due'
+  | 'overtime_reminder_dismissed'
   // 8.3.27 结账锁单、解锁（每张手牌一条，操作记录按来访读）
   | 'frontdesk_bill_locked'
   | 'frontdesk_bill_unlocked'
