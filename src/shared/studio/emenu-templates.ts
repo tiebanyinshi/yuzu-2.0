@@ -359,6 +359,17 @@ export function slotDefault(def: EmenuSlotDef, mode: EmenuSlotMode): EmenuSlotSp
   return slotSpot(resolveSlot(def, undefined), mode);
 }
 
+/**
+ * 整块等比缩放的块按高定大小：高夹在登记的一半到两倍半，宽按登记的比例从高算（不从上一次存的宽乘，
+ * 宽高各舍到 0.1 也不会一次次累积出比例误差、越过一半 / 两倍半的线；Antigravity #351 第 2 轮）
+ */
+export function scalableSize(def: EmenuSlotDef, mode: EmenuSlotMode, h: number): { w: number; h: number } {
+  const base = slotDefault(def, mode);
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const hh = r1(Math.min(base.h * 2.5, Math.max(base.h * 0.5, h)));
+  return { w: r1((hh * base.w) / base.h), h: hh };
+}
+
 /** 整块等比缩放的块在一档里放大了几倍（现在的宽 ÷ 登记的宽；没改过是 1）；别的块都是 1 */
 export function slotScale(s: ResolvedSlot, mode: EmenuSlotMode): number {
   if (!slotScalable(s.def)) return 1;

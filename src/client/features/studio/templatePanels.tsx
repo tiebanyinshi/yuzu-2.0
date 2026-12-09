@@ -17,7 +17,9 @@ import {
   EMENU_HEADER_LAYOUT,
   EMENU_HEADER_TEMPLATE,
   EMENU_SURFACE,
+  scalableSize,
   slotRatio,
+  slotScalable,
   resetLayoutTemplate,
   resetSlot,
   resetSlotIn,
@@ -475,7 +477,8 @@ export function SlotPanel({
                 max={250}
                 onChange={(v) => {
                   const h = (base.h * v) / 100;
-                  set({ w: round1(h * ratio), h: round1(h) }, 'size');
+                  // 菜单页整块等比缩放的块：宽从高按登记的比例算、夹在一半到两倍半（与画布上拉角同一个算法）
+                  set(slotScalable(def) ? scalableSize(def, mode, h) : { w: round1(h * ratio), h: round1(h) }, 'size');
                 }}
                 testId="studio-slot-scale"
               />
