@@ -623,6 +623,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '972_tech_prep_clock_kind.sql',
   '973_tech_prep_clock_kind_validate.sql',
   '980_room_auto_dirty.sql',
+  '990_room_terminal.sql',
+  '991_room_terminal_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

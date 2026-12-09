@@ -24,6 +24,7 @@ import {
   Megaphone,
   MessageSquareWarning,
   MonitorPlay,
+  TabletSmartphone,
   Printer,
   ReceiptText,
   ScanSearch,
@@ -152,6 +153,8 @@ const STORE_NAV: StoreNavDomain[] = [
       { to: '/crm/tech-board', label: '上钟轮播', icon: MonitorPlay, perm: ['technician.board', 'technician.dispatch', 'technician.announce'], when: (s) => s.technicians },
       // 技师管理（8.1.16 块 E，docs/TECHNICIANS_V8115.md）：技师名册、组别、班次与排班、休假；钟房的岗位能看、能替技师申请休假
       { to: '/crm/technicians', label: '技师管理', icon: IdCard, perm: ['technician.manage', 'technician.dispatch', 'technician.board'], when: (s) => s.technicians },
+      // 包房终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房平板的后台——在线、申请、呼叫、暂停、绑定
+      { to: '/crm/room-terminals', label: '包房终端', icon: TabletSmartphone, perm: ['technician.dispatch', 'technician.manage'], when: (s) => s.technicians },
     ],
   },
   {

@@ -36,7 +36,7 @@ import { StaffAuthDialog } from './StaffAuthDialog';
 import { useDebounced } from '../../lib/useDebounced';
 
 /** 专用账号（8.1.18，GW3）：不是组织里的岗位，照旧按旧岗位建 */
-const SPECIAL_ROLES = ['tablet', 'other_store', 'designer'] as const;
+const SPECIAL_ROLES = ['tablet', 'other_store', 'designer', 'room_terminal'] as const;
 type SpecialRole = (typeof SPECIAL_ROLES)[number];
 const isSpecial = (r: Role): r is SpecialRole => (SPECIAL_ROLES as readonly Role[]).includes(r);
 
@@ -70,8 +70,8 @@ function PositionBadges({ s }: { s: StaffRecord }) {
   return (
     <>
       <Badge
-        tone={s.role === 'backoffice' || s.role === 'other_store' ? 'lake' : s.role === 'clerk' || s.role === 'tablet' ? 'neutral' : 'yuzu'}
-        icon={s.role === 'tablet' ? <TabletSmartphone className="size-3" /> : undefined}
+        tone={s.role === 'backoffice' || s.role === 'other_store' ? 'lake' : s.role === 'clerk' || s.role === 'tablet' || s.role === 'room_terminal' ? 'neutral' : 'yuzu'}
+        icon={s.role === 'tablet' || s.role === 'room_terminal' ? <TabletSmartphone className="size-3" /> : undefined}
       >
         {isSpecial(s.role) ? ROLE_LABELS[s.role] : `旧岗位：${ROLE_LABELS[s.role]}`}
       </Badge>
@@ -305,13 +305,13 @@ export function StaffTab() {
                     </span>
                   )}
                   <div className="flex gap-1.5">
-                    {manageAll && s.active && s.role !== 'tablet' && (
+                    {manageAll && s.active && s.role !== 'tablet' && s.role !== 'room_terminal' && (
                       <Button size="sm" variant="ghost" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setPinTarget(s)} data-testid={`staff-pin-${s.username}`}>
                         点单密码
                       </Button>
                     )}
                     {/* 快捷授权关着（CQ4，8.3.50）时只给还有授权密码、权限卡的人留入口（收回、解绑） */}
-                    {manageAll && s.role !== 'tablet' && (QUICK_AUTH_ENABLED ? s.active || s.hasAuthCard : !!s.authPinSetAt || s.hasAuthCard) && (
+                    {manageAll && s.role !== 'tablet' && s.role !== 'room_terminal' && (QUICK_AUTH_ENABLED ? s.active || s.hasAuthCard : !!s.authPinSetAt || s.hasAuthCard) && (
                       <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-3.5" />} onClick={() => setAuthTarget(s)} data-testid={`staff-auth-${s.username}`}>
                         授权
                       </Button>
@@ -586,8 +586,8 @@ function StaffDialog({
       title={isNew ? '添加员工' : '编辑员工'}
       description={
         isNew
-          ? kind === 'special' && special === 'tablet'
-            ? '保存后会生成临时密码；在平板上用它登录、设好新密码，之后这台平板一直停在点餐页。'
+          ? kind === 'special' && (special === 'tablet' || special === 'room_terminal')
+            ? `保存后会生成临时密码；在平板上用它登录、设好新密码，之后这台平板一直停在${special === 'tablet' ? '点餐页' : '包房终端（先在「技师 → 包房终端」里绑房间）'}。`
             : '保存后会生成临时密码，员工首次登录时设置自己的密码。'
           : existing?.username
       }
@@ -658,6 +658,7 @@ function StaffDialog({
                 { value: 'tablet', label: '点餐平板' },
                 { value: 'other_store', label: '他店查询' },
                 { value: 'designer', label: '设计师' },
+                { value: 'room_terminal', label: '包房终端' },
               ]}
             />
             <p className="text-[12.5px] text-ink-3">{ROLE_HINTS[special]}</p>

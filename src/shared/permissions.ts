@@ -40,7 +40,7 @@
 
 import { applyAdjust, hasAllPermissions, positionDefaults, type PermissionAdjust, type PositionKey, type PositionOverrides } from './positions';
 
-export const ROLES = ['owner', 'store_manager', 'duty_manager', 'account_manager', 'clerk', 'backoffice', 'other_store', 'tablet', 'designer'] as const;
+export const ROLES = ['owner', 'store_manager', 'duty_manager', 'account_manager', 'clerk', 'backoffice', 'other_store', 'tablet', 'designer', 'room_terminal'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const DUTIES = ['stock', 'purchase', 'payable', 'approve', 'cost', 'request', 'legal', 'concierge', 'concierge_manager', 'kangmei'] as const;
@@ -340,6 +340,11 @@ export const PERMISSIONS = {
   'technician.announce': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
   // 回测整改 P09（回测 4-2）：技师上钟轮播（只读大屏），可单独授给值班经理、排位员
   'technician.board': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /**
+   * 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，只能打开包房终端、只能操作后台绑给它的那一间房。
+   * 只给「包房终端」设备账号（与店主，便于查看）；不进岗位的默认权限
+   */
+  'technician.roomTerminal': { roles: ['owner', 'room_terminal'] },
   /** 餐饮点单：按手牌给在店客人点菜（挂账）、催单、上菜（S5 第一步，待确认：前台岗位都能做；下单还要能挂账） */
   'dining.order': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   /** 8.1.37：餐饮台账（全店每道菜、金额、退菜）——以前点单的都能看、能导出，改成值班经理及以上与餐饮、康美、前厅负责人 */
@@ -703,6 +708,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'technician.phone': '看技师电话：技师管理、钟房里看技师的完整手机号（每次查看记审计）',
   'technician.announce': '上钟播报：看排位、手动叫号、由本机播报',
   'technician.board': '技师上钟轮播：只读大屏，看谁在上钟、上什么、排在哪',
+  'technician.roomTerminal': '包房技师终端：技师房里的平板，到房上钟、加钟、暂停计时、呼叫服务、提交换技师等申请（只能操作绑定的那间房）',
   'dining.order': '餐饮点单、催单、上菜',
   'dining.ledger': '餐饮台账：全店每道菜的明细、金额、退菜，导出',
   'dining.kitchen': '厨房出品屏：开始做、出餐、沽清',
@@ -794,6 +800,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'technician.phone',
       'technician.announce',
       'technician.board',
+      'technician.roomTerminal',
       'dining.order',
       'dining.ledger',
       'dining.kitchen',

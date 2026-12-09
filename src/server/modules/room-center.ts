@@ -92,6 +92,7 @@ import { restOnBed } from './room-center-rest';
 import { registerBatch } from './room-center-batch';
 import { loadRoomCenterRules } from './room-center-fees';
 import { autoDirtyDue, isWormholeType, roomDepartmentOf } from '@shared/room-center-rules';
+import { plannedEndIso } from '@shared/clockroom';
 
 // ───────────────────────── 房型（后台） ─────────────────────────
 
@@ -279,7 +280,8 @@ const sessionView = (s: SessionFact): RoomSessionView => ({
   minutes: s.minutes,
   status: s.status,
   startedAt: s.startedAt,
-  plannedEnd: s.startedAt && s.status === 'serving' ? new Date(new Date(s.startedAt).getTime() + s.minutes * 60_000).toISOString() : null,
+  // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长（正在暂停的算到此刻）
+  plannedEnd: s.status === 'serving' ? plannedEndIso(s, Date.now()) : null,
   endedAt: s.endedAt,
   amount: s.amount,
   unitPrice: s.unitPrice,

@@ -205,6 +205,13 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   dishes_imported: { label: '导入菜品', tone: 'ember' },
   // 8.1.15 房态中心
   room_center_register: { label: '房态中心 · 登记', tone: 'lake' },
+  room_terminal_bind: { label: '包房终端 · 绑定房间', tone: 'neutral' },
+  room_terminal_unbind: { label: '包房终端 · 解绑', tone: 'neutral' },
+  room_terminal_pause: { label: '包房终端 · 暂停计时', tone: 'yuzu' },
+  room_terminal_resume: { label: '包房终端 · 恢复计时', tone: 'lake' },
+  room_terminal_request: { label: '包房终端 · 提交钟房申请', tone: 'yuzu' },
+  room_terminal_request_handled: { label: '包房终端 · 钟房处理申请', tone: 'lake' },
+  room_terminal_call: { label: '包房终端 · 呼叫服务', tone: 'neutral' },
   room_center_extend: { label: '房态中心 · 续钟', tone: 'lake' },
   room_center_move: { label: '房态中心 · 换房', tone: 'yuzu' },
   room_center_checkout: { label: '房态中心 · 退房', tone: 'pine' },

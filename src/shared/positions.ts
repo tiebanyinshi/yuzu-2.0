@@ -144,6 +144,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'technician.dispatch': 'entry',
   'technician.announce': 'entry',
   'technician.board': 'entry',
+  'technician.roomTerminal': 'entry',
   // 看技师电话（技师 12.02）：门店管理者看，随部门负责人
   'technician.phone': 'dept',
   'dining.order': 'entry',
@@ -850,7 +851,7 @@ export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
 }
 
 /** 总经办成员的默认：除账号与基础数据外各列的全部权限，去掉只属于专用账号的几项 */
-const GMO_EXCLUDE: readonly Permission[] = ['member.lookup', 'studio.edit', 'location.report'];
+const GMO_EXCLUDE: readonly Permission[] = ['member.lookup', 'studio.edit', 'location.report', 'technician.roomTerminal'];
 function gmoDefaults(all: readonly Permission[]): Permission[] {
   const cols = positionOf('gmo').columns;
   return all.filter((p) => cols.includes(PERMISSION_COLUMN[p]) && !GMO_EXCLUDE.includes(p));

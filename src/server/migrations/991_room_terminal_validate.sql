@@ -1,0 +1,48 @@
+-- yuzu:no-transaction
+-- 990_room_terminal.sql 的外键与 CHECK 校验（新表没有旧数据；technician_sessions 的两列都是默认值，校验很快）。
+-- 风险已知：新表、新列没有旧数据，VALIDATE 不会失败。
+-- 回滚：docs/rollback/991_room_terminal_validate.down.sql。
+
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_store_id_fkey;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_staff_id_fkey;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_space_id_fkey;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_created_by_fkey;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_ended_by_fkey;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_note_check;
+ALTER TABLE room_terminals VALIDATE CONSTRAINT room_terminals_end_check;
+
+ALTER TABLE technician_sessions VALIDATE CONSTRAINT technician_sessions_paused_seconds_check;
+ALTER TABLE technician_sessions VALIDATE CONSTRAINT technician_sessions_paused_at_check;
+
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_store_id_fkey;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_session_id_fkey;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_terminal_id_fkey;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_paused_by_fkey;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_resumed_by_fkey;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_reason_check;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_note_check;
+ALTER TABLE technician_session_pauses VALIDATE CONSTRAINT technician_session_pauses_resume_check;
+
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_store_id_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_terminal_id_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_space_id_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_session_id_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_created_by_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_handled_by_fkey;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_kind_check;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_status_check;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_reason_check;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_detail_check;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_note_check;
+ALTER TABLE room_terminal_requests VALIDATE CONSTRAINT room_terminal_requests_handled_check;
+
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_store_id_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_terminal_id_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_space_id_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_created_by_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_acked_by_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_closed_by_fkey;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_target_check;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_status_check;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_note_check;
+ALTER TABLE room_service_calls VALIDATE CONSTRAINT room_service_calls_closed_check;

@@ -62,6 +62,7 @@ import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages'
 import { loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
 import { assertDesignatedIdle, assertNoBookingClash, conflictText, guestConflicts, remainingMinutes } from './room-center-conflicts';
 import { assertItemsFitRoom, claimRoomForItem, takeHeldRoom } from './room-waits';
+import { plannedEndMs } from '@shared/clockroom';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const expectedVersion = z.number('缺少房态版本号，请刷新页面后重试').int().min(0);
@@ -596,7 +597,8 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
     const line = input.itemId === undefined ? ext.line : { ...ext.line, itemId: input.itemId, quantity: 1, tier: input.tier };
     // CRM 房态 P02 需求 6（续钟 = 文档里的「续住」）：加的这一段（从这一钟计划下钟起）和这间房今天的预约重叠的拒绝
     const [added] = await tx<{ durationMinutes: number | null }[]>`SELECT duration_minutes FROM service_items WHERE id = ${line.itemId}`;
-    const base = s.startedAt ? Math.max(at.getTime(), new Date(s.startedAt).getTime() + s.minutes * 60_000) : at.getTime() + s.minutes * 60_000;
+    // 包房终端暂停计时（迁移 990）：正在暂停、暂停过的，计划下钟顺延暂停的时长
+    const base = s.startedAt ? Math.max(at.getTime(), plannedEndMs(s, at.getTime())!) : at.getTime() + s.minutes * 60_000;
     const perClock = added?.durationMinutes ?? (await loadClockroomRules(tx)).defaultMinutes;
     await assertNoBookingClash(tx, x, new Date(base), perClock * line.quantity, deps.config.timezone);
     const posted = await postChargesTx(tx, deps, ext.visitId, parse(PostInput, { clientKey: key, lines: [line], expectedTotal: input.expectedTotal }), { key, requestHash, backfill: null }, ctx, {
