@@ -484,6 +484,7 @@
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.60.md`](releases/v8.4.60.md)：v8.4.60 · CodeQL 清单：平面图 DXF 与 UI 工作台 SVG 的格式识别不再正则回溯，CI 令牌只读
 - [`releases/v8.4.64.md`](releases/v8.4.64.md)：v8.4.64 · 成本卡按店主样稿重做：各部门管各部门的板块，外联部填单换价与价格浮动
+- [`releases/v8.4.65.md`](releases/v8.4.65.md)：v8.4.65 · 包房技师终端第 1 批：技师房平板到房核对上钟、加钟、暂停计时、交钟房的申请、呼叫
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 - [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 
