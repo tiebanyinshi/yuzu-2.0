@@ -1,7 +1,6 @@
 // 代码整洁检查（8.1.3，scripts/check-code.mjs）：三条规则各自认得出该认的、放得过该放的；小程序线的文件不查；
 // 编译器没跑完（被信号终止、没有诊断却失败）不当成通过（Codex 验收 v8.1.12 报的那一条）
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error 脚本是 .mjs，没有类型声明
 import {
   compilerIncomplete,
   compilerProblems,
@@ -13,6 +12,7 @@ import {
   tapWithoutPosition,
   unusedFindings,
   wrongTerms,
+  // @ts-expect-error 脚本是 .mjs，没有类型声明（导入跨几行时写在 from 那一行的上面）
 } from '../scripts/check-code.mjs';
 
 describe('事务里没等结果的查询', () => {
