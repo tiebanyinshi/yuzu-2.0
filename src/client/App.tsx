@@ -454,6 +454,9 @@ const router = createBrowserRouter([
   { path: '/studio/:surface', element: <AuthGate shell="bare" />, children: [{ index: true, element: <StudioPage /> }] },
   // 手机界面（小程序、员工食堂）的预览（8.1.2）：按预览码画出当时的草稿，375 宽
   { path: '/studio-preview/:surface/:code', element: <AuthGate shell="bare" />, children: [{ index: true, element: <PhonePreviewPage /> }] },
+  // 成本卡系统（店主 2026-12-06；2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节）：整屏的页面，照样稿的顶栏与页签，不套 ERP 侧栏；
+  // 能看到哪些页签按后台「账号权限」里的成本卡权限（各部门的板块、外联部的填单换价、管理者的全部）
+  { path: '/erp/cost-cards', element: <AuthGate shell="bare" />, children: [{ index: true, element: <CostCardsPage /> }] },
   // 系统门户页（店主 2026-11-24）：打开网址先到这里选板块（CRM、ERP、WCP、Design）；自己有顶栏，不套门店的侧栏。
   // 店主 2026-11-24（docs/BOARDS.md 第 8 节）：门户就是首页 /，CRM 搬到 /crm；原来的 /portal 跳过来
   { path: '/', element: <AuthGate shell="bare" />, children: [{ index: true, element: <PortalPage /> }] },
@@ -498,8 +501,8 @@ const router = createBrowserRouter([
           { path: 'assets', element: <AssetsPage /> },
           // 布草洗涤（8.0.20）
           { path: 'linen', element: <LinenPage /> },
-          // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md）：建单 / 当日汇总 / 历史三个页签
-          { path: 'cost-cards/:tab?', element: <CostCardsPage /> },
+          // 成本卡系统 2026-12-09 起是整屏的页面（照店主样稿，不套 ERP 侧栏），在下面单独一条；以前的页签地址转过去
+          { path: 'cost-cards/:tab', element: <Navigate to="/erp/cost-cards" replace /> },
           { path: 'petty', element: <PettyPage /> },
           { path: 'petty/accounts', element: <PettyAccountsPage /> },
           // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
