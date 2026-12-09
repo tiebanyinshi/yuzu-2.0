@@ -24,6 +24,9 @@ export default defineConfig({
     outDir: fileURLToPath(new URL('./dist/client', import.meta.url)),
     emptyOutDir: true,
     chunkSizeWarningLimit: 900,
+    // 录好的柚子声音（canteen-kit 的 intro/voice、scan-voice）不内联成 data: 地址：几 KB 的短句默认会被内联，
+    // 页面的内容安全策略只放行本机与 blob: 的音频（src/server/app.ts 的 PAGE_CSP），改成生效以后 data: 的放不出来
+    assetsInlineLimit: (file) => (/\.(mp3|m4a|ogg|wav)$/i.test(file) ? false : undefined),
   },
   server: {
     host: true,

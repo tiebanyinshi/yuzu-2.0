@@ -3,6 +3,8 @@
 //     这个人停用了、没有这位员工、照片里没找到二维码；已经打过卡「打过卡啦！」；不在开饭时间「现在不是开饭时间！」；
 //   · 删掉的几种不出声：手动登记成功、没网先记下、别的原因没登记上（不说成「陌生人」）、打开播报时那一句。
 
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { faceErrorVoice, faceMissVoice, SCAN_VOICE, SCAN_VOICE_KEYS, SCAN_VOICE_LINES, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey } from '../src/client/canteen-kit/scan-voice';
 
@@ -43,6 +45,12 @@ describe('扫码后柚子念哪一句（店主 2026-12-09）', () => {
     expect(SCAN_VOICE_LINES).toHaveLength(SCAN_VOICE_KEYS.length);
     for (const k of SCAN_VOICE_KEYS) expect(SCAN_VOICE_LINES[scanVoiceIndex(k)]).toBe(SCAN_VOICE[k]);
     expect(SCAN_VOICE_RECORDED).toHaveLength(SCAN_VOICE_KEYS.length);
+  });
+
+  it('每一句都有录好的声音、目录里没有多出来的（店主 2026-12-09：安卓终端没有中文朗读，少一句录音那一句就念不出来）', () => {
+    for (const k of SCAN_VOICE_KEYS) expect(SCAN_VOICE_RECORDED[scanVoiceIndex(k)], k).toBeTruthy();
+    const files = readdirSync(fileURLToPath(new URL('../src/client/canteen-kit/scan-voice', import.meta.url)));
+    for (const f of files) expect(SCAN_VOICE_KEYS as string[], f).toContain(f.replace(/\.(mp3|m4a|ogg|wav)$/, ''));
   });
 });
 
