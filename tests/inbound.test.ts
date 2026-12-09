@@ -152,6 +152,49 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
     });
     expect(noPrice.status).toBe(400);
   });
+
+  // 重点观察：关联采购单另加的行绕过库管入库开关与采购单控量控价；到期 2027-03-09；来源 Issue #332 ib7-po-extra-line-bypasses-direct-receipt-off-and-po-limits
+  it('关联采购单另加的行（基线 #332）：不能是采购单里有的物料（绕过采购单价与未到数量）；库管入库关掉后不能另加；采购单带出的行照收', async () => {
+    const [a, c] = [mats[0]!, mats[5]!];
+    const po = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+      clientKey: randomUUID(),
+      supplierId,
+      orderDate: today,
+      approveNow: true,
+      lines: [{ materialId: a.id, purchaseQtyMilli: q(10), priceCents: 500 }],
+    });
+    expect(po.status, JSON.stringify(po.body)).toBe(201);
+    const poLineA = (po.body.po.lines as { id: number; materialId: number }[]).find((l) => l.materialId === a.id)!.id;
+    const post = (lines: Record<string, unknown>[]) =>
+      api(ctx.app, keeper, 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, purchaseOrderId: po.body.po.id, lines });
+    const fromPo = (n: number) => ({ materialId: a.id, poLineId: poLineA, deliveredMilli: q(n), acceptedMilli: q(n), shelf: shelfA });
+    const n = await docCount();
+    const before = await stock(a.id);
+    // 采购单的物料另加一行：手填 1 分、数量超过采购单——拒收，整单不保存
+    const dup = await post([fromPo(10), { materialId: a.id, poLineId: null, deliveredMilli: q(20), acceptedMilli: q(20), priceCents: 1, shelf: shelfB }]);
+    expect(dup.status, JSON.stringify(dup.body)).toBe(422);
+    expect(dup.body.error.code).toBe('PO_LINE_REQUIRED');
+    const only = await post([{ materialId: a.id, poLineId: null, deliveredMilli: q(30), acceptedMilli: q(30), priceCents: 1, shelf: shelfB }]);
+    expect(only.body.error.code).toBe('PO_LINE_REQUIRED');
+    expect(await docCount()).toBe(n);
+    expect(await stock(a.id)).toBe(before);
+
+    const settings = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/settings')).body;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/settings', { ...settings, directReceipt: false })).body.directReceipt).toBe(false);
+    try {
+      // 库管入库关着：采购单以外的物品不能另加
+      const extra = await post([fromPo(2), { materialId: c.id, poLineId: null, deliveredMilli: q(1), acceptedMilli: q(1), priceCents: 250, shelf: shelfB }]);
+      expect(extra.status, JSON.stringify(extra.body)).toBe(422);
+      expect(extra.body.error.code).toBe('DIRECT_RECEIPT_OFF');
+      expect(await docCount()).toBe(n);
+      // 只收采购单带出的行照旧
+      const ok = await post([fromPo(2)]);
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      expect(await stock(a.id)).toBe(before + q(2));
+    } finally {
+      await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/settings', { ...settings, directReceipt: true });
+    }
+  });
 });
 
 describe('P03 批量入库与逐行校验', () => {

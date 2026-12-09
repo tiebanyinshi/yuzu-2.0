@@ -64,4 +64,24 @@ describe('收银台新建协议单位（CX75）', () => {
     expect(group!.items[1]!.description).toContain('ERP 建');
     expect(group!.items.every((i) => i.amount === null && i.staffName === '测试店主')).toBe(true);
   });
+
+  // 重点观察：新建协议单位的档案与审计分两次写；到期 2027-03-09；来源 Issue #332 cx75-split-account-and-audit-write
+  it('建档与审计在同一个事务里（基线 #332）：审计写不进去时档案也不留，日报不会漏一个没审计的单位', async () => {
+    // 让这一个编码的审计写失败（测试库里临时加触发器，结束时删掉）
+    await ctx.sql.unsafe(`
+      CREATE OR REPLACE FUNCTION test_fail_ar_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action = 'ar_unit' AND NEW.detail->>'code' = 'CX75X' THEN RAISE EXCEPTION 'audit down'; END IF; RETURN NEW; END $$`);
+    await ctx.sql.unsafe(`CREATE TRIGGER test_fail_ar_audit BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION test_fail_ar_audit()`);
+    try {
+      const res = await api(ctx.app, ctx.owner, 'POST', '/api/erp/receivables/accounts', { code: 'CX75X', name: '审计写不进去的单位', creditLimitCents: 100_000, from: 'checkout' });
+      expect(res.status, JSON.stringify(res.body)).not.toBe(201);
+      expect(await ctx.sql`SELECT id FROM ar_accounts WHERE code = 'CX75X'`).toHaveLength(0);
+    } finally {
+      await ctx.sql.unsafe(`DROP TRIGGER IF EXISTS test_fail_ar_audit ON audit_logs`);
+      await ctx.sql.unsafe(`DROP FUNCTION IF EXISTS test_fail_ar_audit()`);
+    }
+    // 审计恢复后同一个编码能建（没有留下半截档案占着编码）
+    const again = await api(ctx.app, ctx.owner, 'POST', '/api/erp/receivables/accounts', { code: 'CX75X', name: '审计写不进去的单位', creditLimitCents: 100_000, from: 'checkout' });
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+  });
 });

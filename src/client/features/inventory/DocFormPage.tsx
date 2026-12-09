@@ -671,6 +671,13 @@ function DocForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [po.data, form.purchaseOrderId]);
 
+  /** 选的物品在关联的采购单里、那一行还没在单上（删掉后又想收）：接回采购单那一行，按采购单单价 */
+  const poLineFor = (m: Material): Partial<LineDraft> => {
+    if (!form.purchaseOrderId || po.data?.id !== form.purchaseOrderId) return {};
+    const pl = po.data.lines.find((x) => x.materialId === m.id && !form.lines.some((l) => l.poLineId === x.id));
+    return pl ? { poLineId: pl.id, price: pl.priceCents == null ? '' : centsToInput(pl.priceCents) } : {};
+  };
+
   // ── 逐行计算 ──
   const rows: Row[] = form.lines.map((l): Row => {
     const m = materials.get(l.materialId);
@@ -742,6 +749,11 @@ function DocForm({
         accepted = l.acceptedTouched ? resolveQty(l.accepted, m) : delivered;
         price = pl ? (pl.priceCents ?? null) : parseYuan(l.price);
         errorText = delivered.error ?? accepted.error;
+        // 关联采购单后另加的行（IB7）：不能是采购单里有的物料（绕过采购单价与未到数量），库管入库关着时不能另加（服务端同样核对）
+        if (!pl && form.purchaseOrderId && po.data?.id === form.purchaseOrderId) {
+          if (po.data.lines.some((x) => x.materialId === m.id)) errorText = '这个物品在采购单里，请在采购单带出的那一行收';
+          else if (!data.directReceipt) errorText = '库管入库已关：采购单以外的物品不能另加，请让采购补开采购单';
+        }
         if (pl) {
           // 称重物料按实际称重收货，可以比订购数量多出容差（v0.7.13）
           const cap = m.weighed ? pl.baseQtyMilli + Math.floor((pl.baseQtyMilli * data.weighTolerancePct) / 100) : pl.baseQtyMilli;
@@ -1407,7 +1419,7 @@ function DocForm({
                   canCreate={can('inventory.master')}
                   returnTo={location.pathname + location.search}
                   initialQuery={pendingQuery}
-                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelf: defaultShelf(m) })}
+                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelf: defaultShelf(m), ...poLineFor(m) })}
                 />
               </div>
             )}
