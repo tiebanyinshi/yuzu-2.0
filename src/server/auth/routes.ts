@@ -253,10 +253,15 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
     const weak = checkPasswordStrength(newPassword);
     if (weak) throw badRequest(weak, { field: 'newPassword' });
     if (newPassword === currentPassword) throw badRequest('新密码不能与当前密码相同', { field: 'newPassword' });
+    // 核对当前密码与登录共用一份错误次数（CodeQL #27，2026-12-09）：拿到一个登录着的页面，也不能借改密码一直试密码；
+    // 错满了这个账号在这个地址的登录一起锁，换着两个入口试也是同一份次数
+    checkLock(req.actor.username, req.ip);
     const [row] = await sql<{ passwordHash: string }[]>`SELECT password_hash FROM staff WHERE id = ${req.actor.id}`;
     if (!row || !(await verifyPassword(currentPassword, row.passwordHash))) {
+      recordFailure(req.actor.username, req.ip);
       throw badRequest('当前密码不正确', { field: 'currentPassword' });
     }
+    clearFailures(req.actor.username, req.ip);
     const hash = await hashPassword(newPassword);
     await sql.begin(async (tx) => {
       await tx`UPDATE staff SET password_hash = ${hash}, must_change_password = false, updated_at = now() WHERE id = ${req.actor.id}`;
