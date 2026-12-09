@@ -147,7 +147,9 @@ describe('日报加的几类（CX70）', () => {
       noKitchen: true,
     });
     expect(nd.status, JSON.stringify(nd.body)).toBe(200);
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/member`, { memberId: m.id })).status).toBe(200);
+    // 收银台改版 CX60：挂会员要刷卡（给这位会员发一张卡）
+    await ctx.sql`INSERT INTO member_cards (card_no, member_id, issued_by, client_key, request_hash) VALUES ('CX70BIND01', ${m.id}, ${ctx.ownerId}, ${randomUUID()}, 'test')`;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/member`, { via: 'card', cardNo: 'CX70BIND01' })).status).toBe(200);
     const total = (await preview([v.id])).totalAmount;
     const done = await settle(ctx.clerk, [v.id], total, [{ method: 'wallet', memberId: m.id, amount: total, expectedSplit: { principal: total, bonus: 0 } }]);
     const rows = await anomalies();
