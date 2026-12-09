@@ -7,6 +7,7 @@ import {
   floatingQueries,
   inlineTypeImports,
   keyHitsWithoutCompare,
+  lightButtonWithoutFill,
   runNode,
   staleTechGrades,
   tapWithoutPosition,
@@ -156,6 +157,27 @@ describe('点按热区 .tap 带定位', () => {
     ].join('\n');
     const found = tapWithoutPosition(code) as { line: number }[];
     expect(found.map((f) => f.line)).toEqual([1, 6]);
+  });
+});
+
+describe('浅色字、浅色描边的按钮写明底色（2026-12-09 饭堂终端「重新打开摄像头」在 QQ 浏览器上是白块）', () => {
+  it('<button> 开标签里有 text-paper / border-paper / …-white 却没有 bg- 的认出来；写了底色（含条件里的、bg-transparent）、深色字、不是按钮的放过', () => {
+    const code = [
+      `<button className="tap relative h-14 rounded-xl border-2 border-paper/80 px-6 text-[20px] font-bold" data-testid="terminal-face-cam-retry">`,
+      `<button className="tap relative h-14 rounded-xl bg-paper px-8 text-[20px] font-bold text-ink">`,
+      `<button`,
+      `  type="button"`,
+      `  onClick={() => setOpen((n) => !n)}`,
+      `  className={cn('flex items-center text-paper/60 hover:bg-white/6', on ? 'h-11' : 'size-11')}`,
+      `>`,
+      `<button className={cn('tap relative text-paper', on ? 'bg-pine' : 'bg-clay')}>`,
+      `<button className="text-paper bg-transparent hover:text-white">`,
+      `<button className="tap relative border border-line text-ink-2">`,
+      `<Link className="tap relative text-paper/60" to="/x">`,
+      `<span className="text-white">`,
+    ].join('\n');
+    const found = lightButtonWithoutFill(code) as { line: number }[];
+    expect(found.map((f) => f.line)).toEqual([1, 3]);
   });
 });
 
