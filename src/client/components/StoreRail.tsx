@@ -221,7 +221,7 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
           title={expanded ? '收起成一列图标' : '展开成带分组的侧栏'}
           data-testid="nav-mode-toggle"
           className={cn(
-            'flex shrink-0 items-center rounded-[12px] text-paper/60 transition-colors hover:bg-white/6 hover:text-paper',
+            'flex shrink-0 items-center rounded-[12px] bg-transparent text-paper/60 transition-colors hover:bg-white/6 hover:text-paper',
             expanded ? 'h-11 flex-1 gap-2.5 px-3 text-[13px] font-semibold' : 'size-11 justify-center',
           )}
         >

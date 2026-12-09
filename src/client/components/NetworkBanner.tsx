@@ -121,7 +121,7 @@ export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork
         >
           刷新
         </button>
-        <button type="button" onClick={() => setSnoozedUpdate(true)} className="tap relative h-7 rounded-full px-2 text-[12.5px] font-semibold text-paper/75 hover:text-paper">
+        <button type="button" onClick={() => setSnoozedUpdate(true)} className="tap relative h-7 rounded-full bg-transparent px-2 text-[12.5px] font-semibold text-paper/75 hover:text-paper">
           稍后
         </button>
       </div>

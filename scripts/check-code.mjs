@@ -8,6 +8,8 @@
 //      没带的在触屏上（平板、商米）外扩层按最近的定位祖先铺开，盖住整列、别的按钮点不到（8.4.5 后厨格子，CI 平板竖屏用例点不到；VERIFICATION 第 6 节）。
 //   6. 锁里按操作编号查到就返回、不核对内容（2026-12-09 验收 P1；VERIFICATION 第 6 节）：服务端事务里 tx`SELECT 一列 FROM … WHERE client_key = …`
 //      紧跟「查到了就 return」的不许，要连请求摘要或关键字段一起取出来比，不一样的拒绝。
+//   7. 写了浅色字或浅色描边（text-paper / border-paper / …-white）的 <button> 自己写明底色（bg-…，透明的写 bg-transparent）：
+//      商米终端的 QQ 浏览器上没写底色的按钮画成白底，深底上的浅色字整个看不见（2026-12-09 饭堂终端「重新打开摄像头」；VERIFICATION 第 6 节）。
 // 第 1 条顺带就是类型检查（CI 里不再单独跑一遍 npm run typecheck）：编译器没跑完——被信号终止（内存不够被系统杀掉）、
 // 退出码不是 0 却一条诊断也没有——算检查没做完，照样不过，不当成「没查出问题」。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 的 classify 认作小程序线自己的）不查，由小程序线决定什么时候接上。
@@ -201,6 +203,38 @@ export function tapWithoutPosition(code) {
 }
 
 /**
+ * 浅色字、浅色描边的按钮没写底色：页面代码里每个 <button 的开标签（到同一层的 > 为止）里，所有引号里的样式合起来看，
+ * 有 text-paper / border-paper / text-white / border-white（可带 /透明度）却没有一个 bg- 开头的（带 hover: 之类前缀的不算）。返回 [{ line, text }]
+ */
+export function lightButtonWithoutFill(code) {
+  const found = [];
+  const light = /^(text|border)-(paper|white)(\/\d+)?$/;
+  for (const m of code.matchAll(/<button(?=[\s>])/g)) {
+    // 找开标签的结尾：花括号外的 >；引号里的不算
+    let depth = 0;
+    let end = m.index + m[0].length;
+    const strings = [];
+    for (; end < code.length; end++) {
+      const c = code[end];
+      if (c === '"' || c === "'" || c === '`') {
+        const close = code.indexOf(c, end + 1);
+        if (close < 0) break;
+        strings.push(code.slice(end + 1, close));
+        end = close;
+      } else if (c === '{') depth++;
+      else if (c === '}') depth--;
+      else if (c === '>' && depth === 0) break;
+    }
+    const toks = strings.flatMap((t) => t.split(/\s+/));
+    if (toks.some((t) => light.test(t)) && !toks.some((t) => t.startsWith('bg-'))) {
+      const line = code.slice(0, m.index).split('\n').length;
+      found.push({ line, text: (strings.find((t) => t.split(/\s+/).some((x) => light.test(x))) ?? '').slice(0, 80) });
+    }
+  }
+  return found;
+}
+
+/**
  * 用例里建技师用了已经没有的等级（main 红过一次：#331 把等级收成专业 / 资深两档，同时合进来的 #333 用例还写着旧的 standard，2026-12-08）：
  * 用例、浏览器用例里调 /api/admin/technicians 的那几行带的 grade 要在 src/shared/technicians.ts 的 TECH_GRADES 里（故意用旧的那一行写「旧等级」）。返回 [{ line, text }]
  */
@@ -235,6 +269,7 @@ function main() {
   const typeImports = [];
   const terms = [];
   const taps = [];
+  const unfilled = [];
   const grades = techGrades();
   const staleGrades = [];
   const keyHits = [];
@@ -254,6 +289,7 @@ function main() {
       for (const f of inlineTypeImports(code, rel)) typeImports.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of wrongTerms(code)) terms.push(`${rel}:${f.line}  ${f.text}`);
       if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of tapWithoutPosition(code)) taps.push(`${rel}:${f.line}  ${f.text}`);
+      if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of lightButtonWithoutFill(code)) unfilled.push(`${rel}:${f.line}  ${f.text}`);
       if (grades.length && (rel.startsWith('tests/') || rel.startsWith('e2e'))) for (const f of staleTechGrades(code, grades)) staleGrades.push(`${rel}:${f.line}  ${f.text}`);
     }
   }
@@ -262,6 +298,10 @@ function main() {
     problems.push(`锁里按操作编号查到就返回、不核对内容 ${keyHits.length} 处（连请求摘要或关键字段一起取出来比，不一样的 409；docs/VERIFICATION.md 第 6 节 2026-12-09）：\n  ${keyHits.join('\n  ')}`);
   if (typeImports.length) problems.push(`只用到类型的导入 ${typeImports.length} 处（改成 import type { … }）：\n  ${typeImports.join('\n  ')}`);
   if (taps.length) problems.push(`点按热区 .tap 没带定位 ${taps.length} 处（同一串样式里加 relative，见 styles.css 的 .tap）：\n  ${taps.join('\n  ')}`);
+  if (unfilled.length)
+    problems.push(
+      `浅色字、浅色描边的按钮没写底色 ${unfilled.length} 处（同一个开标签里加 bg-…，透明的写 bg-transparent；QQ 浏览器上没写底色的按钮是白底，docs/VERIFICATION.md 第 6 节 2026-12-09）：\n  ${unfilled.join('\n  ')}`,
+    );
   if (staleGrades.length) problems.push(`用例里建技师用了已经没有的等级 ${staleGrades.length} 处（docs/VERIFICATION.md 第 6 节 2026-12-08）：\n  ${staleGrades.join('\n  ')}`);
   if (terms.length) problems.push(`名词没统一 ${terms.length} 处（docs/CONVENTIONS.md「名词」）：\n  ${terms.join('\n  ')}`);
 
@@ -270,7 +310,7 @@ function main() {
     process.exit(1);
   }
   console.log(
-    '✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、用例里的技师等级都还在、锁里按操作编号查到的都核对了内容（小程序线的目录不查）',
+    '✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、浅色字的按钮写明底色、用例里的技师等级都还在、锁里按操作编号查到的都核对了内容（小程序线的目录不查）',
   );
 }
 
