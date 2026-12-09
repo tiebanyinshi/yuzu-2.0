@@ -55,7 +55,7 @@ import {
   isComponentScreen,
   makeComponentFrom,
   geometryRules,
-  growTextBox,
+  patchTextNode,
   insertNode,
   makeEllipse,
   makeFrame,
@@ -944,8 +944,7 @@ export function StudioPage() {
                 change((d) => {
                   // 字长了框跟着长（只长不缩），不折到下一行、不被裁掉
                   const f = findNode(d, screen, id);
-                  const grow = f && f.node.type === 'text' && !f.flow ? growTextBox(f.node, text, def.size.w) : null;
-                  return updateNodes(d, screen, { [id]: { text, ...grow } });
+                  return f ? updateNodes(d, screen, { [id]: patchTextNode(f.node, { text }, def.size.w, !!f.flow) }) : d;
                 }, `${id}.inline`)
               }
               onInlineDone={() => setInlineId(null)}

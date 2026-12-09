@@ -276,6 +276,16 @@ export const EMENU_ALL_TEMPLATES: Readonly<Record<string, EmenuTemplateDef>> = {
 /** 顶栏里只能等比缩放的块（字标、图标、手牌）：宽高比 */
 export const headerSlotRatio = (def: EmenuSlotDef): number | null => (def.kind === 'logo' || def.kind === 'icon' || def.kind === 'tag' ? def.w / def.h : null);
 
+/**
+ * 整块等比缩放的文字块（8.4.x，品牌部《电子菜单工作台需求汇总》需求 3(6)「所有元素都能调整大小」）：文字陈列的一行、
+ * 竖排小标题、封面大标题。里面的字是排好的一组，拉大小就是整块按比例放大缩小（像顶栏的字标），宽、高按登记的比例一起存；
+ * 平板上按「现在的宽 ÷ 登记的宽」整块放大（slotScale）。最小一半、最大两倍半，与顶栏一样。
+ */
+export const slotScalable = (def: EmenuSlotDef): boolean => def.kind === 'row' || def.kind === 'title' || def.kind === 'coverTitle';
+
+/** 只能等比缩放的块的宽高比（顶栏的字标、图标、手牌，菜单页的行、竖排小标题、封面大标题）；其余给 null */
+export const slotRatio = (def: EmenuSlotDef): number | null => headerSlotRatio(def) ?? (slotScalable(def) ? def.w / def.h : null);
+
 export type EmenuSlotMode = 'design' | 'big';
 
 /** 一块在一档里的位置；bottom 是放大一档里「下沿贴线、往上长」的文字块（这时 y 不算数） */
@@ -347,6 +357,14 @@ export function slotSpot(s: ResolvedSlot, mode: EmenuSlotMode): EmenuSlotSpot {
 /** 这一块在设计稿原样 / 放大一档里的位置（照登记的，没加改动） */
 export function slotDefault(def: EmenuSlotDef, mode: EmenuSlotMode): EmenuSlotSpot {
   return slotSpot(resolveSlot(def, undefined), mode);
+}
+
+/** 整块等比缩放的块在一档里放大了几倍（现在的宽 ÷ 登记的宽；没改过是 1）；别的块都是 1 */
+export function slotScale(s: ResolvedSlot, mode: EmenuSlotMode): number {
+  if (!slotScalable(s.def)) return 1;
+  const base = slotDefault(s.def, mode).w;
+  const k = base > 0 ? slotSpot(s, mode).w / base : 1;
+  return Math.abs(k - 1) < 0.0005 ? 1 : k;
 }
 
 export const findSlotDef = (layout: string, key: string): EmenuSlotDef | undefined => (EMENU_ALL_TEMPLATES as Record<string, EmenuTemplateDef | undefined>)[layout]?.slots.find((s) => s.key === key);
@@ -460,10 +478,10 @@ export function resetLayoutTemplate(doc: StudioDoc, layout: string): StudioDoc {
 
 /** 能藏起来的块：照片、特写图、小标题、介绍（菜名、价格、加号所在的文字块不能藏：藏了客人点不了） */
 export const slotHideable = (def: EmenuSlotDef) => def.kind === 'photo' || def.kind === 'title' || def.kind === 'intro' || def.kind === 'coverTitle';
-/** 能改宽的块：照片、文字、介绍（竖排小标题、封面标题、文字陈列的一行只能挪） */
+/** 能改宽的块：照片、文字、介绍；能等比缩放的（宽高一起）：顶栏的字标、图标、手牌，菜单页的行、竖排小标题、封面大标题（8.4.x 起） */
 export const slotResizable = (def: EmenuSlotDef): { w: boolean; h: boolean } => {
   // 顶栏（8.1.6）：字标、图标、手牌等比缩放（宽高一起），分类那一块只改宽
-  if (def.kind === 'logo' || def.kind === 'icon' || def.kind === 'tag') return { w: true, h: true };
+  if (slotRatio(def) !== null) return { w: true, h: true };
   if (def.kind === 'cats') return { w: true, h: false };
   return { w: def.kind === 'photo' || def.kind === 'text' || def.kind === 'intro', h: def.kind === 'photo' };
 };

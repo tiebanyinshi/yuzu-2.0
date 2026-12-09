@@ -4,7 +4,7 @@
 //     黄的（warn）提醒一下：英文没填、字和底色对比不够、能点的块缩得太小、图片太大、整块在画布外面。
 
 import { isFlow, STUDIO_LIMITS, walkNodes, type StudioAction, type StudioBlockNode, type StudioColor, type StudioDoc, type StudioNode } from './format';
-import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotSpot, type EmenuSlotDef } from './emenu-templates';
+import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
 import { findPartDef } from './emenu-edit';
 import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
@@ -37,6 +37,18 @@ function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templa
     if (p.bottom !== undefined && (mode === 'design' || slot.big?.bottom === undefined)) err(`「${slot.label}」${mode === 'design' ? '原样一档' : ''}没有「下沿」这一项`);
     if (p.bottom !== undefined && p.y !== undefined) err(`「${slot.label}」的上沿、下沿只能定一个`);
     if (p.gap !== undefined && slot.kind !== 'cats') err(`「${slot.label}」没有「间距」这一项`);
+  }
+  // 整块等比缩放的块（8.4.x：文字陈列的一行、竖排小标题、封面大标题）：宽高按登记的比例，最小缩到一半、最大放到两倍半
+  if (slotScalable(slot) && [o.design, o.big].some((p) => p?.w !== undefined || p?.h !== undefined)) {
+    const s = resolveSlot(slot, o);
+    for (const mode of ['design', 'big'] as const) {
+      const p = slotSpot(s, mode);
+      const base = slotSpot(resolveSlot(slot, undefined), mode);
+      const name = `「${slot.label}」${mode === 'big' ? '（放大一档）' : ''}`;
+      if (p.h > 0 && Math.abs(p.w / p.h / (slot.w / slot.h) - 1) > 0.02) err(`${name}只能等比缩放`);
+      const k = p.w / base.w;
+      if (k < 0.5 - 1e-6 || k > 2.5 + 1e-6) err(`${name}最小缩到一半、最大放到两倍半`);
+    }
   }
   for (const [key, part] of Object.entries(o.parts ?? {})) {
     const pd = findPartDef(slot, key);

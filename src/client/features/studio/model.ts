@@ -321,24 +321,43 @@ export const TEXT_PRESETS = [
 ] as const;
 export type TextPresetKey = (typeof TEXT_PRESETS)[number]['key'];
 
-/** 一段字大约占多宽多高（设计稿像素）：汉字按一个字号宽、字母数字按半个多，最宽的那一行定宽 */
-export function textBoxFor(text: string, size: number, lineHeight: number): { w: number; h: number } {
+/**
+ * 一段字大约占多宽多高（设计稿像素）：汉字与全角标点按一个字号宽、字母数字按半个多（中点「·」在中文字体里是全角的，按一个字），
+ * 字距（letterSpacing，按字号的倍数）每个字加一份，最宽的那一行定宽
+ */
+export function textBoxFor(text: string, size: number, lineHeight: number, letterSpacing = 0): { w: number; h: number } {
   const lines = text.split('\n');
-  const width = (line: string) => [...line].reduce((sum, ch) => sum + (/[\u0000-\u024f]/.test(ch) ? 0.58 : 1), 0);
+  const width = (line: string) => [...line].reduce((sum, ch) => sum + (/[\u0000-\u00b6\u00b8-\u024f]/.test(ch) ? 0.58 : 1) + letterSpacing, 0);
   const widest = Math.max(1, ...lines.map(width));
   return { w: round1(Math.min(900, Math.max(60, widest * size + 12))), h: round1(Math.max(size, lines.length * size * lineHeight) + 4) };
 }
 
 /**
- * 在画布上改字时框跟着字长（8.4.x）：放不下就加宽、加高（只长不缩，设计师拉过的大小不会被改小），最宽到页面右边。
- * 给回要改的宽高；不用改给 null。
+ * 改字时框跟着字长（8.4.x）：在画布上就地改、在右侧改文字、字号、行高、字距都走这里。放不下就加宽、加高
+ * （只长不缩，设计师拉过的大小不会被改小），最宽到页面右边。给回要改的宽高；不用改给 null。
  */
-export function growTextBox(node: { x: number; w: number; h: number; size: number; lineHeight: number }, text: { zh: string; en: string }, pageW: number): { w: number; h: number } | null {
-  const bz = textBoxFor(text.zh, node.size, node.lineHeight);
-  const be = textBoxFor(text.en, node.size, node.lineHeight);
+export function growTextBox(
+  node: { x: number; w: number; h: number; size: number; lineHeight: number; letterSpacing?: number },
+  text: { zh: string; en: string },
+  pageW: number,
+): { w: number; h: number } | null {
+  const bz = textBoxFor(text.zh, node.size, node.lineHeight, node.letterSpacing ?? 0);
+  const be = textBoxFor(text.en, node.size, node.lineHeight, node.letterSpacing ?? 0);
   const w = Math.min(Math.max(node.w, bz.w, be.w), Math.max(node.w, pageW - node.x));
   const h = Math.max(node.h, bz.h, be.h);
   return w > node.w + 0.05 || h > node.h + 0.05 ? { w: round1(w), h: round1(h) } : null;
+}
+
+/** 右侧改了文字块的这几项时框要不要跟着长（颜色、对齐这些不改大小） */
+export const TEXT_GROW_KEYS = ['text', 'size', 'lineHeight', 'letterSpacing', 'font', 'weight'] as const;
+
+/** 文字块改了 patch 以后的样子：改到字的大小或内容时框跟着长（自动排列里的不动：大小由排列定） */
+export function patchTextNode<T extends { type: string; x: number; w: number; h: number }>(node: T, patch: Partial<T>, pageW: number, inFlow: boolean): T {
+  const next = { ...node, ...patch };
+  if (inFlow || next.type !== 'text' || !TEXT_GROW_KEYS.some((k) => k in patch)) return next;
+  const t = next as unknown as { x: number; w: number; h: number; size: number; lineHeight: number; letterSpacing?: number; text: { zh: string; en: string } };
+  const grow = growTextBox(t, t.text, pageW);
+  return grow ? { ...next, ...grow } : next;
 }
 
 /** 按现成样子做一段字：text 是左边输入框里打的（没打就用样子自带的示例字），放在 (cx, cy) 为中心的地方 */
@@ -347,8 +366,8 @@ export function makePresetText(key: TextPresetKey, cx: number, cy: number, t: To
   const size = opts.phone ? Math.round((p.size * 2) / 3) : p.size;
   const zh = opts.zh?.trim() ? opts.zh : p.zh;
   const en = opts.zh?.trim() ? (opts.en ?? '').trim() : opts.en?.trim() || p.en;
-  const bz = textBoxFor(zh, size, p.lineHeight);
-  const be = textBoxFor(en || zh, size, p.lineHeight);
+  const bz = textBoxFor(zh, size, p.lineHeight, p.letterSpacing);
+  const be = textBoxFor(en || zh, size, p.lineHeight, p.letterSpacing);
   const b = { w: Math.max(bz.w, be.w), h: Math.max(bz.h, be.h) };
   const node = makeText(cx - b.w / 2, cy - b.h / 2, zh, t, size);
   return {

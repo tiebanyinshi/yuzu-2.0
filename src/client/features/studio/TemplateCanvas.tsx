@@ -28,6 +28,8 @@ import {
   EMENU_HEADER_MID,
   findPartDef,
   headerSlotRatio,
+  slotRatio,
+  slotScalable,
   partEdit,
   partMove,
   resolveSlot,
@@ -440,6 +442,15 @@ export function TemplateCanvas({
     const can = resizable(s);
     const h = d.handle!;
     const put = (next: Partial<EmenuSlotSpot>) => live.push(editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync)));
+    // 菜单页的行、竖排小标题、封面大标题（8.4.x，需求 3(6)）：拉角整块等比缩放，对角在画布上不动。按画布上看到的框算
+    // （放大一档里行与小标题又放大了 1.35 倍，封面标题的框是字的宽），放大了几倍就把存的宽高乘几倍、左上角跟着换算
+    if (slotScalable(s.def) && d.spot.h > 0 && d.box.h > 0) {
+      const base = slotSpot(resolveSlot(s.def, undefined), mode);
+      const n = ratioResize(d.box, d.box.h * (base.h / d.spot.h), d.box.w / d.box.h, h, dx, dy);
+      const f = n.h / d.box.h;
+      put({ x: round1(n.x - (d.box.x - d.spot.x) * f), y: round1(n.y - (d.box.y - d.spot.y) * f), w: round1(d.spot.w * f), h: round1(d.spot.h * f) });
+      return;
+    }
     // 顶栏的字标、图标、手牌：拉角等比缩放（对角不动）；字标还能拉上下边（对边不动），宽跟着按比例。最小一半、最大两倍半
     const ratio = headerSlotRatio(s.def);
     if (ratio !== null) {
@@ -503,7 +514,7 @@ export function TemplateCanvas({
   const handles: Handle[] =
     !sel || sel.hidden || sel.locked || !can || selPart
       ? []
-      : headerSlotRatio(sel.def) !== null
+      : slotRatio(sel.def) !== null
         ? sel.def.kind === 'logo'
           ? LOGO_HANDLES
           : CORNERS

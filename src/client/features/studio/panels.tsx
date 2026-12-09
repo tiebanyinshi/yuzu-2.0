@@ -61,6 +61,7 @@ import {
   makeText,
   moveOutOfFrame,
   nodeLabel,
+  patchTextNode,
   renameComponent,
   round1,
   screenOf,
@@ -1055,7 +1056,8 @@ export function PropsPanel({
     onChange((d) => {
       const next = structuredClone(d);
       const x = findNode(next, screen, n.id);
-      if (x) x.list[x.index] = { ...x.node, ...patch } as StudioNode;
+      // 改到字的内容或大小：框跟着字长（只长不缩），字不被裁掉
+      if (x) x.list[x.index] = patchTextNode(x.node, patch, surface.size.w, !!x.flow) as StudioNode;
       return next;
     }, `${n.id}.${key}`);
   const ratio = n.h > 0 ? n.w / n.h : 1;

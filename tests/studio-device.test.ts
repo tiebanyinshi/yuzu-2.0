@@ -4,6 +4,14 @@ import { describe, expect, it } from 'vitest';
 import type { EmenuDishView, EmenuMenu } from '@shared/emenu';
 import {
   checkStudioDoc,
+  EMENU_TEMPLATES,
+  resolveSlot,
+  setSlotSpot,
+  slotRatio,
+  slotResizable,
+  slotScale,
+  slotScalable,
+  validateStudioDoc,
   DEFAULT_EMENU_DEVICE,
   defaultStudioDoc,
   deviceStage,
@@ -16,7 +24,7 @@ import {
   type StudioEmenuCatalog,
 } from '@shared/studio';
 import { catalogTotals, dishGaps, dropPages, hiddenByView, stalePages, viewTotals } from '../src/client/features/studio/menuSync';
-import { makePresetText, TEXT_PRESETS, textBoxFor } from '../src/client/features/studio/model';
+import { makePresetText, patchTextNode, TEXT_PRESETS, textBoxFor } from '../src/client/features/studio/model';
 
 describe('目标设备', () => {
   it('默认是 11 寸 2388 × 1668、264 ppi；不认识的编号回到默认', () => {
@@ -190,3 +198,65 @@ describe('后台菜单与画布核对', () => {
     expect(dropPages(next, ['1-1']).pages).toBeUndefined();
   });
 });
+
+describe('右侧改字时框跟着长（核对时发现：字号调到 48 号后「暖」字被裁掉）', () => {
+  const node = { type: 'text', x: 376, y: 160, w: 140, h: 45.6, size: 32, lineHeight: 1.3, letterSpacing: 0.04, text: { zh: '冬季限定·暖', en: 'Winter' } };
+  it('改字号、字距、文字：框按字长宽、长高；只长不缩', () => {
+    const big = patchTextNode(node, { size: 48 }, 1024, false);
+    // 6 个字（「·」在中文字体里是全角）、每字加 0.04 的字距：48 × 6.24 + 12
+    expect(big.w).toBeCloseTo(311.5, 0);
+    expect(big.h).toBeGreaterThanOrEqual(48 * 1.3);
+    expect(patchTextNode(big, { size: 20 }, 1024, false)).toMatchObject({ w: big.w, h: big.h });
+    expect(patchTextNode(node, { letterSpacing: 0.5 }, 1024, false).w).toBeGreaterThan(node.w);
+    expect(patchTextNode(node, { text: { zh: '冬季限定·暖暖暖暖', en: '' } }, 1024, false).w).toBeGreaterThan(node.w);
+  });
+  it('只改颜色、对齐不动框；自动排列里的不动（大小由排列定）；最宽到页面右边', () => {
+    expect(patchTextNode(node, { color: '#000000' } as never, 1024, false)).toMatchObject({ w: 140, h: 45.6 });
+    expect(patchTextNode(node, { size: 48 }, 1024, true)).toMatchObject({ w: 140, h: 45.6 });
+    expect(patchTextNode({ ...node, x: 900 }, { size: 48 }, 1024, false).w).toBe(140);
+  });
+  it('字距、中点算进宽度', () => {
+    expect(textBoxFor('··', 40, 1).w).toBe(92);
+    expect(textBoxFor('汉字', 40, 1, 0.1).w).toBe(round(2.2 * 40 + 12));
+  });
+});
+
+describe('菜单页的行、竖排小标题、封面大标题能整块等比缩放（需求 3(6)）', () => {
+  const def = (layout: keyof typeof EMENU_TEMPLATES, key: string) => EMENU_TEMPLATES[layout].slots.find((s) => s.key === key)!;
+  const errorsOf = (d: StudioDoc) => validateStudioDoc(d).map((i) => i.message);
+  it('三种块都能等比缩放（宽高一起），照片、文字照旧', () => {
+    for (const [layout, key] of [
+      ['list_text', 'r0'],
+      ['list_text', 'title'],
+      ['cover', 'title'],
+    ] as const) {
+      const d = def(layout, key);
+      expect(slotScalable(d)).toBe(true);
+      expect(slotRatio(d)).toBeCloseTo(d.w / d.h, 6);
+      expect(slotResizable(d)).toEqual({ w: true, h: true });
+    }
+    expect(slotScalable(def('cover', 'photo'))).toBe(false);
+    expect(slotResizable(def('cover', 'text'))).toEqual({ w: true, h: false });
+  });
+  it('没改过放大倍数是 1（平板与原来逐像素一样）；改了宽高按「现在的宽 ÷ 登记的宽」放大，放大一档没改时跟着', () => {
+    const r0 = def('list_text', 'r0');
+    expect(slotScale(resolveSlot(r0, undefined), 'design')).toBe(1);
+    expect(slotScale(resolveSlot(r0, undefined), 'big')).toBe(1);
+    const d = setSlotSpot(defaultStudioDoc('emenu'), 'list_text', 'r0', 'design', { w: 348, h: 111 });
+    const s = resolveSlot(r0, d.templates!.list_text!.r0);
+    expect(slotScale(s, 'design')).toBeCloseTo(1.5, 6);
+    expect(slotScale(s, 'big')).toBeCloseTo(1.5, 6);
+    expect(slotScale(resolveSlot(def('cover', 'photo'), { design: { w: 600 } }), 'design')).toBe(1);
+    expect(errorsOf(d)).toEqual([]);
+  });
+  it('核对拦下：不按比例、比一半小或比两倍半大', () => {
+    const d0 = defaultStudioDoc('emenu');
+    expect(errorsOf(setSlotSpot(d0, 'list_text', 'r0', 'design', { w: 300 }))).toEqual(expect.arrayContaining([expect.stringContaining('「第 1 行」只能等比缩放')]));
+    expect(errorsOf(setSlotSpot(d0, 'cover', 'title', 'design', { w: 1440, h: 216 }))).toEqual(expect.arrayContaining([expect.stringContaining('「分类大标题」最小缩到一半、最大放到两倍半')]));
+    expect(errorsOf(setSlotSpot(d0, 'list_text', 'title', 'big', { w: 20, h: 55 }))).toEqual([]);
+  });
+});
+
+function round(v: number) {
+  return Math.round(v * 10) / 10;
+}
