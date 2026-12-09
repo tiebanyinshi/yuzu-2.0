@@ -63,10 +63,11 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   patrol_point: 'point',
   // 布草单据（8.0.20）：返回那张单
   linen_doc: 'doc',
-  // 成本卡（迁移 880）：建卡返回那张卡，出单返回那一单
+  // 成本卡（迁移 880）：建卡返回那张卡，出单返回那一单；新增原料、改价（迁移 883）返回那样原料
   cost_card: 'card',
   cost_card_issue: 'issue',
-  cost_card_void: 'card',
+  cost_item: 'item',
+  cost_item_price: 'item',
   // 开票申请（8.0.21）：返回那张申请
   invoice_request: 'request',
   // 网银流水导入（8.0.21）：返回那次导入
@@ -108,6 +109,9 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
 };
 /** 返回里这个字段就是 refId（数字） */
 const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
+  // 成本卡（迁移 883）：删除成本卡、删除原料返回那一个的编号
+  cost_card_void: 'id',
+  cost_item_delete: 'id',
   // 手牌批量添加：返回那一次生成的编号（重提成功也要刷新手牌池）
   hand_tag_generate: 'opId',
   // OA-14 建群：返回那个会话的编号

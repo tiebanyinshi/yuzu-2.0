@@ -1,250 +1,286 @@
-// 成本卡系统第一批（docs/COST_CARDS.md，迁移 880）：原料货架的单价口径、建卡快照、重发只建一张、一键出单（跨板块、只记成本不扣库存）、
-// 作废、历史与导出、权限（三个部门的员工岗位默认能建卡）、结果待确认的查回与作废。
+// 成本卡系统（2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节，迁移 883）：
+// 权限按板块（各部门只管自己板块的卡）、外联部填单换价（原料与采购价是成本卡自己的）、建单按此刻的采购价算、改价后按现价重算、
+// 一键出单（出过的还能再出）、删除（只删自己建的，管理者能删别人的）、转交记录、结果待确认的查回与作废、管理者看板。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { lineCostCents } from '../src/shared/cost-cards';
+import { itemLineCents, itemRefCents, type CostCard, type CostItem } from '../src/shared/cost-cards';
 import { FENCED_OPS } from '../src/server/lib/fences';
-import { todayIn } from '../src/server/modules/inventory/common';
+import type { PositionKey } from '../src/shared/positions';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
-let today: string;
-let chef: string;
-let tech: string;
-let chefId: number;
+let chef: string; // 出品部员工：餐饮板块
+let waiter: string; // 餐饮部员工：餐饮板块
+let tech: string; // 康美部员工：康美板块
+let buyer: string; // 外联部员工：填单换价
 let bizDate = '';
-const mat: Record<string, number> = {};
+const item: Record<string, CostItem> = {};
+const addItem = (body: Record<string, unknown>, cookie = buyer, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/erp/cost-cards/items', { clientKey, ...body });
 const card = (body: Record<string, unknown>, cookie = chef, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/erp/cost-cards', { clientKey, ...body });
 const issue = (cardIds: number[], cookie = chef, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/erp/cost-cards/issues', { clientKey, cardIds });
+const reprice = (id: number, priceCents: number, expectedPriceCents: number, cookie = buyer, clientKey = randomUUID()) =>
+  api(ctx.app, cookie, 'PUT', `/api/erp/cost-cards/items/${id}/price`, { clientKey, priceCents, expectedPriceCents });
+const cardsOn = async (cookie: string, date = bizDate): Promise<CostCard[]> => (await api(ctx.app, cookie, 'GET', `/api/erp/cost-cards/cards?date=${date}`)).body;
 
 beforeAll(async () => {
   ctx = await setup();
-  today = todayIn(ctx.config.timezone);
-  chefId = await createStaff(ctx.sql, { username: 'cc-chef', displayName: '王师傅', role: 'clerk', position: 'kitchen.staff', password: PASSWORD, mustChangePassword: false });
-  await createStaff(ctx.sql, { username: 'cc-tech', displayName: '技师小美', role: 'clerk', position: 'kangmei.staff', password: PASSWORD, mustChangePassword: false });
-  chef = await login(ctx.app, 'cc-chef');
-  tech = await login(ctx.app, 'cc-tech');
-  // 牛肉：1 斤 = 500 g，参考价 40 元 / 斤（没入库过，按参考价起算：每 g 8 分）；精油：没有参考价（还没有成本）
-  for (const [code, name, unit, factor, price] of [
-    ['CC01', '牛肉', 'g', 500_000, 4000],
-    ['CC02', '土豆', 'g', 500_000, 150],
-    ['CC03', '精油', 'ml', 100_000, null],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {
-      code,
-      name,
-      category: '原料',
-      inventoryUnit: unit,
-      purchaseUnit: '斤',
-      purchaseFactorMilli: factor,
-      decimals: 0,
-      ...(price === null ? {} : { refPriceCents: price }),
-    });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-    mat[name] = r.body.id;
-  }
+  const hire = async (username: string, displayName: string, position: PositionKey) => {
+    await createStaff(ctx.sql, { username, displayName, role: 'clerk', position, password: PASSWORD, mustChangePassword: false });
+    return login(ctx.app, username);
+  };
+  chef = await hire('cc-chef', '王师傅', 'kitchen.staff');
+  waiter = await hire('cc-waiter', '小何', 'dining.staff');
+  tech = await hire('cc-tech', '技师小美', 'kangmei.staff');
+  buyer = await hire('cc-buyer', '外联小曾', 'outreach.staff');
 }, 60_000);
 afterAll(async () => ctx?.close());
 
-describe('成本卡', () => {
-  it('岗位默认权限：出品部、康美部员工能进；没有岗位权限的店员不能', async () => {
-    expect((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/options')).status).toBe(200);
-    expect((await api(ctx.app, tech, 'GET', '/api/erp/cost-cards/options')).status).toBe(200);
-    const [pos] = await ctx.sql<
-      { n: number }[]
-    >`SELECT count(*)::int AS n FROM position_suggestions WHERE permission = 'costcard.create' AND position_key IN ('dining.staff', 'ent.staff', 'kangmei.staff', 'kitchen.staff')`;
-    expect(pos!.n).toBe(4);
+describe('成本卡：权限按板块', () => {
+  it('岗位建议权限：餐饮、出品部是餐饮板块，娱乐、康美各自的板块；外联部与总经办填单换价；「建卡」与餐饮、出品负责人的「全部」都没有了', async () => {
+    const rows = await ctx.sql<{ positionKey: string; permission: string }[]>`
+      SELECT position_key, permission FROM position_suggestions WHERE permission LIKE 'costcard.%' ORDER BY position_key, permission`;
+    const of = (p: string) => rows.filter((r) => r.permission === p).map((r) => r.positionKey);
+    expect(of('costcard.create')).toEqual([]);
+    expect(of('costcard.dining')).toEqual(['dining.lead', 'dining.staff', 'gmo', 'kitchen.lead', 'kitchen.staff']);
+    expect(of('costcard.ent')).toEqual(['ent.lead', 'ent.staff', 'gmo']);
+    expect(of('costcard.kangmei')).toEqual(['gmo', 'kangmei.lead', 'kangmei.staff']);
+    expect(of('costcard.daily')).toEqual(['gmo']);
+    expect(of('costcard.price')).toEqual(['gmo', 'outreach.lead', 'outreach.staff']);
+    expect(of('costcard.all')).toEqual(['gmo']);
   });
 
-  it('原料货架：单价 = 移动平均成本，没入库过的按参考价起算；没参考价的标成没有成本；我的板块按岗位推', async () => {
-    const o = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/options')).body;
-    const beef = o.materials.find((m: { id: number }) => m.id === mat['牛肉']);
-    expect(beef.unitCostE4).toBe(80_000); // 4000 分 / 500 g = 8 分 / g
-    expect(o.materials.find((m: { id: number }) => m.id === mat['精油']).unitCostE4).toBeNull();
-    expect(o.myBoard).toBe('dining');
-    expect(o.people.dining.map((p: { name: string }) => p.name)).toContain('王师傅');
-    expect(o.people.kangmei.map((p: { name: string }) => p.name)).toContain('技师小美');
-    expect((await api(ctx.app, tech, 'GET', '/api/erp/cost-cards/options')).body.myBoard).toBe('kangmei');
+  it('外联部只进填单换价（能看原料、改价），看不到、建不了成本卡；业务部门看不到换价流水、改不了价', async () => {
+    expect((await api(ctx.app, buyer, 'GET', '/api/erp/cost-cards/options')).status).toBe(200);
+    expect((await api(ctx.app, buyer, 'GET', '/api/erp/cost-cards/prices')).status).toBe(200);
+    expect((await api(ctx.app, buyer, 'GET', '/api/erp/cost-cards/days')).status).toBe(403);
+    expect((await api(ctx.app, buyer, 'GET', '/api/erp/cost-cards/cards?date=2026-01-01')).status).toBe(403);
+    expect((await card({ board: 'dining', name: 'x', lines: [{ itemId: 1, qtyMilli: 1000 }] }, buyer)).status).toBe(403);
+    expect((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/prices')).status).toBe(403);
+    expect((await addItem({ board: 'dining', name: '牛肉', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 6000 }, chef)).status).toBe(403);
+    // 没有任何成本卡权限的岗位（前厅部员工）进不来
+    await createStaff(ctx.sql, { username: 'cc-front', displayName: '前台小林', role: 'clerk', position: 'front.staff', password: PASSWORD, mustChangePassword: false });
+    expect((await api(ctx.app, await login(ctx.app, 'cc-front'), 'GET', '/api/erp/cost-cards/options')).status).toBe(403);
+  });
+});
+
+describe('成本卡：填单换价（原料）', () => {
+  it('新增原料：四个板块各一份；按件的称呼默认「个」；同板块重名拒绝，别的板块可以；同一个编号重发只建一样，内容不同拒绝', async () => {
+    for (const [key, body] of [
+      ['牛肉', { board: 'dining', name: '牛肉', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 6000 }],
+      ['土豆', { board: 'dining', name: '土豆', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 350 }],
+      ['生抽', { board: 'dining', name: '生抽', unit: 'ml', pack: '瓶', sizeMilli: 500_000, priceCents: 800 }],
+      ['鸡蛋', { board: 'dining', name: '鸡蛋', unit: 'pc', pack: '板', sizeMilli: 30_000, priceCents: 2400 }],
+      ['精油', { board: 'kangmei', name: '精油', unit: 'ml', pack: '瓶', sizeMilli: 100_000, priceCents: 12000 }],
+      ['毛巾', { board: 'kangmei', name: '毛巾', unit: 'pc', pack: '条', sizeMilli: 1000, priceCents: 1500, pcLabel: '条' }],
+    ] as const) {
+      const r = await addItem(body);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      item[key] = r.body.item;
+    }
+    expect(item['鸡蛋']).toMatchObject({ pcLabel: '个', unit: 'pc' });
+    expect(item['牛肉']).toMatchObject({ pcLabel: '', sizeMilli: 500_000, priceCents: 6000 });
+    expect((await addItem({ board: 'dining', name: ' 牛肉 ', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 5000 })).body.error.code).toBe('ITEM_NAME_TAKEN');
+    const other = await addItem({ board: 'ent', name: '牛肉', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 6000 });
+    expect(other.status).toBe(200);
+    const key = randomUUID();
+    const body = { board: 'daily', name: '牙刷', unit: 'pc', pack: '包', sizeMilli: 50_000, priceCents: 2500, pcLabel: '支' };
+    const first = await addItem(body, buyer, key);
+    expect((await addItem(body, buyer, key)).body).toMatchObject({ replayed: true, item: { id: first.body.item.id } });
+    expect((await addItem({ ...body, priceCents: 2600 }, buyer, key)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    // 数据库兜底：名称、单位等建好后不改
+    await expect(ctx.sql`UPDATE cost_items SET name = '改名' WHERE id = ${item['牛肉']!.id}`).rejects.toThrow();
   });
 
-  let beefId = 0;
-  it('建卡：服务端按此刻单价算出快照；同一个编号重发只建一张，内容不同拒绝', async () => {
+  it('看得到的原料：业务部门只看自己板块的，外联部看四个板块', async () => {
+    const names = async (cookie: string) => ((await api(ctx.app, cookie, 'GET', '/api/erp/cost-cards/options')).body.items as CostItem[]).map((i) => `${i.board}:${i.name}`);
+    expect(await names(chef)).toEqual(['dining:牛肉', 'dining:土豆', 'dining:生抽', 'dining:鸡蛋']);
+    expect(await names(tech)).toEqual(['kangmei:精油', 'kangmei:毛巾']);
+    expect(await names(buyer)).toEqual(expect.arrayContaining(['dining:牛肉', 'ent:牛肉', 'kangmei:精油', 'daily:牙刷']));
+  });
+
+  it('折算单价：克、毫升按每 100，件按每件', () => {
+    expect(itemRefCents(item['牛肉']!)).toBe(1200); // ¥60 / 500g → ¥12.00 / 100g
+    expect(itemRefCents(item['生抽']!)).toBe(160);
+    expect(itemRefCents(item['鸡蛋']!)).toBe(80); // ¥24 / 30 个 → ¥0.80 / 个
+    expect(itemLineCents(250_000, 6000, 500_000)).toBe(3000);
+    expect(itemLineCents(1_000, 1, 3_000)).toBe(0); // 不到半分舍掉
+    expect(itemLineCents(1_500, 1, 1_000)).toBe(2); // 半分进一
+  });
+});
+
+describe('成本卡：建单、出单、删除、转交', () => {
+  let beefCard: CostCard;
+  it('建单：服务端按此刻的采购价算每行与合计；同一个编号重发只建一张，内容不同拒绝', async () => {
     const key = randomUUID();
     const body = {
       board: 'dining',
       name: '黄焖牛肉',
-      madeByStaffId: chefId,
       lines: [
-        { materialId: mat['牛肉'], qtyMilli: 250_000, lossBp: 1000 },
-        { materialId: mat['土豆'], qtyMilli: 150_000 },
+        { itemId: item['牛肉']!.id, qtyMilli: 250_000 },
+        { itemId: item['土豆']!.id, qtyMilli: 150_000 },
+        { itemId: item['生抽']!.id, qtyMilli: 20_000 },
       ],
     };
     const r = await card(body, chef, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    const expected = lineCostCents(250_000, 1000, 80_000) + lineCostCents(150_000, 0, 3_000);
-    expect(expected).toBe(2200 + 45);
-    expect(r.body.card).toMatchObject({ board: 'dining', name: '黄焖牛肉', madeByName: '王师傅', baseTotalCents: expected, costIncomplete: false });
-    bizDate = r.body.card.businessDate;
-    expect(r.body.card.cardNo).toMatch(/^CB\d{8}-\d{4}$/);
-    beefId = r.body.card.id;
-    const again = await card(body, chef, key);
-    expect(again.body).toMatchObject({ replayed: true, card: { id: beefId } });
+    beefCard = r.body.card;
+    bizDate = beefCard.businessDate;
+    // 250g × ¥60/500g = 3000；150g × ¥3.5/500g = 105；20ml × ¥8/500ml = 32
+    expect(beefCard).toMatchObject({ board: 'dining', name: '黄焖牛肉', createdBy: '王师傅', baseTotalCents: 3137, totalCents: 3137, legacy: false, billedAt: null, sentTo: null });
+    expect(beefCard.cardNo).toMatch(/^CB\d{8}-\d{4}$/);
+    expect(beefCard.lines[0]).toMatchObject({ name: '牛肉', qtyUnit: '克', refCents: 1200, refUnit: '100g', subCents: 3000, deleted: false });
+    expect((await card(body, chef, key)).body).toMatchObject({ replayed: true, card: { id: beefCard.id } });
     expect((await card({ ...body, name: '换了名字' }, chef, key)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
-    // 之后改参考价，卡上的快照不变
-    await ctx.sql`UPDATE materials SET ref_price_cents = 5000 WHERE id = ${mat['牛肉']!}`;
-    const day = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/day')).body;
-    expect(day.cards.find((c: { id: number }) => c.id === beefId).baseTotalCents).toBe(expected);
   });
 
-  it('不挂价目项目的卡；有原料还没有成本的标出来；同一原料重复、没有原料都拒绝', async () => {
-    const spa = await card({ board: 'kangmei', name: '精油全身SPA', lines: [{ materialId: mat['精油'], qtyMilli: 30_000 }] }, tech);
-    expect(spa.body.card).toMatchObject({ board: 'kangmei', itemId: null, baseTotalCents: 0, costIncomplete: true });
-    expect((await card({ board: 'daily', name: 'x', lines: [] })).status).toBe(400);
+  it('只能建自己板块的卡、用自己板块的原料；同一原料重复、没有原料都拒绝', async () => {
+    expect((await card({ board: 'kangmei', name: '精油SPA', lines: [{ itemId: item['精油']!.id, qtyMilli: 30_000 }] }, chef)).status).toBe(403);
+    expect((await card({ board: 'dining', name: '串板块', lines: [{ itemId: item['精油']!.id, qtyMilli: 30_000 }] }, chef)).body.error.code).toBe('ITEM_BOARD');
+    expect((await card({ board: 'dining', name: 'x', lines: [] })).status).toBe(400);
     const dup = await card({
-      board: 'daily',
+      board: 'dining',
       name: 'x',
       lines: [
-        { materialId: mat['土豆'], qtyMilli: 1000 },
-        { materialId: mat['土豆'], qtyMilli: 2000 },
+        { itemId: item['土豆']!.id, qtyMilli: 1000 },
+        { itemId: item['土豆']!.id, qtyMilli: 2000 },
       ],
     });
-    expect(dup.status).toBe(400);
+    expect(dup.body.error.code).toBe('DUPLICATE_ITEM');
+    const spa = await card({ board: 'kangmei', name: '精油SPA', lines: [{ itemId: item['精油']!.id, qtyMilli: 30_000 }] }, tech);
+    expect(spa.body.card).toMatchObject({ board: 'kangmei', totalCents: 3600 });
   });
 
-  it('一键出单：跨板块一起出，记张数与合计；不扣库存；出过的卡不能再出、不能作废', async () => {
-    const day = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/day')).body;
-    const ids = day.cards.map((c: { id: number }) => c.id);
-    expect(ids).toHaveLength(2);
-    const stockBefore = await ctx.sql`SELECT id, stock_milli FROM materials ORDER BY id`;
+  it('看卡：各部门只看自己板块的；同部门的别人建的也看得到（「部门他人」），历史日期栏分自己与别人', async () => {
+    await card({ board: 'dining', name: '番茄炒蛋', lines: [{ itemId: item['鸡蛋']!.id, qtyMilli: 3_000 }] }, waiter);
+    expect((await cardsOn(chef)).map((c) => c.name)).toEqual(['番茄炒蛋', '黄焖牛肉']);
+    expect((await cardsOn(tech)).map((c) => c.name)).toEqual(['精油SPA']);
+    expect((await cardsOn(ctx.owner)).map((c) => c.name)).toEqual(['番茄炒蛋', '精油SPA', '黄焖牛肉']);
+    const days = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/days')).body;
+    expect(days).toEqual([{ date: bizDate, mineCount: 1, mineCents: 3137, othersCount: 1, othersCents: 240 }]);
+    const range = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/cards?from=${bizDate}&to=${bizDate}`)).body as CostCard[];
+    expect(range).toHaveLength(2);
+    expect((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/cards?from=2025-01-01&to=2026-12-31')).status).toBe(400);
+  });
+
+  it('改采购价：记一条换价流水，卡按现价重算（建单时的合计不变）；别人先改过拒绝；原样重提按改好了算；价格没变拒绝', async () => {
     const key = randomUUID();
-    const r = await issue(ids, chef, key);
+    const r = await reprice(item['牛肉']!.id, 6600, 6000, buyer, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.issue).toMatchObject({ cardCount: 2, totalCents: 2245, boards: ['dining', 'kangmei'] });
+    // 外联部看不到卡，不报重算了几张
+    expect(r.body).toMatchObject({ item: { priceCents: 6600 }, change: { fromCents: 6000, toCents: 6600, by: '外联小曾' }, cards: 0, replayed: false });
+    expect((await reprice(item['牛肉']!.id, 6600, 6000, buyer, key)).body).toMatchObject({ replayed: true, item: { priceCents: 6600 } });
+    expect((await reprice(item['牛肉']!.id, 7000, 6000)).body.error.code).toBe('PRICE_CHANGED');
+    expect((await reprice(item['牛肉']!.id, 6600, 6600)).body.error.code).toBe('PRICE_SAME');
+    // 管理者改价：报出用到它的卡有几张
+    const boss = await reprice(item['土豆']!.id, 400, 350, ctx.owner);
+    expect(boss.body.cards).toBe(1);
+    const beef = (await cardsOn(chef)).find((c) => c.id === beefCard.id)!;
+    // 250g × ¥66/500g = 3300；150g × ¥4/500g = 120；生抽 32
+    expect(beef).toMatchObject({ baseTotalCents: 3137, totalCents: 3452 });
+    const changes = (await api(ctx.app, buyer, 'GET', '/api/erp/cost-cards/prices')).body;
+    expect(changes.map((c: { itemId: number; toCents: number }) => [c.itemId, c.toCents])).toEqual([
+      [item['牛肉']!.id, 6600],
+      [item['土豆']!.id, 400],
+    ]);
+    await expect(ctx.sql`DELETE FROM cost_item_prices`).rejects.toThrow();
+  });
+
+  let issueId = 0;
+  it('一键出单：所选的卡一起出，按现价记每张卡；出过的卡还能再出；只能出自己板块的卡；不扣库存', async () => {
+    const stockBefore = await ctx.sql`SELECT id, stock_milli FROM materials ORDER BY id`;
+    const mine = (await cardsOn(chef)).map((c) => c.id);
+    const key = randomUUID();
+    const r = await issue(mine, chef, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    issueId = r.body.issue.id;
     expect(r.body.issue.issueNo).toMatch(/^RC\d{8}-\d{4}$/);
-    expect((await issue([...ids].reverse(), chef, key)).body).toMatchObject({ replayed: true, issue: { id: r.body.issue.id } });
+    expect(r.body.issue).toMatchObject({ totalCents: 3452 + 240 });
+    expect(r.body.issue.cards).toHaveLength(2);
+    expect((await issue([...mine].reverse(), chef, key)).body).toMatchObject({ replayed: true, issue: { id: issueId } });
+    expect((await cardsOn(chef)).every((c) => c.billedAt)).toBe(true);
+    const again = await issue([beefCard.id], chef);
+    expect(again.status).toBe(200);
+    expect(again.body.issue.id).not.toBe(issueId);
+    const spa = (await cardsOn(tech))[0]!;
+    expect((await issue([spa.id], chef)).status).toBe(403);
     expect(await ctx.sql`SELECT id, stock_milli FROM materials ORDER BY id`).toEqual(stockBefore);
-    expect((await issue([ids[0]])).body.error.code).toBe('CARD_CHANGED');
-    const v = await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${beefId}/void`, { clientKey: randomUUID(), reason: '写错了' });
-    expect(v.body.error?.code, JSON.stringify(v.body)).toBe('CARD_ISSUED');
-    const after = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/day')).body;
-    expect(after.cards.every((c: { issue: unknown }) => c.issue)).toBe(true);
-    expect(after.issues).toHaveLength(1);
   });
 
-  it('作废：只能作废自己的（管理者可以作废别人的）；作废的不算进历史合计、不能出单', async () => {
-    const r = await card({ board: 'daily', name: '客房日耗包', lines: [{ materialId: mat['土豆'], qtyMilli: 10_000 }] }, tech);
-    const id = r.body.card.id;
-    expect((await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: randomUUID(), reason: '不是我的' })).status).toBe(403);
-    const vk = randomUUID();
-    const v = await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '重复建了' });
-    expect(v.body).toMatchObject({ replayed: false, card: { voided: { reason: '重复建了' } } });
-    // 回复丢了原样重提：返回原来那次，不报「已经作废」；换了原因拒绝；编号查得回
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '重复建了' })).body).toMatchObject({ replayed: true });
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '别的' })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${vk}/abandon`, { type: 'cost_card_void' })).body).toMatchObject({ found: true, abandoned: false });
-    expect((await issue([id])).body.error.code).toBe('CARD_CHANGED');
-    const h = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/history?from=${bizDate}&to=${today}`)).body;
-    expect(h.days).toEqual([{ date: bizDate, count: 2, totalCents: 2245 }]);
-    // 数据库兜底：作废过的卡不能再改
-    await expect(ctx.sql`UPDATE cost_cards SET name = '改名' WHERE id = ${id}`).rejects.toThrow();
+  it('转交：记收件人，卡上显示已发送；出单表只有出单的人（或管理者）能转交', async () => {
+    const key = randomUUID();
+    const body = { cardId: beefCard.id, channel: 'mail', recipient: 'chef@example.com' };
+    const r = await api(ctx.app, chef, 'POST', '/api/erp/cost-cards/sends', { clientKey: key, ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await api(ctx.app, chef, 'POST', '/api/erp/cost-cards/sends', { clientKey: key, ...body })).body).toMatchObject({ replayed: true, id: r.body.id });
+    expect((await cardsOn(chef)).find((c) => c.id === beefCard.id)!.sentTo).toBe('chef@example.com');
+    expect((await api(ctx.app, tech, 'POST', '/api/erp/cost-cards/sends', { clientKey: randomUUID(), ...body })).status).toBe(403);
+    const bill = { issueId, channel: 'wx', recipient: '财务群' };
+    expect((await api(ctx.app, waiter, 'POST', '/api/erp/cost-cards/sends', { clientKey: randomUUID(), ...bill })).status).toBe(403);
+    expect((await api(ctx.app, chef, 'POST', '/api/erp/cost-cards/sends', { clientKey: randomUUID(), ...bill })).status).toBe(200);
   });
 
-  it('导出 CSV：每行一样原料，带卡号、出单号', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/api/erp/cost-cards/export?from=${bizDate}&to=${bizDate}`, headers: { cookie: chef } });
-    expect(r.statusCode).toBe(200);
-    expect(r.body).toContain('黄焖牛肉');
-    expect(r.body).toContain('RC');
-    expect(r.body).toContain('已作废');
+  it('删除：只能删自己建的（管理者能删别人的）；删了的不再显示、不能出单；原样重提按删好了算', async () => {
+    const egg = (await cardsOn(chef)).find((c) => c.name === '番茄炒蛋')!;
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${egg.id}/delete`, { clientKey: randomUUID() })).status).toBe(403);
+    const key = randomUUID();
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${egg.id}/delete`, { clientKey: key })).body).toMatchObject({ replayed: false, id: egg.id });
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${egg.id}/delete`, { clientKey: key })).body).toMatchObject({ replayed: true });
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${egg.id}/delete`, { clientKey: randomUUID() })).body.error.code).toBe('CARD_VOIDED');
+    expect((await cardsOn(chef)).map((c) => c.name)).toEqual(['黄焖牛肉']);
+    expect((await issue([egg.id])).body.error.code).toBe('CARD_CHANGED');
+    // 出过单的新卡也能删（样稿如此）
+    const extra = await card({ board: 'dining', name: '临时', lines: [{ itemId: item['土豆']!.id, qtyMilli: 1000 }] });
+    await issue([extra.body.card.id]);
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${extra.body.card.id}/delete`, { clientKey: randomUUID() })).status).toBe(200);
+    await expect(ctx.sql`UPDATE cost_cards SET name = '改名' WHERE id = ${egg.id}`).rejects.toThrow();
   });
 
-  it('结果待确认：建卡、出单的编号查得回；没登记的可以确认作废，之后原请求到达被拒绝', async () => {
-    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue', 'cost_card_void']));
-    const lost = randomUUID();
-    expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${lost}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: false, abandoned: true });
-    expect((await card({ board: 'dining', name: '晚到', lines: [{ materialId: mat['土豆'], qtyMilli: 1000 }] }, chef, lost)).body.error.code).toBe('OP_ABANDONED');
+  it('删除原料：卡里照旧按删除前的价格算、标「已删除」；货架上没有了，不能再建单、改价', async () => {
+    const key = randomUUID();
+    const del = await api(ctx.app, buyer, 'POST', `/api/erp/cost-cards/items/${item['生抽']!.id}/delete`, { clientKey: key });
+    expect(del.body).toMatchObject({ replayed: false });
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/cost-cards/items/${item['生抽']!.id}/delete`, { clientKey: key })).body).toMatchObject({ replayed: true });
+    const beef = (await cardsOn(chef)).find((c) => c.id === beefCard.id)!;
+    expect(beef.lines.find((l) => l.name === '生抽')).toMatchObject({ deleted: true, subCents: 32 });
+    expect(beef.totalCents).toBe(3452);
+    const names = ((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/options')).body.items as CostItem[]).map((i) => i.name);
+    expect(names).not.toContain('生抽');
+    expect((await card({ board: 'dining', name: 'x', lines: [{ itemId: item['生抽']!.id, qtyMilli: 1000 }] })).body.error.code).toBe('ITEM_NOT_FOUND');
+    expect((await reprice(item['生抽']!.id, 900, 800)).status).toBe(404);
+    // 同名的可以再建一样（删掉的不占名字）
+    expect((await addItem({ board: 'dining', name: '生抽', unit: 'ml', pack: '瓶', sizeMilli: 500_000, priceCents: 900 })).status).toBe(200);
+  });
+
+  it('结果待确认：六种写入的编号查得回；没登记的可以确认作废，之后原请求到达被拒绝', async () => {
+    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete']));
+    const lostCard = randomUUID();
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${lostCard}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: false, abandoned: true });
+    expect((await card({ board: 'dining', name: '晚到', lines: [{ itemId: item['土豆']!.id, qtyMilli: 1000 }] }, chef, lostCard)).body.error.code).toBe('OP_ABANDONED');
+    const lostItem = randomUUID();
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${lostItem}/abandon`, { type: 'cost_item' })).body).toMatchObject({ found: false, abandoned: true });
+    expect((await addItem({ board: 'daily', name: '晚到', unit: 'pc', pack: '个', sizeMilli: 1000, priceCents: 100 }, buyer, lostItem)).body.error.code).toBe('OP_ABANDONED');
+    const lostPrice = randomUUID();
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${lostPrice}/abandon`, { type: 'cost_item_price' })).body).toMatchObject({ found: false, abandoned: true });
+    expect((await reprice(item['牛肉']!.id, 7000, 6600, buyer, lostPrice)).body.error.code).toBe('OP_ABANDONED');
     const k = randomUUID();
-    await card({ board: 'dining', name: '茶歇果盘', lines: [{ materialId: mat['土豆'], qtyMilli: 1000 }] }, chef, k);
-    expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${k}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: true, abandoned: false });
+    await addItem({ board: 'daily', name: '拖鞋', unit: 'pc', pack: '双', sizeMilli: 1000, priceCents: 300, pcLabel: '双' }, buyer, k);
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/ops/${k}/abandon`, { type: 'cost_item' })).body).toMatchObject({ found: true, abandoned: false });
   });
 });
 
-describe('成本卡第二批：价格浮动与按现价重算', () => {
-  it('改参考价记一条价格浮动、带经办人；原样重提按改好了算；别人先改过拒绝；没权限的改不了', async () => {
-    const before = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/prices/${mat['土豆']}`)).body;
-    expect(before.points.at(-1)).toMatchObject({ kind: 'initial', costE4: 3_000 });
-    // 店员（出品部员工）只能看，不能改
-    expect((await api(ctx.app, chef, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 })).status).toBe(403);
-    const body = { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 };
-    const r = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body);
+describe('成本卡：管理者看板（ERP「库存 → 成本」）', () => {
+  it('按天、按板块汇总建单时的合计（删除的不算），按现价重算的合计；只有「全部」或「看成本」能看；能导出', async () => {
+    const live = await cardsOn(ctx.owner);
+    const sum = live.reduce((n, c) => n + c.baseTotalCents, 0);
+    const current = live.reduce((n, c) => n + c.totalCents, 0);
+    const r = await api(ctx.app, ctx.owner, 'GET', `/api/erp/cost-cards/board?from=${bizDate}&to=${bizDate}`);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toMatchObject({ refPriceCents: 200, unitCostE4: 4_000, lastChange: { oldCostE4: 3_000, newCostE4: 4_000 }, changes30d: 1 });
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body)).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 300, expectedRefPriceCents: 150 })).body.error.code).toBe(
-      'PRICE_CHANGED',
-    );
-    const after = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/prices/${mat['土豆']}`)).body;
-    expect(after.points.filter((p: { kind: string }) => p.kind === 'ref_price')).toHaveLength(1);
-    expect(after.points.at(-1)).toMatchObject({ kind: 'ref_price', oldCostE4: 3_000, costE4: 4_000, refCents: 200 });
-    expect(after.points.at(-1).by).toBeTruthy();
-    // Codex 审查 #278：200 生效、回复丢了，别人又改回 150，原样重提不能再写一次 200
-    const back = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 150, expectedRefPriceCents: 200 });
-    expect(back.body).toMatchObject({ refPriceCents: 150 });
-    const replay = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body);
-    expect(replay.status).toBe(200);
-    expect(replay.body).toMatchObject({ refPriceCents: 150 });
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { ...body, refPriceCents: 250 })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
-    // 再改回 200，后面的现价用例按 2 元 / 斤算
-    await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 });
-  });
-
-  it('入库改了平均成本也记一条（不经过成本卡页面）；没变单价的改动不记', async () => {
-    const n = async () => Number((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM material_price_changes WHERE material_id = ${mat['牛肉']!}`)[0]!.n);
-    const n0 = await n();
-    await ctx.sql`UPDATE materials SET note = '只改备注' WHERE id = ${mat['牛肉']!}`;
-    expect(await n()).toBe(n0);
-    await ctx.sql`UPDATE materials SET avg_cost_e4 = 120000, cost_estimated = false WHERE id = ${mat['牛肉']!}`;
-    expect(await n()).toBe(n0 + 1);
-    const [last] = await ctx.sql<{ kind: string; changedBy: number | null }[]>`SELECT kind, changed_by FROM material_price_changes WHERE material_id = ${mat['牛肉']!} ORDER BY id DESC LIMIT 1`;
-    expect(last).toMatchObject({ kind: 'avg_cost', changedBy: null });
-    // 流水只追加
-    await expect(ctx.sql`DELETE FROM material_price_changes`).rejects.toThrow();
-  });
-
-  it('成本卡按现价重算、标出涨跌；建单时的快照不变', async () => {
-    const day = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/day?date=${bizDate}`)).body;
-    const beef = day.cards.find((c: { name: string }) => c.name === '黄焖牛肉');
-    // 牛肉 250g × 1.1 × 12 分 = 3300；土豆 150g × 0.4 分（参考价改成 2 元 / 斤）= 60
-    expect(beef).toMatchObject({ baseTotalCents: 2245, currentTotalCents: 3300 + 60 });
-    expect(beef.lines.find((l: { materialName: string }) => l.materialName === '牛肉')).toMatchObject({ unitCostE4: 80_000, currentUnitCostE4: 120_000, lineCents: 2200, currentLineCents: 3300 });
-  });
-});
-
-describe('成本卡第三批：管理者看板', () => {
-  it('按天、按板块汇总（作废的不算），算环比与按现价重算的合计；店员看不到，「看成本」的能看；能导出', async () => {
-    // 前面的用例：bizDate 那天有黄焖牛肉（餐饮 2245）、精油全身SPA（康美 0），客房日耗包已作废；还有几张没成本的卡
-    const day = (await api(ctx.app, ctx.owner, 'GET', `/api/erp/cost-cards/day?date=${bizDate}`)).body;
-    const live = day.cards.filter((c: { voided: unknown }) => !c.voided);
-    const sum = live.reduce((n: number, c: { baseTotalCents: number }) => n + c.baseTotalCents, 0);
-    const current = live.reduce((n: number, c: { currentTotalCents: number }) => n + c.currentTotalCents, 0);
-    const prev = new Date(`${bizDate}T00:00:00Z`);
-    prev.setUTCDate(prev.getUTCDate() - 1);
-    const from = prev.toISOString().slice(0, 10);
-    const r = await api(ctx.app, ctx.owner, 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`);
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.days.map((d: { date: string }) => d.date)).toEqual([from, bizDate]);
-    expect(r.body.days[0]).toMatchObject({ totalCents: 0, count: 0, changeBp: null });
-    expect(r.body.days[1]).toMatchObject({ totalCents: sum, count: live.length, changeBp: null });
-    expect(r.body.totals.dining.cents).toBe(live.filter((c: { board: string }) => c.board === 'dining').reduce((n: number, c: { baseTotalCents: number }) => n + c.baseTotalCents, 0));
-    expect(r.body.totals.daily.count).toBe(live.filter((c: { board: string }) => c.board === 'daily').length);
-    expect(r.body).toMatchObject({ totalCents: sum, count: live.length, issuedCents: 2245, currentCents: current });
-    // 店员（只有建卡）看不到看板；职责「成本」的（看成本 + 成本卡全部）看得到
-    expect((await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`)).status).toBe(403);
-    await createStaff(ctx.sql, { username: 'cc-cost', displayName: '成本小吴', role: 'backoffice', duties: ['cost'] as never, password: PASSWORD, mustChangePassword: false });
-    expect((await api(ctx.app, await login(ctx.app, 'cc-cost'), 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`)).status).toBe(200);
-    const csv = await ctx.app.inject({ method: 'GET', url: `/api/erp/cost-cards/board/export?from=${from}&to=${bizDate}`, headers: { cookie: ctx.owner } });
+    expect(r.body).toMatchObject({ totalCents: sum, count: live.length, currentCents: current });
+    expect(r.body.totals.kangmei).toEqual({ count: 1, cents: 3600 });
+    expect((await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/board?from=${bizDate}&to=${bizDate}`)).status).toBe(403);
+    const csv = await ctx.app.inject({ method: 'GET', url: `/api/erp/cost-cards/board/export?from=${bizDate}&to=${bizDate}`, headers: { cookie: ctx.owner } });
     expect(csv.statusCode).toBe(200);
     expect(csv.body).toContain('餐饮成本（元）');
-    expect(csv.body).toContain('合计');
   });
 });
