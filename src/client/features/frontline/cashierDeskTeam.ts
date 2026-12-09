@@ -73,7 +73,6 @@ export function remainingAfter(mates: readonly Mate[], settledVisitIds: readonly
   return mates.filter((m) => !m.merged && !done.has(m.visitId));
 }
 
-type PayBy = { key: string; map: Record<number, number> };
 type Picks = { key: string; map: Record<number, MateChoice> };
 
 /** 设代付时把被代付的那张手选的去掉：它跟着付钱的那张走（收银台排查 2026-12-05） */
@@ -85,13 +84,9 @@ export const dropPayees = (picks: Picks, map: Record<number, number>): Picks => 
   return { ...picks, map: next };
 };
 
-/** 团队手牌的两样选择：代付（谁由谁买单）与每张手选的那一种（CX10）；设代付时顺带 dropPayees */
+/** 团队手牌每张手选的那一种（CX10）；被代付的那张跟着付钱的那张走（choiceOf），手选的不算 */
 export function useMateChoices() {
-  const [payBy, setPayByOnly] = useState<PayBy>({ key: '', map: {} });
+  // 代付（A11）存在服务端（CX49，cashierDeskMember.ts 的 useServerPayBy）；这里只记每张手选的那一种
   const [picks, setPicks] = useState<Picks>({ key: '', map: {} });
-  const setPayBy = (x: PayBy) => {
-    setPayByOnly(x);
-    setPicks((s) => (s.key === x.key ? dropPayees(s, x.map) : s));
-  };
-  return { payBy, setPayBy, picks, setPicks };
+  return { picks, setPicks };
 }

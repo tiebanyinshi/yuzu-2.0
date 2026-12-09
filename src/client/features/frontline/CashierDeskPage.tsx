@@ -11,7 +11,7 @@
  *
  * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { DeskPending } from './DeskPending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
@@ -64,6 +64,7 @@ import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
 import { useCashierDeskAway } from './cashierDeskAway';
 import { AwayListButton, CashierDeskAwayList } from './CashierDeskAwayList';
+import { deskSearchHandlers } from './cashierDeskSearch';
 
 export function CashierDeskPage() {
   const session = useSession();
@@ -1078,129 +1079,12 @@ export function CashierDeskPage() {
   const cashRules = useCashRules();
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
 
-  // 命令栏输入框里敲字：就地问一句、收款、「/」命令、项目、牌号，各走各的
-  const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
-    if (ask) {
-      const t = e.target.value;
-      askPick.current!.cancel();
-      // 有选项时敲一个数字就是选那一项（等一下再选，见 askPick）；别的字是自己敲内容
-      if (ask.options?.length && /^[1-9]$/.test(t) && ask.options[Number(t) - 1]) {
-        const value = ask.options[Number(t) - 1]!.value;
-        askPick.current!.schedule(() => askDone(value));
-      }
-      setAskText(t.slice(0, 200));
-      return;
-    }
-    if (paying) {
-      setPayText(e.target.value.replace(/[^0-9A-Za-z. ]/g, '').slice(0, 32));
-      return;
-    }
-    if (e.target.value.startsWith('/')) {
-      setCmd(e.target.value.slice(0, 12));
-      setCmdCur(0);
-      setQ('');
-      return;
-    }
-    setCmd('');
-    // 打开着手牌、敲的不带数字：当项目搜（照 demo）；带数字的照旧当牌号
-    if (v && open && e.target.value.trim() && !/\d/.test(e.target.value)) {
-      setItemQ(e.target.value.slice(0, 20));
-      setItemCur(0);
-      setQ('');
-      return;
-    }
-    setItemQ('');
-    setQ(normalizeTagCode(e.target.value));
-    setCursor(0);
-    // 结账中删字、敲数字都不退出这一组（需求方 2026-12-01）：敲的牌号回车加进这次结账；退出只有 Esc 按两次
-  };
-  // 命令栏输入框里的按键（全页按键在上面那个 effect 里）
-  const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (/^F\d+$/.test(e.key) || composing(e.nativeEvent)) return;
-    if (ask) {
-      if (e.key === 'Enter') {
-        if (!askPick.current!.flush()) askEnter();
-      } else if (e.key === 'Escape') askDone(null);
-      else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && ask.options?.length) setAskCur((c) => (c + (e.key === 'ArrowDown' ? 1 : ask.options!.length - 1)) % ask.options!.length);
-      else return;
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (paying) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
-        payGo();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
-        e.preventDefault();
-        e.stopPropagation();
-        setPayM(payMs.step(payIdx, e.key === 'ArrowDown' ? 1 : -1));
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        payEsc();
-      }
-      return;
-    }
-    if (itemQ) {
-      if (e.key === 'Enter') {
-        if (itemPick) void addItem(itemPick);
-        else toast({ tone: 'error', title: `没有叫「${itemQ}」的项目`, body: '换个名字或拼音首字母；要手动输金额的进补单台' });
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && itemMatches.length)
-        setItemCur((c) => (Math.min(c, itemMatches.length - 1) + (e.key === 'ArrowDown' ? 1 : itemMatches.length - 1)) % itemMatches.length);
-      else if (e.key === 'Escape') setItemQ('');
-      else return;
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (cmd) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
-        inputRef.current?.blur();
-        if (cmdPick) runCmd(cmdPick.id);
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setCmdCur((c) => (cmdMatches.length ? (Math.min(c, cmdMatches.length - 1) + (e.key === 'ArrowDown' ? 1 : cmdMatches.length - 1)) % cmdMatches.length : 0));
-      } else if (e.key === 'Escape') setCmd('');
-      return;
-    }
-    if (e.key === 'Enter' && q) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (v && open && !result) {
-        const t = primary ?? uniqueTagMatch(inStore, q);
-        if (t) addScanned(t);
-        else toast({ tone: 'error', title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' });
-        setQ('');
-        return;
-      }
-      if (primary) openTag(primary);
-      else if (tags.some((t) => t.code === q) || histRows.some((h) => h.tagCodes.includes(q))) {
-        setLookup(q);
-        setRiskOnly(false);
-        setQ('');
-        goTab('lines');
-        inputRef.current?.blur();
-      } else toast({ tone: 'error', title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' });
-    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !q && v && open) {
-      // 结账中输入框空着：↑↓ 选明细（含门票），和焦点不在输入框时一样
-      e.preventDefault();
-      inputRef.current?.blur();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key }));
-    } else if (e.key === 'ArrowDown' && matches.length) {
-      e.preventDefault();
-      setCursor((c) => Math.min(matches.length - 1, c + 1));
-    } else if (e.key === 'ArrowUp' && matches.length) {
-      e.preventDefault();
-      setCursor((c) => Math.max(0, c - 1));
-    } else if (e.key === 'Escape') {
-      setQ('');
-      inputRef.current?.blur();
-    }
-  };
+  // 命令栏输入框：敲字与输入框里的按键（全页按键在上面那个 effect 里），在 cashierDeskSearch.ts
+  const { onSearchChange, onSearchKeyDown } = deskSearchHandlers(
+    { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc },
+    { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem },
+    { q, setQ, setCursor, matches, primary, inStore, tags, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef },
+  );
 
   // 命令（cmdXxx，在 cashierDeskActions.ts）：每次渲染拿此刻的状态现做一份。放在最后调，是因为它要用的状态这时都声明完了
   const {

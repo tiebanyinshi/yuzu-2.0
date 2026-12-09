@@ -14,6 +14,7 @@ import { Money } from '../../components/Money';
 import { useVisitsBatch } from '../frontdesk/queries';
 import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
+import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
 
 /** 中栏连续排要的东西（页面一个对象传进来） */
 export type MateStream = {
@@ -116,8 +117,8 @@ function BlockHead({
       )}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
       {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：留下 · 先付到现在 / 这次不管） */}
-      {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">留下 · 先付到现在</span>}
-      {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">这次不管</span>}
+      {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">{MATE_CHOICE_LABELS.stay}</span>}
+      {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">{MATE_CHOICE_LABELS.skip}</span>}
       <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
     </button>
   );
