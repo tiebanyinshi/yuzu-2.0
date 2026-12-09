@@ -44,12 +44,12 @@ export const BatchRegisterInput = z.object({
   rows: z.array(z.unknown()).min(1, '至少填一行').max(ROOM_BATCH_MAX, `一次最多安排 ${ROOM_BATCH_MAX} 位，多的分两批出单`),
 });
 
-/** 这一行出错：错误前面写上第几行，details.row 给页面定位（业务错误照原来的码与状态） */
+/** 这一行出错：错误前面写上第几位（页面上一列一位，第二份文档 P03），details.row 给页面定位（业务错误照原来的码与状态） */
 async function atRow<T>(i: number, fn: () => T | Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof AppError) throw new AppError(e.status, e.code, `第 ${i + 1} 行：${e.message}`, { ...e.details, row: i + 1 });
+    if (e instanceof AppError) throw new AppError(e.status, e.code, `第 ${i + 1} 位：${e.message}`, { ...e.details, row: i + 1 });
     throw e;
   }
 }
@@ -66,7 +66,7 @@ async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row
         const r = parse(BatchRow, raw);
         const tag = normalizeTagCode(r.tagCode);
         const dup = seen.get(tag);
-        if (dup !== undefined) throw badRequest(`手牌 ${tag} 和第 ${dup + 1} 行重复：一位客人一行`, { field: 'tagCode' });
+        if (dup !== undefined) throw badRequest(`手牌 ${tag} 和第 ${dup + 1} 位重复：一位客人一列`, { field: 'tagCode' });
         seen.set(tag, i);
         const key = derivedKey(batch.clientKey, `room-batch:${i}`);
         const { spaceId, ...rest } = r;

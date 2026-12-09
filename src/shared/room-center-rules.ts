@@ -60,14 +60,18 @@ export interface RoomCenterRules {
    */
   designatedIdleOnly: boolean;
   /**
-   * CRM 房态 P02 需求 11：房间按部门（板块）划分——「使用计费」里的业态（派对房、宠物轰趴房、娱乐室，在「休闲娱乐」开单计时）
-   * 和这里另外列的房型、业态归「休闲娱乐」，房态中心不显示；其余的都归康美部（待确认 RF13）
+   * CRM 房态 P02 需求 11：房间按部门（板块）划分。第二份文档需求 3（店主 2026-12-09）改了归属：
+   * 「康美养生」只留康美的——休息大厅、按摩房、足浴房、娱乐室（棋牌房）、SPA 房、客房；轰趴房（派对房、宠物轰趴房）、电竞房等归「休闲娱乐」。
+   * 所以这里的业态清单就是全部归休闲娱乐的业态（不再是「使用计费的都算、另外再加」），加上勾的房型；其余都归康美养生（待确认 RF16）。
+   * rev：2 是这个写法；没有的是第一份文档时存的（业态只写了「另外加的」），读的时候补上派对房、宠物轰趴房
    */
-  leisure: { categoryIds: number[]; businessTypes: string[] };
+  leisure: { categoryIds: number[]; businessTypes: string[]; rev: 2 };
 }
 
-/** 默认另外归「休闲娱乐」的业态（需求 11 原文：宠物轰趴房、电竞房、娱乐项目——前一个、后一个本来就在「使用计费」里） */
-export const DEFAULT_LEISURE_BUSINESS_TYPES = ['电竞房'];
+/** 默认归「休闲娱乐」的业态（第二份文档需求 3：轰趴房、电竞房等；娱乐室即棋牌房归康美养生） */
+export const DEFAULT_LEISURE_BUSINESS_TYPES = ['派对房', '宠物轰趴房', '电竞房'];
+/** 第一份文档时「使用计费」里本来就归休闲娱乐、第二份文档照样归休闲娱乐的业态（旧写法存的清单读出来时补上） */
+const LEGACY_LEISURE_USAGE_TYPES = ['派对房', '宠物轰趴房'];
 
 export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   swapTechMinutes: 15,
@@ -81,7 +85,7 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   capacityCheck: true,
   autoDirtyMinutes: 20,
   designatedIdleOnly: true,
-  leisure: { categoryIds: [], businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES] },
+  leisure: { categoryIds: [], businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES], rev: 2 },
 };
 
 export const MAX_RULE_MINUTES = 240;
@@ -111,11 +115,19 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
     capacityCheck: typeof r.capacityCheck === 'boolean' ? r.capacityCheck : DEFAULT_ROOM_CENTER_RULES.capacityCheck,
     autoDirtyMinutes: num(r.autoDirtyMinutes, DEFAULT_ROOM_CENTER_RULES.autoDirtyMinutes),
     designatedIdleOnly: typeof r.designatedIdleOnly === 'boolean' ? r.designatedIdleOnly : DEFAULT_ROOM_CENTER_RULES.designatedIdleOnly,
-    leisure: {
-      categoryIds: Array.isArray(l.categoryIds) ? l.categoryIds.filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0) : [],
-      businessTypes: Array.isArray(l.businessTypes) ? l.businessTypes.filter((t) => typeof t === 'string' && t.trim()) : [...DEFAULT_LEISURE_BUSINESS_TYPES],
-    },
+    leisure: normalizeLeisure(l),
   };
+}
+
+/**
+ * 部门划分的设置补齐：没存过的照默认；第二份文档的写法（rev 2）照存的；第一份文档时存的（业态只是「另外加的」，
+ * 使用计费的派对房、宠物轰趴房、娱乐室本来就算休闲娱乐）补上派对房、宠物轰趴房——娱乐室从这一版起归康美养生
+ */
+function normalizeLeisure(l: Partial<RoomCenterRules['leisure']> & { rev?: unknown }): RoomCenterRules['leisure'] {
+  const categoryIds = Array.isArray(l.categoryIds) ? l.categoryIds.filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0) : [];
+  const saved = Array.isArray(l.businessTypes) ? l.businessTypes.filter((t) => typeof t === 'string' && t.trim()) : null;
+  if (saved === null) return { categoryIds, businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES], rev: 2 };
+  return { categoryIds, businessTypes: l.rev === 2 ? saved : [...new Set([...LEGACY_LEISURE_USAGE_TYPES, ...saved])], rev: 2 };
 }
 
 /** 这种业态的房费规则（开着、设了项目的才算） */
@@ -160,12 +172,12 @@ export function inCleanWindow(windows: readonly CleanWindow[], at: Date, timeZon
 export const isWormholeType = (rules: Pick<RoomCenterRules, 'wormhole'>, businessType: string) => rules.wormhole.businessTypes.includes(businessType);
 
 /**
- * 需求 11：这间房归哪个部门（板块）——按使用单计时的（「使用计费」里的业态，source 是 party）、房型或业态另外列在「休闲娱乐」里的
- * 归休闲娱乐，其余（技师房、休息大厅、客房）归康美部
+ * 这间房归哪个部门（板块）。第二份文档需求 3（店主 2026-12-09）：业态在「休闲娱乐」清单里的（默认派对房、宠物轰趴房、电竞房）、
+ * 房型勾了的归休闲娱乐；其余（休息大厅、按摩房、足浴房、娱乐室即棋牌房、SPA 房、客房）归康美养生。
+ * 第一份文档时「使用计费」的都归休闲娱乐，这一版起不看计费方式（娱乐室也按使用单计时，归康美养生）
  */
 export type RoomDepartment = 'kangmei' | 'leisure';
-export function roomDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, room: { businessType: string; categoryId: number | null; party: boolean }): RoomDepartment {
-  if (room.party) return 'leisure';
+export function roomDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, room: { businessType: string; categoryId: number | null }): RoomDepartment {
   if (room.categoryId !== null && rules.leisure.categoryIds.includes(room.categoryId)) return 'leisure';
   return rules.leisure.businessTypes.includes(room.businessType) ? 'leisure' : 'kangmei';
 }
