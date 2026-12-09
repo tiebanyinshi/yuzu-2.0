@@ -122,7 +122,7 @@ beforeAll(async () => {
   // 现版本结账读单项折扣（8.2.1，530 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
-  await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint)`;
+  await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint, pay_tx_id bigint, paid_in_checkout_id bigint, payer_note text)`;
   // 补单（8.2.3，550 才有）：读明细时标出补单的出单员，写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE bill_supplements (op_key uuid, visit_id bigint, issuer_id bigint, actual_at timestamptz, created_by bigint)`;
   // 锁牌外出（8.2.7，590 才有）：挂账核对牌锁没锁、结账时解锁，写入期间临时建最小的空表，迁移前删掉
@@ -141,6 +141,9 @@ beforeAll(async () => {
   // 结账多扫、自动原路退回（收银台改版 CX52，148 才有扫码收款的两张表）：现版本读结账单时列出多扫退回的，写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE pay_transactions (id bigint, provider text, consumed_kind text, consumed_id bigint)`;
   await sql`CREATE TABLE pay_refunds (id bigint, tx_id bigint, amount_cents bigint, status text, refund_id bigint)`;
+  // 代付存到服务端（收银台改版 CX49，941 才有）：结账核对代付的两张一起离场，写入期间临时加列（都没有代付），迁移前删掉；
+  // 押金表上面临时建的那张也带上买单不离场结账时要读的列（CX12、CX13：935 的 pay_tx_id、paid_in_checkout_id，与付款人备注 payer_note，都空）
+  await sql`ALTER TABLE visits ADD COLUMN pay_by_visit_id bigint`;
   // 团队预订来的客人只补不退（同行组的团队预订，8.3.43 才有这一列）：写入期间临时加列（都不是），迁移前删掉
   await sql`ALTER TABLE visit_groups ADD COLUMN group_booking_id bigint`;
   // 现版本结账时取用整单打折、减免（8.3.30，806 才有）：写入期间临时建最小的空表，迁移前删掉
@@ -224,6 +227,7 @@ beforeAll(async () => {
   await sql`DROP TABLE bookings`;
   await sql`DROP TABLE pay_refunds`;
   await sql`DROP TABLE pay_transactions`;
+  await sql`ALTER TABLE visits DROP COLUMN pay_by_visit_id`;
 
   expect(await migrate(sql)).toEqual(migrationsFrom('016_shift_boundary.sql'));
 
