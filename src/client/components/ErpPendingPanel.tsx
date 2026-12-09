@@ -8,7 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CloudOff, RotateCw, Search, Trash2 } from 'lucide-react';
 import { ERP_OP_LABELS, type ErpOpLookup, type ErpOpType } from '@shared/erp';
 import { ApiError, errorMessage, UncertainError } from '../lib/api';
-import { abandonErpOp, lookupErpOp, removeErpPending, sendErpOp, useErpPending, type ErpPendingOp } from '../lib/erpPending';
+import { abandonErpOp, canResendErpOp, lookupErpOp, removeErpPending, sendErpOp, useErpPending, type ErpPendingOp } from '../lib/erpPending';
 import { formatDateTime } from '../lib/utils';
 import { useToast } from './Toast';
 import { Button, Notice } from './ui';
@@ -147,6 +147,9 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   // 手动调整会员档阶（v0.7.23）：返回那位会员的等级卡
   grade_adjust: 'memberId',
   member_status: 'memberId',
+  // 消费密码（收银台改版 ⑦）：设 / 改、取消都返回那位会员的密码状态
+  member_pay_pin: 'memberId',
+  member_pay_pin_cancel: 'memberId',
   // 审批中心（v0.7.30）：新建审批规则、设代理人都返回那一条（id）
   approval_rule: 'id',
   approval_delegation: 'id',
@@ -324,9 +327,11 @@ function PendingRow({ op, onFound }: { op: ErpPendingOp; onFound?: (op: ErpPendi
           <Button size="sm" variant="primary" icon={<Search className="size-4" />} loading={busy === 'check'} disabled={!!busy} onClick={() => void check()} data-testid="erp-pending-check">
             查回结果
           </Button>
-          <Button size="sm" variant="secondary" icon={<RotateCw className="size-4" />} loading={busy === 'resend'} disabled={!!busy} onClick={() => void resend()} data-testid="erp-pending-resend">
-            按原内容重新提交
-          </Button>
+          {canResendErpOp(op) && (
+            <Button size="sm" variant="secondary" icon={<RotateCw className="size-4" />} loading={busy === 'resend'} disabled={!!busy} onClick={() => void resend()} data-testid="erp-pending-resend">
+              按原内容重新提交
+            </Button>
+          )}
           {confirming ? (
             <Button
               size="sm"
@@ -350,7 +355,11 @@ function PendingRow({ op, onFound }: { op: ErpPendingOp; onFound?: (op: ErpPendi
       <span className="block">
         {op.summary} · {op.staffName} · {formatDateTime(op.createdAt)}
       </span>
-      <span className="block text-[12.5px]">上次提交时网络中断，可能已经登记，也可能没有。重新提交用同一操作编号，不会重复登记；作废后原请求即使晚到也不会登记。</span>
+      <span className="block text-[12.5px]">
+        {canResendErpOp(op)
+          ? '上次提交时网络中断，可能已经登记，也可能没有。重新提交用同一操作编号，不会重复登记；作废后原请求即使晚到也不会登记。'
+          : '上次提交时网络中断，可能已经登记，也可能没有。密码不存在本机，不能原样重提：先查回，查不到就确认作废，再请客人重新输；作废后原请求即使晚到也不会登记。'}
+      </span>
       {confirming && <span className="block text-[12.5px] font-semibold">确认作废：服务器先登记作废，如果这笔其实已经登记，会直接显示原单据，不会作废。</span>}
       {message && <span className="block text-[12.5px] font-semibold text-clay">{message}</span>}
     </Notice>

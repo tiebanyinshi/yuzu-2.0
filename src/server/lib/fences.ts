@@ -76,6 +76,9 @@ export const FENCED_OPS = [
   'member_refund',
   'member_status',
   'member_merge',
+  // 收银台改版 ⑦（迁移 941，Codex #334 第 1 轮）：设 / 改消费密码（前台）、取消消费密码（会员管理页）；编号记在 member_pin_events.client_key
+  'member_pay_pin',
+  'member_pay_pin_cancel',
   // 预约（v0.7.28，迁移 053）：新建、改动（确认、改时间、到店、取消、爽约）
   'booking_create',
   'booking_change',
@@ -439,12 +442,12 @@ export async function trialOpRef(db: Db, key: string): Promise<number | null> {
   return row ? Number(row.id) : null;
 }
 
-const MEMBER_OPS = ['member_refund', 'member_status', 'member_merge'] as const;
+const MEMBER_OPS = ['member_refund', 'member_status', 'member_merge', 'member_pay_pin', 'member_pay_pin_cancel'] as const;
 type MemberOp = (typeof MEMBER_OPS)[number];
 export const isMemberOp = (op: string): op is MemberOp => (MEMBER_OPS as readonly string[]).includes(op);
 
 /**
- * 会员体系收尾（v0.7.26）的操作编号记在各自的单子上：退储值单、停用 / 启用记录、合并单。
+ * 会员体系收尾（v0.7.26）的操作编号记在各自的单子上：退储值单、停用 / 启用记录、合并单；收银台改版 ⑦ 起还有消费密码的设、改、取消记录。
  * 查到时返回那张单子的编号（停用 / 启用返回那位会员，页面据此刷新会员详情）
  */
 export async function memberOpRef(db: Db, key: string, op: MemberOp): Promise<number | null> {
@@ -454,6 +457,12 @@ export async function memberOpRef(db: Db, key: string, op: MemberOp): Promise<nu
   }
   if (op === 'member_status') {
     const [row] = await db<{ memberId: number }[]>`SELECT member_id FROM member_status_events WHERE client_key = ${key}`;
+    return row ? Number(row.memberId) : null;
+  }
+  // 消费密码（收银台改版 ⑦）：设 / 改、取消的记录（refId 是那位会员，页面据此刷新密码状态）
+  if (op === 'member_pay_pin' || op === 'member_pay_pin_cancel') {
+    const kinds = op === 'member_pay_pin' ? ['set', 'change'] : ['cancel'];
+    const [row] = await db<{ memberId: number }[]>`SELECT member_id FROM member_pin_events WHERE client_key = ${key} AND kind IN ${db(kinds)}`;
     return row ? Number(row.memberId) : null;
   }
   const [row] = await db<{ id: number }[]>`SELECT id FROM member_merges WHERE client_key = ${key}`;

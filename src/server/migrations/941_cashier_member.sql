@@ -6,7 +6,8 @@
 --   · visits 加谁、什么时候、怎么把会员挂上的（CX60、CX66）：接待时就记的、升级前的三列都空（按开牌的人、开牌时间算）；
 --     撤下会员时三列与 member_id 一起清空；
 --   · visits 加 pay_by_visit_id（CX49 代付）：这张手牌由哪张来访代付；不能自己付自己；
---   · 「操作编号」与「确认作废」加两种业务类型：撤下会员（member_detach）、设 / 撤代付（visit_pay_by）。
+--   · 「操作编号」与「确认作废」加四种业务类型：撤下会员（member_detach）、设 / 撤代付（visit_pay_by）、
+--     设 / 改消费密码（member_pay_pin）、取消消费密码（member_pay_pin_cancel；这两种的编号记在 member_pin_events.client_key）。
 -- 外键、CHECK 先 NOT VALID，942（不在事务里）再 VALIDATE 并建索引。
 -- 风险已知：只加可空的列、两张新表、几条约束；旧数据新列都空，满足新约束。
 -- 回滚：先 docs/rollback/942_cashier_member_validate.down.sql，再 docs/rollback/941_cashier_member.down.sql。
@@ -75,7 +76,7 @@ BEGIN
     END IF;
     IF position('''member_detach''' IN expression) = 0 THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', t, t || '_op_type_check');
-      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''member_detach'', ''visit_pay_by'')) NOT VALID', t, t || '_op_type_check', expression);
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''member_detach'', ''visit_pay_by'', ''member_pay_pin'', ''member_pay_pin_cancel'')) NOT VALID', t, t || '_op_type_check', expression);
     END IF;
   END LOOP;
 END $$;

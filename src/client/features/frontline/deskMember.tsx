@@ -14,11 +14,14 @@ import type { VisitDetail } from '@shared/frontdesk';
 import type { MemberAttachGrantRequest, MemberDetachGrantRequest } from '@shared/grants';
 import { MP_CODE } from '@shared/mp';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import type { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
 import { api, ApiError, errorMessage, isRejected, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { serverNowMs } from '../../lib/serverClock';
+import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
 
@@ -113,25 +116,28 @@ function PayPinAskDialog({ ask, onClose }: { ask: PinAsk | null; onClose: (pin: 
 
 /** 设、改消费密码的框（CX63）：客人输两次；已有密码的先输旧密码；忘了的去小程序重置 */
 function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: (ok: boolean) => void }) {
+  const session = useSession();
   const [oldPin, setOldPin] = useState('');
   const [pin, setPin] = useState('');
   const [again, setAgain] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [key, setKey] = useState(uuid);
+  // 结果待确认（Codex #334 第 1 轮）：编号与原请求先存本机（存不了不发），密码只在发的那一下并进请求、不存本机；
+  // 超时、断网、5xx 在框里查回或作废（刷新以后不能原样重提，作废后请客人重新输）；有一笔没结论时不能再设
+  const url = target ? `/api/frontdesk/members/${target.memberId}/pay-pin` : '';
+  const pending = useErpPending(['member_pay_pin']).filter((op) => op.url === url);
   const reset = () => {
     setOldPin('');
     setPin('');
     setAgain('');
     setError(null);
-    setKey(uuid());
   };
   const close = (ok: boolean) => {
     reset();
     onClose(ok);
   };
   const digits = (v: string) => v.replace(/\D/g, '').slice(0, PAY_PIN_LENGTH);
-  const ready = pin.length === PAY_PIN_LENGTH && again.length === PAY_PIN_LENGTH && (!target?.hasPin || oldPin.length === PAY_PIN_LENGTH);
+  const ready = pending.length === 0 && pin.length === PAY_PIN_LENGTH && again.length === PAY_PIN_LENGTH && (!target?.hasPin || oldPin.length === PAY_PIN_LENGTH);
   const submit = async () => {
     if (!target || !ready || busy) return;
     if (pin !== again) return setError('两次输的不一样，请客人重新输');
@@ -139,17 +145,24 @@ function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: 
     if (weak) return setError(weak);
     setBusy(true);
     setError(null);
-    const body = { clientKey: key, pin, pinAgain: again, ...(target.hasPin ? { oldPin } : {}) };
-    const send = () => api.post<PayPinState>(`/api/frontdesk/members/${target.memberId}/pay-pin`, body);
+    const key = uuid();
+    const secret = { pin, pinAgain: again, ...(target.hasPin ? { oldPin } : {}) };
     try {
-      // 同一个编号重提是同一笔（服务端按编号认），结果不确定时原样再发一次
-      await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      await sendErpOp<PayPinState>(
+        {
+          key,
+          type: 'member_pay_pin',
+          url,
+          body: { clientKey: key },
+          summary: `${target.hasPin ? '改' : '设'}会员「${target.name}」的消费密码`,
+          staffName: session.staff.displayName,
+        },
+        (body) => ({ ...(body as object), ...secret }),
+      );
       close(true);
     } catch (e) {
-      setError(errorMessage(e));
       setOldPin('');
-      // 服务端明确没处理的才换新编号；超时、断网、5xx 留着原编号，再提交是同一笔
-      if (isRejected(e)) setKey(uuid());
+      setError(isRejected(e) ? errorMessage(e) : `${errorMessage(e)}；结果待确认，先在上面查回`);
     } finally {
       setBusy(false);
     }
@@ -195,6 +208,7 @@ function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: 
           void submit();
         }}
       >
+        {target && <ErpPendingPanel types={['member_pay_pin']} filter={(op) => op.url === url} className="space-y-2" onFound={() => close(true)} />}
         {target?.hasPin && field('pay-pin-old', '旧密码', oldPin, setOldPin, true)}
         {field('pay-pin-new', '新密码', pin, setPin, !target?.hasPin)}
         {field('pay-pin-again', '再输一次', again, setAgain)}

@@ -11,7 +11,7 @@
 //   · 会员管理页「取消密码」（CX65）：要改资料权限（member.write，与编辑会员同一项）、写原因、进日报（审计 member_pay_pin_cancel）；
 //     取消后储值付款不用密码，直到重新设。设、改、取消都记一条 member_pin_events（只追加），会员管理页列出来。
 //   · 改密码、取消密码时清掉这一营业日的错误次数（默认，待确认）。
-// 加锁顺序（docs/LOCKING.md 前台）：设、改、取消只锁会员一行（FOR NO KEY UPDATE）→ 写记录；结账、收押金在钱包锁住会员以后只读核对。
+// 加锁顺序（docs/LOCKING.md 前台）：设、改、取消先取操作编号锁（与「确认作废」串行）→ 会员一行（FOR NO KEY UPDATE）→ 写记录；结账、收押金在钱包锁住会员以后只读核对。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -23,9 +23,11 @@ import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { assertNotFenced, isFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
+import { erpOpAbandoned } from '../erp-ops';
 import { loadSettings } from '../settings';
 import { businessDate } from './common';
 
@@ -152,11 +154,26 @@ const CancelPinInput = z.object({
 });
 
 /** 同一个操作编号已经办过：返回此刻的状态；编号用在了别的请求上拒绝 */
-async function replayed(db: Db, key: string, requestHash: string): Promise<boolean> {
+type PinOp = 'member_pay_pin' | 'member_pay_pin_cancel';
+
+/**
+ * 同一编号已经办过（原样重提）：返回 true，调用方返回此刻的状态。没办过、但页面在「结果待确认」时确认作废了这个编号：
+ * 拒绝（OP_ABANDONED），作废以后原请求即使才到也不再生效（Codex #334 第 1 轮：编号与原请求存在本机，查回、重提、作废走 ERP 那一套）
+ */
+async function replayed(db: Db, key: string, requestHash: string, op: PinOp): Promise<boolean> {
   const [e] = await db<{ requestHash: string }[]>`SELECT request_hash FROM member_pin_events WHERE client_key = ${key}`;
-  if (!e) return false;
+  if (!e) {
+    if (await isFenced(db, key, [op])) throw erpOpAbandoned();
+    return false;
+  }
   if (e.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔，请刷新页面后重新办理');
   return true;
+}
+
+/** 事务里、锁会员之前：与「确认作废」串行（同一把编号锁），作废了的整笔拒绝；锁住编号以后再查一次重提（两个同编号的请求同时到） */
+async function claimPinKey(tx: Tx, key: string, requestHash: string, op: PinOp): Promise<boolean> {
+  await assertNotFenced(tx, key, op, erpOpAbandoned);
+  return replayed(tx, key, requestHash, op);
 }
 
 /** 前台设、改消费密码（CX63）：客人自己输两次；已有密码的先输对旧密码 */
@@ -166,7 +183,7 @@ export async function setPayPin(deps: Deps, memberId: number, raw: unknown, ctx:
   if (weak) throw unprocessable('PAY_PIN_WEAK', weak, { field: 'pin' });
   // 摘要不含密码：同一笔重提，返回此刻的状态
   const requestHash = hashRequest({ op: 'pay_pin_set', memberId });
-  if (await replayed(deps.sql, input.clientKey, requestHash)) return payPinStateOf(deps.sql, deps.config.timezone, memberId);
+  if (await replayed(deps.sql, input.clientKey, requestHash, 'member_pay_pin')) return payPinStateOf(deps.sql, deps.config.timezone, memberId);
   const at = ctx.at ?? new Date();
   const before = await payPinStateOf(deps.sql, deps.config.timezone, memberId);
   // 改密码：旧密码要对（输错照样记次数；今天锁着的不能改，去小程序重置）
@@ -178,6 +195,7 @@ export async function setPayPin(deps: Deps, memberId: number, raw: unknown, ctx:
   const date = await businessDate(deps.sql, deps, at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    if (await claimPinKey(tx, input.clientKey, requestHash, 'member_pay_pin')) return;
     const [m] = await tx<{ name: string; status: string; mergedIntoId: number | null; setAt: string | null }[]>`
       SELECT name, status, merged_into_id, pay_pin_set_at AS set_at FROM members WHERE id = ${memberId} FOR NO KEY UPDATE`;
     if (!m) throw notFound('会员不存在');
@@ -210,11 +228,12 @@ export async function setPayPin(deps: Deps, memberId: number, raw: unknown, ctx:
 export async function cancelPayPin(deps: Deps, memberId: number, raw: unknown, ctx: OpContext): Promise<PayPinDetail> {
   const input = parse(CancelPinInput, raw);
   const requestHash = hashRequest({ op: 'pay_pin_cancel', memberId, reason: input.reason });
-  if (await replayed(deps.sql, input.clientKey, requestHash)) return payPinDetail(deps.sql, deps.config.timezone, memberId);
+  if (await replayed(deps.sql, input.clientKey, requestHash, 'member_pay_pin_cancel')) return payPinDetail(deps.sql, deps.config.timezone, memberId);
   const at = ctx.at ?? new Date();
   const date = await businessDate(deps.sql, deps, at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    if (await claimPinKey(tx, input.clientKey, requestHash, 'member_pay_pin_cancel')) return;
     const [m] = await tx<{ name: string; memberNo: string; setAt: string | null }[]>`
       SELECT name, member_no, pay_pin_set_at AS set_at FROM members WHERE id = ${memberId} FOR NO KEY UPDATE`;
     if (!m) throw notFound('会员不存在');

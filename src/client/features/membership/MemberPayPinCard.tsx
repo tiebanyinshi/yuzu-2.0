@@ -8,9 +8,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound } from 'lucide-react';
 import { PAY_PIN_EVENT_LABELS, PAY_PIN_MAX_FAILURES, type PayPinDetail } from '@shared/member-pin';
 import type { MemberDetail } from '@shared/types';
-import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
-import { useCan } from '../../lib/session';
+import { api, errorMessage, isRejected } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useCan, useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
@@ -25,27 +27,32 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
   const q = useQuery({ queryKey: pinKey(member.id), queryFn: () => api.get<PayPinDetail>(`/api/members/${member.id}/pay-pin`) });
   const [canceling, setCanceling] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 同一次取消的操作编号：结果不确定时原样再发（服务端按编号认，不会取消两次）
-  const [key, setKey] = useState(uuid);
+  const session = useSession();
+  // 取消要「结果待确认」（Codex #334 第 1 轮）：编号与原请求先存本机（存不了不发），超时、断网、5xx 在上面查回、原样重提或作废；有一笔没结论时不能再取消
+  const url = `/api/members/${member.id}/pay-pin/cancel`;
+  const pending = useErpPending(['member_pay_pin_cancel']).filter((op) => op.url === url);
   const d = q.data;
 
   const cancel = async (reason: string) => {
     setBusy(true);
-    const send = () => api.post<PayPinDetail>(`/api/members/${member.id}/pay-pin/cancel`, { clientKey: key, reason });
+    const key = uuid();
     try {
-      const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      const r = await sendErpOp<PayPinDetail>({
+        key,
+        type: 'member_pay_pin_cancel',
+        url,
+        body: { clientKey: key, reason },
+        summary: `取消会员 ${member.name}（${member.memberNo}）的消费密码`,
+        staffName: session.staff.displayName,
+      });
       qc.setQueryData(pinKey(member.id), r);
       setCanceling(false);
-      setKey(uuid());
       toast({ tone: 'success', title: `「${member.name}」的消费密码取消了`, body: '储值付款不用密码，直到重新设；这一笔进日报' });
     } catch (e) {
-      // 服务端明确没处理的才换新编号；超时、断网、5xx 结果不确定，留着原编号，再点一次原样重提（服务端按编号认，不会取消两次）
-      if (isRejected(e)) {
-        setKey(uuid());
-        toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
-      } else {
-        void qc.invalidateQueries({ queryKey: pinKey(member.id) });
-        toast({ tone: 'error', title: '取消密码结果待确认', body: `${errorMessage(e)}；先看上面密码状态，没取消的再点一次「取消密码」，会按原编号重提` });
+      if (isRejected(e)) toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
+      else {
+        setCanceling(false);
+        toast({ tone: 'info', title: '取消密码结果待确认', body: '已记在本机：请在「消费密码」里查回，查不到再按原内容重新提交或作废' });
       }
     } finally {
       setBusy(false);
@@ -59,7 +66,14 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
           <span className="flex items-center gap-2">
             <PendingBadge title="CX65：小程序能重置密码以前，会员管理页能取消密码（要改资料权限、写原因、进日报）；小程序重置上线后留不留待店主确认" />
             {can('member.write') && d?.set && (
-              <Button size="sm" variant="danger" onClick={() => setCanceling(true)} data-testid="member-pay-pin-cancel">
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={pending.length > 0}
+                title={pending.length > 0 ? '上一次取消的结果待确认：先在下面查回、重新提交或作废' : undefined}
+                onClick={() => setCanceling(true)}
+                data-testid="member-pay-pin-cancel"
+              >
                 取消密码
               </Button>
             )}
@@ -72,6 +86,7 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
           {d?.locked && <Badge tone="clay">今天错满 {PAY_PIN_MAX_FAILURES} 次，不能用储值</Badge>}
         </span>
       </SectionTitle>
+      <ErpPendingPanel types={['member_pay_pin_cancel']} filter={(op) => op.url === url} className="mb-2 space-y-2" onFound={() => void qc.invalidateQueries({ queryKey: pinKey(member.id) })} />
       {q.isError ? (
         <LoadFailed title="消费密码的状态没有取回来" onRetry={() => void q.refetch()} />
       ) : !d ? (

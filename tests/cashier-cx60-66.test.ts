@@ -263,6 +263,39 @@ describe('会员管理页取消密码（CX65）', () => {
     const items = await sensitive('member_pin_cancel');
     expect(items.some((i) => i.description.includes('取消密码会员') && i.description.includes('客人忘了密码'))).toBe(true);
   });
+
+  it('结果待确认（Codex #334 第 1 轮）：设、取消都能按编号查回；办过的作废不了、返回原结果；作废了的编号再到也不办；没权限的查不回、作废不了', async () => {
+    const m = await richMember('待确认密码会员');
+    const lookup = (key: string, type: string, cookie = ctx.clerk) => api(ctx.app, cookie, 'GET', `/api/erp/ops/${key}?type=${type}`);
+    const abandon = (key: string, type: string, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', `/api/erp/ops/${key}/abandon`, { type, summary: '测试' });
+    // 设：办过的按编号查回（refId 是那位会员）；再作废返回原结果、不登记作废
+    const setKey = randomUUID();
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/members/${m.id}/pay-pin`, { clientKey: setKey, pin: '864209', pinAgain: '864209' })).status).toBe(200);
+    expect((await lookup(setKey, 'member_pay_pin')).body).toMatchObject({ found: true, refId: m.id });
+    expect((await abandon(setKey, 'member_pay_pin')).body).toMatchObject({ found: true, refId: m.id });
+    // 先作废的编号：原请求晚到也不办（密码没改）
+    const setAt = (await pinState(m.id)).setAt;
+    const lateKey = randomUUID();
+    expect((await abandon(lateKey, 'member_pay_pin')).body).toMatchObject({ found: false, abandoned: true });
+    const late = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/members/${m.id}/pay-pin`, { clientKey: lateKey, pin: '975310', pinAgain: '975310', oldPin: '864209' });
+    expect(late.body.error?.code, JSON.stringify(late.body)).toBe('OP_ABANDONED');
+    expect((await pinState(m.id)).setAt).toBe(setAt);
+    // 取消：先作废的编号晚到不取消；作废要改资料的权限（后勤没有）
+    await createStaff(ctx.sql, { username: 'viewer8', displayName: '只看的人二', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+    const viewer = await login(ctx.app, 'viewer8');
+    const cancelLate = randomUUID();
+    expect((await abandon(cancelLate, 'member_pay_pin_cancel', viewer)).status).toBe(403);
+    expect((await abandon(randomUUID(), 'member_pay_pin', viewer)).status).toBe(403);
+    expect((await abandon(cancelLate, 'member_pay_pin_cancel', ctx.owner)).body).toMatchObject({ abandoned: true });
+    const refused = await api(ctx.app, ctx.owner, 'POST', `/api/members/${m.id}/pay-pin/cancel`, { clientKey: cancelLate, reason: '客人忘了' });
+    expect(refused.body.error?.code).toBe('OP_ABANDONED');
+    expect((await pinState(m.id)).set).toBe(true);
+    const cancelKey = randomUUID();
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/members/${m.id}/pay-pin/cancel`, { clientKey: cancelKey, reason: '客人忘了' })).status).toBe(200);
+    expect((await lookup(cancelKey, 'member_pay_pin_cancel', ctx.owner)).body).toMatchObject({ found: true, refId: m.id });
+    // 设的编号拿去当取消查：不串
+    expect((await lookup(setKey, 'member_pay_pin_cancel', ctx.owner)).body).toMatchObject({ found: false });
+  });
 });
 
 describe('撤下会员（CX66）', () => {
