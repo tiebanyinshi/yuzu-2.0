@@ -295,7 +295,10 @@ describe('按正式表核对（第 3 批）', () => {
     const stale = await apply({ clientKey: randomUUID(), planHash: '0'.repeat(64) });
     expect(stale.status).toBe(409);
     expect(stale.body.error.code).toBe('OFFICIAL_PLAN_STALE');
-    expect((await apply({ clientKey: randomUUID(), planHash: p.planHash })).status).toBe(200);
+    const firstKey = randomUUID();
+    const first = await apply({ clientKey: firstKey, planHash: p.planHash });
+    expect(first.status).toBe(200);
+    expect(first.body.replayed).toBe(false);
     const [item] = await ctx.sql<{ name: string; category: string; durationMinutes: number; clockKind: string; technicianRequired: boolean }[]>`
       SELECT name, category, duration_minutes, clock_kind, technician_required FROM service_items WHERE id = ${id}`;
     expect(item).toEqual({ name: swedish.name, category: 'SPA身体', durationMinutes: 70, clockKind: 'single', technicianRequired: true });
@@ -325,6 +328,10 @@ describe('按正式表核对（第 3 批）', () => {
     const replay = await apply({ clientKey: key, planHash: after.planHash });
     expect(replay.status).toBe(200);
     expect(replay.body.replayed).toBe(true);
+    // 隔了别人的一次套用才原样重提第一次（页面刷新后从本机记录里按原内容重提）：照样拿回第一次的结果，不当成新的、不按旧摘要拒绝
+    const late = await apply({ clientKey: firstKey, planHash: p.planHash });
+    expect(late.status).toBe(200);
+    expect(late.body).toMatchObject({ replayed: true, updated: first.body.updated, created: first.body.created });
     // 同一编号换了摘要：明确拒绝
     const reused = await apply({ clientKey: key, planHash: p.planHash });
     expect(reused.status).toBe(409);

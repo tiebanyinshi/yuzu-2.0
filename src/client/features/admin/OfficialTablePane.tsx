@@ -1,13 +1,16 @@
 // 价目与套餐 · 技师项目正式表（技师项目与提成 12.08 第 3 批，docs/TECH_COMMISSION_1208.md 第 6 节）：
 //   · 按正式表核对项目：正式表一行对系统里的一个项目，列出要改的分类、时长、钟型与要新建的；点「套用」才改，已有项目的价格不动（TK15），
-//     缺时长、价格的列为待补（TK16）。套用带核对时的摘要与操作编号：核对后有人改过项目就拒绝，没收到回话的原样再点一次（同一个编号不会重复建）；
+//     缺时长、价格的列为待补（TK16）。套用带核对时的摘要与操作编号：核对后有人改过项目就拒绝；
+//     发出以前把编号与原请求存进本机并读回核对（lib/localOps.ts，存不了就不发），没收到回话的列在卡片上、刷新页面也在，按原内容重提（同一个编号不会重复建）；
 //   · 分类的数字快捷键：选项目时按数字（房态问一句里敲「/数字」）只列那一类；没设过的按分类先后 1–9。
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATEGORY_HOTKEYS, CLOCK_KIND_LABELS, categoryTabName, itemCategoryTabs, type CategoryHotkeys } from '@shared/catalog';
 import { TANGQI_CATEGORIES, type OfficialApplyResult, type OfficialPlan, type OfficialPlanRow } from '@shared/tangqi-items';
-import { api, errorMessage, isRejected } from '../../lib/api';
+import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
+import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { useSession } from '../../lib/session';
 import { useCatalog } from '../../lib/queries';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -19,44 +22,77 @@ const PLAN_KEY = ['admin', 'catalog-official'] as const;
 const ACTION_LABELS: Record<OfficialPlanRow['action'], string> = { same: '已一致', update: '要改', create: '要新建', skip: '不处理' };
 const ACTION_TONES: Record<OfficialPlanRow['action'], 'moss' | 'ember' | 'lake' | 'neutral'> = { same: 'moss', update: 'ember', create: 'lake', skip: 'neutral' };
 
+const OFFICIAL_URL = '/api/admin/catalog/official';
+type ApplyBody = { clientKey: string; planHash: string };
+const isApplyBody = (b: unknown): b is ApplyBody =>
+  typeof b === 'object' &&
+  b !== null &&
+  !Array.isArray(b) &&
+  Object.keys(b).sort().join(',') === 'clientKey,planHash' &&
+  typeof (b as ApplyBody).clientKey === 'string' &&
+  typeof (b as ApplyBody).planHash === 'string' &&
+  /^[0-9a-f]{64}$/.test((b as ApplyBody).planHash);
+/** 只认「按正式表套用」这一种请求（本机存储谁都能改，见 lib/localOps.ts）；列出来的说明照内容写，不用存着的 summary */
+const officialOps = createLocalOps('yuzu.catalogOfficial.v1', {
+  accept: (op) => op.method === 'POST' && op.url === OFFICIAL_URL && isApplyBody(op.body) && op.body.clientKey === op.key,
+});
+const APPLY_SUMMARY = '按正式表套用技师项目';
+
 function OfficialTableCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: PLAN_KEY, queryFn: () => api.get<OfficialPlan>('/api/admin/catalog/official') });
   const [show, setShow] = useState<'todo' | 'all'>('todo');
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** 操作编号：没收到回话时原样再点用同一个（服务端按编号拿回第一次的结果）；成功或被明确拒绝后换新的 */
-  const key = useRef<string>(uuid());
-  const [unsure, setUnsure] = useState(false);
+  const me = useSession().staff.id;
+  // 本人没收到结果的套用（同一台电脑换人登录的不列）
+  const pending = officialOps.useOps().filter((op) => op.staffId === me);
   const plan = q.data;
   const rows = useMemo(() => (plan ? (show === 'all' ? plan.rows : plan.rows.filter((r) => r.action !== 'same')) : undefined), [plan, show]);
   const todo = plan ? plan.counts.update + plan.counts.create : 0;
+
+  const done = (r: OfficialApplyResult) => {
+    qc.setQueryData(PLAN_KEY, r.plan);
+    void qc.invalidateQueries({ queryKey: ['catalog'] });
+    toast({ tone: 'success', title: `${r.replayed ? '这一次之前已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
+  };
 
   const apply = async () => {
     if (!plan) return;
     setBusy(true);
     setError(null);
+    const clientKey = uuid();
+    const body: ApplyBody = { clientKey, planHash: plan.planHash };
     try {
-      const r = await api.post<OfficialApplyResult>('/api/admin/catalog/official', { clientKey: key.current, planHash: plan.planHash });
-      key.current = uuid();
-      setUnsure(false);
-      qc.setQueryData(PLAN_KEY, r.plan);
-      void qc.invalidateQueries({ queryKey: ['catalog'] });
-      toast({ tone: 'success', title: `${r.replayed ? '刚才那一次已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
+      // 先把编号与原请求存进本机并读回核对，存不了就不发（lib/localOps.ts）
+      done(await officialOps.send<OfficialApplyResult>({ key: clientKey, method: 'POST', url: OFFICIAL_URL, body, summary: APPLY_SUMMARY, staffId: me }));
     } catch (e) {
-      if (isRejected(e)) {
-        key.current = uuid();
-        setUnsure(false);
-        setError(errorMessage(e));
-        void q.refetch();
-      } else {
-        // 结果待确认：可能已经套用了。原样再点一次用同一个编号，服务端拿回第一次的结果，不会重复建
-        setUnsure(true);
-        setError(`${errorMessage(e)}：没收到结果，可能已经套用了。再点一次「套用」（同一个操作编号，不会重复建）以服务端为准`);
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '这次套用还不确定生效没有', body: '已记在这台电脑上：在卡片上按原内容重提核对，不会重复建。' });
+        return;
       }
+      // 服务端明确拒绝的（核对后有改动等）重新核对；本机存不了记录的没有发出去，照原话写
+      setError(errorMessage(e));
+      if (isRejected(e)) void q.refetch();
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** 按原内容重提：同一个编号、同一份摘要（不拿现在页面上的核对结果换掉），服务端按编号拿回那一次的结果 */
+  const resend = async (op: LocalOp) => {
+    setResending(op.key);
+    setError(null);
+    try {
+      done(await officialOps.send<OfficialApplyResult>(op));
+    } catch (e) {
+      const unsure = e instanceof UncertainError;
+      toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '那一次没有套用', body: errorMessage(e) });
+      if (!unsure) void q.refetch();
+    } finally {
+      setResending(null);
     }
   };
 
@@ -100,8 +136,8 @@ function OfficialTableCard() {
     <Card className="p-5" data-testid="official-table">
       <SectionTitle
         aside={
-          <Button variant="primary" size="sm" loading={busy} disabled={!plan || (todo === 0 && !unsure)} onClick={() => void apply()} data-testid="official-apply">
-            {unsure ? '再点一次核对结果' : `套用（改 ${plan?.counts.update ?? 0} 个、新建 ${plan?.counts.create ?? 0} 个）`}
+          <Button variant="primary" size="sm" loading={busy} disabled={!plan || todo === 0 || pending.length > 0 || resending !== null} onClick={() => void apply()} data-testid="official-apply">
+            {`套用（改 ${plan?.counts.update ?? 0} 个、新建 ${plan?.counts.create ?? 0} 个）`}
           </Button>
         }
       >
@@ -133,7 +169,24 @@ function OfficialTableCard() {
           )}
         </div>
       )}
-      {error && <Notice tone={unsure ? 'warning' : 'error'} title={error} className="mt-3" />}
+      {pending.length > 0 && (
+        <Notice tone="warning" title="上次套用没收到结果" className="mt-3" data-testid="official-pending">
+          <p>网络断了或超时，不知道套用上没有：点「按原内容重提」核对（同一个编号，套用过的拿回那一次的结果，不会重复建）；核对完以前不能另外再套用。</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {pending.map((op) => (
+              <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
+                <span className="min-w-0 flex-1">
+                  {APPLY_SUMMARY}（{formatDateTime(op.createdAt)} 提交）
+                </span>
+                <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="official-resend">
+                  按原内容重提
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {error && <Notice tone="error" title={error} className="mt-3" />}
       <DataTable
         className="mt-3"
         testId="official-rows"

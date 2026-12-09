@@ -4,7 +4,7 @@
 //     系统里没有的按正式表的价格新建（专业、资深两档；价格待定，之后在价目里改）；缺时长、价格的不新建，列为待补（TK16）；
 //     对接了「全品类价目表」、名称分类时长由价目表管的项目只改钟型。
 // 加锁（docs/LOCKING.md 第 12 节）：事务咨询锁 catalog_official_table → 价目项目按 id 升序 FOR NO KEY UPDATE（与菜品导入、价目表导入同一顺序）
-// → 在锁里重算计划、核对摘要 → 写。操作编号、摘要与结果记在设置 catalog_official_applied（只记最后一次）：同一编号原样重提拿回第一次的结果，
+// → 在锁里重算计划、核对摘要 → 写。操作编号、摘要与结果记在设置 catalog_official_applied（最近 20 次）：同一编号原样重提拿回第一次的结果，
 // 同一编号换了摘要的拒绝（CLIENT_KEY_REUSED）。
 
 import type { FastifyInstance } from 'fastify';
@@ -23,7 +23,11 @@ import { writeItem } from './catalog';
 import { setTxTimeouts } from './frontdesk';
 
 const APPLIED_KEY = 'catalog_official_applied';
-type Applied = { clientKey: string; planHash?: string; at: string; staffId: number; staffName: string; updated: number; created: number };
+type Applied = { clientKey: string; planHash: string; at: string; staffId: number; staffName: string; updated: number; created: number };
+/** 最近几次套用（新的在前）：页面没收到回话、隔了几次别人的套用才原样重提的，也拿得回自己那一次的结果 */
+type AppliedLog = { history: Applied[] };
+const HISTORY = 20;
+const appliedLog = async (db: Db | Tx): Promise<Applied[]> => (await settingRow<AppliedLog>(db, APPLIED_KEY))?.value?.history ?? [];
 
 type ItemRow = {
   id: number;
@@ -69,7 +73,7 @@ export async function officialPlan(db: Db | Tx): Promise<OfficialPlan> {
   });
   const counts = { same: 0, update: 0, create: 0, skip: 0 };
   for (const r of rows) counts[r.action] += 1;
-  const applied = (await settingRow<Applied>(db, APPLIED_KEY))?.value;
+  const [applied] = await appliedLog(db);
   return {
     rows,
     counts,
@@ -83,10 +87,10 @@ const ApplyInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，�
 export async function applyOfficialPlan(deps: Pick<Deps, 'sql'>, raw: unknown, ctx: OpContext): Promise<OfficialApplyResult> {
   const input = parse(ApplyInput, raw);
   const replay = async (db: Db | Tx): Promise<OfficialApplyResult | null> => {
-    const a = (await settingRow<Applied>(db, APPLIED_KEY))?.value;
-    if (a?.clientKey !== input.clientKey) return null;
+    const a = (await appliedLog(db)).find((x) => x.clientKey === input.clientKey);
+    if (!a) return null;
     // 同一编号、内容不同（核对摘要换了）：明确拒绝，不当成原样重提
-    if (a.planHash && a.planHash !== input.planHash) throw conflict('CLIENT_KEY_REUSED', '这个操作编号已经套用过另一份核对结果，请刷新后重新核对再套用');
+    if (a.planHash !== input.planHash) throw conflict('CLIENT_KEY_REUSED', '这个操作编号已经套用过另一份核对结果，请刷新后重新核对再套用');
     return { updated: a.updated, created: a.created, plan: await officialPlan(db), replayed: true };
   };
   const early = await replay(deps.sql);
@@ -138,12 +142,8 @@ export async function applyOfficialPlan(deps: Pick<Deps, 'sql'>, raw: unknown, c
       }
     }
     const at = new Date().toISOString();
-    await upsertSetting(
-      tx,
-      APPLIED_KEY,
-      { clientKey: input.clientKey, planHash: input.planHash, at, staffId: ctx.actor.id, staffName: ctx.actor.displayName, updated, created } satisfies Applied,
-      ctx.actor.id,
-    );
+    const entry: Applied = { clientKey: input.clientKey, planHash: input.planHash, at, staffId: ctx.actor.id, staffName: ctx.actor.displayName, updated, created };
+    await upsertSetting(tx, APPLIED_KEY, { history: [entry, ...(await appliedLog(tx))].slice(0, HISTORY) } satisfies AppliedLog, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'item_saved',
