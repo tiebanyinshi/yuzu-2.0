@@ -19,5 +19,11 @@
     "miniprogram-automator": "^0.13.0",
     "typescript": "^6.0.3",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "@jimp/core": {
+      "mkdirp": "^0.5.6",
+      "phin": "^3.7.1"
+    }
   }
 }
