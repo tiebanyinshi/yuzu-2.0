@@ -1,0 +1,241 @@
+// 价目与套餐 · 技师项目正式表（技师项目与提成 12.08 第 3 批，docs/TECH_COMMISSION_1208.md 第 6 节）：
+//   · 按正式表核对项目：正式表一行对系统里的一个项目，列出要改的分类、时长、钟型与要新建的；点「套用」才改，已有项目的价格不动（TK15），
+//     缺时长、价格的列为待补（TK16）。套用带核对时的摘要与操作编号：核对后有人改过项目就拒绝，没收到回话的原样再点一次（同一个编号不会重复建）；
+//   · 分类的数字快捷键：选项目时按数字（房态问一句里敲「/数字」）只列那一类；没设过的按分类先后 1–9。
+
+import { useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CATEGORY_HOTKEYS, CLOCK_KIND_LABELS, categoryTabName, itemCategoryTabs, type CategoryHotkeys } from '@shared/catalog';
+import { TANGQI_CATEGORIES, type OfficialApplyResult, type OfficialPlan, type OfficialPlanRow } from '@shared/tangqi-items';
+import { api, errorMessage, isRejected } from '../../lib/api';
+import { useCatalog } from '../../lib/queries';
+import { formatDateTime, uuid } from '../../lib/utils';
+import { DataTable, type DataColumn } from '../../components/DataTable';
+import { Money } from '../../components/Money';
+import { useToast } from '../../components/Toast';
+import { Badge, Button, Card, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
+
+const PLAN_KEY = ['admin', 'catalog-official'] as const;
+const ACTION_LABELS: Record<OfficialPlanRow['action'], string> = { same: '已一致', update: '要改', create: '要新建', skip: '不处理' };
+const ACTION_TONES: Record<OfficialPlanRow['action'], 'moss' | 'ember' | 'lake' | 'neutral'> = { same: 'moss', update: 'ember', create: 'lake', skip: 'neutral' };
+
+function OfficialTableCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: PLAN_KEY, queryFn: () => api.get<OfficialPlan>('/api/admin/catalog/official') });
+  const [show, setShow] = useState<'todo' | 'all'>('todo');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** 操作编号：没收到回话时原样再点用同一个（服务端按编号拿回第一次的结果）；成功或被明确拒绝后换新的 */
+  const key = useRef<string>(uuid());
+  const [unsure, setUnsure] = useState(false);
+  const plan = q.data;
+  const rows = useMemo(() => (plan ? (show === 'all' ? plan.rows : plan.rows.filter((r) => r.action !== 'same')) : undefined), [plan, show]);
+  const todo = plan ? plan.counts.update + plan.counts.create : 0;
+
+  const apply = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<OfficialApplyResult>('/api/admin/catalog/official', { clientKey: key.current, planHash: plan.planHash });
+      key.current = uuid();
+      setUnsure(false);
+      qc.setQueryData(PLAN_KEY, r.plan);
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
+      toast({ tone: 'success', title: `${r.replayed ? '刚才那一次已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
+    } catch (e) {
+      if (isRejected(e)) {
+        key.current = uuid();
+        setUnsure(false);
+        setError(errorMessage(e));
+        void q.refetch();
+      } else {
+        // 结果待确认：可能已经套用了。原样再点一次用同一个编号，服务端拿回第一次的结果，不会重复建
+        setUnsure(true);
+        setError(`${errorMessage(e)}：没收到结果，可能已经套用了。再点一次「套用」（同一个操作编号，不会重复建）以服务端为准`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const columns: DataColumn<OfficialPlanRow>[] = [
+    { key: 'name', header: '正式表项目', className: 'pl-4', cell: (r) => <span className="font-semibold">{r.name}</span> },
+    { key: 'cat', header: '分类', cellClassName: 'text-ink-2', cell: (r) => r.category },
+    { key: 'min', header: '时长', cellClassName: 'num text-ink-2', cell: (r) => (r.minutes ? `${r.minutes} 分钟${r.clockKind ? ` · ${CLOCK_KIND_LABELS[r.clockKind]}` : ''}` : '待补') },
+    {
+      key: 'price',
+      header: '正式表价格（专业 / 资深）',
+      cellClassName: 'text-ink-2',
+      cell: (r) =>
+        r.professional === null ? (
+          '—'
+        ) : (
+          <span className="flex gap-1.5">
+            <Money cents={r.professional} />
+            {r.premium !== null && (
+              <>
+                / <Money cents={r.premium} />
+              </>
+            )}
+          </span>
+        ),
+    },
+    { key: 'action', header: '核对', cell: (r) => <Badge tone={ACTION_TONES[r.action]}>{ACTION_LABELS[r.action]}</Badge> },
+    {
+      key: 'changes',
+      header: '要改的 / 说明',
+      cellClassName: 'text-[12.5px] text-ink-2',
+      cell: (r) => (
+        <>
+          {r.changes.join('；')}
+          {r.note && <span className="block text-ink-4">{r.note}</span>}
+        </>
+      ),
+    },
+  ];
+
+  return (
+    <Card className="p-5" data-testid="official-table">
+      <SectionTitle
+        aside={
+          <Button variant="primary" size="sm" loading={busy} disabled={!plan || (todo === 0 && !unsure)} onClick={() => void apply()} data-testid="official-apply">
+            {unsure ? '再点一次核对结果' : `套用（改 ${plan?.counts.update ?? 0} 个、新建 ${plan?.counts.create ?? 0} 个）`}
+          </Button>
+        }
+      >
+        按正式表核对技师项目
+      </SectionTitle>
+      <p className="mt-1 text-[12.5px] text-ink-3">
+        门店正式表《汤崎技师项目1.xlsx》（2026-12-08）共 {plan?.rows.length ?? '…'} 项。名称不管空格对系统里的项目：已有的改分类、时长、钟型并标「需要技师」，<b>价格一律不动</b>
+        （价格待定）；系统里没有的按正式表的价格新建；缺时长、价格的列为待补。由全品类价目表管的项目只改钟型。
+      </p>
+      {plan && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-[13px] text-ink-2">
+          <span>
+            已一致 <b className="num">{plan.counts.same}</b> · 要改 <b className="num">{plan.counts.update}</b> · 要新建 <b className="num">{plan.counts.create}</b> · 不处理{' '}
+            <b className="num">{plan.counts.skip}</b>
+          </span>
+          <Segmented
+            ariaLabel="显示哪些"
+            value={show}
+            onChange={setShow}
+            options={[
+              { value: 'todo', label: '只看要处理的' },
+              { value: 'all', label: '全部' },
+            ]}
+          />
+          {plan.lastApplied && (
+            <span className="text-ink-4">
+              上次套用：{plan.lastApplied.staffName}，{formatDateTime(plan.lastApplied.at)}（改 {plan.lastApplied.updated} 个、新建 {plan.lastApplied.created} 个）
+            </span>
+          )}
+        </div>
+      )}
+      {error && <Notice tone={unsure ? 'warning' : 'error'} title={error} className="mt-3" />}
+      <DataTable
+        className="mt-3"
+        testId="official-rows"
+        caption="按正式表核对"
+        tableClassName="min-w-[860px]"
+        rows={q.isError ? [] : rows}
+        failed={q.isError}
+        onRetry={() => void q.refetch()}
+        retrying={q.isFetching}
+        failedTitle="核对结果没取回来"
+        empty="和正式表都一致了"
+        rowKey={(r) => r.name}
+        rowTestId={(r) => `official-row-${r.name}`}
+        columns={columns}
+      />
+    </Card>
+  );
+}
+
+/** 分类的数字快捷键：分类名 → 1–9（一个数字一个分类）；都不设 = 按分类先后 1–9 */
+function CategoryKeysCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const catalog = useCatalog(true);
+  const saved = catalog.data?.categoryKeys;
+  const names = useMemo(() => itemCategoryTabs((catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired)).map(categoryTabName), [catalog.data]);
+  const [draft, setDraft] = useState<CategoryHotkeys | null>(null);
+  const cur = draft ?? saved ?? {};
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const used = new Set(Object.values(cur));
+  const setKey = (name: string, k: string) => {
+    const next = Object.fromEntries(Object.entries(cur).filter(([n, v]) => n !== name && v !== k));
+    setDraft(k ? { ...next, [name]: k } : next);
+  };
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      // 设置是整份覆盖（同一份原样再存结果一样），没收到回话的再点一次即可
+      await api.put('/api/admin/catalog/category-keys', cur);
+      setDraft(null);
+      await qc.invalidateQueries({ queryKey: ['catalog'] });
+      toast({ tone: 'success', title: '分类快捷键已保存' });
+    } catch (e) {
+      // 没收到回话的（断网、超时、服务器出错）可能已经存上了：草稿留着，原样再点一次结果一样
+      setError(isRejected(e) ? errorMessage(e) : `${errorMessage(e)}：没收到结果，可能已经存上了。再点一次「保存」（整份覆盖，重复保存结果一样）`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const official = () => setDraft(Object.fromEntries(TANGQI_CATEGORIES.slice(0, CATEGORY_HOTKEYS.length).map((n, i) => [n, CATEGORY_HOTKEYS[i]!])));
+
+  return (
+    <Card className="mt-4 p-5" data-testid="category-keys">
+      <SectionTitle
+        aside={
+          <span className="flex gap-2">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={official} data-testid="category-keys-official">
+              按正式表的顺序
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft({})}>
+              都不设（按先后）
+            </Button>
+            <Button size="sm" variant="primary" loading={busy} disabled={draft === null} onClick={() => void save()} data-testid="category-keys-save">
+              保存
+            </Button>
+          </span>
+        }
+      >
+        分类的数字快捷键
+      </SectionTitle>
+      <p className="mt-1 text-[12.5px] text-ink-3">
+        收银台「新增项目」：按数字（或 Alt + 数字）只看这一类，0 是全部；房态加钟、加项目问项目时敲「/数字」（数字键在那里是选第几个，加「/」隔开）。都不设时按分类先后给 1–9。
+      </p>
+      {error && <Notice tone="error" title={error} className="mt-3" />}
+      {/* 保存在路上时选择框一起锁住（R37）：回来以后不拿旧回应盖掉新改的 */}
+      <div className="mt-3 grid gap-2 sm:grid-cols-3">
+        {names.map((n) => (
+          <label key={n} className="flex items-center gap-2 text-[13px]">
+            <span className="min-w-0 flex-1 truncate font-semibold">{n}</span>
+            <Select value={cur[n] ?? ''} disabled={busy} onChange={(e) => setKey(n, e.target.value)} aria-label={`${n} 的快捷键`} className="h-9 w-24" data-testid={`category-key-${n}`}>
+              <option value="">不设</option>
+              {CATEGORY_HOTKEYS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                  {used.has(k) && cur[n] !== k ? '（换过来）' : ''}
+                </option>
+              ))}
+            </Select>
+          </label>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function OfficialTablePane() {
+  return (
+    <>
+      <OfficialTableCard />
+      <CategoryKeysCard />
+    </>
+  );
+}

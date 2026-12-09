@@ -8,6 +8,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Minus, Plus, Scan, Search, X } from 'lucide-react';
+import { prepText } from '@shared/clockroom';
 import type { FloorplanFloor } from '@shared/floorplans';
 import type { LocationPerson } from '@shared/locations';
 import {
@@ -1084,7 +1085,7 @@ function SessionsPart({ sessions, now, canDispatch }: { sessions: FloorMapSessio
                   <span className="num font-bold">{s.techNo}</span>
                   <span className="font-semibold">{s.techName}</span>
                   <span className="ml-auto text-[12px] font-semibold text-lake">
-                    {s.status === 'serving' ? (left === null ? '服务中' : left >= 0 ? `服务中 · 剩 ${left} 分` : `超时 ${-left} 分`) : '待上钟'}
+                    {s.status === 'serving' ? (left === null ? '服务中' : left >= 0 ? `服务中 · 剩 ${left} 分` : `超时 ${-left} 分`) : (prepText(s, now) ?? '待上钟')}
                   </span>
                 </p>
                 <p className="text-[12.5px] text-ink-3">

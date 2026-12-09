@@ -269,7 +269,7 @@ export async function sweepQueuedClocks(deps: Pick<Deps, 'sql' | 'config'>): Pro
 }
 
 /** 每分钟的任务没有经办人：记成排进去的那位（派钟、叫号的记录写他） */
-async function creatorActor(tx: Tx, staffId: number): Promise<Actor> {
+export async function creatorActor(tx: Tx, staffId: number): Promise<Actor> {
   const [s] = await tx<{ id: number; username: string; displayName: string; role: Actor['role'] }[]>`SELECT id, username, display_name, role FROM staff WHERE id = ${staffId}`;
   if (!s) throw notFound('排队的人的账号不在了');
   return { id: Number(s.id), username: s.username, displayName: s.displayName, role: s.role, duties: [], mustChangePassword: false, permissions: [] };

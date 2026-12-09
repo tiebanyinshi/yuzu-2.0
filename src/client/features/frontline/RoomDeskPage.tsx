@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { itemDurationText } from '@shared/catalog';
 import type { BookingDetail } from '@shared/bookings';
 import type { ClockroomBoard } from '@shared/clockroom';
 import type { ServiceItem } from '@shared/types';
@@ -374,7 +375,7 @@ export function RoomDeskPage() {
         hits.push({
           kind: '项目',
           label: i.name,
-          sub: `${i.durationMinutes ?? '—'} 分钟 · ${formatYuan(i.price)}`,
+          sub: `${itemDurationText(i)} · ${formatYuan(i.price)}`,
           run: () => arrange.pickItem(i),
         });
     if (!hits.length) {
@@ -498,6 +499,7 @@ export function RoomDeskPage() {
     techs,
     clock: clock.data,
     itemsFor,
+    categoryKeys: catalog.data?.categoryKeys,
     bill: guestOp,
     dispatchAct: moves,
     stateAct: state,

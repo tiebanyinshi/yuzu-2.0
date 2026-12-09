@@ -9,6 +9,15 @@ export const PRICE_TIER_LABELS: Record<PriceTier, string> = { standard: '标准'
 
 export const STRENGTHS = ['light', 'medium', 'strong'] as const;
 export type Strength = (typeof STRENGTHS)[number];
+
+/** 钟型（12.08 第 3 批，正式表时长后面的括号）：单钟 / 双钟 */
+export const CLOCK_KINDS = ['single', 'double'] as const;
+export type ClockKind = (typeof CLOCK_KINDS)[number];
+export const CLOCK_KIND_LABELS: Record<ClockKind, string> = { single: '单钟', double: '双钟' };
+
+/** 项目时长一句：「70 分钟 · 单钟」；没填时长的「时长待补」 */
+export const itemDurationText = (i: { durationMinutes: number | null; clockKind?: ClockKind | null }): string =>
+  i.durationMinutes ? `${i.durationMinutes} 分钟${i.clockKind ? ` · ${CLOCK_KIND_LABELS[i.clockKind]}` : ''}` : '时长待补';
 export const STRENGTH_LABELS: Record<Strength, string> = { light: '轻柔', medium: '适中', strong: '强劲' };
 
 export interface TierPrice {
@@ -79,6 +88,35 @@ export function itemCategoryTabs(items: readonly TabItem[]): ItemCategoryTab[] {
   const list = [...tabs.values()].sort((a, b) => a.sort - b.sort || a.order - b.order);
   const dup = new Set(list.map((t) => t.label).filter((l, i, all) => all.indexOf(l) !== i));
   return list.map(({ key, label, group, count }) => ({ key, label: dup.has(label) && group ? `${group} · ${label}` : label, group, count }));
+}
+
+/** 分类的数字快捷键（12.08 第 3 批，后台可改）：分类名 → '1'–'9'；没设过的按分类切换的先后给 1–9 */
+export const CATEGORY_HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
+export type CategoryHotkeys = Record<string, string>;
+/** 一格分类的名字（快捷键按它对）：门店自己的分类按分类名，价目表的按价目表分类名 */
+export const categoryTabName = (t: Pick<ItemCategoryTab, 'key' | 'label'>) => (t.key.startsWith('item:') ? t.key.slice(5) : t.label);
+/** 各格分类的快捷键：设过的按设的（没列的分类没有键），没设过的按先后 1–9 */
+export function categoryHotkeyMap(tabs: readonly Pick<ItemCategoryTab, 'key' | 'label'>[], keys: CategoryHotkeys | null | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  const set = keys && Object.keys(keys).length > 0;
+  tabs.forEach((t, i) => {
+    const k = set ? keys[categoryTabName(t)] : CATEGORY_HOTKEYS[i];
+    if (k) out.set(t.key, k);
+  });
+  return out;
+}
+
+/**
+ * 敲「/数字」按分类筛项目（12.08 第 3 批，TK14：选选项时数字键是选第几个，所以分类前面加一个「/」隔开）。
+ * 不是「/数字」返回 null；是的话返回那一类的名字与项目（没有这个键的分类为 null 名字、空列表）
+ */
+export function itemsByHotkey<T extends TabItem>(raw: string, items: readonly T[], keys: CategoryHotkeys | null | undefined): { name: string | null; items: T[] } | null {
+  const m = /^[/／]\s*([1-9])$/.exec(raw.trim());
+  if (!m) return null;
+  const tabs = itemCategoryTabs(items);
+  const map = categoryHotkeyMap(tabs, keys);
+  const tab = tabs.find((t) => map.get(t.key) === m[1]);
+  return tab ? { name: categoryTabName(tab), items: items.filter((i) => itemCategoryKey(i) === tab.key) } : { name: null, items: [] };
 }
 
 /** 点单时搜项目（重做第五批）：名称或价目表编号，不分大小写、不管空格，包含就算 */

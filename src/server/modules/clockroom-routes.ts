@@ -55,7 +55,7 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
       d.visitId,
       { clientKey: d.clientKey, lines: [{ itemId: d.itemId, quantity: d.quantity, tier: d.tier, technicianId: d.technicianId, callType: d.callType }], expectedTotal: d.expectedTotal },
       ctxOf(req),
-      { session: { dispatch: { startNow: d.startNow, skipReason: d.skipReason, spaceId: d.spaceId, bookingId: d.bookingId } } },
+      { session: { dispatch: { startNow: d.startNow, skipReason: d.skipReason, spaceId: d.spaceId, bookingId: d.bookingId, prep: d.prep } } },
     );
     return clockroomBoard(sql, deps);
   });

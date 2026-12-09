@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 545 张表、6521 列。
+共 545 张表、6526 列。
 
 ## 目录
 
@@ -5945,6 +5945,8 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 | station_pinned | boolean |  |  | false |  | 8.2.4：单独设了出品档口——true 时不跟菜单分组的默认档口，照自己的 station_id 出；false 时分组设了默认档口就按分组走（餐饮规则 groupStations） |
 | room_category_ids | bigint[] |  |  | '{}'::bigint[] |  | 可用房型（1206-05，room_categories.id）：整类房都能做；与 room_space_ids 都空 = 不限房 |
 | room_space_ids | bigint[] |  |  | '{}'::bigint[] |  | 可用房间（1206-05，spaces.id）：单独勾的房间、床位；与 room_category_ids 都空 = 不限房 |
+| clock_kind | text |  | 是 |  |  | 钟型（12.08）：single 单钟、double 双钟（正式表时长后的括号）；空 = 没标 |
+| prep_minutes | integer |  | 是 |  |  | 泡池派钟后的准备分钟（12.08）：空 = 按区域、门店默认（钟房规则） |
 
 ### session_amendments
 
@@ -7142,6 +7144,9 @@ v0.7.1 S6 技师第二步（ROADMAP 第 10 节）：钟房看板、轮钟排队�
 | room_neutral | boolean |  |  | false |  |  |
 | tag_check | boolean |  |  | false |  | 要技师到房核对手牌（迁移 775）：核对通过（tag_checked_at）才能开始计时 |
 | tag_checked_at | timestamp with time zone |  | 是 |  |  |  |
+| prep_until | timestamp with time zone |  | 是 |  |  | 准备截止（12.08）：泡池派钟进「准备中」时记下（派钟时刻 + 准备分钟），确认到岗才上钟计时；空 = 不是准备期派的 |
+| prep_overdue_at | timestamp with time zone |  | 是 |  |  | 过了准备截止还没到岗、每分钟的任务处理（提醒、标迟到或自动上钟）的时刻；只处理一次 |
+| prep_late | boolean |  |  | false |  | 准备超时记了迟到（门店规则「提醒并标迟到」时，过截止才到岗或任务处理时记） |
 
 ### technician_shifts
 

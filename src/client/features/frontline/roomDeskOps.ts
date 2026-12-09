@@ -4,7 +4,7 @@
  * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
  * 8.3.23 补（照柚子旧版加钟框、排技师框）：加钟可以换别的项目、问过夜；候排的客人补排技师时可以选人、点钟。
  */
-import type { PriceTier } from '@shared/catalog';
+import { itemDurationText, itemsByHotkey, type CategoryHotkeys, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { shiftDate } from '@shared/labels';
@@ -78,6 +78,8 @@ export interface RoomOpsCtx {
   clock: ClockroomBoard | undefined;
   /** 这位客人能做的、要技师的项目（性别不限时传 null） */
   itemsFor: (zone: 'male' | 'female' | 'child' | null) => ServiceItem[];
+  /** 分类的数字快捷键（12.08 第 3 批）：敲「/1」只列那一类 */
+  categoryKeys?: CategoryHotkeys;
   /** 记账的动作（按客人认「结果待确认」，提交时带 visitIds） */
   bill: BillOp;
   /** 选中这间房的调度动作（换房、退房、撤房）与房态动作（维修、标待清、清洁完成、恢复） */
@@ -163,17 +165,18 @@ export function useRoomOps(c: RoomOpsCtx) {
   /** 敲的字对上哪个项目：对上几个再选 */
   const findItem = async (title: string, v: string, zone: 'male' | 'female' | 'child' | null, notId?: number): Promise<ServiceItem | null> => {
     const all = c.itemsFor(zone);
-    const hits = all.filter((i) => matchesQuery(normalizeQuery(v), [i.name, i.catalogCode ?? '']));
+    const byKey = itemsByHotkey(v, all, c.categoryKeys);
+    const hits = byKey ? byKey.items : all.filter((i) => matchesQuery(normalizeQuery(v), [i.name, i.catalogCode ?? '']));
     if (!hits.length) {
-      no(`没有找到项目「${v.trim()}」`, '敲项目名或首字母');
+      no(byKey ? `「${v.trim()}」没有对应的分类` : `没有找到项目「${v.trim()}」`, byKey ? '分类快捷键在后台「价目与套餐」里设' : '敲项目名或首字母；敲 /1、/2 按分类列');
       return null;
     }
     let it = hits[0]!;
     if (hits.length > 1) {
       const k = await kit.askFor({
         title,
-        prompt: `「${v.trim()}」对上 ${hits.length} 个`,
-        options: hits.slice(0, 9).map((i) => ({ label: i.name, sub: `${i.durationMinutes ?? '—'} 分钟 · ${formatYuan(i.price)}`, value: String(i.id) })),
+        prompt: byKey ? `${byKey.name}：${hits.length} 个${hits.length > 9 ? '（先列前 9 个，别的敲名字或首字母）' : ''}` : `「${v.trim()}」对上 ${hits.length} 个`,
+        options: hits.slice(0, 9).map((i) => ({ label: i.name, sub: `${itemDurationText(i)} · ${formatYuan(i.price)}`, value: String(i.id) })),
       });
       const got = hits.find((i) => String(i.id) === k);
       if (!got) return null;
@@ -280,10 +283,11 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!x) return;
     if (x.s.unitPrice === null) return no('这张钟单没有有效的挂账，加不了钟', '请刷新');
     const title = `加钟 · 手牌 ${x.g.tagCode} · ${x.s.techNo} 号接着做`;
+    const sameItem = itemOf(x.s.itemId);
     const v = await kit.askFor({
       title,
-      prompt: '回车 = 原项目再加一钟；换别的项目就敲项目名或首字母',
-      options: [{ label: `${x.s.itemName} 再加一钟`, sub: formatYuan(x.s.unitPrice), value: '__same' }],
+      prompt: '回车 = 原项目再加一钟；换别的项目就敲项目名或首字母（敲 /1、/2 按分类列）',
+      options: [{ label: `${x.s.itemName} 再加一钟`, sub: `${sameItem ? `${itemDurationText(sameItem)} · ` : ''}${formatYuan(x.s.unitPrice)}`, value: '__same' }],
       placeholder: '项目',
     });
     if (v === null) return;
@@ -331,7 +335,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     c.refresh(done === true ? null : done);
     say(
       `手牌 ${x.g.tagCode} 加钟：${name}`,
-      `${it ? `${it.durationMinutes ?? '—'} 分钟` : `${x.s.minutes / Math.max(1, x.s.clocks)} 分钟`} · ${formatYuan(unit)} 挂到手牌，${x.s.techNo} 号接着做${overnight !== undefined && overnight !== x.g.overnight ? (overnight ? '；记为过夜' : '；改成不过夜') : ''}`,
+      `${it ? itemDurationText(it) : `${x.s.minutes / Math.max(1, x.s.clocks)} 分钟`} · ${formatYuan(unit)} 挂到手牌，${x.s.techNo} 号接着做${overnight !== undefined && overnight !== x.g.overnight ? (overnight ? '；记为过夜' : '；改成不过夜') : ''}`,
       r.key,
     );
   };
