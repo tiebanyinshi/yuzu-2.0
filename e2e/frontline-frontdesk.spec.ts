@@ -488,7 +488,8 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
     throw new Error('没有那段时间空着的手牌');
   }
 
-  test('超 12 / 24 小时在在店已登记、客人卡、「全部」手牌板上带字的色标；高风险提醒点一行打开那位客人；上报以后页头异常待办的角标加一', async ({ page }) => {
+  // 收银台改版 CX37（店主 2026-12-07）起超时按浴票：满 24 小时（第 2 张浴票）标红「第 2 张浴票」，不满 24 小时的不标（原来的「超 12 小时」黄标、「超 24 小时」橙标去掉）
+  test('满 24 小时（第 2 张浴票）在在店已登记、客人卡、「全部」手牌板上标红带字，不满 24 小时的不标；高风险提醒点一行打开那位客人；上报以后页头异常待办的角标加一', async ({ page }) => {
     await login(page, 'zhangjl');
     const visits: number[] = [];
     try {
@@ -504,22 +505,21 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
       const riskOn = rules.risk.stayHours > 0 && rules.risk.stayHours <= 25;
 
       await openDesk(page);
-      // 在店已登记：有标记的牌列色标（颜色配字、配图标，字不小于 16 像素）；刚进店的不标
-      const overA = page.getByTestId(`group-tag-${a.code}-overstay`);
-      await expect(overA).toHaveText('超 12 小时');
-      await expect(overA).toHaveAttribute('data-tone', 'yuzu');
-      await expect(page.getByTestId(`group-tag-${b.code}-overstay`)).toHaveText('超 24 小时');
-      await expect(page.getByTestId(`group-tag-${b.code}-overstay`)).toHaveAttribute('data-tone', 'ember');
+      // 在店已登记：有标记的牌列色标（颜色配字、配图标，字不小于 16 像素）；不满 24 小时、刚进店的不标
+      const overB = page.getByTestId(`group-tag-${b.code}-overstay`);
+      await expect(overB).toHaveText('第 2 张浴票');
+      await expect(overB).toHaveAttribute('data-tone', 'clay');
+      await expect(page.getByTestId(`group-tag-${a.code}-overstay`)).toHaveCount(0);
       await expect(page.getByTestId(`group-${cCode}`)).toBeVisible();
       await expect(page.getByTestId(`group-tag-${cCode}-overstay`)).toHaveCount(0);
-      expect(await overA.evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+      expect(await overB.evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
 
       // 「全部」手牌板上的卡片一样
       await page.keyboard.press('F7');
       await page.getByTestId('area-tab-all').click();
       const board = page.getByTestId('issue-board');
-      await expect(board.getByTestId(`tag-${a.code}-overstay`)).toHaveText('超 12 小时');
-      await expect(board.getByTestId(`tag-${b.code}-overstay`)).toHaveText('超 24 小时');
+      await expect(board.getByTestId(`tag-${b.code}-overstay`)).toHaveText('第 2 张浴票');
+      await expect(board.getByTestId(`tag-${a.code}-overstay`)).toHaveCount(0);
 
       if (riskOn) {
         // 高风险：在店已登记标红，页头角标有数；点开列表、点这一行，就地打开他的客人卡
@@ -536,7 +536,7 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
       }
       const card = page.getByTestId('guest-card');
       await expect(card).toContainText(b.code);
-      await expect(page.getByTestId('card-overstay')).toHaveText('超 24 小时');
+      await expect(page.getByTestId('card-overstay')).toHaveText('第 2 张浴票');
       if (riskOn) await expect(page.getByTestId('card-risk')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(card).toHaveCount(0);
