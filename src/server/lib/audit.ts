@@ -519,6 +519,11 @@ export type AuditAction =
   // 8.3.57 FL4（房5）：改已做完的安排
   | 'session_amend'
   | 'room_center_overnight_photo'
+  // 差评评查（店主 2026-12-09，docs/CS_REVIEWS.md）
+  | 'cs_review_submit'
+  | 'cs_review_update'
+  | 'cs_review_forward'
+  | 'cs_review_reply'
   | 'room_center_add_item'
   // 1206-05：排队等房（排进去、取消）
   | 'room_wait'

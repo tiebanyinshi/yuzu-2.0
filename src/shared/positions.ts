@@ -35,13 +35,15 @@ export const ORG_DEPARTMENTS = [
   { key: 'vip', name: '大客户部' },
   { key: 'security', name: '保安部' },
   { key: 'tech', name: '技术支持部' },
+  // 客服部（店主 2026-12-09 KF1，docs/CS_REVIEWS.md）：登记各部门差评、公示、评查，抄送部门负责人（CRM「客服」板块）
+  { key: 'cs', name: '客服部' },
 ] as const;
 export type OrgDepartment = (typeof ORG_DEPARTMENTS)[number]['key'];
 /** 下设负责人与员工的部门（公司、总经办以外的全部） */
 export type LinedDepartment = Exclude<OrgDepartment, 'company' | 'gmo'>;
 export const LINED_DEPARTMENTS = ORG_DEPARTMENTS.map((d) => d.key).filter((k): k is LinedDepartment => k !== 'company' && k !== 'gmo');
-/** 8.1.18 表 3 那十三个部门（逐列核对的用例按它；保安部、技术支持部是后来按店主的话加的，规则另写） */
-export const TABLE3_DEPARTMENTS: readonly LinedDepartment[] = LINED_DEPARTMENTS.filter((k) => k !== 'security' && k !== 'tech');
+/** 8.1.18 表 3 那十三个部门（逐列核对的用例按它；保安部、技术支持部、客服部是后来按店主的话加的，规则另写） */
+export const TABLE3_DEPARTMENTS: readonly LinedDepartment[] = LINED_DEPARTMENTS.filter((k) => k !== 'security' && k !== 'tech' && k !== 'cs');
 
 export const ADMIN_LEVELS = ['super', 'senior', 'admin'] as const;
 export type AdminLevel = (typeof ADMIN_LEVELS)[number];
@@ -272,6 +274,8 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'mp.booking': 'base',
   'studio.publish': 'base',
   'patrol.manage': 'base',
+  // 差评评查（KF7）：登记、评查、转发是业务录入；看的是全部门的差评，但公示栏本来全店可看，不另算跨部门
+  'csReview.manage': 'entry',
   'hr.attendance': 'entry',
   'hr.attendanceDept': 'dept',
   // OA-12：审批模板（谁审批、谁抄送）算「账号与权限配置」（与组织架构同一列，总经办那一列不开），全部审批单算「跨部门数据」
@@ -667,6 +671,9 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
   // 技术支持部（8.2.41，店主 2026-11-30「员工在平台的权限等同于超级管理员」）：全部权限，按 ALL_PERMISSION_POSITIONS 算，这里不用
   'tech.lead': [],
   'tech.staff': [],
+  // 客服部（店主 2026-12-09 KF1、KF7）：负责人、员工都做差评评查；负责人另有自建部门负责人那几样（审批、本部门员工的账号、排班考勤、带教签核，不含当日流水）
+  'cs.lead': [...BASE_OWN, 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach', 'csReview.manage'],
+  'cs.staff': [...BASE_OWN, 'csReview.manage'],
 };
 
 /**
@@ -720,6 +727,8 @@ const LEAD_COLUMNS: Record<LinedDepartment, PermissionColumn[]> = {
   // 保安部负责人：只看巡场记录（算「本部门台账」）
   security: ['dept'],
   tech: PERMISSION_COLUMNS.map((c) => c.key),
+  // 客服部负责人：差评评查（业务录入）、审批、本部门员工账号与排班考勤
+  cs: ['own', 'dept', 'entry', 'approve', 'account'],
 };
 const STAFF_COLUMNS: Partial<Record<LinedDepartment, PermissionColumn[]>> = {
   finance: ['own', 'dept', 'entry'],
@@ -749,7 +758,8 @@ const LEGACY: Record<LinedDepartment, { lead: [Role, Duty[]]; staff: [Role, Duty
   // 保安部、技术支持部（8.2.41）：旧岗位只给按旧岗位判断的几处用，取后勤人员，不进前台的通知、店总 / 店主的审批组；
   // 技术支持部的权限按 ALL_PERMISSION_POSITIONS 全开，不靠旧岗位
   security: { lead: ['backoffice', []], staff: ['backoffice', []] },
-  tech: { lead: ['backoffice', []], staff: ['backoffice', []] },
+  tech: { lead: ['backoffice', []], staff: ['backoffice', []] }, // 客服部（KF1）：旧岗位取后勤人员（不进前台的通知、店总 / 店主的审批组），权限按岗位模板
+  cs: { lead: ['backoffice', []], staff: ['backoffice', []] },
 };
 
 const deptName = (k: OrgDepartment) => ORG_DEPARTMENTS.find((d) => d.key === k)!.name;

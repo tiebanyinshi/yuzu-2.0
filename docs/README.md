@@ -55,6 +55,7 @@
 - [`COST_CARDS.md`](COST_CARDS.md)：成本卡系统
 - [`COUPONS.md`](COUPONS.md)：券与会员权益（v0.7.20，飞书需求 RQ-006 后半；定稿）
 - [`CRM_ROOM_FLOW.md`](CRM_ROOM_FLOW.md)：CRM 房态流程优化（店主 2026-12-08）
+- [`CS_REVIEWS.md`](CS_REVIEWS.md)：CRM「客服」板块 · 差评评查与部门联动（2026-12-09）
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台

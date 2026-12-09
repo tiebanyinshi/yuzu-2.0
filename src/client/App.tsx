@@ -50,6 +50,8 @@ const RoomArrangePage = lazyPage(() => import('./features/frontline/RoomArrangeP
 const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
 const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
 // 前端线第三波第 2–4 组：客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品整页换新，先放 /crm/new/*
+const CsReviewsPage = lazyPage(() => import('./features/cs-reviews/CsReviewsPage').then((m) => m.CsReviewsPage));
+const CsBoardPage = lazyPage(() => import('./features/cs-reviews/CsBoardPage').then((m) => m.CsBoardPage));
 const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
 const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
@@ -627,6 +629,9 @@ const router = createBrowserRouter([
       // 8.0.18：哪一页写进地址（/concierge/members、/concierge/praise……），见 Workspace.tsx 的 VIEW_SLUG
       { path: 'concierge/:view?', element: <ConciergePage /> },
       { path: 'customer', element: <CustomerPage /> },
+      // 客服（店主 2026-12-09，docs/CS_REVIEWS.md）：差评评查（客服部）与差评公示（全店员工）
+      { path: 'cs-reviews/:tab?', element: <CsReviewsPage /> },
+      { path: 'cs-board', element: <CsBoardPage /> },
       { path: 'platform', element: <PlatformPage /> },
       { path: 'devices', element: <DevicesPage /> },
       { path: 'ledger', element: <LedgerPage /> },
