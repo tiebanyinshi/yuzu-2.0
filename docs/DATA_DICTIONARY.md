@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 560 张表、6699 列。
+共 560 张表、6705 列。
 
 ## 目录
 
@@ -6131,6 +6131,8 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 | station_pinned | boolean |  |  | false |  | 8.2.4：单独设了出品档口——true 时不跟菜单分组的默认档口，照自己的 station_id 出；false 时分组设了默认档口就按分组走（餐饮规则 groupStations） |
 | room_category_ids | bigint[] |  |  | '{}'::bigint[] |  | 可用房型（1206-05，room_categories.id）：整类房都能做；与 room_space_ids 都空 = 不限房 |
 | room_space_ids | bigint[] |  |  | '{}'::bigint[] |  | 可用房间（1206-05，spaces.id）：单独勾的房间、床位；与 room_category_ids 都空 = 不限房 |
+| dish_name_en | text |  |  | ''::text |  | 菜品的英文名（价目表零点菜品落库时写）：菜品管理里显示，生成电子菜单初稿时带到电子菜单；空 = 没有英文 |
+| dish_unit | text |  |  | ''::text |  | 菜品的单位（份、位……，价目表零点菜品落库时写）：生成电子菜单初稿时带过去；空 = 没写 |
 | clock_kind | text |  | 是 |  |  | 钟型（12.08）：single 单钟、double 双钟（正式表时长后的括号）；空 = 没标 |
 | prep_minutes | integer |  | 是 |  |  | 泡池派钟后的准备分钟（12.08）：空 = 按区域、门店默认（钟房规则） |
 
@@ -10134,6 +10136,9 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | version | integer |  |  | 1 |  |  |
+| name_en | text |  |  | ''::text |  | 零点菜品的英文名（品牌部的表一格里「中文 换行 英文」的英文那行）；只由导入写，空 = 没有英文 |
+| category_en | text |  |  | ''::text |  | 零点菜品分类的英文（「中餐零点 换行 Chinese À La Carte」的英文那行）；空 = 没有英文 |
+| image_id | bigint |  | 是 |  | emenu_images | 零点菜品的图（emenu_images，按内容存、只追加）：表格这一格里的图，在浏览器里压缩后逐张上传、按格子的图片编号对回；空 = 表里没有图 |
 
 ### price_catalog_import_ops
 
@@ -10205,6 +10210,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | activated_by | bigint |  | 是 |  | staff |  |
 | activated_at | timestamp with time zone |  | 是 |  |  |  |
 | retired_at | timestamp with time zone |  | 是 |  |  |  |
+| replace_dishes | boolean |  |  | false |  | 覆盖餐厅原有的菜：导入零点菜品时勾选；这份切换生效时，餐厅（不含酒水）里没对上这份零点菜品的菜一律下架，不删 |
 
 ## 员工培训（training_）
 

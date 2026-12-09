@@ -600,6 +600,11 @@ function DishLine({
           {!d.stationActive && <Badge tone="ember">档口已停用</Badge>}
           {!editable && <Badge icon={<Lock className="size-3" />}>只读</Badge>}
         </p>
+        {d.nameEn && (
+          <p className="mt-0.5 text-[12.5px] leading-snug text-ink-2" lang="en" data-testid={`dish-name-en-${d.name}`}>
+            {d.nameEn}
+          </p>
+        )}
         {d.combo.length > 0 && (
           <p className="mt-0.5 text-[12.5px] text-ink-2" data-testid={`dish-combo-${d.name}`}>
             含{' '}
@@ -616,6 +621,7 @@ function DishLine({
       </div>
       <span className="inline-flex flex-col items-end text-right xl:order-6" data-testid={`dish-price-text-${d.name}`}>
         <Money cents={d.price} className="text-[16px] font-bold" />
+        {d.unit && <span className="text-[12px] text-ink-3">/ {d.unit}</span>}
         {d.prices.length > 1 && <span className="text-[12px] text-ink-3">{d.prices.length} 档规格</span>}
         {cost && <DishCostText d={d} row={cost.row} canSeeCost={cost.canSeeCost} />}
       </span>
