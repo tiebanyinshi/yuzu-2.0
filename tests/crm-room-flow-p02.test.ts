@@ -349,13 +349,13 @@ describe('需求 12「项目安排」一次出单', () => {
     await release('S401');
   });
 
-  it('任何一行不过整批不出：第 3 行超了核定人数 →「第 3 行：」、details.row = 3，前两行也没出', async () => {
+  it('任何一行不过整批不出：第 3 行超了核定人数 →「第 3 位：」、details.row = 3，前两行也没出', async () => {
     const [a, b, c] = [await enter(), await enter(), await enter()];
     const [lines, regs] = [await lineCount(), await regCount()];
     const r = await batch([row(a.tagCode, 'S403', tech['01']!), row(b.tagCode, 'S401', tech['02']!), row(c.tagCode, 'S403', tech['03']!)]);
     expect(r.status).toBe(409);
     expect(r.body.error.code).toBe('ROOM_FULL');
-    expect(r.body.error.message.startsWith('第 3 行：')).toBe(true);
+    expect(r.body.error.message.startsWith('第 3 位：')).toBe(true);
     expect(r.body.error.details.row).toBe(3);
     expect([await lineCount(), await regCount()]).toEqual([lines, regs]);
     expect((await room('S403')).status).toBe('free');
@@ -368,12 +368,12 @@ describe('需求 12「项目安排」一次出单', () => {
     const [a, b] = [await enter(), await enter()];
     const dup = await batch([row(a.tagCode, 'S401', tech['01']!), row(a.tagCode, 'S403', tech['02']!)]);
     expect(dup.status).toBe(400);
-    expect(dup.body.error.message).toContain('第 2 行：');
-    expect(dup.body.error.message).toContain('和第 1 行重复');
+    expect(dup.body.error.message).toContain('第 2 位：');
+    expect(dup.body.error.message).toContain('和第 1 位重复');
     const gone = await batch([row('F059', 'S401', tech['01']!)]);
     expect(gone.status).toBe(409);
     expect(gone.body.error.code).toBe('TAG_NOT_IN_STORE');
-    expect(gone.body.error.message.startsWith('第 1 行：')).toBe(true);
+    expect(gone.body.error.message.startsWith('第 1 位：')).toBe(true);
     const busy = await batch([row(a.tagCode, 'S401', tech['01']!), row(b.tagCode, 'S403', tech['01']!)]);
     expect(busy.status).toBe(409);
     expect(busy.body.error.code).toBe('TECHNICIAN_NOT_IDLE');
