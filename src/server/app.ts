@@ -29,6 +29,7 @@ import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
 import { registerAuditRoutes } from './modules/audit';
 import { registerClientErrorRoutes } from './modules/client-errors';
 import { registerCatalogRoutes } from './modules/catalog';
+import { registerCatalogOfficialRoutes } from './modules/catalog-official';
 import { registerFrontdeskRoutes } from './modules/frontdesk/routes';
 import { registerCashierRequestRoutes } from './modules/frontdesk/index';
 import { registerDiningV8230Routes } from './modules/dining-v8230';
@@ -474,6 +475,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerOaPayrollRoutes(app, deps);
   registerOaAttachmentRoutes(app, deps);
   registerCatalogRoutes(app, deps);
+  registerCatalogOfficialRoutes(app, deps);
   registerSettingsRoutes(app, deps);
   registerStoreRoutes(app, deps);
   registerWecomRoutes(app, deps);

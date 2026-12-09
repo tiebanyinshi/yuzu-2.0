@@ -2,7 +2,7 @@
 // 导览换层、输入框里敲的是什么（技师号、音量、秒数、楼层、筛选），以及这台电脑记住的几样（看哪块屏、轮播间隔、看法）。
 // 不依赖 React，单元用例 tests/frontline-screens.test.ts。
 import type { BoardSession, BoardTechnician, ClockroomBoard } from '@shared/clockroom';
-import { TECH_FILTER_LABELS } from '@shared/clockroom';
+import { prepText, TECH_FILTER_LABELS } from '@shared/clockroom';
 import type { GuideFloor } from '@shared/guide';
 import { toHalfWidth } from '@shared/halfwidth';
 import type { ClockCall } from '@shared/technician-admin';
@@ -106,6 +106,12 @@ export function callArrival(board: ClockroomBoard, c: ClockCall, now: number): {
   const s = sessionOfCall(board, c);
   const status = c.sessionStatus ?? s?.status ?? null;
   if (status === 'waiting') {
+    // 12.08 第 2 批：泡池准备期派的写「准备中 · 还剩 n 分钟」，过了准备截止标红
+    const prep = s ? prepText(s, now) : null;
+    if (prep) {
+      const over = now > Date.parse(s!.prepUntil!);
+      return { text: prep, tone: over ? 'bad' : 'warn', late: over };
+    }
     const m = minutesSince(s ? firstCalledAt(board, s) : c.at, now);
     const late = m >= LATE_MINUTES;
     return { text: `还没到，已叫 ${m} 分钟`, tone: late ? 'bad' : 'warn', late };

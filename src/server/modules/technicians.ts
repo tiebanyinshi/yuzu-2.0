@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
 import { PRICE_TIERS, sortTiers, type PriceTier } from '@shared/catalog';
 import { DEFAULT_TECH_KINDS, MAX_TECH_KIND } from '@shared/technician-admin';
+import { MAX_PREP_MINUTES, PREP_OVERDUE } from '@shared/clockroom';
 import {
   CALL_TYPES,
   DEFAULT_TECHNICIAN_RULES,
@@ -225,6 +226,7 @@ const RulesInput = z.object({
   rankingRefreshSeconds: z.number('技师榜单的刷新间隔要写秒数').int('技师榜单的刷新间隔要写整数秒').min(10, '技师榜单最快 10 秒刷新一次').max(300, '技师榜单最慢 300 秒刷新一次'),
 });
 
+const prepMinutesInput = z.number('准备时长要写分钟数').int('准备时长要写整数分钟').min(1, '准备时长至少 1 分钟').max(MAX_PREP_MINUTES, `准备时长最多 ${MAX_PREP_MINUTES} 分钟`);
 const ClockroomRulesInput = z.object({
   afterRotation: z.enum(['dispatch', 'finish'], '轮钟排尾的时机不正确'),
   afterDesignated: z.enum(['rotation', 'finish', 'keep', 'passed', 'end'], '点钟后的排位规则不正确'),
@@ -239,6 +241,12 @@ const ClockroomRulesInput = z.object({
   leaveAutoReturn: z.boolean(),
   callLateMinutes: z.number('叫号到房的超时要写分钟数').int('叫号到房的超时要写整数分钟').min(1, '叫号到房的超时至少 1 分钟').max(60, '叫号到房的超时最多 60 分钟'),
   overrunMinutes: z.number('下钟超时要写分钟数').int('下钟超时要写整数分钟').min(1, '下钟超时至少 1 分钟').max(120, '下钟超时最多 120 分钟'),
+  // 12.08 第 2 批：泡池准备期
+  prepEnabled: z.boolean(),
+  prepMinutes: prepMinutesInput,
+  prepMaleMinutes: prepMinutesInput.nullable(),
+  prepFemaleMinutes: prepMinutesInput.nullable(),
+  prepOverdue: z.enum(PREP_OVERDUE, '准备超时的处理不正确'),
 });
 
 const ItemsInput = z.object({

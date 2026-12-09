@@ -42,7 +42,32 @@ export interface ClockroomRules {
   callLateMinutes: number;
   /** 超过计划下钟几分钟还没下钟算下钟超时（技师 12.02，默认 10） */
   overrunMinutes: number;
+  /** 泡池派钟先进「准备中」（12.08 第 2 批，默认是）：不计时，确认到岗才上钟；关掉照旧派了就上钟 */
+  prepEnabled: boolean;
+  /** 准备期默认几分钟（默认 10）；项目设了准备分钟的按项目，男宾区、女宾区单独设了的按区域 */
+  prepMinutes: number;
+  /** 男宾区的准备分钟（空 = 按门店默认） */
+  prepMaleMinutes: number | null;
+  /** 女宾区的准备分钟（空 = 按门店默认） */
+  prepFemaleMinutes: number | null;
+  /** 过了准备截止还没确认到岗：只提醒（再叫一次号）/ 提醒并标迟到（默认，TK12）/ 自动上钟 */
+  prepOverdue: PrepOverdue;
 }
+
+export const PREP_OVERDUE = ['remind', 'late', 'start'] as const;
+export type PrepOverdue = (typeof PREP_OVERDUE)[number];
+/** 后台选项上的叫法（短，手机上一排放得下；做法写在那一行的说明里） */
+export const PREP_OVERDUE_LABELS: Record<PrepOverdue, string> = {
+  remind: '只提醒',
+  late: '提醒并标迟到',
+  start: '自动上钟',
+};
+/** 准备分钟最多 60 */
+export const MAX_PREP_MINUTES = 60;
+
+/** 这一钟的准备分钟：项目设的 → 区域设的 → 门店默认 */
+export const prepMinutesFor = (r: Pick<ClockroomRules, 'prepMinutes' | 'prepMaleMinutes' | 'prepFemaleMinutes'>, itemPrep: number | null | undefined, zone: 'male' | 'female') =>
+  itemPrep ?? (zone === 'male' ? r.prepMaleMinutes : r.prepFemaleMinutes) ?? r.prepMinutes;
 
 export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
   afterRotation: 'dispatch',
@@ -58,6 +83,11 @@ export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
   leaveAutoReturn: true,
   callLateMinutes: 5,
   overrunMinutes: 10,
+  prepEnabled: true,
+  prepMinutes: 10,
+  prepMaleMinutes: null,
+  prepFemaleMinutes: null,
+  prepOverdue: 'late',
 };
 
 /** 点钟按哪个时机排到队尾：「与轮钟相同」跟着轮钟的设置（12.08） */
@@ -192,6 +222,17 @@ export interface BoardSession {
   changed: boolean;
   /** 要技师到房核对手牌才能上钟（8.2.37，房态中心开房、补排、加项目派出的钟）：「上钟」改成「到房核对」，填对客人的手牌号才开始计时 */
   needsTagCheck: boolean;
+  /** 准备截止（12.08 第 2 批，泡池派钟进「准备中」时记下）：不是准备期派的为 null */
+  prepUntil?: string | null;
+  /** 准备超时记了迟到 */
+  prepLate?: boolean;
+}
+
+/** 准备中的一句：「准备中 · 还剩 6 分钟」/「准备超时 3 分钟」；不是准备期的（或已上钟）为 null */
+export function prepText(s: Pick<BoardSession, 'status' | 'prepUntil'>, now: number): string | null {
+  if (s.status !== 'waiting' || !s.prepUntil) return null;
+  const left = Math.ceil((Date.parse(s.prepUntil) - now) / 60_000);
+  return left > 0 ? `准备中 · 还剩 ${left} 分钟` : `准备超时 ${Math.max(1, -left)} 分钟`;
 }
 
 /**

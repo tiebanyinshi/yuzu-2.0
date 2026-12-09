@@ -1,5 +1,5 @@
 import { Clock3, Star } from 'lucide-react';
-import { itemTags, lineName, tierPrice, type PriceTier } from '@shared/catalog';
+import { itemDurationText, itemTags, lineName, tierPrice, type PriceTier } from '@shared/catalog';
 import { tierLabelsOf } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { cn } from '../../lib/utils';
@@ -95,7 +95,7 @@ export function ItemCard({
           {item.durationMinutes ? (
             <span className="num inline-flex items-center gap-0.5">
               <Clock3 className="size-3" />
-              {item.durationMinutes} 分钟
+              {itemDurationText(item)}
             </span>
           ) : null}
           {tags.map((tag) =>

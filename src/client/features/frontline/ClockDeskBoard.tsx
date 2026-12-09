@@ -106,6 +106,7 @@ export function WaitingTable({
   now,
   onPick,
   onCall,
+  onArrive,
 }: {
   board: ClockroomBoard;
   list: BoardSession[];
@@ -113,6 +114,8 @@ export function WaitingTable({
   now: number;
   onPick: (i: number) => void;
   onCall: (s: BoardSession) => void;
+  /** 12.08 第 2 批：准备中的钟「确认到岗」 */
+  onArrive: (s: BoardSession) => void;
 }) {
   const columns: DataColumn<BoardSession>[] = [
     {
@@ -135,7 +138,7 @@ export function WaitingTable({
         const w = waitingLook(s, board.technicians, now);
         return (
           <span className={cn(w.late ? 'font-semibold text-clay' : 'text-ink-2')}>
-            {formatTime(s.createdAt)} 派 · {w.queued ? '在等上一钟' : `已等 ${w.waited} 分钟`}
+            {formatTime(s.createdAt)} 派 · {w.prep ?? (w.queued ? '在等上一钟' : `已等 ${w.waited} 分钟`)}
           </span>
         );
       },
@@ -144,20 +147,35 @@ export function WaitingTable({
       key: 'go',
       header: '',
       cell: (s) => (
-        <button
-          type="button"
-          onClick={() => onCall(s)}
-          className="tap relative h-8 rounded-full border border-line px-3 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-          data-testid={`waiting-call-${s.sessionNo}`}
-        >
-          叫号
-        </button>
+        <span className="flex gap-1.5">
+          {s.prepUntil && (
+            <button
+              type="button"
+              onClick={() => onArrive(s)}
+              className="tap relative h-8 rounded-full bg-pine px-3 text-[12.5px] font-semibold text-paper hover:bg-pine-hover"
+              data-testid={`waiting-arrive-${s.sessionNo}`}
+            >
+              确认到岗
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onCall(s)}
+            className="tap relative h-8 rounded-full border border-line px-3 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+            data-testid={`waiting-call-${s.sessionNo}`}
+          >
+            叫号
+          </button>
+        </span>
       ),
     },
   ];
   return (
     <div className="min-h-0 flex-1 overflow-auto" data-testid="clock-waiting">
-      <TabNote>派了钟、技师还没到房的，派了 5 分钟还没到标红。↑ ↓ 选，回车或 F5 重叫（上钟播报会再念一次）；上钟、到房核对、转钟、换项目、取消在房态做。</TabNote>
+      <TabNote>
+        派了钟、技师还没到房的，派了 5 分钟还没到标红；泡池派的先「准备中」，过了准备截止标红，到了回车或点「确认到岗」才上钟计时。↑ ↓ 选，回车或 F5
+        重叫（上钟播报会再念一次）；上钟、到房核对、转钟、换项目、取消在房态做。
+      </TabNote>
       <DataTable
         columns={columns}
         rows={list}

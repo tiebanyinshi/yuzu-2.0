@@ -33,7 +33,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router';
 import { awayUntilText } from '@shared/away-lock';
 import type { PriceTier } from '@shared/catalog';
-import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
+import { techFilterOf, type BoardSession, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
@@ -328,6 +328,8 @@ export function PoolDeskPage() {
         technicianId: picked.id,
         callType: call,
         startNow: true,
+        // 12.08 第 2 批：门店开着准备期时先进「准备中」，到岗回车确认才上钟（关着照旧马上上钟）
+        prep: true,
         expectedTotal: p.unit!,
       },
       tagCodes: [o.guest.tagCode],
@@ -338,9 +340,11 @@ export function PoolDeskPage() {
     refresh(done);
     setOrder(null);
     setSelId(picked.id);
+    // 查回核对过的（done 为 true）没带看板：照门店规则说
+    const prep = done === true ? (board.rules.prepEnabled ? { prepUntil: null } : null) : done.sessions.find((x) => x.technicianId === picked.id && x.status === 'waiting' && x.prepUntil);
     say(
       `${POOL_SIDE_LABELS[side]}：手牌 ${o.guest.tagCode} ${item.name} 派给 ${label(picked)}（${CALL_TYPE_LABELS[call]}）`,
-      `已上钟计时，${afterDispatchText(call, board.rules)}；${formatYuan(p.unit)} 挂到手牌，记进技师业绩`,
+      `${prep ? `准备中${prep.prepUntil ? `，${formatTime(prep.prepUntil)} 前到岗` : ''}；到了选中他回车确认才上钟计时` : '已上钟计时'}，${afterDispatchText(call, board.rules)}；${formatYuan(p.unit)} 挂到手牌，记进技师业绩`,
       picked,
     );
   };
@@ -351,6 +355,7 @@ export function PoolDeskPage() {
     if (blocked()) return;
     const s = sessionOf(t);
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);
+    if (s.status === 'waiting' && s.prepUntil) return arrive(t, s);
     if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：在房间里的到房态上钟；客人不做了到收银台退项`);
     // 下钟接口没有操作编号（同钟房），不走「结果待确认」：被服务端明确拒绝的写「没下钟」；回话没收到的（断网、超时、服务器出错）可能已经下了，重取看板以表里为准
     try {
@@ -363,6 +368,21 @@ export function PoolDeskPage() {
       refresh();
       if (isRejected(e)) say(`${label(t)} 没下钟`, errorMessage(e), t, 'error');
       else say(`${label(t)} 下钟结果没收到`, `${errorMessage(e)}；已重取看板，以表里为准，还在做的再按一次`, t, 'warn');
+    }
+  };
+
+  // ── 确认到岗（12.08 第 2 批：选中准备中的师傅回车 = 上钟，从这一刻起计时）──
+  // 上钟接口没有操作编号（同钟房），按回话处理：被拒绝的写原话；没收到回话的重取看板，以表里为准
+  const arrive = async (t: BoardTechnician, s: BoardSession) => {
+    try {
+      const b = await api.post<ClockroomBoard>(`/api/clockroom/sessions/${s.id}/start`);
+      refresh(b);
+      const late = !!s.prepUntil && serverNowMs() > Date.parse(s.prepUntil);
+      say(`${label(t)} 到岗上钟（手牌 ${s.tagCode} ${s.itemName}）`, `从现在起计时、计提成${late ? '；过了准备截止才到，记一次准备超时' : ''}`, t, late ? 'warn' : undefined);
+    } catch (e) {
+      refresh();
+      if (isRejected(e)) say(`${label(t)} 没上钟`, errorMessage(e), t, 'error');
+      else say(`${label(t)} 上钟结果没收到`, `${errorMessage(e)}；已重取看板，以表里为准，还在准备中的再按一次`, t, 'warn');
     }
   };
 
@@ -698,10 +718,11 @@ export function PoolDeskPage() {
     { key: 'Tab', name: tabTo.side !== side ? `换${POOL_SIDE_LABELS[tabTo.side]}` : '换一队', on: true },
     { key: 'ArrowDown', label: '↑↓', name: '选师傅', on: rows.length > 1 },
   ];
+  const selPrep = !!sel && sessionOf(sel)?.status === 'waiting' && !!sessionOf(sel)?.prepUntil;
   const acts: DeskAct[] = sel
     ? [
-        { key: 'Enter', name: ready ? '派钟上钟' : sel.busy ? '下钟' : '刷手牌开单', on: ready || !!sel.busy || !order },
-        { key: 'F5', name: '下钟', on: !!sel.busy, why: '没有在做的' },
+        { key: 'Enter', name: ready ? '派钟' : selPrep ? '确认到岗' : sel.busy ? '下钟' : '刷手牌开单', on: ready || !!sel.busy || !order },
+        { key: 'F5', name: selPrep ? '确认到岗' : '下钟', on: !!sel.busy, why: '没有在做的' },
         { key: 'F6', name: '绑工牌 / 解绑', on: canBind, why: BIND_PERM },
         { key: 'F9', name: '派等候的第一位（暂未开放）', on: false, why: '暂未开放' },
       ]

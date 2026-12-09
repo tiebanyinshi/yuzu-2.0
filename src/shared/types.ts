@@ -3,7 +3,7 @@
 import type { Dictionaries } from './custom-fields';
 import type { BusinessHours } from './business-date';
 import type { RechargeSpendBase, SpendQuota } from './spend-quota';
-import type { PriceTier, Strength, TierPrice } from './catalog';
+import type { CategoryHotkeys, ClockKind, PriceTier, Strength, TierPrice } from './catalog';
 import type { CashDrawer, CheckoutMethod, CouponPlatform, ShiftMode } from './checkout';
 import type { DeductionRule, WalletBalance } from './deduction';
 import type { InstanceKind } from './instance';
@@ -189,6 +189,10 @@ export interface ServiceItem {
   /** 各档价格，按标准、专业、优选排序；只提供一档时只有一项 */
   prices: TierPrice[];
   durationMinutes: number | null;
+  /** 钟型（12.08 第 3 批）：单钟 / 双钟；没标为 null */
+  clockKind?: ClockKind | null;
+  /** 泡池派钟后的准备分钟（12.08 第 2 批）：null = 按区域、门店默认 */
+  prepMinutes?: number | null;
   /** 只限某一性别（如私汤木桶浴仅女宾）；null 为不限 */
   gender: 'male' | 'female' | null;
   strength: Strength | null;
@@ -225,6 +229,8 @@ export interface ItemCatalogCategory {
 export interface Catalog {
   plans: RechargePlan[];
   items: ServiceItem[];
+  /** 分类的数字快捷键（12.08 第 3 批）：分类名 → 数字；空 = 按先后 1–9 */
+  categoryKeys?: CategoryHotkeys;
 }
 
 export interface RechargeDoc {
