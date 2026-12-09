@@ -515,7 +515,13 @@ export async function reconcilePending(op: FrontdeskPendingOp, resend = false): 
  */
 export const CASH_RULES_STALE_CODES: ReadonlySet<string> = new Set(['HKD_RATE_CHANGED', 'HKD_DISABLED']);
 
-export type OpState = { phase: 'idle' } | { phase: 'busy' } | { phase: 'error'; message: string; code?: string } | { phase: 'uncertain'; message: string } | { phase: 'not_found' };
+export type OpState =
+  | { phase: 'idle' }
+  | { phase: 'busy' }
+  /** details：服务端拒绝时带的说明（房态重房检查的冲突单 conflicts 等） */
+  | { phase: 'error'; message: string; code?: string; details?: Record<string, unknown> }
+  | { phase: 'uncertain'; message: string }
+  | { phase: 'not_found' };
 
 type Pick<T> = (found: Extract<FrontdeskOpLookup, { found: true }>) => T | null;
 
@@ -614,7 +620,7 @@ export function useFrontdeskOp<T>(opts: {
           // 服务端明确拒绝（含该编号已作废）：没有生效
           if (CASH_RULES_STALE_CODES.has(error.code)) void qc.invalidateQueries({ queryKey: ['frontdesk', 'rules'] });
           removeFrontdeskPending(op.key);
-          setState({ phase: 'error', message: error.message, code: error.code });
+          setState({ phase: 'error', message: error.message, code: error.code, details: error.details });
         } else {
           const reason = error instanceof UncertainError && error.reason !== 'server' ? error.message : '服务器出了点问题';
           setState({ phase: 'uncertain', message: `${reason}，这次${FRONTDESK_OP_LABELS[op.type]}是否已生效暂不确定` });

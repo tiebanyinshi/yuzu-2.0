@@ -4,6 +4,8 @@
 // 回测整改 P08：「在用」的房间多一个「点单」（只有能在水吧或果吧下单的账号看得到），卡片上写房里现在的客人从房态点了几单、多少钱。
 // 排版优化（店主 2026-11-24）：房号 + 右上角状态标签、区域与房型小字；空闲写「可排房」；维修的斜纹底。
 // 福田店整改（2026-11-26）：FT-01 点卡片直接弹出「详情与动作」（去掉右侧详情栏）；FT-08 右键（触屏长按）设置房态。
+// CRM 房态 P02–P03（店主 2026-12-08）：需求 10 卡片缩小——空闲的只有房号、房型、几人间、房态；在用的加手牌号、技师号、上钟情况，
+// 空的不占位；需求 8 派了没上的写「房号号待上钟」；需求 2 钟都做完了写几分钟后自动转待清。
 
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
 import { elapsedText, type RoomCard as Room } from '@shared/room-center';
@@ -62,10 +64,12 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
   if (room.status === 'in_use') {
     const left = room.phase === 'serving' && room.plannedEnd ? minutesLeft(room.plannedEnd, now) : null;
     const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
+    // 需求 10：在用的写客人的手牌号（姓名在详情里看）；派对房、虫洞、客房照旧
+    const tags = room.guests.map((g) => g.tagCode);
     return (
       <>
-        <p className="flex items-center gap-1.5 truncate text-[13.5px] font-bold text-ink" data-testid="rc-guest">
-          <span className="truncate">{room.guestText ?? '有客人'}</span>
+        <p className="flex items-center gap-1.5 truncate text-[13px] font-bold text-ink" data-testid="rc-guest" title={room.guestText ?? undefined}>
+          <span className="num truncate">{tags.length ? `手牌 ${tags.join('、')}` : (room.guestText ?? '有客人')}</span>
           {room.guests.some((g) => g.overnight) && (
             <span className="shrink-0 rounded bg-lake-soft px-1.5 text-[12px] font-semibold text-lake" data-testid="rc-overnight">
               过夜
@@ -85,7 +89,7 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
           )}
         </p>
         {room.techText && (
-          <p className="truncate text-[13px] text-ink-2" data-testid="rc-tech">
+          <p className="truncate text-[12.5px] text-ink-2" data-testid="rc-tech">
             技师 {room.techText}
           </p>
         )}
@@ -105,12 +109,25 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
                 );
               })()
             ) : room.phase === 'waiting' ? (
-              <span className="font-semibold text-ember-deep">{room.guests.some((g) => g.sessions.some((x) => x.needsTagCheck)) ? '待技师到房核对' : '待上钟'}</span>
+              // 需求 8：派了技师、还没上钟——「房号号待上钟」，技师到房核对客人以后上钟
+              <span className="font-semibold text-ember-deep" data-testid="rc-waiting">
+                {room.code}号待上钟{room.guests.some((g) => g.sessions.some((x) => x.needsTagCheck)) ? ' · 待技师到房核对' : ''}
+              </span>
             ) : room.phase === 'done' ? (
-              <span className="font-semibold text-ember-deep">已下钟 · 待退房</span>
+              <span className="font-semibold text-ember-deep" data-testid="rc-done">
+                已下钟 ·{' '}
+                {room.autoDirtyAt ? (
+                  // 需求 2：钟都做完了，到点自动按退房收尾、转待清
+                  <>
+                    <b className="num">{Math.max(0, minutesLeft(room.autoDirtyAt, now))}</b> 分后自动转待清
+                  </>
+                ) : (
+                  '待退房'
+                )}
+              </span>
             ) : room.since ? (
               <>
-                已用 <b className="num">{elapsedText(room.since, now)}</b>
+                {room.phase === 'serving' ? '服务中 · ' : ''}已用 <b className="num">{elapsedText(room.since, now)}</b>
                 {left !== null && <span className={cn('ml-1.5', left < 0 ? 'font-bold text-clay' : 'text-ink-3')}>{left < 0 ? `超 ${-left} 分` : `剩 ${left} 分`}</span>}
               </>
             ) : null}
@@ -154,9 +171,10 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
       </p>
     );
   }
-  return room.status === 'free' ? (
-    <p className={cn('mt-auto pt-1 text-[13px] font-semibold', STATUS_META.free.text)} data-testid="rc-free-hint">
-      可排房{hint ? <span className="ml-1 font-normal text-ink-3">· {hint}</span> : null}
+  // 需求 10：空闲的只有房号、房型、几人间、房态；这一单排在这间、留给排队客人这类提示才多一行
+  return room.status === 'free' && hint ? (
+    <p className={cn('mt-auto truncate pt-0.5 text-[12.5px] font-semibold', STATUS_META.free.text)} data-testid="rc-free-hint">
+      {hint}
     </p>
   ) : null;
 }
@@ -196,7 +214,7 @@ export function RoomCard({
   return (
     <div
       className={cn(
-        'relative flex min-h-[148px] rounded-xl border border-l-[6px] transition-colors',
+        'relative flex min-h-[96px] rounded-xl border border-l-[6px] transition-colors',
         STATUS_META[room.status].card,
         STATUS_META[room.status].bar,
         // 维修：同一个维修色的斜纹底（不加新颜色）
@@ -221,11 +239,11 @@ export function RoomCard({
         type="button"
         onClick={onOpen}
         aria-expanded={selected}
-        className={cn('flex min-w-0 flex-1 flex-col items-stretch gap-0.5 rounded-xl px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-pine/50', order && 'pb-12')}
+        className={cn('flex min-w-0 flex-1 flex-col items-stretch gap-0.5 rounded-xl px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-pine/50', order && 'pb-11')}
         data-testid={`rc-open-${room.code}`}
       >
         <span className="flex items-center gap-2 pr-9">
-          <span className="num min-w-0 flex-1 truncate text-[20px] leading-7 font-bold text-ink">{room.code}</span>
+          <span className="num min-w-0 flex-1 truncate text-[18px] leading-6 font-bold text-ink">{room.code}</span>
           {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 2/4 人，空着的 4 人间），放在房号这一行，下面那行长了也看得到 */}
           {occupancyText(room) && (
             <span className={cn('num shrink-0 text-[12.5px] font-semibold', room.status === 'in_use' && seatsLeft(room) === 0 ? 'text-clay' : 'text-ink-2')} data-testid="rc-occupancy">
@@ -234,11 +252,9 @@ export function RoomCard({
           )}
           <StatusChip status={room.status} compact />
         </span>
-        <span className="truncate text-[12px] text-ink-3">
-          {area ? `${area} · ` : ''}
-          {room.hallZone ? `${room.hallZone.name} · ` : ''}
-          {room.name}
-          {room.floor ? ` · ${room.floor}` : ''}
+        {/* 需求 10：房型（与大厅分区）；没归房型的写房间名 */}
+        <span className="truncate text-[12px] text-ink-3" data-testid="rc-area">
+          {[area ?? room.name, room.hallZone?.name].filter(Boolean).join(' · ')}
         </span>
         {room.merged.length > 1 && (
           <Badge tone="lake" icon={<Link2 className="size-3" />} className="mt-0.5 self-start">

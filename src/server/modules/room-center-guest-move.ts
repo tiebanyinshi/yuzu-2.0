@@ -12,6 +12,7 @@ import { conflict, unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { hashRequest } from './frontdesk';
+import { assertNoBookingClash, remainingMinutes } from './room-center-conflicts';
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { assertOpenable, assertRoomCapacity, HOTEL_ELSEWHERE, openRooms, roomCategoryOf, roomOf, runRoomOp } from './room-center-ops';
@@ -47,7 +48,9 @@ export async function moveGuest(deps: Deps, spaceId: number, raw: unknown, ctx: 
       throw unprocessable('MOVE_OTHER_TYPE', `${from.label} 是「${fromCat.name}」，${to.label} 是「${toCat.name}」：换房只能换同类型的房间，请换一间「${fromCat.name}」`);
     }
     // 去的房间：空房，或还有位置的在用房间（同房加人一样的核对：维修、待清的不行）
-    assertOpenable(to, true);
+    assertOpenable(to, true, deps.config.timezone);
+    // CRM 房态 P02 需求 6：换去的房间在这位还要做的时段里有预约的拒绝
+    await assertNoBookingClash(tx, to, at, remainingMinutes(guest.sessions, at), deps.config.timezone);
     assertRoomCapacity(to, [input.visitId], await loadRoomCenterRules(tx));
     const mine = guest.sessions.filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done');
     const itemIds = [...mine.map((s) => Number(s.itemId)), ...(guest.registration?.pendingItemId ? [Number(guest.registration.pendingItemId)] : [])];

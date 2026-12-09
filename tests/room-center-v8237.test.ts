@@ -58,7 +58,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
   const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
   foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
-  for (const no of ['01', '02']) {
+  for (const no of ['01', '02', '03', '04', '05']) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
     tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -232,10 +232,10 @@ describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
     const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as { tagCheck: boolean; awaitTechAlertMinutes: number };
     expect(rules).toMatchObject({ tagCheck: true, awaitTechAlertMinutes: 30 });
     const g = await enter();
-    const now = await register('F312', { tagCode: g.tagCode, technicianId: tech['01'], start: 'now' });
+    const now = await register('F312', { tagCode: g.tagCode, technicianId: tech['03'], start: 'now' });
     expect(now.status).toBe(422);
     expect(now.body.error.code).toBe('TAG_CHECK_REQUIRED');
-    expect((await register('F312', { tagCode: g.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    expect((await register('F312', { tagCode: g.tagCode, technicianId: tech['03'] })).status).toBe(200);
     const s = await sessionOf('F312');
     expect(s).toMatchObject({ status: 'waiting', needsTagCheck: true, startedAt: null });
     const start = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/start`);
@@ -254,7 +254,7 @@ describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
     expect((await sessionOf('F312')).status).toBe('waiting');
     const alerts = (await board()).tagAlerts;
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({ expectedTag: g.tagCode, enteredTag: 'F059', techNo: '01' });
+    expect(alerts[0]).toMatchObject({ expectedTag: g.tagCode, enteredTag: 'F059', techNo: '03' });
     // 不允许默认带入：空的、格式不对的拒绝
     expect((await arrive(s.id, '')).status).toBe(400);
     const ok = await arrive(s.id, g.tagCode.toLowerCase());
@@ -306,13 +306,13 @@ describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
   it('补排技师：挂账派钟，钟单补到登记单上，之后照样要到房核对；不能补两次', async () => {
     const room = await roomById(spaceId.S301!);
     const guest = room.guests[0]!;
-    const body = { registrationId: guest.registrationId, technicianId: tech['02'], callType: 'designated', expectedTotal: 19800 };
+    const body = { registrationId: guest.registrationId, technicianId: tech['04'], callType: 'designated', expectedTotal: 19800 };
     const r = await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.S301}/assign`, { clientKey: randomUUID(), ...body });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const after = r.body.rooms.find((x) => x.spaceId === spaceId.S301)!;
     expect(after.phase).toBe('waiting');
     expect(after.guests[0]!.pending).toBeNull();
-    expect(after.guests[0]!.sessions[0]).toMatchObject({ techNo: '02', status: 'waiting', needsTagCheck: true, amount: 19800 });
+    expect(after.guests[0]!.sessions[0]).toMatchObject({ techNo: '04', status: 'waiting', needsTagCheck: true, amount: 19800 });
     const v = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${guest.visitId}`)).body as { bill: { amountCents: number } };
     expect(v.bill.amountCents).toBe(19800);
     const again = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.S301}/assign`, { clientKey: randomUUID(), ...body });
@@ -346,7 +346,7 @@ describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
       itemId: foot,
       tier: 'standard',
       quantity: 1,
-      technicianId: tech['02'],
+      technicianId: tech['05'],
       callType: 'designated',
       sellerNo: 'clerk',
       note: '',

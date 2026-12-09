@@ -41,7 +41,7 @@ export async function restOnBed(deps: Deps, spaceId: number, raw: unknown, ctx: 
     if (x.kind !== 'hall' || !isLobbyBusinessType(x.room.space.businessType)) {
       throw unprocessable('NOT_LOBBY_BED', `${x.label} 不是休息大厅的床位：安排休息只用于休息大厅（技师服务的房间请用「登记」）`);
     }
-    assertOpenable(x, false);
+    assertOpenable(x, false, deps.config.timezone);
     const [guest] = await tx<{ id: number }[]>`
       SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id
       WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
