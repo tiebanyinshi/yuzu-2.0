@@ -48,6 +48,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   member_phone_attach: '授权按手机号挂会员',
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
+  preauth: '预授权',
 };
 
 /** 当前门店某一营业日的事实包（调用方在只读快照里调） */

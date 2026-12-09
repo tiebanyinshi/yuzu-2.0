@@ -1298,7 +1298,7 @@ export function CashierDeskPage() {
       </header>
 
       {/* 班次跨营业日、补录纸质单条、扫码收了钱没入账、验过券没结账（都是柚子原来的部件） */}
-      <CashierDeskBanners backfill={backfill} onTeam={select} />
+      <CashierDeskBanners backfill={backfill} onTeam={select} onPreauth={(p, a) => void teamLeave.preauthAct(p, a)} />
       {/* 这张手牌上没收到结果的操作（押金、锁牌外出、换牌、转项、加项目）：柚子现成的处理面板，处理完才能接着做同一种 */}
       <DeskPending
         items={[

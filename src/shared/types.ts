@@ -418,7 +418,9 @@ export interface SettlementAnomaly {
     // 收银台改版 ⑦：经理授权按手机号挂会员（CX62）、撤下会员（CX66）、会员管理页取消消费密码（CX65）
     | 'member_phone_attach'
     | 'member_detach'
-    | 'member_pin_cancel';
+    | 'member_pin_cancel'
+    // CX23：团队负责人先离场的预授权（登记、做单、撤销）
+    | 'preauth';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

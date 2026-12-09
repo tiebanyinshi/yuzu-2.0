@@ -34,6 +34,7 @@ import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, Si
 import { closeOp, useGroupOp } from '../frontdesk/groupOps';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { useDeskCardSwipe } from './deskCard';
+import { LeaderReturn } from './groupDeskLeaderReturn';
 
 /** 一次接待最多 12 位（服务端同样的上限） */
 const MAX_BATCH = 12;
@@ -437,6 +438,18 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
           </ul>
         )}
       </section>
+
+      {/* 收银台改版 CX25：负责人先离场以后又回来了，在原预订下按普通客人另发一张牌 */}
+      {can('frontdesk.operate') && (
+        <LeaderReturn
+          booking={b}
+          op={op}
+          onDone={() => {
+            onChanged();
+            void detail.refetch();
+          }}
+        />
+      )}
 
       <SignDialog
         booking={b}

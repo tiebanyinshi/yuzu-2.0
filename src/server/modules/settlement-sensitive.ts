@@ -2,8 +2,9 @@
 // 和日结「异常与提醒」里原来那几类一样，按营业日一笔一行列出来，带上经办人（CX71 按收银员分一节）。
 //   · 只读、不锁行，在日结的只读快照里跟着 computeSettlement 一起算；都按当前门店。
 //   · 作废了的（团购券作废、挂账作废、自动抹零在反结账时撤下……）照样列出、写「已作废」，金额记空（不算进合计）。
-//   · 还没做出来的几类（预授权、没入账的钱挪作他用）随各自那一批加；新建协议单位是 CX75（③b）；
-//     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）。
+//   · 新建协议单位是 CX75（③b）；没入账的钱挪作他用是 CX54（④b）；
+//     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）；
+//     预授权是 CX23（⑥，团队负责人先离场）：登记、做单、撤销各一行，登记那一行记金额。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
@@ -341,6 +342,52 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
         description: `会员「${m.memberName ?? ''}」的消费密码取消了（储值付款不用密码，直到重新设） · ${m.reason} · ${staff}`,
       });
     }
+  }
+
+  // 预授权（CX23）：团队负责人先离场时登记的银行卡预授权——这一天登记的、做单的、撤销的各一行（登记那一行记金额，做单、撤销的不重复算）
+  const preauths = await db<
+    {
+      at: string;
+      ev: 'register' | 'complete' | 'void';
+      preauthNo: string;
+      teamName: string;
+      bookingNo: string;
+      amount: number;
+      posRef: string;
+      validHours: number;
+      guarantor: string;
+      completedRef: string | null;
+      completedAmount: number | null;
+      voidReason: string | null;
+      staffName: string;
+    }[]
+  >`
+    SELECT x.at, x.ev, p.preauth_no, b.team_name, b.booking_no, p.amount_cents AS amount, p.pos_ref, p.guarantor,
+           round(extract(epoch FROM p.expires_at - p.registered_at) / 3600)::int AS valid_hours,
+           p.completed_ref, p.completed_amount_cents AS completed_amount, p.void_reason, s.display_name AS staff_name
+    FROM team_preauths p JOIN group_bookings b ON b.id = p.group_booking_id
+    CROSS JOIN LATERAL (VALUES ('register', p.registered_at, p.registered_by, p.business_date),
+                               ('complete', p.completed_at, p.completed_by, p.completed_business_date),
+                               ('void', p.voided_at, p.voided_by, p.voided_business_date)) AS x(ev, at, staff_id, day)
+    JOIN staff s ON s.id = x.staff_id
+    WHERE x.day = ${date} AND p.store_id = ${sid()}
+    ORDER BY x.at, p.id`;
+  for (const p of preauths) {
+    const head = `团队「${p.teamName}」（${p.bookingNo}）预授权 ${formatYuan(Number(p.amount))}`;
+    out.push({
+      kind: 'preauth',
+      at: p.at,
+      docNo: p.preauthNo,
+      memberName: null,
+      amount: p.ev === 'register' ? Number(p.amount) : null,
+      staffName: p.staffName,
+      description:
+        p.ev === 'register'
+          ? `${head} 登记 · POS 参考号 ${p.posRef} · 有效期 ${p.validHours} 小时 · 担保人 ${p.guarantor} · ${p.staffName}`
+          : p.ev === 'complete'
+            ? `${head} 做单 ${formatYuan(Number(p.completedAmount ?? 0))} · 完成参考号 ${p.completedRef ?? ''} · ${p.staffName}`
+            : `${head} 撤销 · ${p.voidReason ?? ''} · ${p.staffName}`,
+    });
   }
   return out;
 }

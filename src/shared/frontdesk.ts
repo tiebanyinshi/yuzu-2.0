@@ -660,7 +660,8 @@ export type FrontdeskOpLookup =
         | 'team_leave'
         | 'group_master'
         | 'member_detach'
-        | 'visit_pay_by';
+        | 'visit_pay_by'
+        | 'team_preauth';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

@@ -88,6 +88,8 @@ export type FrontdeskOpType =
   /** 收银台改版 ⑦：撤下会员（CX66，收银台、发卡台）、设 / 撤代付（CX49，收银台）；对象是那张手牌的来访 */
   | 'member_detach'
   | 'visit_pay_by'
+  /** 团队负责人先离场的预授权登记、做单、撤销（收银台改版 CX23，对象是这个团的主手牌来访，在收银台） */
+  | 'team_preauth'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
   | 'room_wait';
 
@@ -156,6 +158,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'group_master',
   'member_detach',
   'visit_pay_by',
+  'team_preauth',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -208,6 +211,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_master: '团队换主手牌',
   member_detach: '撤下会员',
   visit_pay_by: '设 / 撤代付',
+  team_preauth: '团队预授权',
   room_wait: '排队等房',
 };
 

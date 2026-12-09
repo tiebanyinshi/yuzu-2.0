@@ -41,6 +41,7 @@ export const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   member_phone_attach: '授权按手机号挂会员',
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
+  preauth: '预授权',
 };
 
 /**

@@ -22,5 +22,8 @@ export const loadVisitOps = () => import('./visits');
 /** 手牌池（tags.ts）按需加载：8.2.8 餐厅入口按芯片号查手牌（平板没有前台权限） */
 export const loadTags = () => import('./tags');
 
+/** 团队先离场（team-leave.ts）按需加载：它引结账核对（checkout.ts），静态导出会绕成环；收银台改版 CX24 的超额预警每 5 分钟扫一遍 */
+export const loadTeamLeave = () => import('./team-leave');
+
 /** 前台结账（checkout.ts）按需加载：桌台返台要用反结账，静态引用会与桌台、钟房绕成环 */
 export const loadCheckout = () => import('./checkout');

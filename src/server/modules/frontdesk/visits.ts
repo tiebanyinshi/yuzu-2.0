@@ -76,6 +76,7 @@ import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
 import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
 import { visitMemberExtras } from './member-attach-read';
+import { linkLeaderReturn, lockLeaderReturn } from './team-return';
 
 /** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
 async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
@@ -122,6 +123,11 @@ export const CheckinInput = z.object({
    * 第一批的第一位是主手牌。不带时不进入请求摘要
    */
   groupBookingId: z.number().int().positive().nullable().default(null),
+  /**
+   * 收银台改版 CX25：团队负责人先离场以后又回来了，在这张预订下按普通客人另发一张牌（不进团、不是主手牌、不能挂主；team-return.ts）。
+   * 不带时不进入请求摘要
+   */
+  leaderReturnBookingId: z.number().int().positive().nullable().default(null),
 });
 export type CheckinInputData = z.input<typeof CheckinInput>;
 
@@ -160,16 +166,22 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
   if (new Set(memberIds).size !== memberIds.length) throw badRequest('同一位会员只能持一张手牌');
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId']));
+  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId', 'leaderReturnBookingId']));
   // 补录纸质单：按纸质单上的实际时间办理（门票从实际时间起计，营业日按实际时间归属）
   if (input.groupBookingId !== null && input.backfill) throw badRequest('团队按预订发牌不能补录纸质单；补录请在发卡台按散客补');
   const backfill = resolveBackfill(input.backfill, ctx.actor);
   if (input.groupBookingId !== null && input.joinVisitId !== null) throw badRequest('按团队预订发牌会自动并进这个团，不用再选同行');
+  // CX25：负责人回来另发的是一张普通牌：只发一张，不并进团、不选同行、不补录
+  if (input.leaderReturnBookingId !== null && (input.guests.length !== 1 || input.groupBookingId !== null || input.joinVisitId !== null || input.backfill)) {
+    throw badRequest('负责人回来另发牌：只发一张普通牌，不选同行、不按预订续发、不补录');
+  }
   const body = async (tx: Tx) => {
     const at = backfill?.at ?? ctx.at ?? new Date();
     // ⓪' 团队预订（8.3.38 I09）：最先锁预订一行，同一个团的几批发牌排队，按来访现数核对不超人数；续发并进这个团在店的人
     const team = input.groupBookingId !== null ? await lockGroupBooking(tx, input.groupBookingId) : null;
     if (team) await assertGroupIssuable(tx, team, input.guests.length, await businessDate(tx, deps, at));
+    // CX25：负责人回来另发牌，同一个位置先锁原预订一行、核对负责人办过先离场
+    const leaderReturn = input.leaderReturnBookingId !== null ? await lockLeaderReturn(tx, input.leaderReturnBookingId) : null;
     const joinVisitId = team ? await groupJoinTarget(tx, team) : input.joinVisitId;
     // 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md 第 3 节）：开着、不是补录纸质单、有会员时才核对——
     // 页面预先看到的不算数，这里在同一个事务里再核对一遍。补录的客人早已按纸质单进过店，不再拦
@@ -392,6 +404,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     }
     // 团队（8.3.38）：来访记上预订；新组记上预订、主手牌（这一批的第一位）、买单方式；预订改成接待中
     if (team) await linkGroupIssue(tx, team, { groupId: groupId!, visitIds: created, at, staffId: ctx.actor.id });
+    if (leaderReturn) await linkLeaderReturn(tx, leaderReturn, { visitId: created[0]!, staffId: ctx.actor.id, at });
     // 实时位置（v0.7.17）：发手牌后客人在接待区（后台没选接待区、补录的不记）
     await locateCheckin(tx, created, { at, staffId: ctx.actor.id, backfill: !!backfill });
     // 预约带出并核销：开头锁住的预约标「已到店」、挂上这位会员刚发的牌（同一个事务，发牌不成这里也不生效）
@@ -408,6 +421,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
         joinVisitId,
         groupId,
         ...(team ? { groupBooking: { id: team.id, bookingNo: team.bookingNo, teamName: team.teamName } } : {}),
+        ...(leaderReturn ? { leaderReturn: { bookingId: leaderReturn.bookingId, bookingNo: leaderReturn.bookingNo, masterVisitId: leaderReturn.masterVisitId } } : {}),
         ...(override ? { vipOverride: { tags: [...overrideCodes], approverId: override.approverId, approverName: override.approverName, grantId: input.vipGrantId } } : {}),
         ...(ticketApproval
           ? {
@@ -1234,6 +1248,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     // 收银台改版 ⑦：撤下会员、设 / 撤代付（编号记在那张手牌的来访上）
     'member_detach',
     'visit_pay_by',
+    // 收银台改版 CX23：团队预授权（编号记在这个团的主手牌来访上）
+    'team_preauth',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {
