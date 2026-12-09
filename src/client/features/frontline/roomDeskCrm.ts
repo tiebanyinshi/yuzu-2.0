@@ -3,14 +3,57 @@
  * 需求 3 房里几位 / 核定几位、需求 5 自动排房怎么挑「最合适的一间」、需求 7 这一单的「上一步」走到哪一步。
  */
 import type { BoardTechnician } from '@shared/clockroom';
-import type { RoomCard as Room } from '@shared/room-center';
+import type { RoomCard as Room, RoomSessionView } from '@shared/room-center';
 
 /** 还能进几位：房里的客人（登记了的、钟房直接派进来的都算，与服务端的核对同一个数）对核定人数；没填核定人数（容量）的为 null，不限 */
 export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity && r.capacity > 0 ? Math.max(0, r.capacity - r.guests.length) : null);
 
-/** 卡片上的「当前人数/核定人数」：在用的写 2/4 人，空着的写 4 人；没填核定人数的不写 */
+/**
+ * 卡片上的人数：在用的只写实际几位（「1 位」，第二份文档需求 8：不写「几人房里几位」）；空着的写核定人数「4 人间」，没填核定人数的不写。
+ * 满了（几位 = 核定人数）卡片上标红，用 seatsLeft 判断
+ */
 export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) =>
-  !r.capacity || r.capacity <= 0 ? null : r.status === 'in_use' ? `${r.guests.length}/${r.capacity} 人` : `${r.capacity} 人间`;
+  r.status === 'in_use' ? (r.guests.length > 0 ? `${r.guests.length} 位` : null) : r.capacity && r.capacity > 0 ? `${r.capacity} 人间` : null;
+
+/** 卡片上一位技师的状态（第二份文档需求 4） */
+export interface TechStatus {
+  sessionId: number;
+  techNo: string;
+  /** 「S401 待上钟」「S401 已上钟 12 分钟」 */
+  text: string;
+  status: 'waiting' | 'serving';
+  /** 派了没上、要技师到房核对手牌 */
+  needsCheck: boolean;
+  /** 在钟上的离计划下钟还有几分钟（超了为负）；没有计划下钟时刻的为 null */
+  left: number | null;
+}
+
+/**
+ * 卡片上每位技师现在怎么样（第二份文档需求 4）：钟房排上了、还没上钟的写「技师号 待上钟」；上了钟的写「技师号 已上钟 N 分钟」，
+ * N 按钟单的上钟时刻到现在（服务器时间）算、往下取整，与钟房的计时同一个口径；做完的钟不列。数据都是看板上钟房给的，页面不推算状态
+ */
+export function techStatusOf(r: Pick<Room, 'guests'>, now: number): TechStatus[] {
+  const out: TechStatus[] = [];
+  for (const g of r.guests) {
+    for (const s of g.sessions) {
+      if (s.status === 'done') continue;
+      const serving = s.status === 'serving' && !!s.startedAt;
+      const mins = serving ? Math.max(0, Math.floor((now - new Date(s.startedAt!).getTime()) / 60_000)) : 0;
+      out.push({
+        sessionId: s.id,
+        techNo: s.techNo,
+        text: serving ? `${s.techNo} 已上钟 ${mins} 分钟` : `${s.techNo} 待上钟`,
+        status: serving ? 'serving' : 'waiting',
+        needsCheck: !serving && s.needsTagCheck,
+        left: serving && s.plannedEnd ? Math.ceil((new Date(s.plannedEnd).getTime() - now) / 60_000) : null,
+      });
+    }
+  }
+  return out;
+}
+
+/** 钟都做完了的那几位技师（卡片「S401 已下钟」用；同一位做了几个钟只写一次） */
+export const doneTechNos = (r: Pick<Room, 'guests'>) => [...new Set(r.guests.flatMap((g) => g.sessions.filter((s) => s.status === 'done').map((s) => s.techNo)))];
 
 /**
  * 需求 6 重房检查：这间房今天还没到店的预约（看板给的是最早的一张）和这一单 [现在, 现在 + 时长) 重叠——自动排房不推荐，
@@ -18,6 +61,16 @@ export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) =
  */
 export const bookingClash = (r: Pick<Room, 'booking' | 'kind'>, now: number, minutes: number) =>
   r.kind !== 'hall' && !!r.booking && new Date(r.booking.startsAt).getTime() < now + minutes * 60_000 && new Date(r.booking.endsAt).getTime() > now;
+
+/**
+ * 第二份文档需求 6 换房的重房检查：这几张钟从现在起还要占房多久（分钟），与服务端 remainingMinutes 同一个算法——
+ * 在钟上的按计划下钟，还没上的按钟长（没写的照钟房规则的默认分钟），一张都没有的按默认分钟
+ */
+export function leftMinutes(sessions: readonly Pick<RoomSessionView, 'status' | 'plannedEnd' | 'minutes'>[], now: number, fallback: number): number {
+  const live = sessions.filter((s) => s.status !== 'done');
+  if (live.length === 0) return fallback;
+  return Math.max(1, ...live.map((s) => (s.plannedEnd ? Math.ceil((new Date(s.plannedEnd).getTime() - now) / 60_000) : s.minutes || fallback)));
+}
 
 /** 一间房放不放得下这几位（按核定人数拦开着、填了核定人数时才算） */
 export const fitsParty = (r: Pick<Room, 'guests' | 'capacity'>, party: number, check: boolean) => {

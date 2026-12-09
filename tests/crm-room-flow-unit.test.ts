@@ -8,8 +8,10 @@ const room = (code: string, capacity: number | null, guests = 0, status: Room['s
   ({ key: `k-${code}`, code, capacity, status, guests: Array.from({ length: guests }, (_, i) => ({ visitId: i + 1 })) }) as unknown as Room;
 
 describe('需求 3 当前人数 / 核定人数', () => {
-  it('在用的写「几位/核定」，空着的写「几人间」，没填核定人数的不写；还能进几位', () => {
-    expect(occupancyText(room('S1', 4, 2, 'in_use'))).toBe('2/4 人');
+  // 第二份文档需求 8（店主 2026-12-09）起在用的只写实际几位（原来写「2/4 人」）
+  it('在用的写实际几位，空着的写「几人间」，没填核定人数的不写；还能进几位', () => {
+    expect(occupancyText(room('S1', 4, 2, 'in_use'))).toBe('2 位');
+    expect(occupancyText(room('S1', null, 1, 'in_use'))).toBe('1 位');
     expect(occupancyText(room('S1', 4))).toBe('4 人间');
     expect(occupancyText(room('S1', null))).toBeNull();
     expect(seatsLeft(room('S1', 2, 2))).toBe(0);

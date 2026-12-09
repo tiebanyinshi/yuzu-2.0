@@ -1,4 +1,4 @@
-// 暂停计时（包房技师终端第 1 批，店主 2026-12-09 RT2，docs/ROOM_TERMINAL.md 第 4 节）：上钟中的钟单暂停、恢复。
+// 暂停计时（包房技师终端第 1 批，店主 2026-12-09 BT2，docs/ROOM_TERMINAL.md 第 4 节）：上钟中的钟单暂停、恢复。
 // 暂停期间倒计时冻结：计划下钟顺延暂停的时长（technician_sessions.paused_at 正在暂停的起点 + paused_seconds 已结束的累计），
 // 按分钟的技师提成不算暂停的时间（commission.ts 的 sessionMinutes 减掉 paused_seconds）。每一次暂停记一行 technician_session_pauses。
 // 下钟、退钟、结账收尾、换工种时还在暂停的，先在同一个事务里结束这一次暂停（endPauseLocked），再改钟单的状态。

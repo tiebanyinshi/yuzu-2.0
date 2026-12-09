@@ -100,6 +100,21 @@ export function filtersFromUrl(p: URLSearchParams, cats: readonly Pick<RoomCateg
   };
 }
 
+/**
+ * 第二份文档需求 3：康美养生、休闲娱乐分成两页以后，旧链接（预约、别的页带过来的 ?tab=party 等）上的房型页签在这一页一间都没有、
+ * 全在另一个部门：返回那个部门，页面带着地址上的筛选跳过去；别的为 null
+ */
+export function tabElsewhere(
+  p: URLSearchParams,
+  board: { categories: readonly Pick<RoomCategoryView, 'key' | 'source'>[]; rooms: readonly Pick<RoomCard, 'categoryKey' | 'department'>[] },
+  dept: RoomCard['department'],
+) {
+  const { tab } = filtersFromUrl(p, board.categories, []);
+  if (tab === ALL_TABS) return null;
+  const rooms = board.rooms.filter((r) => r.categoryKey === tab);
+  return rooms.length > 0 && !rooms.some((r) => r.department === dept) ? rooms[0]!.department : null;
+}
+
 /** 顶部「结果待确认」的「去处理」带来的那几样（PendingBanner）、预约页「去开房」带来的预约（?booking=，R-19）：页面认过以后从地址上去掉 */
 const RESUME_KEYS = ['resume', 'r', 's', 'sp', 'u', 'v', 'rk', 'booking'] as const;
 

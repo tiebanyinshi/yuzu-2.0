@@ -1,9 +1,9 @@
-// 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，先按小米平板 6S Pro 12.4 横屏（1355 × 903）做（RT4）。
+// 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，先按小米平板 6S Pro 12.4 横屏（1355 × 903）做（BT4）。
 // 整页没有门店系统的导航（bare 外壳）；「包房终端」设备账号登录后直接进来，只能看、只能操作后台绑给它的那一间房。
 //   左：这间房里还没结束的钟；中：选中的那一张——待上钟的刷工牌、核对客人手牌、上钟并播报，上钟中的大倒计时（按服务器时间）与操作；
 //   右：提交给钟房的申请、呼叫服务的进度。
-// 加钟确认后 5 秒才发（这段时间点「撤销」什么都不发，不记账）；换技师 / 换项目 / 换房 / 退钟 / 加项目只提交申请，钟房确认（RT1）；
-// 暂停的时间不计入提成（RT2）；不显示提成（RT3）。写操作不做乐观更新：没收到结果的进上方「结果待确认」，只能原样重提。
+// 加钟确认后 5 秒才发（这段时间点「撤销」什么都不发，不记账）；换技师 / 换项目 / 换房 / 退钟 / 加项目只提交申请，钟房确认（BT1）；
+// 暂停的时间不计入提成（BT2）；不显示提成（BT3）。写操作不做乐观更新：没收到结果的进上方「结果待确认」，只能原样重提。
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { BellRing, Clock3, Hand, LogOut, Pause, Play, Plus, ReceiptText, RefreshCw, Repeat2, TriangleAlert, UserRound } from 'lucide-react';

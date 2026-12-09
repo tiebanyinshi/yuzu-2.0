@@ -1,8 +1,8 @@
 -- 包房技师终端第 1 批（店主 2026-12-09，设计见 docs/ROOM_TERMINAL.md）：每间技师房放一台平板，技师到房核对上钟、加钟、暂停计时、
--- 呼叫服务、看只读账单；换技师 / 换项目 / 换房 / 退钟 / 加项目提交给钟房确认（RT1）。
+-- 呼叫服务、看只读账单；换技师 / 换项目 / 换房 / 退钟 / 加项目提交给钟房确认（BT1）。
 --   ① 岗位「包房终端」（room_terminal）：设备账号，只能打开包房终端（在当时的岗位约束上追加，不照旧名单重建，写法见 164）；
 --   ② room_terminals：设备账号绑一间房（同一时刻一个账号一间、一间一个账号；解绑只改 active，历史留着）；
---   ③ 钟单的暂停计时：technician_sessions 加正在暂停的起点 paused_at 与已结束的暂停累计秒数 paused_seconds（RT2：暂停的时间不计入
+--   ③ 钟单的暂停计时：technician_sessions 加正在暂停的起点 paused_at 与已结束的暂停累计秒数 paused_seconds（BT2：暂停的时间不计入
 --      技师按分钟的提成，也不算进计划下钟时刻）；每一次暂停记一行 technician_session_pauses（只追加：恢复时补上恢复时刻）；
 --   ④ room_terminal_requests：终端提交给钟房的申请（钟房处理或驳回，只改状态）；
 --   ⑤ room_service_calls：终端发起的呼叫（前台 / 水吧 / 保洁 / 服务台；接单、完成只改状态）。
@@ -60,7 +60,7 @@ ALTER TABLE technician_sessions ADD COLUMN paused_seconds integer NOT NULL DEFAU
 ALTER TABLE technician_sessions ADD CONSTRAINT technician_sessions_paused_seconds_check CHECK (paused_seconds >= 0) NOT VALID;
 ALTER TABLE technician_sessions ADD CONSTRAINT technician_sessions_paused_at_check CHECK (paused_at IS NULL OR status = 'serving') NOT VALID;
 COMMENT ON COLUMN technician_sessions.paused_at IS '包房终端暂停计时：正在暂停的这一次从什么时候起；没在暂停为空（下钟、退钟、结账时一并结束）';
-COMMENT ON COLUMN technician_sessions.paused_seconds IS '已经结束的几次暂停一共多少秒：计划下钟时刻顺延这么久，按分钟的提成不算这段（RT2）';
+COMMENT ON COLUMN technician_sessions.paused_seconds IS '已经结束的几次暂停一共多少秒：计划下钟时刻顺延这么久，按分钟的提成不算这段（BT2）';
 
 CREATE TABLE technician_session_pauses (
   id           bigserial PRIMARY KEY,
@@ -136,7 +136,7 @@ CREATE INDEX room_terminal_requests_session_id_fk_idx ON room_terminal_requests 
 CREATE INDEX room_terminal_requests_created_by_fk_idx ON room_terminal_requests (created_by);
 CREATE INDEX room_terminal_requests_handled_by_fk_idx ON room_terminal_requests (handled_by) WHERE handled_by IS NOT NULL;
 
-COMMENT ON TABLE room_terminal_requests IS '包房终端提交给钟房的申请（换技师、换项目、换房、退钟、加项目，RT1）：钟房在房态里办好后标已处理，或驳回。没有金额列';
+COMMENT ON TABLE room_terminal_requests IS '包房终端提交给钟房的申请（换技师、换项目、换房、退钟、加项目，BT1）：钟房在房态里办好后标已处理，或驳回。没有金额列';
 
 -- ───────────── ⑤ 呼叫服务 ─────────────
 CREATE TABLE room_service_calls (

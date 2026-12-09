@@ -1,12 +1,12 @@
 // 包房技师终端第 1 批（店主 2026-12-09，docs/ROOM_TERMINAL.md）：每间技师房一台平板，「包房终端」设备账号（岗位 room_terminal）登录，
-// 只能看、只能操作后台绑给它的那一间房（RT4 待确认的默认做法）。
+// 只能看、只能操作后台绑给它的那一间房（BT5 待确认的默认做法）。
 //   · 到房上钟：刷工牌认技师 → 当面核对客人手牌 → 开始计时（与到房核对同一个函数 arriveCore，终端模式多核对房间与技师）；
 //   · 加钟：就是房态中心的续钟（extendRoom，操作编号类型 bill_post）：原项目再加一钟，价格照挂账，记到客人手牌上；
 //     「5 秒内可撤销」在终端上做：确认后 5 秒才发请求，撤销什么都不发；
-//   · 暂停 / 恢复计时（RT2）：暂停的时间顺延下钟、不算提成（clockroom-pause.ts）；钟房能替终端恢复；
-//   · 换技师 / 换项目 / 换房 / 退钟 / 加项目：只提交申请，钟房在房态里办好后标已处理或驳回（RT1）；
+//   · 暂停 / 恢复计时（BT2）：暂停的时间顺延下钟、不算提成（clockroom-pause.ts）；钟房能替终端恢复；
+//   · 换技师 / 换项目 / 换房 / 退钟 / 加项目：只提交申请，钟房在房态里办好后标已处理或驳回（BT1）；
 //   · 呼叫服务：前台 / 水吧 / 保洁 / 服务台，前台、钟房、房务在后台「包房终端」里接单、完成；
-//   · 只读账单：这间房里客人的有效挂账，手牌号只露后两位；终端上不显示提成（RT3），不收款、不改价。
+//   · 只读账单：这间房里客人的有效挂账，手牌号只露后两位；终端上不显示提成（BT3），不收款、不改价。
 //
 // 锁（docs/LOCKING.md「包房终端」）：暂停 / 恢复与上钟、下钟同一顺序——技师队列 → 钟单一行；申请与呼叫各锁自己那一行（不碰账、不碰钟单）。
 
@@ -297,7 +297,7 @@ async function lockRoomSession(tx: Tx, sessionId: number, spaceId: number | null
   return s;
 }
 
-/** 暂停计时（RT2）：原样重提（同一个操作编号）不再暂停一次 */
+/** 暂停计时（BT2）：原样重提（同一个操作编号）不再暂停一次 */
 export async function terminalPause(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const t = await requireBound(deps.sql, ctx.actor);
   const input = parse(PauseInput, raw);
@@ -367,7 +367,7 @@ const RequestInput = z.object({
   detail: noteOf(MAX_TERMINAL_REASON),
 });
 
-/** 提交给钟房的申请（RT1）：同一张钟、同一类还有没处理的不重复提交；原样重提拿回原来那一条 */
+/** 提交给钟房的申请（BT1）：同一张钟、同一类还有没处理的不重复提交；原样重提拿回原来那一条 */
 export async function createRequest(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
   const t = await requireBound(deps.sql, ctx.actor);
   const input = parse(RequestInput, raw);

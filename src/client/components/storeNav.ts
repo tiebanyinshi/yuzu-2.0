@@ -120,8 +120,9 @@ const STORE_NAV: StoreNavDomain[] = [
       // 只有「客房打扫、维修」的（后勤账号，库存、采购、财务也是后勤）照 8.1.15 以前的「客房」入口，客房功能开着才有：
       // 不然只用 ERP 的人都多出门店主导航与「返回门店」（FT11 补充，待确认）
       {
+        // 第二份文档需求 3（店主 2026-12-09）：房态中心改名「康美养生」，只看康美的房间（休息大厅、按摩、足浴、娱乐室、SPA、客房）
         to: '/crm/room-center',
-        label: '房态中心',
+        label: '康美养生',
         icon: BedDouble,
         // 回测整改 P08：能在水吧、果吧下单的（康美部）也有入口，在「在用」的房间上点单
         perm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
@@ -136,7 +137,16 @@ const STORE_NAV: StoreNavDomain[] = [
         when: (s) => s.technicians && s.permissions.includes('frontdesk.operate'),
       },
       // 休闲娱乐（8.2.20，docs/V82220_LEISURE.md）：网吧、桌球按台位刷手牌计时；有开单权限的岗位都有入口
+      // 第二份文档需求 3：休闲娱乐板块（轰趴房、电竞房这些房间在页头「房间」，/crm/leisure/rooms）；没有开单权限、只看房态或打扫的岗位直接进「房间」
       { to: '/crm/leisure', label: '休闲娱乐', icon: Gamepad2, perm: 'room.operate' },
+      {
+        to: '/crm/leisure/rooms',
+        label: '休闲娱乐',
+        icon: Gamepad2,
+        // 有开单权限的（room.operate）也进得了这一页（从「休闲娱乐」页头的「房间」过来），导航里不另显示（when）
+        perm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
+        when: (s) => !s.permissions.includes('room.operate') && (s.rooms || ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p))),
+      },
     ],
   },
   {
@@ -212,16 +222,32 @@ function covers(item: StoreNavItem, pathname: string): boolean {
 }
 
 /**
+ * 管这个地址的入口：几个都管时取地址最长的那个——子页面认自己的入口，/crm/leisure/rooms 不落到前面的 /crm/leisure 上
+ * （两个入口要的权限不一样；Codex 审查 #354）。home：会员工作台（/crm）算不算
+ */
+function entryOf(pathname: string, home: boolean) {
+  let best: (typeof ALL_ITEMS)[number] | null = null;
+  for (const e of ALL_ITEMS) if ((home || e.item.to !== '/crm') && covers(e.item, pathname) && (!best || e.item.to.length > best.item.to.length)) best = e;
+  return best;
+}
+
+/**
  * 地址属于门店主导航里的哪个页面（会员工作台 / 除外：它是门店首页）。
  * 没有这个页面权限的人打开它时，门店外壳回到首页（与看板、后台一致；测试服 E2E 报告）。
  */
 export function storePageOf(pathname: string): StoreNavItem | null {
-  return ALL_ITEMS.find(({ item }) => item.to !== '/crm' && covers(item, pathname))?.item ?? null;
+  return entryOf(pathname, false)?.item ?? null;
+}
+
+/** 门店外壳的页面准入（AppShell）：地址落在主导航的某个页面上、这位账号没有那一页的任何一项权限，回首页；功能没开不算 */
+export function storePageDenied(pathname: string, can: (p: Permission) => boolean): boolean {
+  const page = storePageOf(pathname);
+  return !!page && !(Array.isArray(page.perm) ? page.perm : [page.perm]).some((p) => can(p));
 }
 
 /** 地址属于哪个业务域（主导航里这一组标成当前、展开时默认打开）；不属于任何一组（改密码、网络与同步）为 null */
 export function storeDomainOf(pathname: string): StoreNavDomainKey | null {
-  return ALL_ITEMS.find(({ item }) => covers(item, pathname))?.domain ?? null;
+  return entryOf(pathname, true)?.domain ?? null;
 }
 
 /** 按权限与功能开关筛过的主导航：去掉看不到的入口与空了的组（纯函数，便于用例直接核对） */
@@ -252,6 +278,7 @@ const LEGACY_ORDER = [
   '/crm/room-center',
   '/crm/room-arrange',
   '/crm/leisure',
+  '/crm/leisure/rooms',
   '/crm/bookings',
   '/crm/group-bookings',
   '/crm',

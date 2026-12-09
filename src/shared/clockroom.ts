@@ -232,7 +232,7 @@ export interface BoardSession {
 
 /**
  * 包房终端暂停计时（迁移 990，docs/ROOM_TERMINAL.md 第 4 节）：到 at 为止一共暂停了多少毫秒——已经结束的几次（paused_seconds）
- * 加上正在暂停的这一次（paused_at 到 at）。计划下钟时刻顺延这么久；按分钟的提成不算这段（RT2）
+ * 加上正在暂停的这一次（paused_at 到 at）。计划下钟时刻顺延这么久；按分钟的提成不算这段（BT2）
  */
 export function pausedMsAt(s: { pausedSeconds?: number | null; pausedAt?: string | Date | null }, at: number): number {
   const done = Math.max(0, Number(s.pausedSeconds ?? 0)) * 1000;
