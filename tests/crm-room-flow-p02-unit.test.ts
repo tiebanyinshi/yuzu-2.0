@@ -7,7 +7,7 @@ import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import { autoDirtyDue, normalizeRoomCenterRules, roomDepartmentOf } from '../src/shared/room-center-rules';
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
-import { blankRow, planArrange, roomChoices, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
+import { blankRow, planArrange, roomPicks, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
 import { bookingClash, notIdleText } from '../src/client/features/frontline/roomDeskCrm';
 
 const MIN = 60_000;
@@ -25,18 +25,30 @@ describe('需求 2 下钟后到点时刻', () => {
 });
 
 describe('需求 11 部门归属', () => {
-  it('旧的规则里没有这几项：补默认值（20 分钟、点钟只派空闲的、电竞房归休闲娱乐）', () => {
+  // 第二份文档需求 3（店主 2026-12-09）改了归属：轰趴房（派对房、宠物轰趴房）、电竞房归休闲娱乐，娱乐室（棋牌房）归康美养生
+  it('旧的规则里没有这几项：补默认值（20 分钟、点钟只派空闲的、派对房 / 宠物轰趴房 / 电竞房归休闲娱乐）', () => {
     const r = normalizeRoomCenterRules({});
     expect(r.autoDirtyMinutes).toBe(20);
     expect(r.designatedIdleOnly).toBe(true);
-    expect(r.leisure).toEqual({ categoryIds: [], businessTypes: ['电竞房'] });
+    expect(r.leisure).toEqual({ categoryIds: [], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 });
   });
-  it('派对房（按使用单计费的）一律休闲娱乐；列进去的房型、业态归休闲娱乐；其余康美部', () => {
-    const rules = { leisure: { categoryIds: [7], businessTypes: ['电竞房'] } };
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: null, party: true })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 7, party: false })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: '电竞房', categoryId: null, party: false })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 3, party: false })).toBe('kangmei');
+  it('第一份文档时存的清单（只写了另外加的业态）读出来补上派对房、宠物轰趴房；这一版存的照存的（能去掉派对房）', () => {
+    expect(normalizeRoomCenterRules({ leisure: { categoryIds: [7], businessTypes: ['电竞房'] } }).leisure).toEqual({
+      categoryIds: [7],
+      businessTypes: ['派对房', '宠物轰趴房', '电竞房'],
+      rev: 2,
+    });
+    expect(normalizeRoomCenterRules({ leisure: { categoryIds: [], businessTypes: ['电竞房'], rev: 2 } }).leisure.businessTypes).toEqual(['电竞房']);
+  });
+  it('业态在清单里的、勾了房型的归休闲娱乐；娱乐室（也按使用单计时）、技师房、大厅归康美养生', () => {
+    const rules = normalizeRoomCenterRules({ leisure: { categoryIds: [7], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 } });
+    expect(roomDepartmentOf(rules, { businessType: '派对房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '宠物轰趴房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '电竞房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 7 })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '娱乐室', categoryId: null })).toBe('kangmei');
+    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 3 })).toBe('kangmei');
+    expect(roomDepartmentOf(rules, { businessType: '休息大厅', categoryId: null })).toBe('kangmei');
   });
 });
 
@@ -129,9 +141,15 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     ...p,
   });
 
-  it('房间下拉：康美部的空房，加上这一批前面已经选了的（同房）；在用、休闲娱乐的不列', () => {
-    expect(roomChoices(env(), item, []).map((r) => r.code)).toEqual(['S401', 'S403']);
-    expect(roomChoices(env({ rooms: [room('S401', 2, { status: 'in_use' })] }), item, ['s-S401']).map((r) => r.code)).toEqual(['S401']);
+  // 第二份文档 P03（店主 2026-12-09）：选房从下拉改成列表，用不了的也列出来（置灰、写原因），不再藏起来
+  it('选房列表：康美部的技师房都列，能选的是空房、这一批同房还有位置的；在用的写原因，休闲娱乐的不列', () => {
+    expect(roomPicks(env(), item, []).map((p) => [p.room.code, p.ok])).toEqual([
+      ['S401', true],
+      ['S403', true],
+      ['S404', false],
+    ]);
+    expect(roomPicks(env(), item, ['s-S401']).find((p) => p.room.code === 'S401')).toMatchObject({ ok: true, mates: 1 });
+    expect(roomPicks(env(), item, ['s-S403']).find((p) => p.room.code === 'S403')).toMatchObject({ ok: false, why: '已满：核定 1 人，这一批已经排了 1 位' });
   });
 
   it('轮钟按排位派给空闲的；点了名的先拿走，轮钟跳过他；在钟上的不派', () => {
@@ -151,10 +169,10 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     expect(problems.map((p) => p.row)).toEqual([2, 3, 4, 6]);
     expect(problems[0]!.text).toContain('已达房间人数上限');
     expect(problems[1]!.text).toContain('在钟上');
-    expect(problems[2]!.text).toContain('和第 1 行是同一位客人');
+    expect(problems[2]!.text).toContain('和第 1 位是同一位客人');
     expect(problems[3]!.text).toContain('按回车查');
     const twice = planArrange([row(1, 's-S401', 2), row(2, 's-S401', 2)], env()).problems;
-    expect(twice).toEqual([{ row: 2, text: expect.stringContaining('已经在第 1 行点了') }]);
+    expect(twice).toEqual([{ row: 2, text: expect.stringContaining('已经在第 1 位点了') }]);
   });
 
   it('不是空房、有预约冲突、客人还登记在别处、上一笔挂账待确认的拦下；一行都没填的说一句', () => {
@@ -166,7 +184,7 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     expect(problems[1]!.text).toMatch(/^S402 今天有预约（YY-9/);
     expect(problems[2]!.text).toMatch(/^手牌 F003 上一笔挂账/);
     expect(problems[3]!.text).toMatch(/^手牌 F004 的客人还登记在 S9/);
-    expect(planArrange([blankRow('a')], env()).problems).toEqual([{ row: 1, text: expect.stringContaining('至少填一行') }]);
+    expect(planArrange([blankRow('a')], env()).problems).toEqual([{ row: 1, text: expect.stringContaining('至少填一位') }]);
   });
 
   it('轮钟的人不够：写「当前无可用技师」到那一行', () => {

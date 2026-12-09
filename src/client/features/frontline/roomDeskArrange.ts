@@ -573,14 +573,23 @@ export function useArrange(c: ArrangeCtx) {
     : [
         {
           k: '手牌',
-          v: `${order.guest.tagCode} · ${order.guest.guest}${order.guest.zone === 'female' ? ' · 女' : order.guest.zone === 'male' ? ' · 男' : ''}${order.guest.memberGradeLabel ? ` · ${order.guest.memberGradeLabel}` : ''}`,
+          // 第二份文档需求 7：手牌号、姓名、性别、联系方式只在这一行写一次（下面的客人信息不再重复）
+          v: [order.guest.tagCode, order.guest.guest, order.guest.profile.gender, order.guest.profile.phone ?? '没有联系方式', order.guest.memberGradeLabel].filter(Boolean).join(' · '),
           ok: true,
         },
         // 1205-13：滴手牌看得到入场时间与在场时长
         ...(order.guest.checkedInAt ? [{ k: '入场', v: `${formatTime(order.guest.checkedInAt)} · 在场 ${stayLabel(order.guest.checkedInAt, serverNowMs())}`, ok: true }] : []),
         { k: '项目', v: item ? `${item.name} · ${item.durationMinutes ?? '—'} 分钟${price?.unit != null ? ` · ${formatYuan(price.unit)}` : ''}` : '还没定：敲项目名或首字母', ok: !!item },
-        { k: '房间', v: room ? `${roomName(room)}${room.capacity ? ` · ${room.capacity} 人间` : ''}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
-        { k: '人数', v: order.party > 1 ? `${order.party} 位 · 这是第 ${order.seat} 位（每位一张手牌，派完接着刷下一位）` : '1 位（F10 改：一次安排几位）', ok: true },
+        { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
+        // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）
+        { k: '人数', v: order.party > 1 ? `${order.party} 位 · 第 ${order.seat} 位` : '1 位', ok: true },
+        // 第二份文档需求 8：过夜单独一项，默认不过夜；点这一行或按 F5 切换，随这一单保存
+        {
+          k: '过夜',
+          v: !room ? '不过夜（定了房间再改）' : askNight ? (order.overnight ? '过夜' : '不过夜') : '不过夜（这间不记过夜）',
+          ok: true,
+          act: askNight ? turnNight : undefined,
+        },
         {
           k: '技师',
           v: order.awaitTech
@@ -595,7 +604,7 @@ export function useArrange(c: ArrangeCtx) {
         {
           k: '出单',
           v: sellerNow
-            ? `${sellerNow.no} ${sellerNow.name}${order.seller ? '' : '（自己）'}${price && item && item.prices.length > 1 ? ` · ${tierLabel(item, price.tier)}` : ''}${askNight ? ` · ${order.overnight ? '过夜' : '不过夜'}` : ''}`
+            ? `${sellerNow.no} ${sellerNow.name}${order.seller ? '' : '（自己）'}${price && item && item.prices.length > 1 ? ` · ${tierLabel(item, price.tier)}` : ''}`
             : c.seller.isError
               ? '工号没核对上：按 F3 填出单员'
               : '核对中…',
