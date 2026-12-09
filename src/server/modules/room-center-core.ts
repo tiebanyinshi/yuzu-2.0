@@ -69,6 +69,9 @@ export interface SessionFact {
   unitPrice: number | null;
   /** 要技师到房核对手牌、还没核对（8.2.37） */
   needsTagCheck: boolean;
+  /** 包房终端暂停计时（迁移 990）：正在暂停的起点、已结束的暂停累计秒数 */
+  pausedAt: string | null;
+  pausedSeconds: number;
 }
 
 export interface VisitFact {
@@ -165,6 +168,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   const sessions = await db<SessionFact[]>`
     SELECT s.id, s.session_no, s.space_id, s.space_version, s.visit_id, s.technician_id, t.tech_no, t.name AS tech_name, s.item_id, i.name AS item_name,
            s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at, s.ended_at, (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check,
+           s.paused_at, s.paused_seconds,
            (SELECT coalesce(sum(l.amount), 0)::int FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active') AS amount,
            (SELECT l.unit_price FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active' ORDER BY l.id LIMIT 1) AS unit_price
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id

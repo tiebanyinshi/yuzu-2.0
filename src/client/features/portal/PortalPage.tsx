@@ -15,7 +15,7 @@ import { StoreSwitcher } from '../../components/StoreSwitcher';
 import { UserMenu } from '../../components/UserMenu';
 import { useStoreNavItems } from '../../components/storeNav';
 import { useDesignSlot } from '../../lib/design';
-import { homeIsEmenu } from '../../lib/landing';
+import { homeIsEmenu, homeIsRoomTerminal } from '../../lib/landing';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { NotificationBell } from '../oa/Notifications';
@@ -71,6 +71,8 @@ export function PortalPage() {
   const banner = useDesignSlot('portal.banner');
   // 点餐平板账号（8.0.10）只开点餐页：不经过门户
   if (homeIsEmenu(can)) return <Navigate to="/emenu" replace />;
+  // 「包房终端」设备账号：门户不给它留入口，直接进包房终端（docs/ROOM_TERMINAL.md 第 2 节）
+  if (homeIsRoomTerminal(can)) return <Navigate to="/room-terminal" replace />;
   // CRM 搬到 /crm 以前发出去的首页链接（/?m=会员、/?resume=……）：带着参数进 CRM 首页（店主 2026-11-24，docs/BOARDS.md 第 8 节）
   if (search || hash) return <Navigate to={`/crm${search}${hash}`} replace />;
   const roles = [ROLE_LABELS[session.staff.role], ...session.staff.duties.map((d) => DUTY_LABELS[d].title)].join(' · ');

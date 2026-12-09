@@ -411,6 +411,10 @@ export type AuditAction =
   | 'cost_card'
   | 'cost_card_void'
   | 'cost_card_issue'
+  // 成本卡按店主样稿重做（迁移 883）：外联部填单换价——新增原料、改价、删除原料
+  | 'cost_item'
+  | 'cost_item_price'
+  | 'cost_item_delete'
   | 'material_ref_price'
   | 'linen_doc_void'
   // 8.0.21 自定义字段（docs/FINANCE_V8021.md 第 1 节）
@@ -508,11 +512,21 @@ export type AuditAction =
   // 8.1.15 房态中心：服务房间的登记、续钟、换房、退房、并房 / 拆并，改房态（待清、清洁完成、维修、恢复），后台的房型
   | 'room_center_register'
   | 'room_center_extend'
+  // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：绑定 / 解绑、暂停 / 恢复计时、提交给钟房的申请与处理、呼叫服务
+  | 'room_terminal_bind'
+  | 'room_terminal_unbind'
+  | 'room_terminal_pause'
+  | 'room_terminal_resume'
+  | 'room_terminal_request'
+  | 'room_terminal_request_handled'
+  | 'room_terminal_call'
   | 'room_center_move'
   | 'room_center_checkout'
   // CRM 房态 P02：下钟后自动转待清（每分钟的任务，经办人「系统」）、项目安排一次出单
   | 'room_center_auto_checkout'
   | 'room_center_batch_register'
+  // CRM 房态第二份文档 需求 8：详情里切换过夜 / 不过夜
+  | 'room_center_overnight'
   | 'room_center_merge'
   | 'room_center_revoke'
   | 'room_center_backfill'

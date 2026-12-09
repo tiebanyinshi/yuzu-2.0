@@ -157,7 +157,9 @@ function dishSheet(entries: PriceCatalogEntry[], withEmpty: boolean): Pick<WbShe
     rows.push(head(DISH_HEAD));
     let last = '';
     for (const d of mine) {
-      rows.push(row([d.code, d.category === last ? '' : d.category, d.name, d.priceCents !== null ? yuan(d.priceCents) : '', d.unit]));
+      // 有英文的照品牌部的表写成一格「中文 换行 英文」，导回来分得开（图片导不出来，导回来没图的行不动原来的图）
+      const bi = (zh: string, en: string | undefined) => (en ? `${zh}\n${en}` : zh);
+      rows.push(row([d.code, d.category === last ? '' : bi(d.category, d.categoryEn), bi(d.name, d.nameEn), d.priceCents !== null ? yuan(d.priceCents) : '', d.unit]));
       last = d.category;
     }
     if (!mine.length) rows.push({ cells: [] });

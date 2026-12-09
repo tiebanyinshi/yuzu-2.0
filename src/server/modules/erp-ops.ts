@@ -49,6 +49,9 @@ import {
 import { parse } from '../lib/validate';
 import { setTxTimeouts } from '../lib/tx';
 
+/** 成本卡的建卡、出单、删除：四个板块之一或「成本卡：全部」（迁移 883 起按板块分） */
+const COST_CARD_PERMS: readonly Permission[] = ['costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily', 'costcard.all'];
+
 export const erpOpAbandoned = () => conflict('OP_ABANDONED', '这笔已确认作废，没有登记；如仍需办理，请重新填写后提交');
 
 /** 登记（也就是作废）要的权限：与原来的提交接口一致 */
@@ -135,9 +138,13 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   asset_stocktake: ['asset.manage'],
   patrol_point: ['patrol.manage'],
   linen_doc: ['linen.manage'],
-  cost_card: ['costcard.create'],
-  cost_card_issue: ['costcard.create'],
-  cost_card_void: ['costcard.create'],
+  cost_card: [...COST_CARD_PERMS],
+  cost_card_issue: [...COST_CARD_PERMS],
+  cost_card_void: [...COST_CARD_PERMS],
+  cost_item: ['costcard.price', 'costcard.all'],
+  cost_item_price: ['costcard.price', 'costcard.all'],
+  cost_item_delete: ['costcard.price', 'costcard.all'],
+  cost_card_send: [...COST_CARD_PERMS],
   invoice_request: ['frontdesk.checkout', 'recharge.create', 'ar.manage', 'invoice.issue'],
   bank_import: ['payable.manage'],
   payment_batch: ['payable.manage'],
@@ -265,9 +272,13 @@ const READ: Record<ErpOpType, Permission[]> = {
   asset_stocktake: ['asset.read'],
   patrol_point: ['patrol.read', 'patrol.manage'],
   linen_doc: ['linen.read'],
-  cost_card: ['costcard.create'],
-  cost_card_issue: ['costcard.create'],
-  cost_card_void: ['costcard.create'],
+  cost_card: [...COST_CARD_PERMS],
+  cost_card_issue: [...COST_CARD_PERMS],
+  cost_card_void: [...COST_CARD_PERMS],
+  cost_item: ['costcard.price', 'costcard.all'],
+  cost_item_price: ['costcard.price', 'costcard.all'],
+  cost_item_delete: ['costcard.price', 'costcard.all'],
+  cost_card_send: [...COST_CARD_PERMS],
   invoice_request: ['frontdesk.checkout', 'recharge.create', 'ar.read', 'invoice.issue'],
   bank_import: ['payable.read'],
   payment_batch: ['payable.read'],

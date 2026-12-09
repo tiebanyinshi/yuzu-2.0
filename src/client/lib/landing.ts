@@ -12,3 +12,8 @@ export function homeIsEmenu(can: (p: Permission) => boolean): boolean {
   if (can('studio.edit') && !can('frontdesk.read')) return false;
   return can('emenu.view') && !can('frontdesk.read');
 }
+
+/** 「包房终端」设备账号（店主 2026-12-09）：只能打开包房终端（看会员、前台的账号照旧进各自的首页） */
+export function homeIsRoomTerminal(can: (p: Permission) => boolean): boolean {
+  return can('technician.roomTerminal') && !can('member.read') && !can('frontdesk.read') && !can('studio.edit');
+}

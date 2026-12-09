@@ -27,6 +27,20 @@ export const ArriveInput = z.object({
  * 对不上：不开始，另起一个事务记一条异常（前台、管理端看得到），回 409。计时时长规则不变，只是起点在核对通过的这一刻
  */
 export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
+  await arriveCore(deps, id, raw, ctx);
+  return clockroomBoard(deps.sql, deps);
+}
+
+/**
+ * 包房终端上钟（docs/ROOM_TERMINAL.md 第 3 节）也走这一套：终端那间房的钟、刷了工牌的那位技师，当面核对客人的手牌号；
+ * 不要求到房核对的钟（钟房直接派进来的）在终端上同样先核对手牌再开始计时，核对记录照记。
+ */
+export interface TerminalArrive {
+  spaceId: number;
+  technicianId: number;
+}
+
+export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpContext, terminal?: TerminalArrive): Promise<void> {
   const { tagCode } = parse(ArriveInput, raw);
   const at = ctx.at ?? new Date();
   // 与作废钟单（voidSession）同一顺序：先锁来访，再锁队列与钟单——核对记录引用来访（外键），不先锁来访会与作废互相等死
@@ -39,7 +53,10 @@ export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: O
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
     if (Number(s.visitId) !== Number(peek.visitId)) throw conflict('SESSION_CHANGED', `钟单 ${s.sessionNo} 刚换了客人，请刷新后再核对`);
-    if (!s.tagCheck) throw conflict('TAG_CHECK_NOT_NEEDED', `钟单 ${s.sessionNo} 不用到房核对，请直接点「上钟」`);
+    if (terminal) {
+      if (s.spaceId === null || Number(s.spaceId) !== terminal.spaceId) throw conflict('SESSION_NOT_IN_ROOM', `钟单 ${s.sessionNo} 不是派到这间房的（可能刚换了房），请刷新`);
+      if (Number(s.technicianId) !== terminal.technicianId) throw conflict('TECHNICIAN_MISMATCH', `钟单 ${s.sessionNo} 不是派给这位技师的，请刷自己的工牌`);
+    } else if (!s.tagCheck) throw conflict('TAG_CHECK_NOT_NEEDED', `钟单 ${s.sessionNo} 不用到房核对，请直接点「上钟」`);
     if (s.status !== 'waiting') throw conflict('SESSION_NOT_WAITING', `钟单 ${s.sessionNo} 已${s.status === 'serving' ? '上钟' : '结束'}，请刷新`);
     const [v] = await tx<{ status: string; visitNo: string; tagCode: string }[]>`
       SELECT v.status, v.visit_no, h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${s.visitId}`;
@@ -52,15 +69,25 @@ export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: O
     await tx`
       INSERT INTO room_tag_checks (session_id, space_id, visit_id, expected_tag, entered_tag, ok, staff_id, at)
       VALUES (${s.id}, ${s.spaceId}, ${s.visitId}, ${v!.tagCode}, ${tagCode}, true, ${ctx.actor.id}, ${at})`;
-    await tx`UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${ctx.actor.id}, tag_checked_at = ${at} WHERE id = ${s.id}`;
+    await tx`
+      UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${ctx.actor.id}, tag_checked_at = ${s.tagCheck ? at : null}
+      WHERE id = ${s.id}`;
     const today = await businessDate(tx, deps, at);
-    await logEvent(tx, { technicianId: s.technicianId, sessionId: s.id, kind: 'start', detail: { tagCheck: tagCode }, staffId: ctx.actor.id, businessDate: today, at });
+    await logEvent(tx, {
+      technicianId: s.technicianId,
+      sessionId: s.id,
+      kind: 'start',
+      detail: { tagCheck: tagCode, ...(terminal ? { terminal: true } : {}) },
+      staffId: ctx.actor.id,
+      businessDate: today,
+      at,
+    });
     if (s.spaceId !== null) {
       const [t] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE id = ${s.technicianId}`;
       await logRoomEvent(tx, {
         spaceId: s.spaceId,
         kind: 'tag_check',
-        detail: { tag: tagCode, technician: `${t!.techNo} 号 ${t!.name}`, sessionNo: s.sessionNo, ok: true },
+        detail: { tag: tagCode, technician: `${t!.techNo} 号 ${t!.name}`, sessionNo: s.sessionNo, ok: true, ...(terminal ? { terminal: true } : {}) },
         staffId: ctx.actor.id,
         at,
       });
@@ -86,5 +113,4 @@ export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: O
     });
     throw conflict('TAG_MISMATCH', `手牌号对不上（填的是 ${tagCode}）：不能开始服务，已上报前台处理；请与客人再核对一次`);
   }
-  return clockroomBoard(deps.sql, deps);
 }

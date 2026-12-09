@@ -129,7 +129,8 @@ export const CONVENTION_RULES = [
     key: 'raw-table',
     pattern: /<table\b/g,
     scope: ['src/client/'],
-    allow: ['src/client/components/DataTable.tsx', 'src/client/features/print/'],
+    // 成本卡系统（2026-12-09）：店主要求界面完全照他的样稿（「ui 不要更改我的」），明细表、价格表、打印纸样是样稿自己的表格
+    allow: ['src/client/components/DataTable.tsx', 'src/client/features/print/', 'src/client/features/cost-cards/'],
     hint: '表格用公共的 DataTable（src/client/components/DataTable.tsx：表头、对齐、金额等宽、空态、加载失败、窄屏横向滚动都在里面），不再手写 <table>',
   },
   {
@@ -137,7 +138,8 @@ export const CONVENTION_RULES = [
     // 只数 JSX 的属性；选择器里的 [role="dialog"]（找页面上开着的弹窗）不算
     pattern: /(?<!\[)\brole=(?:"dialog"|'dialog'|\{'dialog'\})/g,
     scope: ['src/client/'],
-    allow: ['src/client/components/Overlay.tsx', 'src/client/features/emenu/'],
+    // 成本卡系统（2026-12-09）：弹窗照店主的样稿（遮罩、Esc、聚焦在 features/cost-cards/cc-kit.tsx 的 Modal 里）
+    allow: ['src/client/components/Overlay.tsx', 'src/client/features/emenu/', 'src/client/features/cost-cards/'],
     hint: '弹窗用公共的 Dialog / Sheet（src/client/components/Overlay.tsx：遮罩、Esc、焦点、手机上全屏都在里面），不再自己画',
   },
   // 8.1.52（后端评估 docs/BACKEND_REVIEW_V8148.md 第 3 节）：接口里把请求体、查询、路径参数直接断言成类型（req.body as X）。

@@ -28,10 +28,11 @@ export const PRICE_MOVED_CATEGORY_CODES: readonly string[] = ['store.ticket', 's
 
 /**
  * 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则）。
- * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）
+ * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）。
+ * 零点菜品 2026-12-09 起按品牌部《厨房零点总表（中英对照）1208》核对：2 楼零点 26、早餐 26、午餐 26、晚餐 28，共 106（原《价目表 1119》131；合计 215 → 190）
  */
-export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 9, dish: 131, massage: 67 };
-export const PRICE_EXPECTED_TOTAL = 215;
+export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 9, dish: 106, massage: 67 };
+export const PRICE_EXPECTED_TOTAL = 190;
 
 /** 按摩及助浴的 9 个板块与项数（原始编号 1–76，编号 43 空缺，护理自 74 起） */
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;
@@ -47,9 +48,9 @@ export const MASSAGE_SECTION_COUNTS: Record<(typeof MASSAGE_SECTIONS)[number], n
   护理: 3,
 };
 
-/** 零点菜品的四个餐段（表里的分段标题 → 餐段）与项数 */
+/** 零点菜品的四个餐段（表里的分段标题 → 餐段）与项数（品牌部《厨房零点总表 1208》：一个餐段一张工作表） */
 export const DISH_SECTIONS = ['2楼零点', '早餐', '午餐', '晚餐'] as const;
-export const DISH_SECTION_COUNTS: Record<(typeof DISH_SECTIONS)[number], number> = { '2楼零点': 30, 早餐: 27, 午餐: 36, 晚餐: 38 };
+export const DISH_SECTION_COUNTS: Record<(typeof DISH_SECTIONS)[number], number> = { '2楼零点': 26, 早餐: 26, 午餐: 26, 晚餐: 28 };
 
 export type PriceKind = 'ticket' | 'night_ticket' | 'meal_ticket' | 'service_fee' | 'play_pass' | 'entertainment' | 'room_type' | 'party_room' | 'dining_room' | 'dish' | 'massage';
 
@@ -119,6 +120,16 @@ export interface PriceCatalogEntry {
   /** 表格里的行号 */
   sourceRow: number | null;
   sortOrder: number;
+  /**
+   * 零点菜品的英文名、分类的英文（品牌部的表一格里「中文 换行 英文」，导入时分开存；迁移 922）。
+   * 只由导入写，页面上单条改价、改名不动它们；落库时写到菜品（service_items.dish_name_en）与电子菜单
+   */
+  nameEn?: string;
+  categoryEn?: string;
+  /** 菜品图（emenu_images，按内容存、只追加）：表格这一格里的图，导入时在浏览器里压缩、逐张上传后按格子对回来 */
+  imageId?: number | null;
+  /** 只在导入预览里：这一格的图在表格文件里的路径（xl/media/image13.jpeg），页面按它逐张上传 */
+  imageRef?: string | null;
 }
 
 export interface PriceImportIssue {
@@ -155,6 +166,8 @@ export interface PriceImportPreview {
   notes: Record<string, string>;
   /** 只导一张表时是哪一张（条数对照只列这一张；导入只换草稿里的这一张） */
   sheet?: PriceSheet;
+  /** 零点菜品的表格里认出的图片（路径，去重、按先后）：页面逐张压缩上传，再带着「路径 → 图片编号」重新预览 */
+  imageRefs?: string[];
 }
 
 export interface PriceCatalogSetSummary {
@@ -170,6 +183,8 @@ export interface PriceCatalogSetSummary {
   counts: PriceCountCheck[];
   total: { expected: number; actual: number };
   notes: Record<string, string>;
+  /** 覆盖餐厅原有的菜（迁移 922）：这份切换生效时，餐厅里没对上这份零点菜品的菜一律下架（不删） */
+  replaceDishes: boolean;
 }
 
 export interface PriceCatalogSet extends PriceCatalogSetSummary {
@@ -394,6 +409,8 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.section, 20, e.sheet === 'dish' ? '餐段' : '板块');
   len(e.category, 20, '分类');
   len(e.unit, 8, '单位');
+  len(e.nameEn ?? '', 80, '英文名');
+  len(e.categoryEn ?? '', 32, '分类英文');
   len(e.note, 400, '备注');
   len(e.audience, 400, '核心人群');
   len(e.content, 800, '服务操作内容');

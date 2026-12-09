@@ -68,6 +68,7 @@ import {
   assignTechnician,
   checkoutRoom,
   extendRoom,
+  setRoomOvernight,
   findSeller,
   finishedLobbyRegSql,
   markCleaned,
@@ -92,6 +93,7 @@ import { restOnBed } from './room-center-rest';
 import { registerBatch } from './room-center-batch';
 import { loadRoomCenterRules } from './room-center-fees';
 import { autoDirtyDue, isWormholeType, roomDepartmentOf } from '@shared/room-center-rules';
+import { plannedEndIso } from '@shared/clockroom';
 
 // ───────────────────────── 房型（后台） ─────────────────────────
 
@@ -279,7 +281,8 @@ const sessionView = (s: SessionFact): RoomSessionView => ({
   minutes: s.minutes,
   status: s.status,
   startedAt: s.startedAt,
-  plannedEnd: s.startedAt && s.status === 'serving' ? new Date(new Date(s.startedAt).getTime() + s.minutes * 60_000).toISOString() : null,
+  // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长（正在暂停的算到此刻）
+  plannedEnd: s.status === 'serving' ? plannedEndIso(s, Date.now()) : null,
   endedAt: s.endedAt,
   amount: s.amount,
   unitPrice: s.unitPrice,
@@ -555,7 +558,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
       autoDirtyAt: autoDirtyDue(lastEnd, rules.autoDirtyMinutes, { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null }),
-      department: roomDepartmentOf(rules, { businessType: sp.businessType, categoryId: categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1)), party: kind === 'party' }),
+      department: roomDepartmentOf(rules, { businessType: sp.businessType, categoryId: categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1)) }),
       orders: sumOrders([...guests.map((g) => g.visitId), ...(usage ? [usage.visitId] : [])]),
       orderOutlets: switchesOf(sp.businessType, id, sp.roomCategoryId),
     });
@@ -795,7 +798,7 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
     case 'queue':
       return queueEventText(d, s, n('amount') ? formatYuan(n('amount')) : '');
     case 'amend':
-      return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, `原因：${s('reason')}`]);
+      return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, s('reason') ? `原因：${s('reason')}` : '']);
   }
 }
 
@@ -1058,6 +1061,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/room-center/rooms/:id/extend', { preHandler: post }, async (req) => {
     await extendRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // CRM 房态 第二份文档 需求 8：详情里直接切换过夜 / 不过夜（与登记同一组岗位）
+  app.post('/api/room-center/rooms/:id/overnight', { preHandler: post }, async (req) => {
+    await setRoomOvernight(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
   app.post('/api/room-center/rooms/:id/usage', { preHandler: guard('room.operate') }, async (req) => openRoomUsage(deps, await space(req), req.body, ctxOf(req)));
