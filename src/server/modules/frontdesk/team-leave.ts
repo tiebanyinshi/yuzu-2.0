@@ -57,6 +57,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
+import { eachIsolated } from '../../lib/throttle';
 import { cents, idParam, parse } from '../../lib/validate';
 import { openSessionsOf } from '../clockroom';
 import { notify } from '../oa/index';
@@ -539,13 +540,18 @@ export async function sweepTeamOverage(deps: Deps, now = new Date()): Promise<nu
       WHERE g.group_booking_id IS NOT NULL AND m.status = 'open' AND m.team_left_at IS NOT NULL AND m.store_id = ${currentStoreId()}
         AND NOT EXISTS (SELECT 1 FROM team_overage_alerts a WHERE a.group_id = g.id)
       ORDER BY g.id LIMIT 100`;
-    for (const g of groups) {
-      const sent = await deps.sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        return alertOverage(tx, Number(g.groupId), await teamExposureOf(tx, deps, Number(g.groupId), now), { visitId: Number(g.visitId) });
-      });
-      if (sent) n += 1;
-    }
+    // 一个团推不了（整笔回滚、下一轮重来）不耽误后面的
+    await eachIsolated(
+      groups,
+      async (g) => {
+        const sent = await deps.sql.begin(async (tx) => {
+          await setTxTimeouts(tx);
+          return alertOverage(tx, Number(g.groupId), await teamExposureOf(tx, deps, Number(g.groupId), now), { visitId: Number(g.visitId) });
+        });
+        if (sent) n += 1;
+      },
+      (g) => `同行组 ${g.groupId}`,
+    );
   });
   return n;
 }
