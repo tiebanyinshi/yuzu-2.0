@@ -81,8 +81,12 @@ function assertEmployee(actor: Actor) {
   if (!isEmployee(actor)) throw forbidden('这个账号不是员工账号，看不了差评公示');
 }
 
-// 差评的附图：登录的员工都能看（公示栏全店可看，KF3）
-registerAttachmentRef(IMAGE_REF, async (_db, actor) => isEmployee(actor));
+// 差评的附图：登录的员工都能看（公示栏全店可看，KF3）——只限本店的差评（Codex 审查 #356：附件接口不看门店，这里核对）
+registerAttachmentRef(IMAGE_REF, async (db, actor, refId) => {
+  if (!isEmployee(actor)) return false;
+  const [r] = await db<{ id: number }[]>`SELECT id FROM cs_reviews WHERE id = ${refId} AND store_id = ${currentStoreId()}`;
+  return !!r;
+});
 
 // ───────────────────────── 部门与负责人 ─────────────────────────
 

@@ -229,3 +229,28 @@ describe('公示栏、统计与抄送记录', () => {
     expect(csv.body).toContain('负责人抄送');
   });
 });
+
+describe('差评附图（Codex 审查 #356：只限本店的差评）', () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex').toString('base64');
+  const upload = async () => {
+    const r = await api<{ id: number }>(ctx.app, cs, 'POST', '/api/oa/attachments', { clientKey: randomUUID(), fileName: '差评.png', mime: 'image/png', data: PNG });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    return r.body.id;
+  };
+  const view = (id: number) => ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${id}`, headers: { cookie: kitchenStaff } });
+
+  it('本店差评的图员工都能看；挂在别的门店差评上的图看不到', async () => {
+    const img = await upload();
+    await submit(cs, 'kitchen', '菜里有异物，附图', { imageIds: [img] });
+    expect((await view(img)).statusCode).toBe(200);
+
+    const [st2] = await ctx.sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) SELECT 'CS02', '二号店', entity_id FROM stores WHERE id = 1 RETURNING id`;
+    const [other] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO cs_reviews (store_id, client_key, occurred_on, dept_key, dept_name, content, created_by)
+      VALUES (${st2!.id}, ${randomUUID()}, ${today()}, 'kitchen', '出品部', '别的店的差评', ${csId}) RETURNING id`;
+    const img2 = await upload();
+    await ctx.sql`UPDATE oa_attachments SET ref_type = 'cs_review', ref_id = ${other!.id}, bound_at = now() WHERE id = ${img2}`;
+    expect((await view(img2)).statusCode).not.toBe(200);
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${img2}/thumb`, headers: { cookie: kitchenStaff } })).statusCode).not.toBe(200);
+  });
+});
