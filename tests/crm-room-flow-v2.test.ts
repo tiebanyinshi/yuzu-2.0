@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { api, setup, type TestContext } from './helpers';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 let foot = 0;
@@ -127,6 +128,26 @@ describe('需求 8 过夜独立一项，详情里直接切换', () => {
     expect((await night('S501', a.visitId, false)).status).toBe(200);
     expect((await room('S501')).autoDirtyAt).not.toBeNull();
     expect((await audits()).map((x) => x.detail.after)).toEqual([true, false]);
+    await release('S501');
+  });
+
+  it('结果待确认：按换技师、换房那一类（space_dispatch）查回、作废，要钟房派钟；只管打扫的后勤查不了、作废不了（Codex 审查 #354）', async () => {
+    await createStaff(ctx.sql, { username: 'hk2', displayName: '后勤小吴', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+    const hk = await login(ctx.app, 'hk2');
+    const a = await enter();
+    expect((await register('S501', { tagCode: a.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    const key = randomUUID();
+    expect((await night('S501', a.visitId, true, ctx.clerk, key)).status).toBe(200);
+    const ops = (type: string, who = ctx.clerk) => api(ctx.app, who, 'GET', `/api/room-center/ops/${key}?type=${type}`);
+    expect((await ops('space_dispatch')).body).toMatchObject({ found: true, type: 'space_dispatch', action: { kind: 'amend' } });
+    expect((await ops('space_state')).body).toEqual({ found: false, abandoned: false });
+    expect((await ops('space_dispatch', hk)).status).toBe(403);
+    expect((await api(ctx.app, hk, 'POST', `/api/room-center/ops/${randomUUID()}/abandon`, { type: 'space_dispatch' })).status).toBe(403);
+    // 有这个接口权限的作废一笔还没到的：之后原请求到了整笔不做
+    const late = randomUUID();
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/ops/${late}/abandon`, { type: 'space_dispatch' })).body).toEqual({ found: false, abandoned: true });
+    expect((await night('S501', a.visitId, false, ctx.clerk, late)).status).toBe(409);
+    expect((await room('S501')).guests[0]!.overnight).toBe(true);
     await release('S501');
   });
 

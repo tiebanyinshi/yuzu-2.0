@@ -2,7 +2,7 @@
 // 七组的顺序与名字、每个页面在哪一组、按权限与功能开关筛、地址属于哪一组；ERP「返回门店」回到哪一页照旧。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
-import { storeDomainOf, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
+import { storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
 
 type Session = Parameters<typeof visibleStoreNav>[1];
 
@@ -91,6 +91,32 @@ describe('主导航的业务域', () => {
     expect(visibleStoreNav(canOf(lookup), session({ permissions: lookup })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['会员查询']);
     const both: Permission[] = ['member.lookup', 'member.read'];
     expect(visibleStoreNav(canOf(both), session({ permissions: both })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['会员']);
+  });
+
+  it('子页面按自己的入口准入：休闲娱乐的房间不落到「休闲娱乐」开单页的权限上；每个入口自己的地址都认到自己（Codex 审查 #354）', () => {
+    expect(storePageOf('/crm/leisure/rooms')?.to).toBe('/crm/leisure/rooms');
+    expect(storePageOf('/crm/leisure')?.to).toBe('/crm/leisure');
+    // 没有开单权限、看得到「休闲娱乐」入口的岗位（打扫、派钟、收银、水吧果吧点单）点进去不被送回首页；开单的也进得去（从页头「房间」过来）
+    for (const perm of ['room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit', 'room.operate'] as Permission[]) {
+      expect(storePageDenied('/crm/leisure/rooms', canOf([perm])), perm).toBe(false);
+    }
+    // 开单页照旧只认开单权限；看不了房态的岗位两页都进不去
+    expect(storePageDenied('/crm/leisure', canOf(['room.housekeep']))).toBe(true);
+    expect(storePageDenied('/crm/leisure', canOf(['room.operate']))).toBe(false);
+    expect(storePageDenied('/crm/leisure/rooms', canOf(['member.read']))).toBe(true);
+    // 看得到的入口都进得去：每个岗位导航里的每一项，按门店外壳的准入都放行（不只看导航显示不显示）
+    const roles: Permission[][] = [
+      OWNER,
+      ['room.housekeep'],
+      ['technician.dispatch'],
+      ['frontdesk.checkout'],
+      ['dining.orderWater'],
+      ['dining.orderFruit'],
+      ['member.lookup'],
+      ['concierge.read', 'guide.view'],
+    ];
+    for (const perms of roles)
+      for (const i of visibleStoreNav(canOf(perms), session({ permissions: perms })).flatMap((d) => d.items)) expect(storePageDenied(i.to, canOf(perms)), `${perms.join('+')} → ${i.to}`).toBe(false);
   });
 
   it('地址属于哪一组：子页面也算；会员工作台只认「/crm」（店主 2026-11-24 起 CRM 在 /crm 下面）；改密码这类不属于任何一组', () => {

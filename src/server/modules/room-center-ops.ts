@@ -635,14 +635,15 @@ const nightText = (v: boolean) => (v ? '过夜' : '不过夜');
 
 /**
  * 在详情里直接切换这一位客人「过夜 / 不过夜」：只改登记单上的过夜标记（下钟转待清、卡片「过夜」、留宿照片都照它），不动钟、账、房态。
- * 带操作编号（space_state，与改房态同一类；超时进「结果待确认」，按编号查回那一条房间事件）：同一编号原样重提只做一次；
+ * 带操作编号（space_dispatch，与换技师、换房同一类：查回、作废要「钟房派钟」，与这个接口要的权限对得上——只管打扫的后勤作废不了，
+ * 有这个接口权限的都作废得了（Codex 审查 #354）；超时进「结果待确认」，按编号查回那一条房间事件）：同一编号原样重提只做一次；
  * 新编号设成已经是的那个值拒绝（OVERNIGHT_UNCHANGED，多半是别的终端刚改过）。
  * 留痕：房间事件「改安排」（手牌、改前 → 改后，房间历史里看得到）与审计 room_center_overnight（改前、改后、登记单、经办人）。
  * 加锁：操作编号 → 房态行（并房的一起）→ 登记单（照房态中心的总顺序，只改登记单一行）
  */
 export async function setRoomOvernight(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const { clientKey: key, ...input } = parse(RoomOvernightInput, raw);
-  await runRoomOp(deps, ctx, { key, opType: 'space_state', requestHash: hashRequest({ op: 'room_overnight', spaceId, ...input }) }, async (tx, at, today) => {
+  await runRoomOp(deps, ctx, { key, opType: 'space_dispatch', requestHash: hashRequest({ op: 'room_overnight', spaceId, ...input }) }, async (tx, at, today) => {
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     const guest = x.room.guests.find((g) => Number(g.visit.id) === input.visitId);
     if (!guest?.registration) throw conflict('GUEST_NOT_IN_ROOM', `这位客人不在 ${x.label}（可能刚换了房或已经退房），请刷新`);
