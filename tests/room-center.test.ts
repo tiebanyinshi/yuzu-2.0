@@ -21,6 +21,7 @@ import {
   type RoomHistory,
 } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
+import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { FrontdeskOpLookup } from '../src/shared/frontdesk';
 import { findGuestByRoom } from '../src/server/modules/dining-order-v8115';
 import { currentGuestOfSpace } from '../src/server/modules/room-state';
@@ -791,9 +792,16 @@ describe('房间动作的操作编号（8.1.16，迁移 193）：结果待确认
     // 别的业务的编号（这里是登记时挂账的编号）从这里查不到内容
     const g = await enter();
     const billKey = randomUUID();
-    expect((await register('S303', { tagCode: g.tagCode, technicianId: tech['04'], start: 'later', join: true }, billKey)).status).toBe(200);
+    // 点钟只派当班空闲的（CRM 房态 P02 需求 9）：04 号在 S303 的钟上，同房加人点一位空闲的
+    const clock = (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as ClockroomBoard;
+    const idle = clock.technicians.find((t) => t.state === 'on' && !t.busy && !t.suspendedAt)!;
+    const joined = await register('S303', { tagCode: g.tagCode, technicianId: idle.id, start: 'later', join: true }, billKey);
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
     expect((await lookup(billKey, 'space_state')).body).toEqual({ found: false, abandoned: false });
     expect((await abandon(billKey, 'space_state')).body).toEqual({ found: false, abandoned: false });
+    // 那一钟取消派钟：这位技师回到空闲，后面的用例照旧点他
+    const s = (await room('S303')).guests.find((x) => x.visitId === g.visitId)!.sessions[0]!;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/void`, { reason: '合成：收掉' })).status).toBe(200);
     expect((await act('H201', 'cleaned', {}, logistics)).status).toBe(200);
   });
 });

@@ -452,7 +452,7 @@ export const RoomGrid = memo(function RoomGrid({
   onMenu: (key: string) => void;
 }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2" data-testid="room-cards">
       {rooms.map((r) => (
         <div key={r.key} data-room={r.key} data-testid={`room-${r.code}`} className={cn('rounded-[14px]', overdueOf(r, now) && 'ring-2 ring-clay')}>
           <RoomCard

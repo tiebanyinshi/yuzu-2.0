@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 551 张表、6598 列。
+共 551 张表、6600 列。
 
 ## 目录
 
@@ -6269,6 +6269,8 @@ v0.7.29 ERP 采购五项⑤（主线）：询价比价与定标（E5–E8，设�
 | version | integer |  |  | 0 |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | updated_by | bigint |  | 是 |  | staff |  |
+| auto_dirty_from | timestamp with time zone |  | 是 |  |  | 下钟后自动转待清（CRM 房态 P02 需求 2）：按哪一次下钟起算的（房里客人最后一个下钟的时刻）；没在倒计时为空 |
+| auto_dirty_at | timestamp with time zone |  | 是 |  |  | 下钟后自动转待清：到这个时刻自动按退房收尾、转待清（起算时刻 + 当时后台设的分钟数）；没在倒计时为空 |
 
 ### space_usage_charges
 

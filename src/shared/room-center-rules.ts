@@ -49,7 +49,25 @@ export interface RoomCenterRules {
    * 没填容量的房间不拦。默认开（待确认 RF1）
    */
   capacityCheck: boolean;
+  /**
+   * CRM 房态 P02 需求 2：技师下钟后，房里客人的钟都做完了，过几分钟自动按退房收尾、转待清（0 = 不自动，照旧由前台退房）。
+   * 过夜的客人不动；倒计时从最后一个下钟起算，期间又上钟、加人的取消。默认 20（待确认 RF8）
+   */
+  autoDirtyMinutes: number;
+  /**
+   * CRM 房态 P02 需求 9：点钟（指定技师）只能选当班、空闲的技师——在钟上、派了没到、暂离、没上牌的拒绝，请重新选。
+   * 关掉照旧：在钟上的能点、等下钟（默认开，待确认 RF11）
+   */
+  designatedIdleOnly: boolean;
+  /**
+   * CRM 房态 P02 需求 11：房间按部门（板块）划分——「使用计费」里的业态（派对房、宠物轰趴房、娱乐室，在「休闲娱乐」开单计时）
+   * 和这里另外列的房型、业态归「休闲娱乐」，房态中心不显示；其余的都归康美部（待确认 RF13）
+   */
+  leisure: { categoryIds: number[]; businessTypes: string[] };
 }
+
+/** 默认另外归「休闲娱乐」的业态（需求 11 原文：宠物轰趴房、电竞房、娱乐项目——前一个、后一个本来就在「使用计费」里） */
+export const DEFAULT_LEISURE_BUSINESS_TYPES = ['电竞房'];
 
 export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   swapTechMinutes: 15,
@@ -61,6 +79,9 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   tagCheck: true,
   awaitTechAlertMinutes: 30,
   capacityCheck: true,
+  autoDirtyMinutes: 20,
+  designatedIdleOnly: true,
+  leisure: { categoryIds: [], businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES] },
 };
 
 export const MAX_RULE_MINUTES = 240;
@@ -73,6 +94,7 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RoomCenterRules>;
   const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_RULE_MINUTES ? v : d);
   const w = (r.wormhole ?? {}) as Partial<RoomCenterRules['wormhole']>;
+  const l = (r.leisure ?? {}) as Partial<RoomCenterRules['leisure']>;
   return {
     swapTechMinutes: num(r.swapTechMinutes, DEFAULT_ROOM_CENTER_RULES.swapTechMinutes),
     revokeMinutes: num(r.revokeMinutes, DEFAULT_ROOM_CENTER_RULES.revokeMinutes),
@@ -87,6 +109,12 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
     tagCheck: typeof r.tagCheck === 'boolean' ? r.tagCheck : DEFAULT_ROOM_CENTER_RULES.tagCheck,
     awaitTechAlertMinutes: num(r.awaitTechAlertMinutes, DEFAULT_ROOM_CENTER_RULES.awaitTechAlertMinutes),
     capacityCheck: typeof r.capacityCheck === 'boolean' ? r.capacityCheck : DEFAULT_ROOM_CENTER_RULES.capacityCheck,
+    autoDirtyMinutes: num(r.autoDirtyMinutes, DEFAULT_ROOM_CENTER_RULES.autoDirtyMinutes),
+    designatedIdleOnly: typeof r.designatedIdleOnly === 'boolean' ? r.designatedIdleOnly : DEFAULT_ROOM_CENTER_RULES.designatedIdleOnly,
+    leisure: {
+      categoryIds: Array.isArray(l.categoryIds) ? l.categoryIds.filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0) : [],
+      businessTypes: Array.isArray(l.businessTypes) ? l.businessTypes.filter((t) => typeof t === 'string' && t.trim()) : [...DEFAULT_LEISURE_BUSINESS_TYPES],
+    },
   };
 }
 
@@ -130,3 +158,24 @@ export function inCleanWindow(windows: readonly CleanWindow[], at: Date, timeZon
 
 /** 是不是虫洞位（FT-18） */
 export const isWormholeType = (rules: Pick<RoomCenterRules, 'wormhole'>, businessType: string) => rules.wormhole.businessTypes.includes(businessType);
+
+/**
+ * 需求 11：这间房归哪个部门（板块）——按使用单计时的（「使用计费」里的业态，source 是 party）、房型或业态另外列在「休闲娱乐」里的
+ * 归休闲娱乐，其余（技师房、休息大厅、客房）归康美部
+ */
+export type RoomDepartment = 'kangmei' | 'leisure';
+export function roomDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, room: { businessType: string; categoryId: number | null; party: boolean }): RoomDepartment {
+  if (room.party) return 'leisure';
+  if (room.categoryId !== null && rules.leisure.categoryIds.includes(room.categoryId)) return 'leisure';
+  return rules.leisure.businessTypes.includes(room.businessType) ? 'leisure' : 'kangmei';
+}
+
+/**
+ * 需求 2：自动转待清的到点时刻——房里客人的钟都做完了才有（lastEnd 是最后一个下钟的时刻）。
+ * 房态行上已经记过同一次下钟的，用记下的（改分钟数只影响之后的房间）；没记过的按现在的分钟数算。0 分钟 = 不自动
+ */
+export function autoDirtyDue(lastEnd: string | null, minutes: number, stamped: { from: string | null; at: string | null }): string | null {
+  if (!lastEnd || minutes <= 0) return null;
+  if (stamped.from && stamped.at && new Date(stamped.from).getTime() === new Date(lastEnd).getTime()) return new Date(stamped.at).toISOString();
+  return new Date(new Date(lastEnd).getTime() + minutes * 60_000).toISOString();
+}

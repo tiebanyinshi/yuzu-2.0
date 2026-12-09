@@ -15,6 +15,7 @@ import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from './spaces';
 import type { UsageDetail } from './usages';
 import type { OrderSwitch, RoomOrderSummary } from './room-orders';
 import type { BookingKind, BookingSource, BookingStatus } from './bookings';
+import type { RoomDepartment } from './room-center-rules';
 
 export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'maintenance', 'booked'] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
@@ -284,6 +285,10 @@ export interface RoomCard {
   phase: 'await' | 'waiting' | 'serving' | 'done' | null;
   /** 服务中的计划下钟时刻（几张钟里最晚的） */
   plannedEnd: string | null;
+  /** CRM 房态 P02 需求 2：钟都做完了、到这个时刻自动按退房收尾转待清（倒计时）；不自动的（过夜、还有钟、后台关了）为 null */
+  autoDirtyAt: string | null;
+  /** CRM 房态 P02 需求 11：归哪个部门（板块）——房态中心只显示康美部的，休闲娱乐的在「休闲娱乐」看与开单 */
+  department: RoomDepartment;
   /** 房态点单（回测整改 P07）：房里现在的客人从房态点了几单、多少钱（退掉的不算）；没点过为 null */
   orders: RoomOrderSummary | null;
   /** 这间房开放的点单（8.2.37 第六项：房型 / 单间的开关；账号还要有对应的下单权限） */
@@ -314,6 +319,9 @@ export interface RoomCenterBoard {
   awaitTechAlertMinutes: number;
   /** CRM 房态 P01 需求 3：登记、同房加人、换房按房间核定人数拦（后台「房态中心规则」，默认开） */
   capacityCheck: boolean;
+  /** CRM 房态 P02 需求 2、9：下钟后几分钟自动转待清（0 不自动）；点钟只选当班空闲的 */
+  autoDirtyMinutes: number;
+  designatedIdleOnly: boolean;
   /** 到房核对的异常（手牌填错了、还没处理的），前台与管理端看 */
   tagAlerts: RoomTagAlert[];
   /** 排队等房（1206-05）：还排着的、留了房的客人，按排队先后 */
@@ -456,6 +464,24 @@ export interface RoomGuestLookup {
   registeredIn: string | null;
   /** 入场时刻（1205-13） */
   checkedInAt: string;
+  /** CRM 房态 P03 需求 4：刷手牌后的客人信息面板（只读；只看这次在店的单） */
+  profile: RoomGuestProfile;
+}
+
+/** 一类消费的合计：金额（分）、件数、最近一笔的时刻；没有为 0 / null */
+export interface RoomGuestSpend {
+  amount: number;
+  count: number;
+  lastAt: string | null;
+}
+
+/** 需求 4：手牌、姓名之外的几样——性别（按入场的区）、联系方式（会员的手机号，打码）、这次在店的消费（餐饮娱乐、按摩项目两类）、前台登记的备注（原样） */
+export interface RoomGuestProfile {
+  gender: string;
+  phone: string | null;
+  dining: RoomGuestSpend;
+  massage: RoomGuestSpend;
+  remark: string;
 }
 
 export interface RoomSellerLookup {
@@ -493,6 +519,8 @@ export interface RoomCheckoutPreview {
 export const MAX_ROOM_NOTE = 100;
 export const MAX_MAINTENANCE_REASON = 100;
 export const MAX_SELLER_NO = 32;
+/** 「项目安排」一次出单最多几行（CRM 房态 P04 需求 12；与房态中心一次安排几位同一个数，防敲错） */
+export const ROOM_BATCH_MAX = 12;
 /** 开始时间可以补记到多久以前（分钟）：客人已经做了一会儿才来登记 */
 export const MAX_START_BACKDATE_MINUTES = 120;
 /** 预计完成时间最远到多少天以后 */

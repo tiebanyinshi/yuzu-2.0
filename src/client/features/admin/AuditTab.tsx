@@ -208,6 +208,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   room_center_extend: { label: '房态中心 · 续钟', tone: 'lake' },
   room_center_move: { label: '房态中心 · 换房', tone: 'yuzu' },
   room_center_checkout: { label: '房态中心 · 退房', tone: 'pine' },
+  room_center_auto_checkout: { label: '房态中心 · 下钟后自动转待清', tone: 'pine' },
+  room_center_batch_register: { label: '房态中心 · 项目安排一次出单', tone: 'pine' },
   room_center_merge: { label: '房态中心 · 并房 / 拆并', tone: 'yuzu' },
   room_center_revoke: { label: '房态中心 · 撤房', tone: 'clay' },
   room_center_backfill: { label: '房态中心 · 补单', tone: 'yuzu' },
