@@ -204,18 +204,7 @@ export const FLOW_GLYPHS: Record<FlowNodeKey, string> = {
   stockin: '入',
   pay: '付',
 };
-export const FLOW_STAGE_LABELS: Record<FlowNodeKey, string> = {
-  request: '提需求',
-  confirm: '待主管确认',
-  review: '待审核',
-  sourcing: '询价中',
-  award: '待定标',
-  approval: '待审批',
-  order: '待下单',
-  receive: '待到货',
-  stockin: '待入库',
-  pay: '待付款',
-};
+// 各环节的「待…」短名只给「流程进度」页的筛选用，跟着那一页删了（2026-12-09，docs/ERP_SUPPLY_1209.md）
 
 /** 门槛这类整数金额：¥1,000（有零头的才带小数） */
 export const flowYuan = (cents: number): string => (cents % 100 === 0 ? `${cents < 0 ? '-' : ''}¥${Math.abs(cents / 100).toLocaleString('en-US')}` : formatYuan(cents));

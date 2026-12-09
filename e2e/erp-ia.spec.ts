@@ -42,12 +42,14 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(group('设置')).toHaveText(['ERP 设置', '门店与主体', '对外接口', '期初与旧账', '操作审计']);
   });
 
-  test('「ERP 设置」：七个页签写进地址、刷新还在；每个页签里是原来那张卡片；旧地址跳到对应的页签', async ({ page }) => {
+  test('「ERP 设置」：六个页签写进地址、刷新还在；每个页签里是原来那张卡片；旧地址跳到对应的页签', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/erp/settings');
     await expect(page.getByRole('heading', { level: 1, name: 'ERP 设置' })).toBeVisible();
-    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['模块开关', '采购规则', '库存与审批开关', '审批规则与代理人', '付款规则', '报销与备用金', '其他数值']);
-    await expect(page.getByTestId('erp-module-switches')).toBeVisible();
+    // 模块开关页 2026-12-09 拿掉（《ERP 供应链模块优化》需求 2），第一个页签是采购规则
+    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['采购规则', '库存与审批开关', '审批规则与代理人', '付款规则', '报销与备用金', '其他数值']);
+    await expect(page.getByTestId('erp-module-switches')).toHaveCount(0);
+    await expect(page.getByTestId('purchase-rules')).toBeVisible();
     await expect(page.getByTestId('erp-nav-settings')).toHaveClass(/nav-on/);
 
     await page.getByTestId('subnav-purchase').click();
@@ -76,7 +78,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
 
     // 旧地址
     for (const [from, to, testId] of [
-      ['/erp/modules', /\/erp\/settings\/modules$/, 'erp-module-switches'],
+      ['/erp/modules', /\/erp\/settings$/, 'purchase-rules'],
       ['/purchasing/rules', /\/erp\/settings\/purchase$/, 'purchase-rules'],
       ['/approvals?tab=rules', /\/erp\/settings\/approvals$/, 'approval-rules'],
       ['/erp/payments?tab=rules', /\/erp\/settings\/payments$/, 'payment-rules'],
@@ -114,10 +116,9 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await login(page, 'linlan');
     await page.goto('/purchasing');
     const tabs = page.getByTestId('purchasing-tabs').getByRole('link');
-    await expect(tabs).toHaveText([/^采购单$/, /^流程进度$/, /^询价比价$/, /^补货建议/, /^下单物料$/, /^急采$/, /^供应商比价$/, /^供应商评分$/, /^集采导入$/]);
+    await expect(tabs).toHaveText([/^采购单$/, /^询价比价$/, /^补货建议/, /^下单物料$/, /^急采$/, /^供应商比价$/, /^供应商评分$/, /^集采导入$/]);
     await expect(page.getByTestId('purchasing-tab-orders')).toHaveAttribute('aria-current', 'page');
     for (const [testId, url] of [
-      ['flow-link', /\/purchasing\/flow$/],
       ['sourcing-link', /\/purchasing\/sourcing$/],
       ['suggestions-link', /\/purchasing\/suggestions$/],
       ['ordered-link', /\/purchasing\/ordered$/],
@@ -130,7 +131,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
       await expect(page, testId).toHaveURL(url);
       await expect(page.getByTestId(testId), testId).toHaveAttribute('aria-current', 'page');
       // 每个子页都还有这一排（不用点「返回」）
-      await expect(page.getByTestId('purchasing-tabs').getByRole('link')).toHaveCount(9);
+      await expect(page.getByTestId('purchasing-tabs').getByRole('link')).toHaveCount(8);
     }
     await page.getByTestId('purchasing-tab-orders').click();
     await expect(page).toHaveURL(/\/purchasing$/);
@@ -154,7 +155,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     }
   });
 
-  test('柚子饭堂、安保巡场在后台「应用工作台」（8.2.42；模块关着时提示去哪开），营业数据在数据看板；旧地址跳过去', async ({ page }) => {
+  test('柚子饭堂、安保巡场在后台「应用工作台」（8.2.42；模块关着时提示联系系统管理员），营业数据在数据看板；旧地址跳过去', async ({ page }) => {
     await login(page, 'linlan');
     // 店主 2026-11-24（docs/BOARDS.md）：人员与行政归 WCP 设置
     await page.goto('/admin/staff');
@@ -178,12 +179,9 @@ test.describe('8.0.18 ERP 的信息架构', () => {
       await expect(page.getByTestId(`admin-nav-${key}`)).toHaveClass(/nav-on/);
       if (modules.includes(key)) await expect(page.getByTestId(testId)).toBeVisible({ timeout: 20_000 });
       else {
-        // 关着：不画页面，提示去 ERP 设置开
-        await expect(page.getByTestId('admin-module-off')).toBeVisible();
+        // 关着：不画页面，提示联系系统管理员开（模块开关页 2026-12-09 拿掉）
+        await expect(page.getByTestId('admin-module-off')).toContainText('联系系统管理员');
         await expect(page.getByTestId(testId)).toHaveCount(0);
-        await page.getByTestId('admin-module-off').getByRole('link').click();
-        await expect(page).toHaveURL(/\/erp\/settings$/);
-        await expect(page.getByTestId(`erp-switch-${key}`)).toBeVisible();
       }
     }
     // 营业数据

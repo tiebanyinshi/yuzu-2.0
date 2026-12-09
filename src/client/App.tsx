@@ -153,7 +153,6 @@ const UrgentPage = lazyPage(() => import('./features/purchasing/UrgentPage').the
 const RequestImportPage = lazyPage(() => import('./features/purchasing/RequestImportPage').then((m) => m.RequestImportPage));
 const ComparePage = lazyPage(() => import('./features/purchasing/ComparePage').then((m) => m.ComparePage));
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
-const FlowPage = lazyPage(() => import('./features/purchasing/FlowPage').then((m) => m.FlowPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
 const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
@@ -549,7 +548,8 @@ const router = createBrowserRouter([
       { path: 'purchasing', element: <PurchasingPage /> },
       { path: 'purchasing/new', element: <PoFormPage mode="new" /> },
       { path: 'purchasing/ordered', element: <OrderedPage /> },
-      { path: 'purchasing/flow', element: <FlowPage /> },
+      // 采购「流程进度」页（8.0.17）：店主 2026-12-09《ERP 供应链模块优化》需求 2 移除页面与页签，旧地址回到采购单；单据里的流程图照旧
+      { path: 'purchasing/flow', element: <Navigate to="/purchasing" replace /> },
       { path: 'purchasing/suggestions', element: <SuggestionsPage /> },
       { path: 'purchasing/sourcing', element: <SourcingPage /> },
       { path: 'purchasing/sourcing/:id', element: <SourcingDetailPage /> },

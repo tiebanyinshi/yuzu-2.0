@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Bell, Building2, CheckCircle2, ClipboardCheck, Package, ShoppingCart, Sparkles, Tag, Truck } from 'lucide-react';
+import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { ShopCatalog, ShopOverview } from '@shared/shop';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -19,7 +20,7 @@ const FLOW_STEPS: {
   to: string;
   icon: ReactNode;
 }[] = [
-  { key: 'materials', title: '集团物料', sub: '统一编码与单位', to: `${BASE}/materials`, icon: <Package className="size-4" /> },
+  { key: 'materials', title: '集团物料', sub: '统一编码与单位', to: MATERIAL_ARCHIVE_PATH, icon: <Package className="size-4" /> },
   { key: 'skus', title: '多供应商 SKU 报价', sub: '含税价 / 运费 / 有效期', to: `${BASE}/skus`, icon: <Tag className="size-4" /> },
   { key: 'cart', title: '采购清单', sub: '比价选供应商并加清单', to: `${BASE}/cart`, icon: <ShoppingCart className="size-4" /> },
   { key: 'requests', title: '采购需求单', sub: '部门发起与需求池汇总', to: `${BASE}/pool`, icon: <ClipboardCheck className="size-4" /> },
@@ -65,11 +66,11 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
   }[] = [
     {
       key: 'materials',
-      label: '集团物料主档',
+      label: '物料档案',
       value: d.counts.materials,
       sub: `在用 ${d.counts.activeMaterials} 项`,
       delta: `近 7 日 +${d.recent.materialsWeek}`,
-      to: `${BASE}/materials`,
+      to: MATERIAL_ARCHIVE_PATH,
       icon: <Package className="size-4 text-pine" />,
     },
     {
@@ -108,7 +109,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
         <Notice tone="info" title="供应链基础资料尚未建齐，按下面三步即可启用采购商城" data-testid="shop-overview-empty-guide">
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
             <span>
-              1. 确认物料主档（当前 {d.counts.materials}） → 2. 完成供应商准入（当前已准入 {d.counts.admittedSuppliers}） → 3. 维护并审核上架 SKU（当前在架 {d.counts.activeSkus}）
+              1. 确认物料档案（当前 {d.counts.materials}） → 2. 完成供应商准入（当前已准入 {d.counts.admittedSuppliers}） → 3. 维护并审核上架 SKU（当前在架 {d.counts.activeSkus}）
             </span>
             <Link to={`${BASE}/skus`}>
               <Button size="sm" variant="primary">

@@ -144,7 +144,7 @@ export function ErpShell() {
     enabled: access.modules.includes('bank') && can('payable.read'),
     refetchInterval: 300_000,
   });
-  // 供应链（8.0.7）：库存——呆滞、临期与过期的批次；采购——待准入的供应商、快到期与过期的证照
+  // 供应链（8.0.7）：库存——待滞、临期与过期的批次；采购——待准入的供应商、快到期与过期的证照
   const supplyTodo = useQuery({
     queryKey: ['inv', 'supply-todo'],
     queryFn: () => api.get<SupplyTodo>('/api/inventory/supply-todo'),
@@ -333,7 +333,7 @@ function ErpModuleGate({ module, children }: { module: ErpModuleKey | null; chil
       <div className="mx-auto w-full max-w-[720px] px-5 py-8" data-testid="erp-module-off">
         <Notice tone="info" title={`ERP 的「${def.label}」模块没有开启`}>
           {def.requires.length ? `它依赖「${def.requires.map((r) => ERP_MODULES[r].label).join('」「')}」模块。` : ''}
-          店主在「ERP 设置 → 模块开关」里开启后才能使用。
+          模块开关页已经拿掉（店主 2026-12-09）；要使用请联系系统管理员开启。
         </Notice>
       </div>
     );

@@ -1,7 +1,7 @@
 // 8.0.17 浏览器验收：ERP 采购流程图（docs/FLOW_V8017.md）。
 //   · 用接口造出店主那张图上的两种情形：流程 A——需求通过、采购单已下、过了到货期还没到（到货验收标超期）；
 //     流程 B——需求通过、发起了询价、只收到 1 家报价（停在询价比价）；
-//   · 采购 → 流程进度：两张卡各停在对的环节、红条写超期几天；按「卡住或超期」「询价中」筛；点环节去那张单；
+//   · 流程停在对的环节（接口）；「流程进度」页 2026-12-09 拿掉了，旧地址回到采购单；
 //   · 需求单、采购单详情里嵌着同一条流程（紧凑的一排，点环节看那一环、能去那张单）；
 //   · 部门主管确认：部门设主管 → 部门同事提的需求单等主管确认 → 主管确认后采购才能通过，流程图多一环「部门确认」。
 // 流程图是只读的；这条用例登记的需求单、采购单、询价单留在库里（不影响别的用例）。
@@ -105,51 +105,29 @@ test.describe('8.0.17 ERP 采购流程图', () => {
     ).event;
     await post(api, `/api/purchase-sourcing/${ev.id}/quotes`, { clientKey: randomUUID(), supplierId: supplier.id, payTerms: '月结 30 天', prices: [{ lineId: ev.lines[0]!.id, priceCents: 900 }] });
 
-    // ① 采购 → 流程进度
-    await page.goto('/purchasing');
-    await page.getByTestId('flow-link').click();
-    await expect(page).toHaveURL(/\/purchasing\/flow$/);
-    await expect(page.getByTestId('flow-rules')).toContainText('按金额分流');
-    const cardA = page.getByTestId(`flow-card-po-${po.id}`);
-    await expect(cardA).toBeVisible();
-    await expect(cardA).toHaveAttribute('data-stage', 'receive');
-    await expect(cardA).toHaveAttribute('data-alert', 'true');
-    await expect(cardA.getByTestId('flow-variant')).toHaveAttribute('data-variant', 'A');
-    await expect(cardA.getByTestId('flow-node-request')).toHaveAttribute('data-state', 'done');
-    await expect(cardA.getByTestId('flow-node-review')).toHaveAttribute('data-state', 'done');
-    await expect(cardA.getByTestId('flow-node-order')).toContainText(`${po.docNo} 已下单`);
-    const receive = cardA.getByTestId('flow-node-receive');
-    await expect(receive).toHaveAttribute('data-state', 'current');
-    await expect(receive).toHaveAttribute('data-alert', 'true');
-    await expect(receive).toContainText('供应商送货中');
-    await expect(receive).toContainText('超期 3 天');
-    await expect(cardA.getByTestId('flow-node-pay')).toHaveAttribute('data-state', 'pending');
+    // ① 「流程进度」页 2026-12-09 拿掉（《ERP 供应链模块优化》需求 2）：旧地址回到采购单、没有那个页签；接口与单据里嵌的流程照旧
+    await page.goto('/purchasing/flow');
+    await expect(page).toHaveURL(/\/purchasing$/);
+    await expect(page.getByTestId('purchasing-tabs')).toBeVisible();
+    await expect(page.getByTestId('flow-link')).toHaveCount(0);
+    type Flow = { variant: string; stage: string | null; nodes: { key: string; state: string; text: string; alert: string | null }[] };
+    const flowA = await getJson<Flow>(api, `/api/purchase-flow/one?kind=po&id=${po.id}`);
+    expect(flowA.variant).toBe('A');
+    expect(flowA.stage).toBe('receive');
+    const receiveA = flowA.nodes.find((n) => n.key === 'receive')!;
+    expect(receiveA.state).toBe('current');
+    expect(receiveA.text).toContain('供应商送货中');
+    expect(receiveA.alert).toContain('超期 3 天');
+    expect(flowA.nodes.find((n) => n.key === 'pay')?.state).toBe('pending');
     // 流程 B：九个环节，停在询价比价（报价不够家数）；规则只要 1 家时报价已齐、停在定标
-    const cardB = page.getByTestId(`flow-card-request-${reqB.id}`);
-    await expect(cardB.getByTestId('flow-variant')).toHaveAttribute('data-variant', 'B');
-    await expect(cardB.locator('[data-testid^="flow-node-"]')).toHaveCount(9);
     const stageB = rules.minQuotes > 1 ? 'sourcing' : 'award';
-    await expect(cardB).toHaveAttribute('data-stage', stageB);
-    await expect(cardB.getByTestId('flow-node-sourcing')).toContainText(rules.minQuotes > 1 ? `已收 1 / ${rules.minQuotes} 家报价` : '已收 1 家报价');
-    await expect(cardB.getByTestId('flow-node-order')).toContainText('下单中标方');
-    // 需求已经全部转成采购单的，由采购单那张卡代表
-    await expect(page.getByTestId(`flow-card-request-${reqA.id}`)).toHaveCount(0);
-    // 页面不横向滚动（环节多了在卡片里横向滑）
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const flowB = await getJson<Flow>(api, `/api/purchase-flow/one?kind=request&id=${reqB.id}`);
+    expect(flowB.variant).toBe('B');
+    expect(flowB.nodes).toHaveLength(9);
+    expect(flowB.stage).toBe(stageB);
 
-    // ② 筛选：卡住或超期只剩 A；按环节筛
-    await page.getByTestId('flow-filter-alert').click();
-    await expect(cardA).toBeVisible();
-    await expect(cardB).toHaveCount(0);
-    await page.getByTestId(`flow-filter-${stageB}`).click();
-    await expect(cardB).toBeVisible();
-    await expect(cardA).toHaveCount(0);
-    await page.getByTestId('flow-filter-all').click();
-    await expect(cardA).toBeVisible();
-
-    // ③ 点环节去那张单：「部门提需求」→ 需求单详情，里面嵌着同一条流程（紧凑的一排，默认选中正在等的那一环）
-    await cardA.getByTestId('flow-node-request').click();
-    await expect(page).toHaveURL(new RegExp(`/erp/requests\\?request=${reqA.id}$`));
+    // ② 需求单详情里嵌着同一条流程（紧凑的一排，默认选中正在等的那一环）
+    await page.goto(`/erp/requests?request=${reqA.id}`);
     const sheet = page.getByTestId('request-sheet');
     const panel = sheet.getByTestId('purchase-flow');
     await expect(panel).toBeVisible();
@@ -164,7 +142,7 @@ test.describe('8.0.17 ERP 采购流程图', () => {
     await expect(picked).toContainText(`${po.docNo} 已下单`);
     await picked.getByTestId('flow-selected-open').click();
     await expect(page).toHaveURL(new RegExp(`/purchasing\\?po=${po.id}$`));
-    // ④ 采购单详情里也是这一条；指向自己的环节不给「去看这张单」，别的给
+    // ③ 采购单详情里也是这一条；指向自己的环节不给「去看这张单」，别的给
     const poPanel = page.getByTestId('purchase-flow');
     await expect(poPanel).toBeVisible();
     await expect(poPanel.getByTestId('flow-selected')).toHaveAttribute('data-node', 'receive');
@@ -172,9 +150,10 @@ test.describe('8.0.17 ERP 采购流程图', () => {
     await poPanel.getByTestId('flow-node-request').click();
     await expect(poPanel.getByTestId('flow-selected')).toContainText('已提交');
     await expect(poPanel.getByTestId('flow-selected-open')).toBeVisible();
-    await expect(poPanel.getByTestId('flow-all-link')).toBeVisible();
+    // 「全部流程」的链接跟着流程进度页一起拿掉
+    await expect(poPanel.getByTestId('flow-all-link')).toHaveCount(0);
 
-    // ⑤ 询价单详情里也嵌着
+    // ④ 询价单详情里也嵌着
     await page.goto(`/purchasing/sourcing/${ev.id}`);
     await expect(page.getByTestId('sourcing-detail').getByTestId('purchase-flow')).toHaveAttribute('data-stage', stageB);
   });

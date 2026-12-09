@@ -22,8 +22,8 @@ const TABS = [
   { key: 'summary', label: '收发汇总', icon: BarChart3 },
   // 物料发配记录（8.2.6，docs/MALL_V826.md）：部门申请的物料分批给、到货后补发
   { key: 'dispatch', label: '物料发配记录', icon: PackageOpen },
-  // 呆滞与周转、临期批次（8.0.7）
-  { key: 'aging', label: '呆滞与临期', icon: Hourglass },
+  // 待滞与周转、临期批次（8.0.7）
+  { key: 'aging', label: '待滞与临期', icon: Hourglass },
   // 赠品台账（8.0.1 采购组整改 09）：只记台账，不进库存
   // 库存预警记录（8.3.16 FR-09）
   { key: 'alerts', label: '预警', icon: BellRing },

@@ -287,7 +287,7 @@ test.describe('视口冒烟', () => {
     for (const name of ['库存', '采购', '货款', '待办', '看板']) await expect(navItem(page, name)).toHaveCount(0);
   });
 
-  test('ERP 工作区：首页、库存、采购、应付货款、审批中心、营业数据、模块设置都不横向滚动，实例标识常显（v0.7.3）', async ({ page, isMobile }) => {
+  test('ERP 工作区：首页、库存、采购、应付货款、审批中心、营业数据、ERP 设置都不横向滚动，实例标识常显（v0.7.3）', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto('/erp');
     await expect(page.getByTestId('erp-shell')).toBeVisible();
@@ -306,14 +306,14 @@ test.describe('视口冒烟', () => {
       ['/approvals', 'approvals-page'],
       ['/approvals?tab=rules', 'approval-rules'],
       ['/approvals?tab=delegations', 'approval-delegations'],
-      // 8.0.18：模块开关、各模块的规则在「ERP 设置」的页签里（旧地址 /erp/modules 跳过去）
-      ['/erp/modules', 'erp-module-switches'],
+      // 8.0.18：各模块的规则在「ERP 设置」的页签里（模块开关页 2026-12-09 移除，旧地址 /erp/modules 跳到 ERP 设置）
+      ['/erp/modules', 'erp-settings'],
       ['/erp/settings/purchase', 'purchase-rules'],
       ['/erp/settings/approvals', 'approval-rules'],
       ['/erp/settings/payments', 'payment-rules'],
       ['/erp/settings/tunables', 'tunables-card'],
       // 采购、费用的子页顶上的页签
-      ['/purchasing/flow', 'purchasing-tabs'],
+      ['/purchasing/urgent', 'purchasing-tabs'],
       ['/erp/petty', 'subnav'],
       // v0.7.9：采购台账、账目自检、下单物料
       ['/erp/ledger', 'ledger-page'],

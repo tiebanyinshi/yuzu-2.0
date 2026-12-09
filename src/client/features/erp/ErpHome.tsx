@@ -48,12 +48,12 @@ export function ErpHome() {
   // 页面在 ERP 里的模块（8.0.19）：员工食堂、安保巡场、营业数据的页面在管理后台，这里不再列
   const here = access.modules.filter((k) => ERP_MODULES[k].group !== '后台');
   return (
-    <ErpPage title="ERP 首页" description="财务、采购用的功能都在这里（含供应链：供应商、采购、库存、应付货款）；门店前台看不到。模块开关与各模块的规则在「ERP 设置」里。">
+    <ErpPage title="ERP 首页" description="财务、采购用的功能都在这里（含供应链：供应商、采购、库存、应付货款）；门店前台看不到。各模块的规则在「ERP 设置」里。">
       {/* AI 经营小结（8.0.22）：能看经营总览的人看到一行 */}
       {can('report.executive') && <AiSummaryLine />}
       {here.length === 0 ? (
         <Card className="p-6 text-center text-[13.5px] text-ink-3" data-testid="erp-empty">
-          现在没有能用的 ERP 模块。{access.canSettings ? '在「ERP 设置 → 模块开关」里开启需要的模块。' : '请店主在「ERP 设置 → 模块开关」里开启，或在「岗位权限」里给你相应的权限。'}
+          现在没有能用的 ERP 模块。{access.canSettings ? '模块都关着：模块开关页已经拿掉（店主 2026-12-09），要打开请联系系统管理员。' : '请店主在「岗位权限」里给你相应的权限。'}
         </Card>
       ) : (
         <Stagger className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="erp-modules">
@@ -73,10 +73,8 @@ export function ErpHome() {
       )}
       {off.length > 0 && (
         <p className="mt-4 flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3" data-testid="erp-off">
-          关着的模块：{off.map((k) => ERP_MODULES[k].label).join('、')}
-          <Link to="/erp/settings/modules" className="inline-flex items-center gap-1 font-semibold text-pine hover:underline">
-            <SlidersHorizontal className="size-3.5" /> ERP 设置 → 模块开关
-          </Link>
+          <SlidersHorizontal className="size-3.5" />
+          关着的模块：{off.map((k) => ERP_MODULES[k].label).join('、')}（模块开关页已经拿掉，店主 2026-12-09；要打开请联系系统管理员）
         </p>
       )}
     </ErpPage>

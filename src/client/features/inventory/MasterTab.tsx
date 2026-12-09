@@ -32,6 +32,7 @@ import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } fr
 import { AdmissionBadges, AdmissionSection } from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
 import { usePurchaseRules } from '../purchasing/queries';
+import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
 
 type Section = 'materials' | 'suppliers' | 'departments';
 
@@ -88,8 +89,13 @@ function Materials({ editable }: { editable: boolean }) {
     'material',
     list.map((m) => m.id),
   );
+  // 批量改分类（2026-12-09 需求 1，从采购商城「物料主档」挪过来）：只勾受管物料
+  const shopTools = useMaterialShopTools();
+  const [picked, setPicked] = useState<number[]>([]);
+  const togglePick = (id: number) => setPicked((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
   return (
     <>
+      <MaterialShopPending />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1 md:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
@@ -102,6 +108,7 @@ function Materials({ editable }: { editable: boolean }) {
           />
         </div>
         <span className="flex-1" />
+        <MaterialShopToolbar picked={picked} onDone={() => setPicked([])} />
         {editable && (
           <Link
             to="/inventory/materials/import"
@@ -132,6 +139,28 @@ function Materials({ editable }: { editable: boolean }) {
         empty="还没有物料档案"
         emptyDescription="先建立首批试点物料：明确名称、规格、库存单位与采购包装换算。"
         columns={[
+          ...(shopTools
+            ? [
+                {
+                  key: 'pick',
+                  header: '选',
+                  headerClassName: 'w-[40px]',
+                  cell: (m: Material) =>
+                    m.tracked ? (
+                      <label className="tap relative -m-2 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-pine"
+                          checked={picked.includes(m.id)}
+                          onChange={() => togglePick(m.id)}
+                          aria-label={`选择 ${m.name}`}
+                          data-testid={`material-pick-${m.id}`}
+                        />
+                      </label>
+                    ) : null,
+                },
+              ]
+            : []),
           { key: 'code', header: '编码', headerClassName: 'w-[64px]', cellClassName: 'num font-semibold text-ink-3', cell: (m) => m.code },
           {
             key: 'name',
@@ -497,7 +526,7 @@ export function MaterialDialog({
             />
             <span>
               <span className="font-bold">效期管理</span>
-              <span className="block text-[12px] text-ink-3">食品、药品、化学品等：收货时填批号与到期日，库存「呆滞与临期」里看快到期的批次（先进先出推算剩下的是哪几批）</span>
+              <span className="block text-[12px] text-ink-3">食品、药品、化学品等：收货时填批号与到期日，库存「待滞与临期」里看快到期的批次（先进先出推算剩下的是哪几批）</span>
               {form.expiryTracked && (
                 <span className="mt-1 flex items-center gap-1.5">
                   保质期
@@ -551,6 +580,8 @@ export function MaterialDialog({
         {error && <Notice tone="error" title={error} className="sm:col-span-6" />}
         {/* 自定义字段（8.0.21）：单独保存，不动物料本身 */}
         {m && <CustomFieldsCard entity="material" entityId={m.id} bare className="border-t border-line pt-3 sm:col-span-6" />}
+        {/* 商品图（2026-12-09 需求 1，从采购商城「物料主档」挪过来）：单独保存 */}
+        {m && m.tracked && <MaterialImagesSection materialId={m.id} name={m.name} />}
       </div>
     </Dialog>
   );
@@ -949,54 +980,73 @@ function Departments({ editable }: { editable: boolean }) {
       setBusy(false);
     }
   };
+  // 2026-12-09《ERP 供应链模块优化》需求 9：名称一栏占满剩下的宽度、长名称自动换行（不截断、不被右边的主管与按钮挤成一列）；
+  // 窄屏上主管与操作折到名称下面一行。只改排版，不改部门的数据与功能
   return (
-    <div className="max-w-xl">
-      <p className="mb-2 text-[12.5px] text-ink-3" data-testid="department-head-hint">
-        部门主管：需求单要主管先确认时（「采购 → 采购规则」里定哪些要确认）由他确认，确认以后采购才能审核通过。没设主管的部门不拦。
+    <div className="max-w-3xl" data-testid="departments">
+      <p className="mb-2 text-[12.5px] leading-relaxed text-ink-3" data-testid="department-head-hint">
+        部门主管：需求单要主管先确认时（「ERP 设置 → 采购规则」里定哪些要确认）由他确认，确认以后采购才能审核通过。没设主管的部门不拦。
       </p>
-      <p className="mb-3 text-[12.5px] text-ink-3">
+      <p className="mb-3 text-[12.5px] leading-relaxed text-ink-3">
         每个部门有一个小仓（新建部门时自动建）：仓库登记领料进部门小仓，部门在「本部门小仓」签收、耗用、盘点。停用部门前要先把它的小仓清空（退回总仓或盘点到 0）。
       </p>
-      <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card">
-        {departments.data?.map((d) => (
-          <li key={d.id} className={cn('flex items-center gap-3 px-4 py-2.5', !d.active && 'opacity-55')}>
-            <span className="flex-1 text-[14px] font-semibold">{d.name}</span>
-            {editable ? (
-              <Select
-                value={d.head ? String(d.head.id) : ''}
-                disabled={busy}
-                onChange={(e) => void save(d, { name: d.name, active: d.active, sortOrder: d.sortOrder, headId: e.target.value ? Number(e.target.value) : null })}
-                className="h-9 w-40 text-[13px]"
-                aria-label={`${d.name}的主管`}
-                data-testid={`department-head-${d.name}`}
-              >
-                <option value="">没设主管</option>
-                {/* 现在的主管停用了、不在名单里：照样列出来，免得一打开就像是没设 */}
-                {d.head && !heads.data?.some((h) => h.id === d.head!.id) && (
-                  <option value={d.head.id}>
-                    {d.head.name}
-                    {d.head.active ? '' : '（已停用）'}
-                  </option>
+      <div className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
+        <div className="hidden grid-cols-[minmax(0,1fr)_11rem_5.5rem] gap-3 border-b border-line bg-paper-2/60 px-4 py-2 text-[12.5px] font-semibold text-ink-3 sm:grid">
+          <span>部门</span>
+          <span>主管</span>
+          <span className="text-right">操作</span>
+        </div>
+        <ul className="divide-y divide-line/70">
+          {departments.data?.map((d) => (
+            <li
+              key={d.id}
+              className={cn('grid grid-cols-1 items-center gap-x-3 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_11rem_5.5rem]', !d.active && 'opacity-55')}
+              data-testid={`department-row-${d.id}`}
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 text-[14px] leading-snug font-semibold [overflow-wrap:anywhere] break-words" data-testid="department-name">
+                  {d.name}
+                </span>
+                {d.head && !d.head.active && <Badge tone="clay">主管已停用</Badge>}
+                {!d.active && <Badge>已停用</Badge>}
+              </div>
+              {editable ? (
+                <Select
+                  value={d.head ? String(d.head.id) : ''}
+                  disabled={busy}
+                  onChange={(e) => void save(d, { name: d.name, active: d.active, sortOrder: d.sortOrder, headId: e.target.value ? Number(e.target.value) : null })}
+                  className="h-9 w-full text-[13px]"
+                  aria-label={`${d.name}的主管`}
+                  data-testid={`department-head-${d.name}`}
+                >
+                  <option value="">没设主管</option>
+                  {/* 现在的主管停用了、不在名单里：照样列出来，免得一打开就像是没设 */}
+                  {d.head && !heads.data?.some((h) => h.id === d.head!.id) && (
+                    <option value={d.head.id}>
+                      {d.head.name}
+                      {d.head.active ? '' : '（已停用）'}
+                    </option>
+                  )}
+                  {heads.data?.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <span className="text-[12.5px] text-ink-3">{d.head ? `主管 ${d.head.name}` : '没设主管'}</span>
+              )}
+              <div className="flex sm:justify-end">
+                {editable && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => save(d, { name: d.name, active: !d.active, sortOrder: d.sortOrder })}>
+                    {d.active ? '停用' : '启用'}
+                  </Button>
                 )}
-                {heads.data?.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name}
-                  </option>
-                ))}
-              </Select>
-            ) : (
-              <span className="text-[12.5px] text-ink-3">{d.head ? `主管 ${d.head.name}` : '没设主管'}</span>
-            )}
-            {d.head && !d.head.active && <Badge tone="clay">主管已停用</Badge>}
-            {!d.active && <Badge>已停用</Badge>}
-            {editable && (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => save(d, { name: d.name, active: !d.active, sortOrder: d.sortOrder })}>
-                {d.active ? '停用' : '启用'}
-              </Button>
-            )}
-          </li>
-        ))}
-      </ul>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
       {editable && (
         <form
           className="mt-3 flex gap-2"

@@ -338,7 +338,13 @@ export const ERP_NAV_GROUPS: readonly { key: string; title: string; modules: rea
   { key: 'moved', title: '已挪到后台', modules: ['revenue', 'canteen', 'patrol'] },
 ];
 
-/** 「ERP 设置」的地址（8.0.18）：模块开关与各模块的规则收在这一页的页签里 */
+/**
+ * 物料档案的入口（店主 2026-12-09《ERP 供应链模块优化》需求 1，docs/ERP_SUPPLY_1209.md）：采购商城原来的「物料主档」与库存的物料档案去重，
+ * 只留物料档案一份；商城里指向物料的地方都到这里
+ */
+export const MATERIAL_ARCHIVE_PATH = '/inventory/master';
+
+/** 「ERP 设置」的地址（8.0.18）：各模块的规则收在这一页的页签里（「模块开关」页签 2026-12-09 移除） */
 export const ERP_SETTINGS_PATH = '/erp/settings';
 
 /** 店主保存的模块开关（只存改过的；没存的按默认） */
