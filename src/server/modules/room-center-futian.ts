@@ -109,7 +109,8 @@ async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Pr
         capacityCheck: input.capacityCheck ?? before.capacityCheck,
         autoDirtyMinutes: input.autoDirtyMinutes ?? before.autoDirtyMinutes,
         designatedIdleOnly: input.designatedIdleOnly ?? before.designatedIdleOnly,
-        leisure: input.leisure ?? before.leisure,
+        // 第二份文档需求 3：这一版的页面存的业态清单是全部归休闲娱乐的（rev 2）
+        leisure: { ...(input.leisure ?? before.leisure), rev: 2 },
       });
     },
     ctx,
