@@ -16,6 +16,7 @@
 //   · ticket_downgrade：门票一键降档——后台打开「每次都要授权」，或累计降超过一档（值班经理、店总、店主可授权，8.3.31 I16、D2），
 //     绑定这位客人与降完以后一共降几档、原因。
 //   · ticket_line_discount：门票打折 / 赠送 / 改价超过打折人那一档的下限（8.3.32 I16，授权人那一档要够打到这个价），绑定这位客人、此刻的门票原价与折后价、原因。
+//   · pay_tx_reuse：没入账的扫码钱挪到别的手牌（桌台）结账（收银台改版 CX54，值班经理、店总、店主可授权），绑定这笔交易、要结的来访或开台与原因；进日报。
 import type { Permission } from './permissions';
 
 export const GRANT_PURPOSES = [
@@ -32,6 +33,7 @@ export const GRANT_PURPOSES = [
   'bill_unlock',
   'ticket_downgrade',
   'ticket_line_discount',
+  'pay_tx_reuse',
 ] as const;
 export type GrantPurpose = (typeof GRANT_PURPOSES)[number];
 
@@ -52,6 +54,7 @@ export const GRANT_APPROVER_PERMISSION: Record<GrantPurpose, Permission> = {
   bill_unlock: 'auth.discount',
   ticket_downgrade: 'auth.discount',
   ticket_line_discount: 'auth.discount',
+  pay_tx_reuse: 'auth.discount',
 };
 /** 能授权至少一种用途的权限（有其中一项的人才用得上授权密码、权限卡） */
 export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Object.values(GRANT_APPROVER_PERMISSION))];
@@ -177,6 +180,14 @@ export interface TicketLineDiscountScope {
   reason: string;
 }
 
+/** 扫码钱挪到别的手牌（桌台）的授权对象（CX54）：哪一笔交易、挪去结哪几张手牌（来访升序）或哪几桌、原因 */
+export interface PayTxReuseScope {
+  txId: number;
+  visitIds: number[];
+  tableSessionIds: number[];
+  reason: string;
+}
+
 export type VipGrantRequest = { purpose: 'vip_tag'; scope: VipTagScope };
 export type OverLimitGrantRequest = { purpose: 'over_limit'; scope: OverLimitScope };
 export type DiscountGrantRequest = { purpose: 'checkout_discount'; scope: DiscountScope };
@@ -191,6 +202,7 @@ export type CompanyChargeGrantRequest = { purpose: 'company_charge'; scope: impo
 export type BillUnlockGrantRequest = { purpose: 'bill_unlock'; scope: BillUnlockScope };
 export type TicketDowngradeGrantRequest = { purpose: 'ticket_downgrade'; scope: TicketDowngradeScope };
 export type TicketLineDiscountGrantRequest = { purpose: 'ticket_line_discount'; scope: TicketLineDiscountScope };
+export type PayTxReuseGrantRequest = { purpose: 'pay_tx_reuse'; scope: PayTxReuseScope };
 export type GrantRequest =
   | VipGrantRequest
   | OverLimitGrantRequest
@@ -204,7 +216,8 @@ export type GrantRequest =
   | CompanyChargeGrantRequest
   | BillUnlockGrantRequest
   | TicketDowngradeGrantRequest
-  | TicketLineDiscountGrantRequest;
+  | TicketLineDiscountGrantRequest
+  | PayTxReuseGrantRequest;
 
 /** 签发的授权：授权编号、授权人与有效期，连同申请时的用途与对象 */
 export type Granted<R extends GrantRequest = GrantRequest> = R & {

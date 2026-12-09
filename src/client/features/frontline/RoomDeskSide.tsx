@@ -37,12 +37,15 @@ export function RecentBox({ text, onClick }: { text: string; onClick: () => void
 export function OrderBox({
   rows,
   need,
+  at,
   note,
   visitId,
   children,
 }: {
   rows: { k: string; v: string; ok: boolean }[];
   need: string | null;
+  /** 现在在哪一步（CRM 房态 P01 需求 7：Esc 退回到的那一步也高亮，填过的照样显示） */
+  at?: string | null;
   note?: ReactNode;
   /** 这一单的客人：客人的类别、偏好与前台备注（8.3.23，柚子旧版派钟框也显示） */
   visitId?: number;
@@ -53,7 +56,12 @@ export function OrderBox({
       <h2 className="text-[15px] font-bold">这一单 · 安排项目</h2>
       <ul className="mt-2 grid gap-1 text-[13px]">
         {rows.map((r) => (
-          <li key={r.k} className={cn('flex gap-3 rounded-md px-2 py-1', !r.ok && need === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')} data-testid={`room-order-${r.k}`}>
+          <li
+            key={r.k}
+            className={cn('flex gap-3 rounded-md px-2 py-1', (!r.ok && need === r.k) || at === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')}
+            data-testid={`room-order-${r.k}`}
+            aria-current={at === r.k ? 'step' : undefined}
+          >
             <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
             <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
           </li>

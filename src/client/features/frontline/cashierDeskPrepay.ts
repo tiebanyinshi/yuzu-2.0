@@ -3,11 +3,13 @@
 //     结账时照押金抵扣）。建议金额由服务端按结账核对的口径算（GET /api/frontdesk/visits/:id/prepay-quote），默认全额，可以改；
 //     不再有 ¥100 的押金底线；可以写谁付的（例如「由 A8075 代付」）；收完能打 80mm 的确认单让客人签字；
 //   · 锁牌外出也用这一套问金额：默认不限时；押金可收可不收（店主 2026-12-04 FL2，收18：有应收也能只锁牌不收钱，结账时照常收）。
+//   · 几张手牌一起付（收银台改版 CX58，店主 2026-12-07）：按张拆成各自的预付，按各张此刻的应收分（都没有应收的平分），
+//     一起记（POST /api/frontdesk/deposits/split）；几张一起的不能用储值。
 
 import type { VisitDetail } from '@shared/frontdesk';
 import { splitDeduction, type DeductionRule } from '@shared/deduction';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import { MAX_TAG_DEPOSIT, splitPrepay, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { formatTime } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
@@ -19,6 +21,8 @@ interface PrepayAnswer {
   method: TagDepositMethod;
   payerNote: string;
   expectedSplit?: { principal: number; bonus: number };
+  /** CX58：几张一起付的按张拆开（只有一张分到钱时只有它一项） */
+  split?: { visitId: number; code: string; amount: number }[];
 }
 
 /**
@@ -86,6 +90,17 @@ export async function askPrepay(o: {
     return null;
   }
   const due = q.currentDueCents;
+  // CX58：几张一起付的，按各张自己此刻的应收拆（各取一次，不带 also）；取不回来就不收（不能记错到哪张）
+  let shares: { visitId: number; code: string; weight: number }[] = [];
+  if (also.length) {
+    try {
+      const qs = await Promise.all([x.id, ...also.map((m) => m.id)].map((id) => api.get<PrepayQuote>(`/api/frontdesk/visits/${id}/prepay-quote`)));
+      shares = [{ id: x.id, code: x.tag.code }, ...also].map((m, i) => ({ visitId: m.id, code: m.code, weight: qs[i]!.currentDueCents }));
+    } catch (e) {
+      toast({ tone: 'error', title: '各张手牌此刻的应收没取回来，拆不了', body: errorMessage(e) });
+      return null;
+    }
+  }
   const breakdown = also.length ? `这次结账 ${also.length + 1} 张手牌（${[x.tag.code, ...also.map((m) => m.code)].join('、')}）：${prepayBreakdown(q)}` : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
   if (o.full && due <= 0) {
     toast({ tone: 'info', title: '此刻没有要收的', body: `${breakdown}；之后再消费，再按 ⇧空格收，或离场时结账` });
@@ -106,7 +121,7 @@ export async function askPrepay(o: {
   }
   const a = await askFor({
     title,
-    prompt: `${breakdown}。${o.full ? '买单不离场收全额，牌照旧在客人手上，离场时只补后来的；' : ''}收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? `（记在手牌 ${x.tag.code} 上，一起结账时抵扣）` : ''}`,
+    prompt: `${breakdown}。${o.full ? '买单不离场收全额，牌照旧在客人手上，离场时只补后来的；' : ''}收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? '（按张拆成各自的预付，按各张此刻的应收分）' : ''}`,
     placeholder: '预付金额',
     fallback: due > 0 ? centsToInput(due) : undefined,
   });
@@ -131,15 +146,17 @@ export async function askPrepay(o: {
     const r = await askFor({ title, prompt: '谁付的？（选填，例如「由 A8075 代付」），直接回车跳过', placeholder: '选填', fallback: '' });
     if (r === null) return null;
     payerNote = r.trim().slice(0, 64);
-    // 几张一起预付的，确认单上写明含哪几张
-    if (also.length) payerNote = [payerNote, `含手牌 ${also.map((m) => m.code).join('、')}`].filter(Boolean).join(' · ').slice(0, 64);
   }
+  const split = also.length ? splitPrepay(amount, shares) : undefined;
+  const splitText = split ? `：${split.map((p) => `${p.code} ${formatYuan(p.amount)}`).join('、')}` : '';
   const method = (await askFor({
     title,
-    prompt: `预付 ${formatYuan(amount)}，怎么收？`,
-    options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || o.walletOk).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
+    prompt: `预付 ${formatYuan(amount)}${splitText}，怎么收？`,
+    // 几张一起付的不能用储值（储值只扣这张手牌上会员自己的）
+    options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || (o.walletOk && !split)).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
   })) as TagDepositMethod | null;
   if (!method || !TAG_DEPOSIT_METHODS.includes(method)) return null;
+  if (split) return { amount, method, payerNote, split };
   if (method === 'wallet' && x.member) {
     const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, o.deductionRule);
     if (!sp.ok) {

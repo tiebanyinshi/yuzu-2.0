@@ -35,7 +35,7 @@ import { maskTail, withCallLog } from '../integrations/calls';
 import { payTerminalAdapter, type PayResult, type PayTerminal } from '../integrations/pay-terminal';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
-import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, fenceKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
@@ -46,6 +46,7 @@ import { loadSettings } from './settings';
 import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
 import { settingRow } from '../lib/store-settings';
+import { currentStoreId } from '../lib/store-context';
 
 /** 支付中超过这么久没结果的去支付方撤单 */
 export const PAYING_CLOSE_AFTER_MS = 5 * 60_000;
@@ -141,9 +142,21 @@ async function refundsOf(db: Db, txIds: number[]): Promise<PayRefundView[]> {
 }
 
 async function views(db: Db, where: Fragment): Promise<PayTxView[]> {
-  const rows = await db<(Omit<PayTxView, 'consumed' | 'refunds'> & { consumedKind: PayPurpose | null; consumedId: number | null; consumedNo: string | null })[]>`
+  const rows = await db<
+    (Omit<PayTxView, 'consumed' | 'refunds' | 'scope'> & {
+      consumedKind: PayPurpose | null;
+      consumedId: number | null;
+      consumedNo: string | null;
+      visitIds: string[] | null;
+      tableSessionIds: string[] | null;
+      scopeTags: string[] | null;
+      scopeTables: string[] | null;
+    })[]
+  >`
     SELECT t.id, t.out_trade_no, t.provider, t.purpose, t.amount_cents, t.status, t.provider_trade_no, t.paid_at, t.fail_reason, t.refund_cents,
-           t.consumed_kind, t.consumed_id,
+           t.consumed_kind, t.consumed_id, t.visit_ids, t.table_session_ids,
+           (SELECT array_agg(h.code ORDER BY h.code) FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ANY (t.visit_ids)) AS scope_tags,
+           (SELECT array_agg(dt.name ORDER BY dt.name) FROM table_sessions ts JOIN dining_tables dt ON dt.id = ts.table_id WHERE ts.id = ANY (t.table_session_ids)) AS scope_tables,
            CASE t.consumed_kind WHEN 'checkout' THEN (SELECT checkout_no FROM checkouts WHERE id = t.consumed_id)
                                 WHEN 'recharge' THEN (SELECT doc_no FROM recharges WHERE id = t.consumed_id) END AS consumed_no,
            t.staff_id, s.display_name AS staff_name, t.created_at
@@ -154,13 +167,15 @@ async function views(db: Db, where: Fragment): Promise<PayTxView[]> {
     db,
     rows.map((r) => Number(r.id)),
   );
-  return rows.map(({ consumedKind, consumedId, consumedNo, ...r }) => ({
+  return rows.map(({ consumedKind, consumedId, consumedNo, visitIds, tableSessionIds, scopeTags, scopeTables, ...r }) => ({
     ...r,
     id: Number(r.id),
     staffId: Number(r.staffId),
     amountCents: Number(r.amountCents),
     refundCents: Number(r.refundCents),
     consumed: consumedKind ? { kind: consumedKind, id: Number(consumedId), docNo: consumedNo ?? '' } : null,
+    scope:
+      visitIds || tableSessionIds ? { visitIds: (visitIds ?? []).map(Number), tagCodes: scopeTags ?? [], tableSessionIds: (tableSessionIds ?? []).map(Number), tableNames: scopeTables ?? [] } : null,
     refunds: refunds.filter((x) => x.txId === Number(r.id)),
   }));
 }
@@ -180,6 +195,9 @@ const StartInput = z.object({
   amountCents: z.number('请填写金额').int('金额要是整数分').positive('金额要大于 0').max(10_000_000, '单笔最多 ¥100,000'),
   /** 付款码：只在这一次调用支付方时用，不存、不记 */
   authCode: z.string('请扫客人的付款码').trim().regex(AUTH_CODE_PATTERN, '付款码不对（16–24 位数字），请重新扫'),
+  /** 收银台改版 CX54：结账扫的是为哪几张手牌（来访）或哪几桌（开台）收的；入账时要结其中的。不带时不进入请求摘要（不限） */
+  visitIds: z.array(z.number().int().positive()).min(1).max(30, '一次最多合并 30 张手牌').optional(),
+  tableSessionIds: z.array(z.number().int().positive()).min(1).max(10, '一次最多合并 10 桌').optional(),
 });
 
 const abandoned = () => conflict('OP_ABANDONED', '这笔扫码收款已经确认作废，没有收款；请重新扫码');
@@ -241,7 +259,17 @@ export async function startPay(deps: Deps, raw: unknown, actor: Actor, ip?: stri
   const input = parse(StartInput, raw);
   if (!can(actor, input.purpose === 'checkout' ? 'frontdesk.checkout' : 'recharge.create')) throw forbidden(input.purpose === 'checkout' ? '当前岗位不能结账收款' : '当前岗位不能充值');
   const a = await adapterOrThrow(deps);
-  const requestHash = hashRequest({ provider: input.provider, purpose: input.purpose, amountCents: input.amountCents });
+  if (input.visitIds && input.tableSessionIds) throw badRequest('一笔扫码只能是为手牌或为桌台收的');
+  if ((input.visitIds || input.tableSessionIds) && input.purpose !== 'checkout') throw badRequest('充值扫码不用带手牌');
+  const visitIds = input.visitIds ? [...new Set(input.visitIds)].sort((x, y) => x - y) : null;
+  const tableSessionIds = input.tableSessionIds ? [...new Set(input.tableSessionIds)].sort((x, y) => x - y) : null;
+  const requestHash = hashRequest({
+    provider: input.provider,
+    purpose: input.purpose,
+    amountCents: input.amountCents,
+    ...(visitIds ? { visitIds } : {}),
+    ...(tableSessionIds ? { tableSessionIds } : {}),
+  });
   const seenShift = await openShiftOf(deps.sql, actor.id);
   const r = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -251,19 +279,36 @@ export async function startPay(deps: Deps, raw: unknown, actor: Actor, ip?: stri
       if (prev.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一笔扫码收款上，请刷新后重新扫码');
       return { id: Number(prev.id), replayed: true };
     }
+    // CX54：为哪几张手牌（桌）收的要是本店在店的（只读核对，不加锁：入账时结账再按自己的锁核对）
+    if (visitIds) {
+      const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM visits WHERE id IN ${tx(visitIds)} AND store_id = ${currentStoreId()} AND status = 'open'`;
+      if (n!.n !== visitIds.length) throw conflict('VISIT_CLOSED', '要收款的手牌有的已经结过账或不在店，请刷新后重新扫码');
+    }
+    if (tableSessionIds) {
+      const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM table_sessions WHERE id IN ${tx(tableSessionIds)} AND store_id = ${currentStoreId()} AND status = 'open'`;
+      if (n!.n !== tableSessionIds.length) throw conflict('TABLE_CLOSED', '要收款的桌台有的已经结过账，请刷新后重新扫码');
+    }
     const shiftId = await lockPaymentShift(tx, actor.id, seenShift);
     const [seq] = await tx<{ id: string }[]>`SELECT nextval('pay_transactions_id_seq')::text AS id`;
     const id = seq!.id;
     const outTradeNo = `YZP${dateStamp(new Date())}${id.padStart(8, '0')}`;
     await tx`
-      INSERT INTO pay_transactions (id, out_trade_no, provider, adapter, purpose, amount_cents, client_key, request_hash, staff_id, shift_id)
-      VALUES (${id}, ${outTradeNo}, ${input.provider}, ${a.mode}, ${input.purpose}, ${input.amountCents}, ${input.clientKey}, ${requestHash}, ${actor.id}, ${shiftId})`;
+      INSERT INTO pay_transactions (id, out_trade_no, provider, adapter, purpose, amount_cents, client_key, request_hash, staff_id, shift_id, visit_ids, table_session_ids)
+      VALUES (${id}, ${outTradeNo}, ${input.provider}, ${a.mode}, ${input.purpose}, ${input.amountCents}, ${input.clientKey}, ${requestHash}, ${actor.id}, ${shiftId}, ${visitIds}, ${tableSessionIds})`;
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'pay_terminal',
       targetType: 'pay_transaction',
       targetId: Number(id),
-      detail: { op: 'start', outTradeNo, provider: input.provider, amountCents: input.amountCents, purpose: input.purpose },
+      detail: {
+        op: 'start',
+        outTradeNo,
+        provider: input.provider,
+        amountCents: input.amountCents,
+        purpose: input.purpose,
+        ...(visitIds ? { visitIds } : {}),
+        ...(tableSessionIds ? { tableSessionIds } : {}),
+      },
       ip,
     });
     return { id: Number(id), replayed: false };
@@ -350,15 +395,104 @@ export async function cancelPay(deps: Deps, id: number, actor: Actor): Promise<P
  * 结账 / 充值入账时用掉一笔扫码收款（调用方已经锁好自己的业务行）：锁交易一行，核对到账、没被用过、没退过款、方式与金额一致。
  * 返回支付方单号（记在收款明细 / 充值单的参考号上）。
  */
-export async function lockPayTxForUse(tx: Tx, id: number, expect: { provider: string; amountCents: number }): Promise<string> {
-  const [t] = await tx<{ status: string; provider: string; amountCents: number; consumedKind: string | null; refundCents: number; providerTradeNo: string | null }[]>`
-    SELECT status, provider, amount_cents, consumed_kind, refund_cents, provider_trade_no FROM pay_transactions WHERE id = ${id} FOR UPDATE`;
+/**
+ * 入账前锁住这笔扫码收款并核对（结账、充值）：到账、没用过、没退过，方式与金额一致；
+ * 收银台改版 CX54：结账收的与充值收的不能互挪；结账扫的只能回到扫码时的那几张手牌（桌），挪去结别的要值班经理授权（pay_tx_reuse，
+ * 交易锁之后核销），记一条审计进日报「扫码收款挪用」。target 是这次结的来访或开台（充值不带）
+ */
+export async function lockPayTxForUse(
+  tx: Tx,
+  id: number,
+  expect: {
+    provider: string;
+    amountCents: number;
+    kind: PayPurpose;
+    target?: {
+      visitIds: readonly number[];
+      tableSessionIds: readonly number[];
+      docNo: string;
+      date: string;
+      actor: Actor;
+      /** 挪用的授权与核销它的函数（auth/grants 的 consumePayTxReuseGrant；由结账传进来，免得这里引授权模块成环） */
+      reuse?: {
+        grantId: string;
+        consume: (
+          tx: Tx,
+          o: { grantId: string; actor: Actor; txId: number; visitIds: readonly number[]; tableSessionIds: readonly number[]; usedRef: string },
+        ) => Promise<{ approverId: number; approverName: string; reason: string }>;
+      };
+    };
+  },
+): Promise<string> {
+  const [t] = await tx<
+    {
+      status: string;
+      provider: string;
+      purpose: PayPurpose;
+      amountCents: number;
+      consumedKind: string | null;
+      refundCents: number;
+      providerTradeNo: string | null;
+      outTradeNo: string;
+      visitIds: string[] | null;
+      tableSessionIds: string[] | null;
+    }[]
+  >`
+    SELECT status, provider, purpose, amount_cents, consumed_kind, refund_cents, provider_trade_no, out_trade_no, visit_ids, table_session_ids
+    FROM pay_transactions WHERE id = ${id} FOR UPDATE`;
   if (!t) throw notFound('扫码收款记录不存在，请刷新后重试');
   if (t.status !== 'paid') throw conflict('PAY_TX_NOT_PAID', '这笔扫码收款还没到账，不能入账');
   if (t.consumedKind) throw conflict('PAY_TX_USED', '这笔扫码收款已经入过账了，不能再用');
   if (Number(t.refundCents) > 0) throw conflict('PAY_TX_REFUNDED', '这笔扫码收款已经申请过原路退回，不能再入账');
   if (t.provider !== expect.provider) throw unprocessable('PAY_TX_MISMATCH', `这笔扫码收款是${PAYMENT_METHOD_LABELS[t.provider as 'wechat'] ?? t.provider}，和登记的收款方式不一样`);
   if (Number(t.amountCents) !== expect.amountCents) throw unprocessable('PAY_TX_MISMATCH', `这笔扫码收款是 ${formatYuan(Number(t.amountCents))}，和登记的金额不一样`);
+  if (t.purpose !== expect.kind) {
+    throw unprocessable(
+      'PAY_TX_PURPOSE',
+      t.purpose === 'recharge' ? '这笔扫码是充值收的，不能用来结账（结账的钱与充值的钱不能互挪）' : '这笔扫码是结账收的，不能用来充值（结账的钱与充值的钱不能互挪）',
+    );
+  }
+  const scopeVisits = t.visitIds?.map(Number) ?? null;
+  const scopeTables = t.tableSessionIds?.map(Number) ?? null;
+  if (scopeVisits || scopeTables) {
+    const target = expect.target;
+    const own = !!target && (scopeVisits ? scopeVisits.some((x) => target.visitIds.includes(x)) : scopeTables!.some((x) => target.tableSessionIds.includes(x)));
+    if (!own) {
+      const [from] = await tx<{ names: string[] | null }[]>`
+        SELECT CASE WHEN ${scopeVisits !== null}
+                    THEN (SELECT array_agg(h.code ORDER BY h.code) FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ANY (${scopeVisits ?? []}::bigint[]))
+                    ELSE (SELECT array_agg(dt.name ORDER BY dt.name) FROM table_sessions ts JOIN dining_tables dt ON dt.id = ts.table_id WHERE ts.id = ANY (${scopeTables ?? []}::bigint[])) END AS names`;
+      const fromText = `${scopeVisits ? '手牌' : '桌台'} ${(from?.names ?? []).join('、')}`;
+      if (!target?.reuse) {
+        throw conflict('PAY_TX_OTHER_TAG', `这笔扫码是${fromText}的钱，挪到这次结账要值班经理授权`, { txId: id, from: fromText });
+      }
+      const g = await target.reuse.consume(tx, {
+        grantId: target.reuse.grantId,
+        actor: target.actor,
+        txId: id,
+        visitIds: target.visitIds,
+        tableSessionIds: target.tableSessionIds,
+        usedRef: `checkout:${target.docNo}`,
+      });
+      await writeAudit(tx, {
+        staffId: target.actor.id,
+        action: 'pay_terminal',
+        targetType: 'pay_transaction',
+        targetId: id,
+        detail: {
+          op: 'reuse',
+          outTradeNo: t.outTradeNo,
+          amountCents: Number(t.amountCents),
+          from: fromText,
+          checkoutNo: target.docNo,
+          reason: g.reason,
+          approverId: g.approverId,
+          approverName: g.approverName,
+        },
+        businessDate: target.date,
+      });
+    }
+  }
   return t.providerTradeNo!;
 }
 
@@ -381,7 +515,7 @@ export async function releasePayTxs(tx: Tx, kind: PayPurpose, targetId: number, 
 /** 交班前：这个班次还有没入账、还在支付中的扫码收款 */
 export async function unsettledPayOfShift(db: Db, shiftId: number): Promise<{ unconsumed: number; paying: number }> {
   const [r] = await db<{ unconsumed: number; paying: number }[]>`
-    SELECT count(*) FILTER (WHERE status = 'paid' AND consumed_kind IS NULL AND refund_cents = 0)::int AS unconsumed,
+    SELECT count(*) FILTER (WHERE status = 'paid' AND consumed_kind IS NULL AND refund_cents < amount_cents)::int AS unconsumed,
            count(*) FILTER (WHERE status = 'paying')::int AS paying
     FROM pay_transactions WHERE shift_id = ${shiftId}`;
   return r!;
@@ -399,6 +533,24 @@ async function insertRefund(tx: Tx, a: { txId: number; amountCents: number; reas
     VALUES (${id}, ${a.txId}, ${refundNo(id)}, ${a.amountCents}, ${a.reason}, ${a.refundId}, ${a.clientKey}, ${a.staffId})`;
   await tx`UPDATE pay_transactions SET refund_cents = refund_cents + ${a.amountCents}, updated_at = now() WHERE id = ${a.txId}`;
   return Number(id);
+}
+
+/**
+ * 收银台改版 CX52：结账时多扫的部分原路退回（调用方在结账事务里、已用 lockPayTxForUse 锁好这笔交易）。
+ * 写待退与审计（日报「收款中原路退回」），返回待退的记录，结账提交以后 processRefunds 去支付方退。
+ */
+export async function refundOverScan(tx: Tx, a: { txId: number; amountCents: number; staffId: number; checkoutNo: string; date: string }): Promise<number> {
+  const id = await insertRefund(tx, { txId: a.txId, amountCents: a.amountCents, reason: `结账多扫，自动原路退回（${a.checkoutNo}）`, refundId: null, clientKey: null, staffId: a.staffId });
+  const [t] = await tx<{ outTradeNo: string }[]>`SELECT out_trade_no FROM pay_transactions WHERE id = ${a.txId}`;
+  await writeAudit(tx, {
+    staffId: a.staffId,
+    action: 'pay_terminal',
+    targetType: 'pay_transaction',
+    targetId: a.txId,
+    detail: { op: 'refund_overscan', outTradeNo: t!.outTradeNo, amountCents: a.amountCents, checkoutNo: a.checkoutNo },
+    businessDate: a.date,
+  });
+  return id;
 }
 
 /**
@@ -504,14 +656,16 @@ export async function refundUnconsumed(deps: Deps, txId: number, raw: unknown, a
     if (!can(actor, 'frontdesk.refund')) await assertSelfRefund(tx, t, actor);
     if (t.status !== 'paid') throw conflict('PAY_TX_NOT_PAID', '这笔没到账，不用退');
     if (t.consumedKind) throw conflict('PAY_TX_USED', '这笔已经入账了：要退请开退款单（原路退回）或反结账');
-    if (Number(t.refundCents) > 0) throw conflict('PAY_TX_REFUNDED', '这笔已经申请过原路退回');
-    const id = await insertRefund(tx, { txId, amountCents: Number(t.amountCents), reason: input.reason, refundId: null, clientKey: input.clientKey, staffId: actor.id });
+    // CX52：结账时多扫的部分已经原路退了、后来又反结账解开的，退剩下的
+    const left = Number(t.amountCents) - Number(t.refundCents);
+    if (left <= 0) throw conflict('PAY_TX_REFUNDED', '这笔已经申请过原路退回');
+    const id = await insertRefund(tx, { txId, amountCents: left, reason: input.reason, refundId: null, clientKey: input.clientKey, staffId: actor.id });
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'pay_terminal',
       targetType: 'pay_transaction',
       targetId: txId,
-      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: Number(t.amountCents), reason: input.reason },
+      detail: { op: 'refund_unconsumed', outTradeNo: t.outTradeNo, amountCents: left, reason: input.reason },
       ip,
       // CX70：进那一天的日报「收款中原路退回」
       businessDate: await refundDate(tx, deps),
@@ -607,7 +761,7 @@ export function registerPayTerminalRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/pay/terminal/open', { preHandler: payers }, async () =>
     views(
       sql,
-      sql`(t.status = 'paid' AND t.consumed_kind IS NULL AND t.refund_cents = 0) OR t.status = 'paying' OR EXISTS (SELECT 1 FROM pay_refunds r WHERE r.tx_id = t.id AND r.status IN ('pending', 'failed'))`,
+      sql`(t.status = 'paid' AND t.consumed_kind IS NULL AND t.refund_cents < t.amount_cents) OR t.status = 'paying' OR EXISTS (SELECT 1 FROM pay_refunds r WHERE r.tx_id = t.id AND r.status IN ('pending', 'failed'))`,
     ),
   );
   app.get('/api/pay/terminal/:id', { preHandler: payers }, async (req) => refreshPay(deps, parse(idParam, req.params).id));

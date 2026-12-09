@@ -83,14 +83,14 @@ afterAll(async () => ctx.close());
 
 describe('等级两档（TK1）', () => {
   it('新建、修改只收专业 / 资深；还没迁的「标准」技师批量改，原等级对不上的拒绝', async () => {
-    const bad = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '69', name: '标准的', gender: 'female', grade: 'standard' });
+    const bad = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '69', name: '标准的', gender: 'female', grade: 'standard' }); // 旧等级：核对它被拒 / 留着不动
     expect(bad.status).toBe(400);
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '68', name: '老技师', gender: 'female', grade: 'professional' });
     const id = r.body.technicians.find((t: { techNo: string }) => t.techNo === '68').id as number;
     await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${id}`;
     // 改别的资料时等级留着不动可以；改成标准不行
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { name: '老技师甲', gender: 'female', grade: 'standard' })).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['61']}`, { name: '技师61', gender: 'female', grade: 'standard' })).status).toBe(400);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { name: '老技师甲', gender: 'female', grade: 'standard' })).status).toBe(200); // 旧等级：核对它被拒 / 留着不动
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['61']}`, { name: '技师61', gender: 'female', grade: 'standard' })).status).toBe(400); // 旧等级：核对它被拒 / 留着不动
     // 批量改：页面看到的原等级对不上的整批拒绝
     const stale = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/grades', { grade: 'premium', technicians: [{ id, from: 'professional' }] });
     expect(stale.status).toBe(409);

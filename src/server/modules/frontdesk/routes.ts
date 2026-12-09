@@ -20,7 +20,7 @@ import { idParam, parse } from '../../lib/validate';
 import { checkBackfillAt } from './backfill';
 import { moveLines, postCharges, voidLine, type PostInputData } from './bills';
 import { discountLine, revokeLineDiscount } from './line-discounts';
-import { collectDeposit, refundDeposit } from './tag-deposits';
+import { collectDeposit, collectSplitDeposits, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
 import { createAdjustment, revokeAdjustment } from './bill-adjustments';
@@ -266,6 +266,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return collectDeposit(deps, id, req.body, ctxOf(req));
   });
+  // 收银台改版 CX58：几张手牌一起付的一笔预付按张拆开记
+  app.post('/api/frontdesk/deposits/split', { preHandler: guard('frontdesk.operate') }, async (req) => collectSplitDeposits(deps, req.body, ctxOf(req)));
   app.post('/api/frontdesk/deposits/:id/refund', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return refundDeposit(deps, id, req.body, ctxOf(req));

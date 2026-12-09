@@ -54,6 +54,7 @@
 - [`CONTRACTS.md`](CONTRACTS.md)：合同与法务审查（v0.7.31）
 - [`COST_CARDS.md`](COST_CARDS.md)：成本卡系统
 - [`COUPONS.md`](COUPONS.md)：券与会员权益（v0.7.20，飞书需求 RQ-006 后半；定稿）
+- [`CRM_ROOM_FLOW.md`](CRM_ROOM_FLOW.md)：CRM 房态流程优化（店主 2026-12-08）
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台
@@ -468,6 +469,7 @@
 - [`releases/v8.4.45.md`](releases/v8.4.45.md)：v8.4.45 · 空间台账房型导入：新房型多选一键创建、勾选后页面空白；同版合入技师部 12.08 需求
 - [`releases/v8.4.46.md`](releases/v8.4.46.md)：v8.4.46 · 人脸审核：批量通过、批量退回（退回原因员工看得到）
 - [`releases/v8.4.47.md`](releases/v8.4.47.md)：v8.4.47 · 空间台账房型导入：预览有问题时也能保存（写入一直显示、覆盖可跳过有问题的行）
+- [`releases/v8.4.48.md`](releases/v8.4.48.md)：v8.4.48 · 收银台改版第 4 批（④a）：扫码付安全
 - [`releases/v8.4.49.md`](releases/v8.4.49.md)：v8.4.49 · 业财法 V2.0 第 1 批：授权回避与换户重新授权、待批特批不挤占普通额度
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）

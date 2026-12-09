@@ -602,6 +602,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '930_shift_blind_default.sql',
   '931_pay_refund_offline_method.sql',
   '932_pay_refund_offline_validate.sql',
+  '933_pay_tx_scope.sql',
+  '934_pay_tx_scope_validate.sql',
   '950_inbound_shelf.sql',
   '951_inbound_shelf_validate.sql',
   '960_face_review_batch_op.sql',

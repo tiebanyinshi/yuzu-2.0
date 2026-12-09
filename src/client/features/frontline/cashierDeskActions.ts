@@ -251,24 +251,55 @@ export function cashierDeskCommands({
       full: stay,
     });
     if (!pay || pay === 'none') return;
-    const done = await depositOp.submit((key) => ({
-      url: `/api/frontdesk/visits/${x.id}/deposits`,
-      body: {
-        clientKey: key,
-        amount: pay.amount,
-        method: pay.method,
-        reason: PREPAY_REASON,
-        ref: '',
-        kind: 'current_bill_prepay',
-        payerNote: pay.payerNote,
-        ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
-      },
-      tagCodes: [x.tag.code],
-      summary: `${title} ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}）`,
-      amount: pay.amount,
-    }));
+    // CX58：几张一起付的按张拆开记（一起提交，要么都记上要么都没记）；只有一张分到钱的照一张收在那张上
+    const parts = pay.split;
+    const split = parts && parts.length > 1 ? parts : null;
+    const on = parts && parts.length === 1 ? { id: parts[0]!.visitId, code: parts[0]!.code } : { id: x.id, code: x.tag.code };
+    const how = `${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}`;
+    const done = await depositOp.submit((key) =>
+      split
+        ? {
+            url: '/api/frontdesk/deposits/split',
+            body: {
+              clientKey: key,
+              method: pay.method,
+              reason: PREPAY_REASON,
+              ref: '',
+              kind: 'current_bill_prepay',
+              payerNote: pay.payerNote,
+              items: split.map((p) => ({ visitId: p.visitId, amount: p.amount })),
+            },
+            tagCodes: split.map((p) => p.code),
+            summary: `${title} ${formatYuan(pay.amount)}，按张拆开：${split.map((p) => `${p.code} ${formatYuan(p.amount)}`).join('、')}（${how}）`,
+            amount: pay.amount,
+          }
+        : {
+            url: `/api/frontdesk/visits/${on.id}/deposits`,
+            body: {
+              clientKey: key,
+              amount: pay.amount,
+              method: pay.method,
+              reason: PREPAY_REASON,
+              ref: '',
+              kind: 'current_bill_prepay',
+              payerNote: pay.payerNote,
+              ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
+            },
+            tagCodes: [on.code],
+            summary: `${title} ${formatYuan(pay.amount)}（${how}）`,
+            amount: pay.amount,
+          },
+    );
     if (!done) return;
-    refreshTeam([x.id]);
+    refreshTeam(split ? split.map((p) => p.visitId) : [on.id]);
+    if (split) {
+      toast({
+        tone: 'success',
+        title: `${stay ? '买单不离场：' : '预付 '}${formatYuan(pay.amount)} 收下了，按张拆开（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`,
+        body: `${split.map((p) => `${p.code} ${formatYuan(p.amount)}`).join('、')}；各张结账时各自抵扣，多退少补`,
+      });
+      return;
+    }
     // 刚收的那一笔：这张手牌上最新的一笔预付当前消费
     const dep = [...(done.deposits ?? [])].reverse().find((d) => d.status === 'held' && d.kind === 'current_bill_prepay' && d.amount === pay.amount);
     toast({
@@ -278,7 +309,7 @@ export function cashierDeskCommands({
     });
     if (!dep) return;
     const r = await askFor({ title, prompt: '打一张确认单给客人签字？', options: [{ label: '打确认单', sub: '80mm：明细、这笔预付、客人签字', value: 'print' }] });
-    if (r === 'print' && !openPrepayReceipt(x.id, dep.id)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口' });
+    if (r === 'print' && !openPrepayReceipt(on.id, dep.id)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口' });
   };
   /** 权益：这几张手牌上的会员此刻能用的折扣、券、次卡，各写能抵多少或为什么不能用；选一张券就记到这一单上 */
   const cmdBenefit = async () => {
@@ -877,6 +908,7 @@ export function useCashierDeskScan({
   autoSubmit,
   setPayStep,
   setPayText,
+  visitIds,
 }: {
   qc: QueryClient;
   toast: ReturnType<typeof useToast>;
@@ -885,6 +917,8 @@ export function useCashierDeskScan({
   autoSubmit: RefObject<boolean>;
   setPayStep: (x: PayStep | null) => void;
   setPayText: (x: string) => void;
+  /** CX54：这次结的手牌（来访）；扫码时记下，没入账的钱只回这几张 */
+  visitIds: readonly number[];
 }) {
   const [scan, setScan] = useState<{ busy: boolean; error: string | null; tx: PayTxView | null; uncertain: PendingScan | null; pollUntil: number }>({
     busy: false,
@@ -921,7 +955,8 @@ export function useCashierDeskScan({
     setPayText('');
     setScan({ busy: true, error: null, tx: null, uncertain: null, pollUntil: 0 });
     try {
-      scanSettle(await api.post<PayTxView>('/api/pay/terminal', { clientKey: pending.key, provider, purpose: 'checkout', amountCents, authCode: code }, { timeoutMs: 30_000 }));
+      const scope = visitIds.length ? { visitIds: [...visitIds] } : {};
+      scanSettle(await api.post<PayTxView>('/api/pay/terminal', { clientKey: pending.key, provider, purpose: 'checkout', amountCents, authCode: code, ...scope }, { timeoutMs: 30_000 }));
     } catch (e) {
       if (e instanceof UncertainError) setScan({ busy: false, error: null, tx: null, uncertain: pending, pollUntil: 0 });
       else {

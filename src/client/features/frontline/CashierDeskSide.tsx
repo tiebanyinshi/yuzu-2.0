@@ -525,10 +525,10 @@ export function CashierDeskReceipt({
       {v && open && p && payIds.length > 0 && (
         <div className="border-t border-dashed border-line-strong px-5 py-3">
           <div className="flex items-end justify-between gap-2">
-            <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
+            <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.overScan > 0 ? '多扫退回' : pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
             {/* 收款前的应收大字只在底下结账区一处（收银台抢救，店主 2026-12-05）；小票上照打印的样子写一行；收款中这里是还差 / 找零 */}
             {paying ? (
-              <Money cents={pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)} size="key" className="text-[22px]" />
+              <Money cents={pay.overScan > 0 ? pay.overScan : pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)} size="key" className="text-[22px]" />
             ) : (
               <span data-testid="receipt-due">
                 <Money cents={dueShown ?? 0} className="text-[15px] font-bold" />

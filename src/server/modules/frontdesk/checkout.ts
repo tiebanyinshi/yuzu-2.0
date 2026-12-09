@@ -20,6 +20,7 @@
 // 拆分（收银台抢救 2026-12-05）：请求格式 checkout-input.ts、结账前核对 checkout-preview.ts、收款入账 checkout-payments.ts、
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
+import { processRefunds } from '../pay-terminal';
 import { isFreeTicket, type CheckoutDetail } from '@shared/checkout';
 import { mealExtraName } from '@shared/ticket-pick';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
@@ -45,7 +46,7 @@ import { releaseAwayLocksAtCheckout } from './away-lock';
 import { assertAfterVisits, assertNotReused, backfillDetail, recordBackfill, resolveBackfill } from './backfill';
 import { markAdjustmentApplied, takeAdjustment } from './bill-adjustments';
 import { CheckoutInput, type CheckoutInputData } from './checkout-input';
-import { recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
+import { absorbOverScan, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
 import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFeePlan, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
@@ -59,7 +60,7 @@ import { applyVisitTicket, assertTicketWindow, resolveTicketType } from './ticke
 
 // 拆开以后（收银台抢救 2026-12-05）各段在 checkout-*.ts；调用方照旧从这里引
 export { CheckoutInput, Payment, VoidCheckoutInput, type CheckoutInputData } from './checkout-input';
-export { assertSettled, recordCheckoutPayments, snapshotCheckoutItems, splitPayments, type CheckoutPaymentInput } from './checkout-payments';
+export { absorbOverScan, assertSettled, recordCheckoutPayments, snapshotCheckoutItems, splitPayments, type CheckoutPaymentInput } from './checkout-payments';
 export { previewCheckout } from './checkout-preview';
 export { getCheckout, listCheckouts } from './checkout-read';
 export { voidCheckout, type VoidCheckoutHooks } from './checkout-void';
@@ -123,7 +124,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   // 会员到期的赠金先单独作废并提交（与会员消费一致），入账时核对的余额不含到期赠金
   for (const w of wallets) await expireMemberBonus(deps, w.memberId, ctx.at ?? new Date());
 
+  const overScanRefunds: number[] = [];
   const run = await runIdempotent(deps, { key, opType: 'checkout', requestHash }, async (tx) => {
+    overScanRefunds.length = 0; // 只认最后提交的那次
     // ① 先对班次加共享锁，再锁手牌、来访、账单：交班等这笔提交后再汇总，这笔记入本班次（结账单除反结账外不可改）
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
     const at = backfill?.at ?? ctx.at ?? new Date();
@@ -263,7 +266,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     // 门店需求 1205-18 自动抹零：收款只要收 应收 − 单项打折 − 抹零（抹零在会员折扣、券都记好以后记成那一行的自动折扣）
     const round = await checkoutRoundOffOf(tx, rules.roundOff, { visitIds: ids, billIds, priced, ticketDiscounts, serviceFees, due: total - lineDiscountTotal, payments: input.payments });
-    const paid = assertRoundedSettled(input.payments, total - lineDiscountTotal, round.amount) + lineDiscountTotal + round.amount;
+    // CX52：多扫的部分从扫码那几笔里扣掉、结账时原路退回（页面带的多扫金额要对得上）
+    const scan = absorbOverScan(input.payments, total - lineDiscountTotal - round.amount, input.scanRefund);
+    const payments = scan.payments;
+    const paid = assertRoundedSettled(payments, total - lineDiscountTotal, round.amount) + lineDiscountTotal + round.amount;
     // 团购券收款前登记（8.3.34 I19）：按结账这一刻算每张抵多少（与核对同一个算法），收款里要一张不落、金额一致
     const holds = await groupBuyHoldsOf(tx, ids);
     const holdLines = await lineNetsOf(
@@ -276,11 +282,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0)])),
       due: preFeeTotal - lineDiscountTotal,
       // 会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）：按收款里的算；这几样各自的金额在下面按自己的算法核对，对不上整笔拒绝
-      benefit: input.payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
+      benefit: payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
     });
     assertHoldPayments(
       groupBuys.items,
-      input.payments.flatMap((p) => (p.method === 'coupon' ? [p] : [])),
+      payments.flatMap((p) => (p.method === 'coupon' ? [p] : [])),
     );
 
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）；
@@ -369,7 +375,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
-      payments: input.payments,
+      payments,
       discount,
       tagCodes,
       billIds,
@@ -381,6 +387,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       companyScope: { visitIds: ids, tableSessionIds: [] },
       heldCoupons,
       skipScanGate: !!backfill || !!options.history,
+      scanOver: scan.scanOver,
+      overScanRefunds,
     });
     // 自动抹零记在那一行上（会员折扣、券、次卡、团购券都已记好），随单项打折记进同一笔「单项折扣」
     const roundLine = await applyAutoRoundOff(tx, round, { ticketLineOf, feeLineOf, staffId: ctx.actor.id, opKey: key, date, at });
@@ -417,7 +425,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         docNo: checkoutNo,
         tags: tagCodes,
         total,
-        payments: input.payments.map((p) => ({ method: p.method, amount: p.amount })),
+        payments: payments.map((p) => ({ method: p.method, amount: p.amount })),
+        ...(scan.scanOver.size ? { scanRefund: input.scanRefund } : {}),
         tickets: priced.map((r) => ({
           tagCode: r.tagCode,
           ticket: r.ticketName,
@@ -441,5 +450,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     });
     return checkoutId;
   });
+  // CX52：多扫自动原路退回的，提交以后去支付方退（没退成的每分钟再退）
+  if (overScanRefunds.length) await processRefunds(deps, overScanRefunds);
   return getCheckout(deps.sql, run.refId);
 }

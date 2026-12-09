@@ -8,14 +8,14 @@ import { companyReasonText } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { z } from 'zod';
-import { consumeCompanyGrant } from '../../auth/grants';
+import { consumeCompanyGrant, consumePayTxReuseGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, unprocessable } from '../../lib/errors';
 import { redeemCountCards } from '../count-cards';
 import { couponLines, redeemCoupon } from '../coupon-checkout';
 import type { MemberDiscountEntry } from '../member-discounts';
-import { assertManualScanPayAllowed, lockPayTxForUse, markPayTxUsed } from '../pay-terminal';
+import { assertManualScanPayAllowed, lockPayTxForUse, markPayTxUsed, refundOverScan } from '../pay-terminal';
 import { lockPlatformCode, redemptionOfCode } from '../platform-redemptions';
 import { assertNotVerified, lockVerificationForUse, markVerificationUsed } from '../platform-verify';
 import { chargeOnAccount } from '../receivables';
@@ -62,11 +62,39 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   if (payments.some((p) => 'hkd' in p && p.hkd && (p.method !== 'cash' || p.payTxId))) throw badRequest('只有现金能收港元');
   const payTxIds = payments.flatMap((p) => ('payTxId' in p && p.payTxId ? [{ method: p.method, id: p.payTxId }] : []));
   if (payTxIds.some((x) => x.method !== 'wechat' && x.method !== 'alipay')) throw badRequest('只有微信、支付宝能用扫码收款');
+  if (payments.some((p) => 'reuseGrantId' in p && p.reuseGrantId && !p.payTxId)) throw badRequest('挪用的授权只能跟扫码收款一起带');
   if (new Set(payTxIds.map((x) => x.id)).size !== payTxIds.length) throw badRequest('同一笔扫码收款不能登记两次');
   if (wallets.length && !can(actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收款');
   if (new Set(wallets.map((w) => w.memberId)).size !== wallets.length) throw badRequest('同一位会员的储值支付请合并为一笔');
   if (new Set(coupons.map((c) => `${c.platform}:${c.code}`)).size !== coupons.length) throw badRequest('同一张团购券不能登记两次');
   return { wallets, coupons, discounts, storeCoupons, memberDiscounts, countCards, onAccounts };
+}
+
+/**
+ * 收银台改版 CX52：多扫了（店主：收银员搞错的不能让客人再付一次）。收款合计超过要收的、多出的不超过扫码到账的那几笔时，
+ * 页面带上它看到的多扫金额（scanRefund），与服务端此刻算的一致才结：从最后几笔扫码里扣掉多出的部分、按要收的记，
+ * 多出的结账时原路退回（recordCheckoutPayments 的 scanOver）。对不上的拒绝（页面已过时）；不带的照旧按「收款合计多了」拒绝。
+ * 一笔扫码整笔都多了的，金额记成 0：不入账，整笔原路退回。
+ */
+export function absorbOverScan<P extends CheckoutPaymentInput>(payments: P[], due: number, declared: number | undefined): { payments: P[]; scanOver: Map<number, number> } {
+  const scanOver = new Map<number, number>();
+  if (declared === undefined) return { payments, scanOver };
+  const over = payments.reduce((s, p) => s + p.amount, 0) - due;
+  if (over !== declared) {
+    throw conflict('SCAN_REFUND_CHANGED', over > 0 ? `多扫的金额变了（现在多 ${formatYuan(over)}），请核对后重新确认` : '现在没有多扫的了，请核对后重新确认', { over: Math.max(0, over) });
+  }
+  let left = over;
+  const out = [...payments];
+  for (let i = out.length - 1; i >= 0 && left > 0; i--) {
+    const p = out[i]!;
+    if (!('payTxId' in p) || !p.payTxId) continue;
+    const take = Math.min(left, p.amount);
+    scanOver.set(p.payTxId, take);
+    out[i] = { ...p, amount: p.amount - take };
+    left -= take;
+  }
+  if (left > 0) throw unprocessable('NOT_SETTLED', `多出的 ${formatYuan(left)} 不是扫码收的，不能自动原路退：请核对现金、刷卡这几笔`, { total: due, paid: due + over });
+  return { payments: out, scanOver };
 }
 
 /** 收款合计必须等于应收（手牌结账与桌台结账共用） */
@@ -118,6 +146,9 @@ export async function recordCheckoutPayments(
     heldCoupons?: ReadonlyMap<number, number>;
     /** 补录纸质单、演示数据补的历史单：不管扫码通道此刻正不正常（CX74 只管当场收款） */
     skipScanGate?: boolean;
+    /** CX52：多扫的部分（交易编号 → 原路退回多少，absorbOverScan 算的）；写好的待退记录放进 overScanRefunds，提交以后去支付方退 */
+    scanOver?: ReadonlyMap<number, number>;
+    overScanRefunds?: number[];
   },
 ) {
   // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开；通道故障时自动放开）。在结账的事务里、操作编号核对之后：
@@ -274,11 +305,29 @@ export async function recordCheckoutPayments(
       continue;
     }
     if (p.payTxId) {
-      const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, { provider: p.method, amountCents: p.amount });
-      await tx`
-        INSERT INTO checkout_payments (checkout_id, method, amount, ref, pay_tx_id)
-        VALUES (${a.checkoutId}, ${p.method}, ${p.amount}, ${providerTradeNo}, ${p.payTxId})`;
+      const over = a.scanOver?.get(p.payTxId) ?? 0;
+      // CX54：结账扫的只回原来的手牌（桌），挪去结别的要带当场授权
+      const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, {
+        provider: p.method,
+        amountCents: p.amount + over,
+        kind: 'checkout',
+        target: {
+          visitIds: a.companyScope?.visitIds ?? [],
+          tableSessionIds: a.companyScope?.tableSessionIds ?? [],
+          docNo: a.checkoutNo,
+          date: a.date,
+          actor: a.ctx.actor,
+          ...(p.reuseGrantId ? { reuse: { grantId: p.reuseGrantId, consume: consumePayTxReuseGrant } } : {}),
+        },
+      });
+      // CX52：整笔都多了的不记收款、整笔原路退回；照样记成这张结账单用掉的（不再出现在「扫码到账未结」里）
+      if (p.amount > 0) {
+        await tx`
+          INSERT INTO checkout_payments (checkout_id, method, amount, ref, pay_tx_id)
+          VALUES (${a.checkoutId}, ${p.method}, ${p.amount}, ${providerTradeNo}, ${p.payTxId})`;
+      }
       await markPayTxUsed(tx, p.payTxId, 'checkout', a.checkoutId, a.ctx.actor.id);
+      if (over > 0) a.overScanRefunds?.push(await refundOverScan(tx, { txId: p.payTxId, amountCents: over, staffId: a.ctx.actor.id, checkoutNo: a.checkoutNo, date: a.date }));
       continue;
     }
     await tx`

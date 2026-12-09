@@ -32,6 +32,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl, type useRoomAction } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { extendPrice, stateTargets } from './roomDeskMerge';
+import { fitsParty, occupancyText } from './roomDeskCrm';
 import {
   askNote,
   askTag,
@@ -754,41 +755,81 @@ export function useRoomOps(c: RoomOpsCtx) {
     }
   };
 
-  /** F7 换房：柚子现在整间换、只能换到同一房型的空房（单独换一位、跨房型、进有人的房暂未开放） */
+  /**
+   * F7 换房：同一房型（店主 2026-12-08 CRM 房态 P01 需求 1：房里几位的可以只换一位，去同房型的空房或还有位置的在用房间；
+   * 整间换去的空房要放得下这几位——按核定人数拦开着时，服务端同样核对）。钟和计时不变；跨房型暂未开放
+   */
   const move = async (r: Room) => {
     if (!c.can('technician.dispatch')) return no('换房要「钟房派钟」权限');
     if (r.status !== 'in_use' || !isServiceRoom(r) || !r.guests.length) return no(`${roomName(r)}现在没有客人在做项目，不用换房`);
+    let one: Room['guests'][number] | null = null;
     if (r.guests.length > 1) {
       const all = await kit.askFor({
         title: `换房 · ${roomName(r)}`,
         prompt: `房里有 ${r.guests.length} 位`,
         options: [
           { label: '全部一起换', sub: '钟和计时不变', value: 'all' },
-          { label: '只换一位', sub: '暂未开放', value: 'one' },
+          { label: '只换一位', sub: '选哪一位，钟和计时不变；去同房型的空房或还有位置的房间', value: 'one' },
         ],
       });
-      if (all === 'one') return no('单独换一位暂未开放', '现在只能整间一起换');
-      if (all !== 'all') return;
+      if (all !== 'all' && all !== 'one') return;
+      if (all === 'one') {
+        if (r.merged.length > 1) return no(`${roomName(r)}和别的房间并着`, '先拆开并房，再单独换一位');
+        const who = await kit.askFor({
+          title: `只换一位 · ${roomName(r)}`,
+          prompt: '换哪一位？刷手牌或按序号',
+          options: r.guests.slice(0, 9).map((g) => ({
+            label: `手牌 ${g.tagCode}`,
+            sub:
+              openSessionsOf({ ...r, guests: [g] })
+                .map((x) => `${x.s.itemName} · ${x.s.techNo} 号`)
+                .join('、') || (g.pending ? `候排 · ${g.pending.itemName}` : ''),
+            value: String(g.visitId),
+          })),
+          placeholder: '手牌',
+        });
+        if (!who) return;
+        one = r.guests.find((g) => String(g.visitId) === who) ?? r.guests.find((g) => g.tagCode.toUpperCase() === normalizeTagCode(who)) ?? null;
+        if (!one) return no(`手牌「${who}」不在${roomName(r)}`);
+      }
     }
+    const movers = one ? [one] : r.guests;
+    const check = c.board?.capacityCheck !== false;
     const same = (x: Room) => x.categoryKey === r.categoryKey && (x.categoryKey !== OTHER_CATEGORY_KEY || x.businessType === r.businessType);
     // 1206-05：客人还没做完的项目（含候排的）都要能在那间做；留给了排队等房的别的客人的不列（服务端同样核对）
-    const openItems = [...openSessionsOf(r).map((x) => x.s.itemId), ...r.guests.flatMap((g) => (g.pending ? [g.pending.itemId] : []))].map(itemOf);
-    const ours = new Set(r.guests.map((g) => g.visitId));
+    const openItems = [...openSessionsOf({ ...r, guests: movers }).map((x) => x.s.itemId), ...movers.flatMap((g) => (g.pending ? [g.pending.itemId] : []))].map(itemOf);
+    const ours = new Set(movers.map((g) => g.visitId));
     const fits = (x: Room) => openItems.every((i) => fitsItem(i, x)) && !(heldFor(c.board?.waits, x) && !ours.has(heldFor(c.board?.waits, x)!.visitId));
-    const targets = c.rooms.filter((x) => x.kind === 'service' && x.spaceId !== r.spaceId && (x.status === 'free' || x.status === 'booked') && same(x) && fits(x));
-    if (!targets.length) return no(`没有同类的空房可以换`, '柚子现在只能换到同一房型的空房；项目配了能在哪些房间做的，只列那几间');
+    const room = (x: Room) => x.status === 'free' || x.status === 'booked' || (!!one && x.status === 'in_use' && x.merged.length <= 1 && !x.usage && !x.hotel);
+    const seats = (x: Room) => fitsParty(x, movers.length, check);
+    const targets = c.rooms.filter((x) => x.kind === 'service' && x.spaceId !== r.spaceId && room(x) && same(x) && fits(x) && seats(x));
+    if (!targets.length)
+      return no(
+        `没有同类的${one ? '空房或有位置的房间' : '空房'}可以换`,
+        `只能换到同一房型${one ? '' : '的空房'}；放不下${movers.length > 1 ? `这 ${movers.length} 位` : ''}的（按核定人数）、项目做不了的不列`,
+      );
     const v = await kit.askFor({
-      title: `换房 · ${roomName(r)}`,
+      title: `换房 · ${one ? `手牌 ${one.tagCode} · ` : ''}${roomName(r)}`,
       prompt: '换去哪间？钟和计时不变',
-      options: targets.slice(0, 9).map((x) => ({ label: roomName(x), sub: [x.capacity ? `${x.capacity} 人间` : '', ROOM_STATUS_LABELS[x.status]].filter(Boolean).join(' · '), value: x.key })),
+      options: targets.slice(0, 9).map((x) => ({ label: roomName(x), sub: [occupancyText(x) ?? '', ROOM_STATUS_LABELS[x.status]].filter(Boolean).join(' · '), value: x.key })),
       placeholder: '房号',
     });
     if (!v) return;
     const to = targets.find((x) => x.key === v) ?? targets.find((x) => x.code.toUpperCase() === v.trim().toUpperCase());
-    if (!to) return no(`「${v}」不能去`, '只能换到同一房型的空房');
+    if (!to) return no(`「${v}」不能去`, one ? '只能换到同一房型的空房或还有位置的房间' : '只能换到同一房型的空房');
     // 选填的说明（照旧版换房框，R-8）
     const note = await askNote(kit, `换房 · ${roomName(r)} → ${roomName(to)}`, '为什么换，例如 空调不凉、客人要安静的');
     if (note === null) return;
+    if (one) {
+      const ok = await c.dispatchAct.run(
+        'move-guest',
+        { visitId: one.visitId, toSpaceId: to.spaceId, expectedVersion: r.version, note },
+        `换房（只换一位）手牌 ${one.tagCode}：${r.code} → ${to.code}${note ? `（${note}）` : ''}`,
+        to.spaceId!,
+      );
+      if (ok) say(`手牌 ${one.tagCode} 从${roomName(r)}换到${roomName(to)}`, `钟和计时不变；${roomName(r)}其余 ${r.guests.length - 1} 位照常`, to.key);
+      return;
+    }
     const ok = await c.dispatchAct.run('move', { toSpaceId: to.spaceId, expectedVersion: r.version, note }, `换房 ${r.code} → ${to.code}${note ? `（${note}）` : ''}`, to.spaceId!);
     if (ok) say(`${roomName(r)}换到${roomName(to)}`, `钟和计时不变；${roomName(r)}${openSessionsOf(r).some((x) => x.s.status !== 'waiting') ? '转待清' : '回到空闲'}`, to.key);
   };

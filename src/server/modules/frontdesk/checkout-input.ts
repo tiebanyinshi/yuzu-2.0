@@ -18,6 +18,8 @@ const CashPayment = z.object({
   ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
   /** 扫码收款（8.0.21 支付直连）：到账的那笔交易；入账时核对方式与金额，参考号记支付方单号。不带时不进入请求摘要 */
   payTxId: z.number().int().positive().optional(),
+  /** 收银台改版 CX54：这笔扫码原来是别的手牌（桌）的，挪来结这一次的当场授权（值班经理以上）。只能和 payTxId 一起带；不带时不进入请求摘要 */
+  reuseGrantId: z.uuid('挪用扫码收款的授权编号不对，请重新授权').optional(),
   /**
    * 港元现金（8.2.30，docs/V8230_CASHIER.md 第 1 节）：只有「现金」能带。客人实给的港元（港仙）与页面上看到的汇率；
    * 折成人民币不能少于这笔收款，多出来的找人民币。不带时不进入请求摘要
@@ -121,6 +123,8 @@ export const CheckoutInput = z.object({
   /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
   expectedTotal: cents('应收合计'),
   payments: z.array(Payment).max(10, '收款最多 10 笔').default([]),
+  /** 收银台改版 CX52：页面看到的多扫金额（收款里扫码到账的比要收的多出来的），与服务端算的一致才结，多出的原路退回。平时不带（不进请求摘要） */
+  scanRefund: z.number().int().positive().optional(),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
   /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间，门票按实际离店时间计算；平时不带 */
   backfill: BackfillInput,

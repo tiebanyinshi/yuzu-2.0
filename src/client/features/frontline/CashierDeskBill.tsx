@@ -426,6 +426,7 @@ export function CashierDeskBill({
                   total={due}
                   members={p?.members ?? []}
                   canWallet={can('consume.create') && !backfill.state.active}
+                  scanScope={{ visitIds }}
                   coupons={{
                     options: p?.storeCoupons ?? [],
                     check: async (code) => {

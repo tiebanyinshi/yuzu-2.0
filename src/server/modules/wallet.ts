@@ -660,7 +660,7 @@ export async function recharge(deps: Deps, raw: RechargeInputData, ctx: OpContex
     if (input.payTxId && input.paymentMethod !== 'wechat' && input.paymentMethod !== 'alipay') throw badRequest('只有微信、支付宝能用扫码收款');
     // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开，通道故障时自动放开）；补录的充值不管
     if (!input.payTxId && !options.history) await assertManualScanPayAllowed(tx, deps, [input.paymentMethod]);
-    const paymentRef = input.payTxId ? await lockPayTxForUse(tx, input.payTxId, { provider: input.paymentMethod, amountCents: input.paidAmount }) : input.paymentRef;
+    const paymentRef = input.payTxId ? await lockPayTxForUse(tx, input.payTxId, { provider: input.paymentMethod, amountCents: input.paidAmount, kind: 'recharge' }) : input.paymentRef;
     const docNo = await nextDocNo(tx, 'recharge', businessDate);
     const [row] = await tx<{ id: number }[]>`
         INSERT INTO recharges (doc_no, member_id, plan_id, plan_name, paid_amount, bonus_amount, payment_method,
