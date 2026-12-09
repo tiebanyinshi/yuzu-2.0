@@ -251,6 +251,9 @@ describe('差评附图（Codex 审查 #356：只限本店的差评）', () => {
     const img2 = await upload();
     await ctx.sql`UPDATE oa_attachments SET ref_type = 'cs_review', ref_id = ${other!.id}, bound_at = now() WHERE id = ${img2}`;
     expect((await view(img2)).statusCode).not.toBe(200);
+    // 上传的人也要过核对（strict）：挂到别的门店的差评上以后自己也看不到
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${img2}`, headers: { cookie: cs } })).statusCode).not.toBe(200);
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${img}`, headers: { cookie: cs } })).statusCode).toBe(200);
     expect((await ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${img2}/thumb`, headers: { cookie: kitchenStaff } })).statusCode).not.toBe(200);
   });
 });
