@@ -359,8 +359,18 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
       req.body,
     );
     const runId = await sql.begin(async (tx) => {
-      const [done] = await tx<{ id: number }[]>`SELECT id FROM gf_alloc_runs WHERE client_key = ${input.clientKey}`;
-      if (done) return Number(done.id);
+      // 同一编号原样重提拿回原来那一次；换了规则、来源或金额的拒绝（锁里核对内容，2026-12-09 同类排查）
+      const [done] = await tx<{ id: number; kind: string; ruleId: number; sourceDocId: number | null; amountCents: number }[]>`
+        SELECT id, kind, rule_id, source_doc_id, amount_cents FROM gf_alloc_runs WHERE client_key = ${input.clientKey}`;
+      if (done) {
+        const same =
+          done.kind === 'run' &&
+          Number(done.ruleId) === input.ruleId &&
+          (done.sourceDocId === null ? null : Number(done.sourceDocId)) === input.sourceDocId &&
+          Number(done.amountCents) === input.amountCents;
+        if (!same) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次分摊，请刷新页面后重新操作');
+        return Number(done.id);
+      }
       const [r] = await tx<{ version: number; splits: AllocSplit[] }[]>`
         SELECT r.version, v.splits FROM gf_alloc_rules r JOIN gf_alloc_rule_versions v ON v.rule_id = r.id AND v.version = r.version WHERE r.id = ${input.ruleId}`;
       if (!r) throw notFound('没有这条分摊规则');
@@ -378,8 +388,12 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const input = parse(z.object({ clientKey: uuid, reason: z.string().trim().min(2).max(200) }), req.body);
     const runId = await sql.begin(async (tx) => {
-      const [done] = await tx<{ id: number }[]>`SELECT id FROM gf_alloc_runs WHERE client_key = ${input.clientKey}`;
-      if (done) return Number(done.id);
+      const [done] = await tx<{ id: number; kind: string; reversesRunId: number | null; reason: string }[]>`
+        SELECT id, kind, reverses_run_id, reason FROM gf_alloc_runs WHERE client_key = ${input.clientKey}`;
+      if (done) {
+        if (done.kind !== 'reverse' || Number(done.reversesRunId) !== id || done.reason !== input.reason) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次冲正，请刷新页面后重新操作');
+        return Number(done.id);
+      }
       const [o] = await tx<{ ruleId: number; ruleVersion: number; sourceDocId: number | null; kind: string; amountCents: number; lines: { departmentId: number; cents: number }[] }[]>`
         SELECT rule_id, rule_version, source_doc_id, kind, amount_cents, lines FROM gf_alloc_runs WHERE id = ${id} FOR UPDATE`;
       if (!o) throw notFound('没有这次分摊');

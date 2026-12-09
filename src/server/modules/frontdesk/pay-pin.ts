@@ -29,7 +29,7 @@ import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { loadSettings } from '../settings';
-import { businessDate } from './common';
+import { businessDate, findKey, type FrontdeskOp } from './common';
 
 const PinField = z.string('请输 6 位消费密码').regex(PAY_PIN_RE, '消费密码是 6 位数字');
 
@@ -114,7 +114,7 @@ export type PinProofs = ReadonlyMap<number, string>;
  * 储值付款之前（事务外）逐位核对带来的密码：带了就核对（错了记次数、拒绝），没带的先放过——
  * 同一个操作编号原样重提时页面不再存密码，入账事务查过编号以后才决定要不要（assertPinInTx）
  */
-export async function verifyPayPins(deps: Deps, entries: readonly { memberId: number; pin?: string | undefined }[], at = new Date()): Promise<PinProofs> {
+async function verifyPayPins(deps: Deps, entries: readonly { memberId: number; pin?: string | undefined }[], at = new Date()): Promise<PinProofs> {
   const proofs = new Map<number, string>();
   for (const e of entries) {
     if (!e.pin) continue;
@@ -122,6 +122,23 @@ export async function verifyPayPins(deps: Deps, entries: readonly { memberId: nu
     if (v !== null) proofs.set(e.memberId, v);
   }
   return proofs;
+}
+
+/**
+ * 带操作编号的储值付款先核对密码（#332 之后验收报的 cashier-wallet-pin-rechecked-on-successful-replay）：
+ * 同一编号已经入账的原样重提，先按编号查回——查到了就不再核对带来的密码，改过密码、今天锁住了也照样拿回第一次的结果，
+ * 不记输错（runIdempotent 在事务里查回，不进 assertPinInTx）；编号属于另一笔或已作废的，照 findKey 原样拒绝。
+ * 收银结账、桌台结账、收押金、锁牌外出收预售都走这里
+ */
+export async function verifyPayPinsForOp(
+  deps: Deps,
+  op: { key: string; opType: FrontdeskOp; requestHash: string },
+  entries: readonly { memberId: number; pin?: string | undefined }[],
+  at = new Date(),
+): Promise<PinProofs> {
+  if (!entries.some((e) => e.pin)) return new Map();
+  if ((await findKey(deps.sql, op.key, op.opType, op.requestHash)) !== null) return new Map();
+  return verifyPayPins(deps, entries, at);
 }
 
 /**

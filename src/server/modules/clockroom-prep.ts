@@ -4,14 +4,17 @@
 //   · 每分钟的任务：过了截止还没到岗的处理一次——再叫一次号提醒（主播报终端会念），按门店规则标迟到，或自动上钟（从截止那一刻起计时）；
 //   · 过了截止才确认到岗的，规则是「提醒并标迟到」时也记迟到（任务没赶上那一分钟也不漏）。
 // 加锁与上钟同一顺序（docs/LOCKING.md 第 12 节）：技师队列锁 → 钟单行。
+// 标超时与「自动上钟」在同一个事务里（验收报的 pool-prep-autostart-lost-after-worker-interruption）：原来先提交超时标记、
+// 再另开事务上钟，两步之间中断了，钟单留在准备中、又因为标过超时不再被扫到，永远漏上钟、漏计时。
 
 import type { ClockroomRules } from '@shared/clockroom';
 import { prepMinutesFor } from '@shared/clockroom';
 import type { Sql, Tx } from '../db';
 import type { Deps } from '../lib/context';
+import { AppError } from '../lib/errors';
 import { forEachStore, currentStoreId } from '../lib/store-context';
 import { businessDate, setTxTimeouts } from './frontdesk';
-import { loadClockroomRules, lockQueue, lockSession, logEvent, startSession } from './clockroom';
+import { loadClockroomRules, lockQueue, lockSession, logEvent, startLocked } from './clockroom';
 import { recordCall, spokenRoom } from './clock-calls';
 import { creatorActor } from './room-center-queue';
 import { loadTechnicians } from './technicians';
@@ -32,7 +35,10 @@ export async function markPrepLateOnStart(tx: Tx, sessionId: number, at: Date) {
 
 type Due = { id: number; prepUntil: string; createdBy: number };
 
-/** 处理一张过了截止的准备中钟单；返回要不要接着自动上钟 */
+/**
+ * 处理一张过了截止的准备中钟单（一个事务）：标超时、记一笔；规则是「自动上钟」的在同一个事务里上钟。
+ * 中断了整笔回滚（没标超时），下一分钟照样扫到重来；返回处理了没有
+ */
 async function handleOverdue(deps: Pick<Deps, 'sql' | 'config'>, d: Due, now: Date): Promise<boolean> {
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -58,12 +64,20 @@ async function handleOverdue(deps: Pick<Deps, 'sql' | 'config'>, d: Due, now: Da
       businessDate: today,
       at: now,
     });
-    if (!autoStart) {
-      const t = (await loadTechnicians(tx, [s.technicianId])).get(s.technicianId);
-      const space = cur.spaceCode ? { code: cur.spaceCode, displayName: cur.spaceName } : null;
-      if (t) await recordCall(tx, { technician: t, sessionId: s.id, kind: 'manual', position: null, room: spokenRoom(space), businessDate: today, staffId, at: now });
+    if (autoStart) {
+      // 自动上钟：照「上钟」的核对与记法（startLocked），从截止那一刻起计时。上不了的（技师还在别的钟上、客人刚离店）
+      // 只撤回上钟这一步（保存点），超时标记照记、留在准备中由人处理，不再重试；别的错误整笔回滚，下一分钟重来
+      try {
+        await tx.savepoint(async (sp) => startLocked(sp, deps as Deps, s, await creatorActor(sp, staffId), new Date(cur.prepUntil!)));
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+      }
+      return true;
     }
-    return autoStart;
+    const t = (await loadTechnicians(tx, [s.technicianId])).get(s.technicianId);
+    const space = cur.spaceCode ? { code: cur.spaceCode, displayName: cur.spaceName } : null;
+    if (t) await recordCall(tx, { technician: t, sessionId: s.id, kind: 'manual', position: null, room: spokenRoom(space), businessDate: today, staffId, at: now });
+    return true;
   });
 }
 
@@ -75,20 +89,16 @@ export async function sweepPrepOverdue(deps: Pick<Deps, 'sql' | 'config'>, now =
       SELECT id, prep_until, created_by FROM technician_sessions
       WHERE status = 'waiting' AND prep_until IS NOT NULL AND prep_overdue_at IS NULL AND prep_until <= ${now} AND store_id = ${currentStoreId()}
       ORDER BY id LIMIT 200`;
+    // 一张出错（整笔回滚、下一分钟重来）不耽误后面的；处理完再把第一个错误抛给任务记日志
+    let failed: unknown = null;
     for (const d of due) {
-      if (!(await handleOverdue(deps, d, now))) {
-        n += 1;
-        continue;
-      }
-      // 自动上钟：照「上钟」的核对与记法（技师还在别的钟上等就不上，留在准备中，由人处理）；从截止那一刻起计时
       try {
-        const actor = await deps.sql.begin((tx) => creatorActor(tx, Number(d.createdBy)));
-        await startSession(deps as Deps, Number(d.id), { actor, at: new Date(d.prepUntil) });
-      } catch {
-        // 上不了（技师还在别的钟上、客人刚离店）：已记下超时处理，不再重试
+        if (await handleOverdue(deps, d, now)) n += 1;
+      } catch (e) {
+        failed ??= e;
       }
-      n += 1;
     }
+    if (failed !== null) throw failed;
   });
   return n;
 }

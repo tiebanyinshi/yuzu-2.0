@@ -631,22 +631,30 @@ export async function startSession(deps: Deps, id: number, ctx: OpContext) {
     await lockQueue(tx);
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
-    if (s.status !== 'waiting') throw conflict('SESSION_NOT_WAITING', `钟单 ${s.sessionNo} 已${s.status === 'serving' ? '上钟' : '结束'}，请刷新`);
-    // 8.2.37 第五项：房态中心派出的钟要技师到房核对手牌（「到房核对」），核对通过才开始计时；这里不能直接上钟
-    if (s.tagCheck && !s.tagCheckedAt) throw conflict('TAG_CHECK_REQUIRED', `钟单 ${s.sessionNo} 要技师到房与客人核对手牌后才能开始计时：请点「到房核对」`);
-    const [v] = await tx<{ status: string; visitNo: string }[]>`SELECT status, visit_no FROM visits WHERE id = ${s.visitId}`;
-    if (v!.status !== 'open') throw conflict('VISIT_CLOSED', `来访 ${v!.visitNo} 已离店，不能再上钟`);
-    await closeStale(tx, deps, s.technicianId, ctx.actor, at);
-    const [other] = await tx<{ sessionNo: string }[]>`
-      SELECT session_no FROM technician_sessions WHERE technician_id = ${s.technicianId} AND status = 'serving' AND id <> ${s.id}`;
-    if (other) throw conflict('TECHNICIAN_BUSY', `这位技师还在钟单 ${other.sessionNo} 上，请先下钟`);
-    await tx`UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${ctx.actor.id} WHERE id = ${s.id}`;
-    await markPrepLateOnStart(tx, s.id, at);
-    await logEvent(tx, { technicianId: s.technicianId, sessionId: s.id, kind: 'start', staffId: ctx.actor.id, businessDate: await businessDate(tx, deps, at), at });
-    // 实时位置（v0.7.17）：技师与客人在钟单记的房间
-    await locateSession(tx, s.id, 'session_start', { at, staffId: ctx.actor.id });
+    await startLocked(tx, deps, s, ctx.actor, at);
   });
   return clockroomBoard(deps.sql, deps);
+}
+
+/**
+ * 上钟（已拿技师队列锁、已锁这张钟单）：核对、开始计时、记事件与位置。
+ * 泡池准备超时「自动上钟」在标记超时的同一个事务里调（clockroom-prep.ts），中断了整笔回滚、下一分钟重来
+ */
+export async function startLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at: Date) {
+  if (s.status !== 'waiting') throw conflict('SESSION_NOT_WAITING', `钟单 ${s.sessionNo} 已${s.status === 'serving' ? '上钟' : '结束'}，请刷新`);
+  // 8.2.37 第五项：房态中心派出的钟要技师到房核对手牌（「到房核对」），核对通过才开始计时；这里不能直接上钟
+  if (s.tagCheck && !s.tagCheckedAt) throw conflict('TAG_CHECK_REQUIRED', `钟单 ${s.sessionNo} 要技师到房与客人核对手牌后才能开始计时：请点「到房核对」`);
+  const [v] = await tx<{ status: string; visitNo: string }[]>`SELECT status, visit_no FROM visits WHERE id = ${s.visitId}`;
+  if (v!.status !== 'open') throw conflict('VISIT_CLOSED', `来访 ${v!.visitNo} 已离店，不能再上钟`);
+  await closeStale(tx, deps, s.technicianId, actor, at);
+  const [other] = await tx<{ sessionNo: string }[]>`
+    SELECT session_no FROM technician_sessions WHERE technician_id = ${s.technicianId} AND status = 'serving' AND id <> ${s.id}`;
+  if (other) throw conflict('TECHNICIAN_BUSY', `这位技师还在钟单 ${other.sessionNo} 上，请先下钟`);
+  await tx`UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${actor.id} WHERE id = ${s.id}`;
+  await markPrepLateOnStart(tx, s.id, at);
+  await logEvent(tx, { technicianId: s.technicianId, sessionId: s.id, kind: 'start', staffId: actor.id, businessDate: await businessDate(tx, deps, at), at });
+  // 实时位置（v0.7.17）：技师与客人在钟单记的房间
+  await locateSession(tx, s.id, 'session_start', { at, staffId: actor.id });
 }
 
 /**

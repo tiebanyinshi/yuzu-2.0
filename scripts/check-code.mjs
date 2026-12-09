@@ -6,6 +6,8 @@
 //   4. 名词统一（8.1.15，docs/CONVENTIONS.md「名词」）：菜卖完写「沽清」，不写「估清」（页面、提示、导出、用例、注释都一样）。
 //   5. 点按热区 .tap 的元素自己要是定位元素（styles.css 里 .tap::after 是 absolute 的外扩层）：同一串样式里带 relative / absolute / sticky / fixed。
 //      没带的在触屏上（平板、商米）外扩层按最近的定位祖先铺开，盖住整列、别的按钮点不到（8.4.5 后厨格子，CI 平板竖屏用例点不到；VERIFICATION 第 6 节）。
+//   6. 锁里按操作编号查到就返回、不核对内容（2026-12-09 验收 P1；VERIFICATION 第 6 节）：服务端事务里 tx`SELECT 一列 FROM … WHERE client_key = …`
+//      紧跟「查到了就 return」的不许，要连请求摘要或关键字段一起取出来比，不一样的拒绝。
 // 第 1 条顺带就是类型检查（CI 里不再单独跑一遍 npm run typecheck）：编译器没跑完——被信号终止（内存不够被系统杀掉）、
 // 退出码不是 0 却一条诊断也没有——算检查没做完，照样不过，不当成「没查出问题」。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 的 classify 认作小程序线自己的）不查，由小程序线决定什么时候接上。
@@ -114,6 +116,53 @@ export function floatingQueries(fileName, code) {
   return found;
 }
 
+/**
+ * 6. 锁里按操作编号查到就返回、不核对内容（验收 commission-confirm-concurrent-replay-different-amount，2026-12-09）：
+ * 事务里 tx`SELECT 一列 FROM … WHERE client_key = ${…}`，紧跟着「查到了就 return」。锁外的核对看不见同时到的那一笔，
+ * 锁里这一次才是真核对；只取一列（编号）没法比内容，同一个编号换了内容（金额、对象、动作）也拿回原来那一行、返回成功。
+ * 改成连内容（请求摘要或关键字段）一起取出来比，不一样的拒绝（409）。返回 [{ line, text }]
+ */
+export function keyHitsWithoutCompare(fileName, code) {
+  const src = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true);
+  const found = [];
+  const keyLookup = (init) => {
+    let e = init;
+    while (e && (ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e))) e = e.expression;
+    if (!e || !ts.isTaggedTemplateExpression(e) || !ts.isIdentifier(e.tag) || e.tag.text !== 'tx') return null;
+    const t = e.template;
+    const head = ts.isNoSubstitutionTemplateLiteral(t) ? t.text : t.head.text;
+    const m = head.match(/^\s*SELECT\s+([\w.]+)\s+FROM\s+(\w+)[\s\S]*\bclient_key\s*=\s*$/i);
+    return m ? `${m[2]}（只取 ${m[1]}）` : null;
+  };
+  const returnsOnHit = (st, name) => {
+    if (!st || !ts.isIfStatement(st) || st.elseStatement) return false;
+    let c = st.expression;
+    if (ts.isElementAccessExpression(c)) c = c.expression;
+    if (!ts.isIdentifier(c) || c.text !== name) return false;
+    const then = ts.isBlock(st.thenStatement) && st.thenStatement.statements.length === 1 ? st.thenStatement.statements[0] : st.thenStatement;
+    return ts.isReturnStatement(then);
+  };
+  const visit = (node) => {
+    const stmts = ts.isBlock(node) || ts.isSourceFile(node) ? node.statements : null;
+    if (stmts) {
+      stmts.forEach((st, i) => {
+        if (!ts.isVariableStatement(st) || st.declarationList.declarations.length !== 1) return;
+        const d = st.declarationList.declarations[0];
+        const what = d.initializer && keyLookup(d.initializer);
+        if (!what) return;
+        let name = null;
+        if (ts.isIdentifier(d.name)) name = d.name.text;
+        else if (ts.isArrayBindingPattern(d.name) && d.name.elements.length === 1 && ts.isBindingElement(d.name.elements[0]) && ts.isIdentifier(d.name.elements[0].name))
+          name = d.name.elements[0].name.text;
+        if (name && returnsOnHit(stmts[i + 1], name)) found.push({ line: src.getLineAndCharacterOfPosition(st.getStart()).line + 1, text: what });
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(src);
+  return found;
+}
+
 /** 3. 一份源码里写成 import { type A, type B } 的（整句都是类型；跨几行的也算） */
 export function inlineTypeImports(code, fileName = 'x.ts') {
   const src = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true);
@@ -188,6 +237,7 @@ function main() {
   const taps = [];
   const grades = techGrades();
   const staleGrades = [];
+  const keyHits = [];
   for (const dir of ['src', 'tests', 'e2e', 'e2e-canteen', 'scripts']) {
     let files = [];
     try {
@@ -200,6 +250,7 @@ function main() {
       if (isMpLine(rel)) continue;
       const code = readFileSync(file, 'utf8');
       if (rel.startsWith('src/server/')) for (const f of floatingQueries(rel, code)) floating.push(`${rel}:${f.line}  ${f.text}`);
+      if (rel.startsWith('src/server/')) for (const f of keyHitsWithoutCompare(rel, code)) keyHits.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of inlineTypeImports(code, rel)) typeImports.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of wrongTerms(code)) terms.push(`${rel}:${f.line}  ${f.text}`);
       if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of tapWithoutPosition(code)) taps.push(`${rel}:${f.line}  ${f.text}`);
@@ -207,6 +258,8 @@ function main() {
     }
   }
   if (floating.length) problems.push(`事务里没等结果的查询 ${floating.length} 处（前面加 await，或 return / 交给 Promise.all）：\n  ${floating.join('\n  ')}`);
+  if (keyHits.length)
+    problems.push(`锁里按操作编号查到就返回、不核对内容 ${keyHits.length} 处（连请求摘要或关键字段一起取出来比，不一样的 409；docs/VERIFICATION.md 第 6 节 2026-12-09）：\n  ${keyHits.join('\n  ')}`);
   if (typeImports.length) problems.push(`只用到类型的导入 ${typeImports.length} 处（改成 import type { … }）：\n  ${typeImports.join('\n  ')}`);
   if (taps.length) problems.push(`点按热区 .tap 没带定位 ${taps.length} 处（同一串样式里加 relative，见 styles.css 的 .tap）：\n  ${taps.join('\n  ')}`);
   if (staleGrades.length) problems.push(`用例里建技师用了已经没有的等级 ${staleGrades.length} 处（docs/VERIFICATION.md 第 6 节 2026-12-08）：\n  ${staleGrades.join('\n  ')}`);
@@ -216,7 +269,9 @@ function main() {
     console.error(`✗ 代码整洁检查没过：\n\n${problems.join('\n\n')}`);
     process.exit(1);
   }
-  console.log('✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、用例里的技师等级都还在（小程序线的目录不查）');
+  console.log(
+    '✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、用例里的技师等级都还在、锁里按操作编号查到的都核对了内容（小程序线的目录不查）',
+  );
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CheckoutCommissionLine, CommissionCallHistory, CommissionCallList, CommissionCallRow } from '@shared/clockroom';
 import { can } from '@shared/permissions';
-import { readSnapshot, type Db } from '../db';
+import { isUniqueViolation, readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
@@ -121,8 +121,10 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
     const lineId = parse(z.object({ lineId: z.coerce.number().int().positive() }), req.params).lineId;
     const input = parse(ConfirmInput, req.body);
     const store = currentStoreId();
-    const replay = async () => {
-      const [old] = await sql<{ id: number; billLineId: number; confirmedAmount: number; reason: string; previousId: number | null }[]>`
+    // 同一个操作编号：内容一样拿回原来那一行，不一样的拒绝。锁外先看一次（省得白算），锁里再看一次（并发同编号不同内容的第二笔
+    // 在锁里才看得见第一笔，验收报的 commission-confirm-concurrent-replay-different-amount）
+    const replay = async (db: Db) => {
+      const [old] = await db<{ id: number; billLineId: number; confirmedAmount: number; reason: string; previousId: number | null }[]>`
         SELECT id, bill_line_id, confirmed_amount::int AS confirmed_amount, reason, previous_id FROM commission_call_reviews WHERE client_key = ${input.clientKey}`;
       if (!old) return null;
       const same =
@@ -130,7 +132,7 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
       if (!same) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一次确认，请刷新后重试');
       return { id: Number(old.id) };
     };
-    const done = await replay();
+    const done = await replay(sql);
     if (done) return done;
     const date = await settledDateOf(sql, lineId);
     if (!date) throw notFound('这条明细没有结账或已反结账');
@@ -138,10 +140,10 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
     const line = (await withCommission(sql, await settledTechnicianLines(sql, date, date))).find((l) => Number(l.lineId) === lineId && l.sign > 0);
     if (!line?.call) throw badRequest('这条明细不是按分钟算的扩钟，不用确认');
     if (input.amount !== line.call.suggested && !input.reason) throw badRequest('金额与建议金额不同，请写原因');
-    const id = await sql.begin(async (tx) => {
+    const write = sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`commission_call:${lineId}`}, 0))`;
-      const again = await tx<{ id: number }[]>`SELECT id FROM commission_call_reviews WHERE client_key = ${input.clientKey}`;
-      if (again[0]) return Number(again[0].id);
+      const again = await replay(tx);
+      if (again) return again.id;
       const [last] = await tx<{ id: number }[]>`SELECT id FROM commission_call_reviews WHERE bill_line_id = ${lineId} ORDER BY id DESC LIMIT 1`;
       const lastId = last ? Number(last.id) : null;
       if (lastId !== input.previousId) throw conflict('COMMISSION_CALL_STALE', '这条扩钟提成刚被别人确认过，请刷新后再看');
@@ -164,6 +166,12 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
         ip: req.ip,
       });
       return Number(row!.id);
+    });
+    // 同一个编号同时提给两条明细（两把不同的锁）：唯一索引拦下后一笔，再按内容核对一次（不一样的 409）
+    const id = await write.catch(async (e: unknown) => {
+      const prior = isUniqueViolation(e, 'commission_call_reviews_client_key_uq') ? await replay(sql) : null;
+      if (prior) return prior.id;
+      throw e;
     });
     return { id };
   });

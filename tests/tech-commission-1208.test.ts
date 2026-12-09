@@ -209,6 +209,57 @@ describe('按分钟提成', () => {
     const [audit] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'commission_call_confirmed'`;
     expect(audit!.n).toBe(2);
   });
+
+  it('同一个操作编号并发提交不同内容：只记一笔，另一笔 409（验收 commission-confirm-concurrent-replay-different-amount）', async () => {
+    const seen = new Set<number>();
+    const pendingLine = async () => {
+      const v = await enter();
+      expect((await dispatch({ visitId: v, itemId: spa, tier: 'professional', technicianId: tech['63'], callType: 'call', expectedTotal: 39800 })).status).toBe(200);
+      await served((await sessionOf(v)).id, 60);
+      await pay(v);
+      const row = (await calls()).body.rows.find((r: { lineId: number; techNo: string; status: string }) => r.techNo === '63' && r.status === 'pending' && !seen.has(r.lineId));
+      seen.add(row.lineId);
+      return row.lineId as number;
+    };
+    const confirm = (lineId: number, clientKey: string, amount: number) =>
+      api(ctx.app, ctx.owner, 'POST', `/api/admin/technicians/commission/calls/${lineId}/confirm`, { clientKey, amount, reason: '并发核对', previousId: null });
+    /** 先把这几条明细的锁拿住，等两笔请求都过了锁外的核对、排在锁后面再放 */
+    const race = async (lineIds: number[], fire: () => Promise<{ status: number; body: { id?: number; error?: { code: string } } }[]>) => {
+      const conn = await ctx.sql.reserve();
+      await conn.unsafe('BEGIN');
+      for (const id of lineIds) await conn`SELECT pg_advisory_xact_lock(hashtextextended(${`commission_call:${id}`}, 0))`;
+      const both = fire();
+      for (let i = 0; ; i++) {
+        const [w] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'`;
+        if (w!.n >= 2) break;
+        if (i > 200) throw new Error('两笔请求没排到锁后面');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await conn.unsafe('ROLLBACK');
+      conn.release();
+      return (await both).sort((a, b) => a.status - b.status);
+    };
+    const count = async (key: string) => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM commission_call_reviews WHERE client_key = ${key}`)[0]!.n;
+
+    // 同一条明细、同一个编号、两个金额：后一笔在锁里才看见前一笔，按内容核对拒绝（原来拿回前一笔的编号、双返 200）
+    const a = await pendingLine();
+    const k1 = randomUUID();
+    const [ok, clash] = await race([a], () => Promise.all([confirm(a, k1, 15000), confirm(a, k1, 16000)]));
+    expect([ok!.status, clash!.status]).toEqual([200, 409]);
+    expect(clash!.body.error!.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(await count(k1)).toBe(1);
+    const [stored] = await ctx.sql<{ id: number }[]>`SELECT id FROM commission_call_reviews WHERE client_key = ${k1}`;
+    expect(Number(stored!.id)).toBe(ok!.body.id);
+
+    // 两条明细、同一个编号（两把不同的锁）：唯一索引拦下后一笔，按内容核对拒绝，不报 500
+    const b = await pendingLine();
+    const c = await pendingLine();
+    const k2 = randomUUID();
+    const [ok2, clash2] = await race([b, c], () => Promise.all([confirm(b, k2, 11400), confirm(c, k2, 11400)]));
+    expect([ok2!.status, clash2!.status]).toEqual([200, 409]);
+    expect(clash2!.body.error!.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(await count(k2)).toBe(1);
+  });
 });
 
 describe('点钟、加钟的新默认（TK9）', () => {

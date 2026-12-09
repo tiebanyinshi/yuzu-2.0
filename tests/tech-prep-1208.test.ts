@@ -216,6 +216,37 @@ describe('泡池准备期（第 2 批）', () => {
     expect((await rules({ prepOverdue: 'late' })).status).toBe(200);
   });
 
+  it('自动上钟中途断了整笔回滚，不留「标了超时却没上钟」的钟单，下一分钟照样从截止起上钟（验收 pool-prep-autostart-lost-after-worker-interruption）', async () => {
+    expect((await rules({ prepOverdue: 'start' })).status).toBe(200);
+    const c = await enter();
+    await dispatch({ visitId: c, itemId: pool, technicianId: tech['71'], expectedTotal: 8800, prep: true });
+    const sc = await sessionOf(c);
+    await overdue(sc.id, 4);
+    const due = (await rowOf(sc.id)).prepUntil!;
+    // 模拟上钟那一步中途断掉（进程被杀、连接断开）：数据库把这张钟单改成上钟时报错
+    const id = Number(sc.id);
+    await ctx.sql.unsafe(`CREATE OR REPLACE FUNCTION test_break_prep_start() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated interruption'; END $$`);
+    await ctx.sql.unsafe(
+      `CREATE TRIGGER test_break_prep_start BEFORE UPDATE ON technician_sessions FOR EACH ROW WHEN (NEW.id = ${id} AND NEW.status = 'serving') EXECUTE FUNCTION test_break_prep_start()`,
+    );
+    try {
+      await expect(sweepPrepOverdue({ sql: ctx.sql, config: ctx.config })).rejects.toThrow(/simulated interruption/);
+      const mid = await rowOf(sc.id);
+      expect(mid.status).toBe('waiting');
+      expect(mid.prepOverdueAt).toBeNull(); // 没留下超时标记：下一分钟还扫得到
+    } finally {
+      await ctx.sql.unsafe(`DROP TRIGGER IF EXISTS test_break_prep_start ON technician_sessions`);
+      await ctx.sql.unsafe(`DROP FUNCTION IF EXISTS test_break_prep_start()`);
+    }
+    await sweepPrepOverdue({ sql: ctx.sql, config: ctx.config });
+    const rc = await rowOf(sc.id);
+    expect(rc.status).toBe('serving');
+    expect(rc.prepOverdueAt).not.toBeNull();
+    expect(Date.parse(rc.startedAt!)).toBe(Date.parse(due));
+    await release(sc.id);
+    expect((await rules({ prepOverdue: 'late' })).status).toBe(200);
+  });
+
   it('作废了的准备中钟单不再处理', async () => {
     const a = await enter();
     await dispatch({ visitId: a, itemId: pool, technicianId: tech['72'], expectedTotal: 8800, prep: true });
