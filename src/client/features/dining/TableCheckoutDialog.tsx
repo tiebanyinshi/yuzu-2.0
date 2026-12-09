@@ -24,6 +24,8 @@ import { Button, Notice, Skeleton, Textarea } from '../../components/ui';
 import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
 import { PaymentsSection, usePayRows } from '../frontdesk/payments';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { usePinPrompt, withPins } from '../frontline/deskMember';
+import { useToast } from '../../components/Toast';
 import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
@@ -64,6 +66,7 @@ export function TableCheckoutDialog({
   const [result, setResult] = useState<CheckoutDetail | null>(null);
   const shiftReady = useShiftReady(open);
   const preview = useTableCheckoutPreview(selected, open && !result);
+  const pinPrompt = usePinPrompt(useToast());
   const op = useFrontdeskOp<CheckoutDetail>({
     type: 'table_checkout',
     visitId: null,
@@ -137,13 +140,18 @@ export function TableCheckoutDialog({
     if (!ready || !p) return;
     const ids = p.sessions.map((s) => s.sessionId);
     const tagCodes = p.sessions.map((s) => `桌 ${s.tableName}`);
+    const payments = pay.payments();
+    // 收银台改版 CX61：储值那几笔先请客人输消费密码；密码只随这一次发出，不存进待确认记录
+    const pins = await pinPrompt.askPins(payments);
+    if (!pins) return;
     const detail = await op.submit((key) => ({
       url: '/api/dining/tables/checkout',
+      transient: withPins(pins),
       body: {
         clientKey: key,
         sessionIds: ids,
         expectedTotal: total!,
-        payments: pay.payments(),
+        payments,
         ...(pay.overScan > 0 ? { scanRefund: pay.overScan } : {}),
         note: note.trim(),
         ...(short > 0 && topUp ? { minSpendTopUp: true } : {}),
@@ -233,6 +241,7 @@ export function TableCheckoutDialog({
         </>
       }
     >
+      {pinPrompt.node /* 储值付款问消费密码（收银台改版 CX61） */}
       <PendingPanel op={op} onResolved={(d) => setResult(d)} />
       <div className="space-y-4" data-testid="table-checkout">
         <ShiftGate action="结账" />

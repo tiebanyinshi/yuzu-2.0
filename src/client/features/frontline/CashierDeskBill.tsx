@@ -43,6 +43,7 @@ import { openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
+import { CashierMemberActs } from './cashierDeskMember';
 import { stayText, type useBoard, type useCheckout, type useCheckoutPreview, type useCheckouts, type useRefreshFrontdesk, type useVisit } from '../frontdesk/queries';
 
 /** 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏上面多出收款要确认的几块 */
@@ -468,6 +469,8 @@ export function CashierDeskBill({
                 {v.member.status === 'frozen' && <span className="ml-1 font-bold text-clay">已冻结</span>}
               </span>
             )}
+            {/* 收银台改版 ⑦：设 / 改消费密码（CX63）、撤下会员（CX66） */}
+            {open && stream.memberActs && <CashierMemberActs v={v} acts={stream.memberActs} />}
             {/* 会员条（I14 / I15）：可用储值（已扣到期赠金、加回押着的储值押金）、今日额度，滴卡就写明够不够这一单 */}
             {open && mateStream.mine && <MemberPayStrip d={mateStream.mine} due={stream.dueShown} onRecharge={stream.recharge} />}
             <span className="num text-[12.5px] text-ink-3">

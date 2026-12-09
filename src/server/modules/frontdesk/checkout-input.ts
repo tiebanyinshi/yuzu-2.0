@@ -42,6 +42,11 @@ const WalletPayment = z.object({
   amount: positiveCents('储值支付金额'),
   /** 员工确认时看到的本金 / 赠金扣款构成 */
   expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }, '缺少确认时的扣款构成，请重新核对'),
+  /** 收银台改版 CX61：这位会员设了消费密码时客人输的 6 位密码（不进请求摘要、页面不存进待确认记录） */
+  pin: z
+    .string()
+    .regex(/^\d{6}$/, '消费密码是 6 位数字')
+    .optional(),
 });
 const CouponPayment = z.object({
   method: z.literal('coupon'),

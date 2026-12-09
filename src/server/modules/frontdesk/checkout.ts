@@ -57,6 +57,8 @@ import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } 
 import { lineDiscountsOf } from './line-discount-read';
 import { prepayQuote } from './prepay';
 import { derivedKey, insertDeposit, settleDepositsAtCheckout } from './tag-deposits';
+import { assertPayByTogether } from './pay-by';
+import { verifyPayPins, walletPinsOf, withoutPins } from './pay-pin';
 import { applyTicketDiscount, ticketDiscountsAtCheckout } from './ticket-line-discount';
 import { applyVisitTicket, assertTicketWindow, resolveTicketType } from './tickets';
 
@@ -129,7 +131,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   }
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(payload);
+  // 收银台改版 CX61：储值的消费密码不进请求摘要（同一笔原样重提，页面不存密码）
+  const requestHash = hashRequest({ ...payload, payments: withoutPins(payload.payments) });
+  // CX61：带了密码的先核对（事务外：scrypt 要几十毫秒；错了在自己的短事务里记次数），入账时锁住会员以后再核对要不要
+  const pinProofs = await verifyPayPins(deps, walletPinsOf(input.payments), ctx.at ?? new Date());
   // 收款开始处理时经办人所在的班次：入账前这个班次已交班则整笔拒绝（见 shifts.ts lockPaymentShift）
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   // 会员到期的赠金先单独作废并提交（与会员消费一致），入账时核对的余额不含到期赠金
@@ -158,6 +163,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       if (v.groupId !== p.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
     }
     const locked = new Map(ids.map((id) => [id, lockedAll.get(id)!]));
+    // 收银台改版 CX49：代付的两张一起离场（被代付的只能和付钱的那张一起结）
+    await assertPayByTogether(tx, ids, stayIds);
     // CX12：留下的每张按此刻的全额先付（与结账同一套算法；页面看到的对不上就是过时了）
     for (const st of stays) {
       const q = await prepayQuote(deps, st.visitId, ctx.at ?? new Date(), tx);
@@ -429,6 +436,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       overScanRefunds,
       stayScan: peeled.scanExtra,
       stayVisitIds: stayIds,
+      pinProofs,
     });
     // CX12：留下的每张各记一笔「预付当前消费」，写付款人；扫码的那几笔记下是哪笔扫码的钱、在这张结账单里收的（CX13 退钱原路退回付款人）
     const stayRecords: { tagCode: string; amount: number; depositIds: number[] }[] = [];

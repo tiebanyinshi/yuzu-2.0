@@ -2,7 +2,8 @@
 // 和日结「异常与提醒」里原来那几类一样，按营业日一笔一行列出来，带上经办人（CX71 按收银员分一节）。
 //   · 只读、不锁行，在日结的只读快照里跟着 computeSettlement 一起算；都按当前门店。
 //   · 作废了的（团购券作废、挂账作废、自动抹零在反结账时撤下……）照样列出、写「已作废」，金额记空（不算进合计）。
-//   · 还没做出来的几类（撤下会员、预授权、经理授权按手机号挂会员、没入账的钱挪作他用）随各自那一批加；新建协议单位是 CX75（③b）。
+//   · 还没做出来的几类（预授权、没入账的钱挪作他用）随各自那一批加；新建协议单位是 CX75（③b）；
+//     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
@@ -282,6 +283,64 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
               `结账多扫${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`}，自动原路退回（结账单 ${p.checkoutNo ?? ''}） · ${p.staffName ?? ''}`
             : `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
     });
+  }
+
+  // 收银台改版 ⑦（docs/CASHIER_REVAMP.md 第 13 节）：经理授权按手机号挂会员（CX62）、撤下会员（CX66）、会员管理页取消消费密码（CX65）
+  const memberOps = await db<
+    {
+      at: string;
+      action: string;
+      visitNo: string | null;
+      tagCode: string | null;
+      memberName: string | null;
+      memberNo: string | null;
+      reason: string;
+      approverName: string | null;
+      phoneLast4: string | null;
+      attachedByName: string | null;
+      staffName: string | null;
+    }[]
+  >`
+    SELECT a.created_at AS at, a.action, a.detail->>'visitNo' AS visit_no, a.detail->>'tagCode' AS tag_code, a.detail->>'memberName' AS member_name,
+           a.detail->>'memberNo' AS member_no, coalesce(a.detail->>'reason', '') AS reason, a.detail->>'approverName' AS approver_name,
+           a.detail->>'phoneLast4' AS phone_last4, a.detail->>'attachedByName' AS attached_by_name, s.display_name AS staff_name
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.business_date = ${date} AND a.store_id = ${sid()}
+      AND (a.action IN ('frontdesk_detach_member', 'member_pay_pin_cancel') OR (a.action = 'frontdesk_bind_member' AND a.detail->>'via' = 'phone_grant'))
+    ORDER BY a.id`;
+  for (const m of memberOps) {
+    const staff = m.staffName ?? '';
+    if (m.action === 'frontdesk_bind_member') {
+      out.push({
+        kind: 'member_phone_attach',
+        at: m.at,
+        docNo: m.visitNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `手牌 ${m.tagCode ?? ''} 按手机号挂会员「${m.memberName ?? ''}」（核对手机后 4 位 ${m.phoneLast4 ?? ''}） · 授权 ${m.approverName ?? ''} · ${staff}`,
+      });
+    } else if (m.action === 'frontdesk_detach_member') {
+      out.push({
+        kind: 'member_detach',
+        at: m.at,
+        docNo: m.visitNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `手牌 ${m.tagCode ?? ''} 撤下会员「${m.memberName ?? ''}」 · ${m.reason} · 挂的人 ${m.attachedByName ?? ''}${m.approverName ? ` · 授权 ${m.approverName}` : ''} · ${staff}`,
+      });
+    } else {
+      out.push({
+        kind: 'member_pin_cancel',
+        at: m.at,
+        docNo: m.memberNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `会员「${m.memberName ?? ''}」的消费密码取消了（储值付款不用密码，直到重新设） · ${m.reason} · ${staff}`,
+      });
+    }
   }
   return out;
 }

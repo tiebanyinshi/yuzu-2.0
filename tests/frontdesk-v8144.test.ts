@@ -35,7 +35,17 @@ const lookup = async (q: string) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as CashierMemberHit[];
 };
-const bind = (visitId: number, memberId: number, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${visitId}/member`, { memberId });
+/** 收银台改版 CX60：挂会员只认刷卡、扫码——给会员发一张卡（直接写库），按卡挂 */
+const cards = new Map<number, string>();
+const cardOf = async (memberId: number) => {
+  if (!cards.has(memberId)) {
+    const no = `V8144C${String(cards.size + 1).padStart(3, '0')}`;
+    await ctx.sql`INSERT INTO member_cards (card_no, member_id, issued_by, client_key, request_hash) VALUES (${no}, ${memberId}, ${ctx.ownerId}, ${randomUUID()}, 'test')`;
+    cards.set(memberId, no);
+  }
+  return cards.get(memberId)!;
+};
+const bind = async (visitId: number, memberId: number, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${visitId}/member`, { via: 'card', cardNo: await cardOf(memberId) });
 
 beforeAll(async () => {
   ctx = await setup();

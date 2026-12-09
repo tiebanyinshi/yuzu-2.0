@@ -10,12 +10,14 @@ import { useState } from 'react';
 import { normalizeTagCode, uniqueTagMatch, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { MemberSummary } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { memberProofOf } from './deskMember';
 import type { useCan } from '../../lib/session';
 import type { useToast } from '../../components/Toast';
 import type { Ask } from './cashierDeskModel';
 import type { NewCard } from './cashierDeskWallet';
 
-type Who = { id: number; name: string };
+/** proof：查会员时敲的是卡号或会员码（绑手牌时当刷卡、扫码用，CX60）；fresh：当场办的新卡 */
+type Who = { id: number; name: string; proof?: string; fresh?: boolean };
 
 /** 第一步什么都没敲就回车的值（命令栏里敲不出来）：新客办卡 */
 const NEW_GUEST = '\u0000new';
@@ -60,9 +62,9 @@ export function useCashierTopUp({
   const [pending, setPending] = useState<Who | null>(null);
   const allowed = can('recharge.create');
 
-  /** 找到会员以后打开充值框 */
-  const recharge = (m: Who) => {
-    setPending(m);
+  /** 找到会员以后打开充值框；fresh = 当场办的新卡（绑手牌时直接挂，CX60） */
+  const recharge = (m: Who, fresh = false) => {
+    setPending({ ...m, fresh });
     setRechargeId(m.id);
   };
 
@@ -109,7 +111,10 @@ export function useCashierTopUp({
       m = hit;
     }
     if (m.status === 'frozen') return void toast({ tone: 'error', title: `「${m.name}」的卡已冻结`, body: '解冻后再充值（会员工作台）' });
-    recharge({ id: m.id, name: m.name });
+    // 敲的是卡号、会员码的，绑手牌时当刷卡、扫码（CX60）；手机号、姓名查到的绑手牌时再请客人刷卡或扫码
+    const k = memberProofOf(term).kind;
+    setPending({ id: m.id, name: m.name, ...(k === 'card' || k === 'mp_code' ? { proof: term } : {}) });
+    setRechargeId(m.id);
   };
 
   /** 充值框关上以后：从右上角进来的，问绑到哪张手牌 */
@@ -127,7 +132,7 @@ export function useCashierTopUp({
     });
     if (!raw) return;
     const target = uniqueTagMatch(inStore, normalizeTagCode(raw));
-    if (!target?.visit) return void toast({ tone: 'error', title: `在店的手牌里没有「${raw}」`, body: '会员已经充好了；之后在那张手牌上按 F1 敲手机号记会员' });
+    if (!target?.visit) return void toast({ tone: 'error', title: `在店的手牌里没有「${raw}」`, body: '会员已经充好了；之后在那张手牌上按 F1 请客人刷卡或扫会员码' });
     const visit = target.visit;
     if (visit.memberId === m.id) {
       openTag(target);
@@ -141,17 +146,47 @@ export function useCashierTopUp({
       });
       if (ok !== 'yes') return;
     }
-    // 记到手牌在服务端是幂等的：结果不确定时原样再发一次确认（同 cashierDeskWallet 现场办卡）
-    const send = () => api.post(`/api/frontdesk/visits/${visit.id}/member`, { memberId: m.id });
-    try {
-      await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+    // 收银台改版 CX60：挂会员只认刷卡、扫码（当场办的新卡直接挂）。记到手牌在服务端是幂等的：结果不确定时原样再发一次确认
+    const bodyOf = (raw: string): Record<string, unknown> | null => {
+      const p = memberProofOf(raw);
+      return p.kind === 'card' ? { via: 'card', cardNo: p.cardNo } : p.kind === 'mp_code' ? { via: 'mp_code', code: p.code } : null;
+    };
+    const tryBind = async (body: Record<string, unknown>) => {
+      const send = () => api.post<VisitDetail>(`/api/frontdesk/visits/${visit.id}/member`, body);
+      const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
       refreshTeam([visit.id]);
       openTag(target);
-      toast({ tone: 'success', title: `会员「${m.name}」已绑到手牌 ${target.code}`, body: '储值、会员折扣、券按会员重新算' });
-    } catch (e) {
-      if (e instanceof UncertainError)
-        toast({ tone: 'error', title: `不确定绑到手牌 ${target.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就按 F1 敲手机号再记一次（重复记不会出错）` });
-      else toast({ tone: 'error', title: '充好了，但没绑到手牌上', body: `${errorMessage(e)}；在那张手牌上按 F1 敲手机号再记` });
+      toast({ tone: 'success', title: `会员「${r.member?.name ?? m.name}」已绑到手牌 ${target.code}`, body: '储值、会员折扣、券按会员重新算' });
+    };
+    let first = m.fresh ? { via: 'new_member', memberId: m.id } : m.proof ? bodyOf(m.proof) : null;
+    for (;;) {
+      if (!first) {
+        const swiped = await askFor({
+          title: '绑手牌',
+          prompt: `把「${m.name}」挂到手牌 ${target.code}：请客人刷会员卡或扫小程序会员码；都没带的按 Esc，之后在那张手牌上按 F1 敲手机号（要值班经理授权）`,
+          placeholder: '刷卡 / 扫会员码',
+          swipe: 'off',
+        });
+        if (!swiped?.trim()) return;
+        first = bodyOf(swiped.trim());
+        if (!first) {
+          toast({ tone: 'error', title: '挂会员只能刷会员卡或扫小程序会员码', body: '手机号、姓名查到的不能直接挂' });
+          continue;
+        }
+      }
+      try {
+        return await tryBind(first);
+      } catch (e) {
+        if (e instanceof UncertainError)
+          return void toast({
+            tone: 'error',
+            title: `不确定绑到手牌 ${target.code} 上没有`,
+            body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就按 F1 请客人刷卡或扫会员码（重复挂不会出错）`,
+          });
+        // 卡号、会员码认不出（或新卡不是本人刚办的）：再请客人刷一次
+        toast({ tone: 'error', title: '充好了，但没绑到手牌上', body: errorMessage(e) });
+        first = null;
+      }
     }
   };
 

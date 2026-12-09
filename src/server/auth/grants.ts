@@ -52,6 +52,7 @@ import {
 import { MAX_SURCHARGE_CENTS, riskGrantCovers, type CheckinRiskScope } from '@shared/frontdesk-risk';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyChargeScope } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
+import { detachNeedsGrant, MEMBER_DETACH_SELF_MINUTES } from '@shared/member-pin';
 import { can, type Duty, type Permission, type Role } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
@@ -417,13 +418,18 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
         }),
         rawScope,
       );
-      const [r] = await sql<{ status: string; tagCode: string; memberId: number | null; memberName: string | null }[]>`
-        SELECT v.status, h.code AS tag_code, v.member_id, m.name AS member_name
+      const [r] = await sql<{ status: string; tagCode: string; memberId: number | null; memberName: string | null; attachedAt: string; attachedBy: number }[]>`
+        SELECT v.status, h.code AS tag_code, v.member_id, m.name AS member_name,
+               coalesce(v.member_attached_at, v.checked_in_at) AS attached_at, coalesce(v.member_attached_by, v.checked_in_by) AS attached_by
         FROM visits v JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
         WHERE v.id = ${v.visitId} AND v.store_id = ${currentStoreId()}`;
       if (!r) throw notFound('来访记录不存在');
       if (r.status !== 'open') throw conflict('VISIT_CLOSED', '这位客人已经离店');
       if (!r.memberId) throw conflict('NO_MEMBER', '这张手牌上没有会员');
+      // 挂上的人 15 分钟内自己撤，不用授权（接待时就记的按开牌的人、开牌时间）
+      if (!detachNeedsGrant({ at: r.attachedAt, byId: Number(r.attachedBy) }, req.actor.id, Date.now())) {
+        throw conflict('GRANT_NOT_NEEDED', `会员是你 ${MEMBER_DETACH_SELF_MINUTES} 分钟内挂的，直接撤下，不用授权`);
+      }
       scope = { visitId: v.visitId, tagCode: r.tagCode, memberId: Number(r.memberId), memberName: r.memberName ?? '', reason: v.reason };
     } else if (input.purpose === 'member_phone') {
       if (!can(req.actor, 'member.write')) throw forbidden();

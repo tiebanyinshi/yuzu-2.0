@@ -30,6 +30,7 @@ import { consumeForDeposit, reverseForCheckout } from '../wallet';
 import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 import { assertDepositNotLocking } from './away-lock';
+import { assertPinInTx, PayPinField, verifyPayPins, type PinProofs } from './pay-pin';
 
 export const CollectDepositInput = z
   .object({
@@ -45,6 +46,8 @@ export const CollectDepositInput = z
     /** 8.3.28 I05：押金还是预付当前消费；8.3.39 I09：团队主牌预付（只收在团队的主手牌上、不能用储值）；谁付的 */
     kind: z.enum(['deposit', 'current_bill_prepay', 'group_master_prepay'], '押金种类不对').default('deposit'),
     payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
+    /** 收银台改版 CX61：储值扣的、会员设了消费密码时客人输的 6 位密码（不进请求摘要） */
+    pin: PayPinField,
   })
   .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对')
   // 团队主牌预付要抵最后一起结账的应收：储值扣的结账时退回原卡、不抵，所以只收现金类（8.3.39）
@@ -141,9 +144,11 @@ interface DepositRow {
 export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(CollectDepositInput, raw);
   if (input.method === 'wallet' && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收押金');
-  const { clientKey: key, kind, payerNote, ...payload } = input;
-  // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上
+  const { clientKey: key, kind, payerNote, pin, ...payload } = input;
+  // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上；消费密码不进摘要（CX61）
   const requestHash = hashRequest({ visitId, ...payload, ...(kind !== 'deposit' ? { kind } : {}), ...(payerNote ? { payerNote } : {}) });
+  // CX61：储值扣的先核对这张手牌上会员的消费密码（事务外）；入账时锁住会员以后再核对要不要
+  const pinProofs = input.method === 'wallet' ? await depositPinProofs(deps, visitId, pin, ctx) : undefined;
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key, opType: 'tag_deposit', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -151,11 +156,18 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
     if (kind === 'group_master_prepay') await assertTeamMaster(tx, visitId);
-    const id = await insertDeposit(tx, deps, { visit, input, key, shiftId, at, ctx });
+    const id = await insertDeposit(tx, deps, { visit, input, key, shiftId, at, ctx, pinProofs });
     await saveKey(tx, key, 'tag_deposit', requestHash, id, ctx.actor.id);
     return id;
   });
   return getVisit(deps.sql, visitId, deps.config.timezone);
+}
+
+/** 储值押金（CX61）：事务外核对这张手牌上此刻的会员带来的消费密码（收押金、锁牌外出收预售共用） */
+export async function depositPinProofs(deps: Deps, visitId: number, pin: string | undefined, ctx: OpContext): Promise<PinProofs | undefined> {
+  const [v] = await deps.sql<{ memberId: number | null }[]>`SELECT member_id FROM visits WHERE id = ${visitId} AND store_id = ${currentStoreId()}`;
+  if (!v?.memberId) return undefined;
+  return verifyPayPins(deps, [{ memberId: Number(v.memberId), pin }], ctx.at ?? new Date());
 }
 
 /** 团队主牌预付（8.3.39 I09）只收在团队的主手牌上（主手牌先离场时收全团的预付） */
@@ -180,6 +192,8 @@ export async function insertDeposit(
     ctx: OpContext;
     /** CX12：结账时替留下的手牌先付的——在哪张结账单里收的、用的是哪笔扫码的钱 */
     link?: { checkoutId: number; payTxId: number | null };
+    /** 收银台改版 CX61：事务外验过的消费密码（储值扣的、会员设了密码时必须有） */
+    pinProofs?: PinProofs;
   },
 ): Promise<number> {
   const { visit, input, key, shiftId, at, ctx, link } = a;
@@ -194,6 +208,8 @@ export async function insertDeposit(
     // 只能扣这张手牌上的会员自己的储值（不扣别人的卡，与结账用储值同一条）
     if (!visit.memberId) throw unprocessable('NO_MEMBER', '这张手牌上没有会员，不能从储值扣押金；请先在收银台记上会员，或改用现金、微信、支付宝、银行卡');
     const r = await consumeForDeposit(tx, deps, { memberId: visit.memberId, amount: input.amount, expectedSplit: input.expectedSplit!, depositNo, tagCode: tag!.code, businessDate: date, ctx, at });
+    // CX61：钱包已锁住这位会员，再核对消费密码
+    await assertPinInTx(tx, visit.memberId, a.pinProofs);
     wallet = { memberId: visit.memberId, consumptionId: r.consumptionId, split: r.split };
   }
   const [row] = await tx<{ id: number }[]>`
