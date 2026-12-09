@@ -17,7 +17,7 @@ import { DEDUCTION_RULE_LABELS, describeHours, ROLE_LABELS } from '@shared/label
 import { MEMBER_FORM_FIELD_LABELS, MEMBER_FORM_FIELDS } from '@shared/member-form';
 import { DEFAULT_MEMBERSHIP_RULES, type MembershipRules } from '@shared/membership';
 import { CALL_TYPE_LABELS, DEFAULT_TECHNICIAN_RULES } from '@shared/technicians';
-import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, DEFAULT_CLOCKROOM_RULES, DEFAULT_COMMISSION_RULES, describeCommissionBase } from '@shared/clockroom';
+import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, DEFAULT_CLOCKROOM_RULES, DEFAULT_COMMISSION_RULES, describeCommissionBase, PREP_OVERDUE_LABELS } from '@shared/clockroom';
 import { DEFAULT_DINING_RULES } from '@shared/dining';
 import { DEFAULT_EMENU_RULES, EMENU_PERIODS, formatPeriod } from '@shared/emenu';
 import { DEFAULT_ROOM_RULES } from '@shared/rooms';
@@ -659,6 +659,23 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     section: 'technicians',
     current: [cr.defaultMinutes, cr.remindMinutes],
     dflt: [crd.defaultMinutes, crd.remindMinutes],
+    metaKey: 'clockroom_rules',
+  });
+  // 12.08 第 2 批：泡池准备期（TK12）
+  const prepText = (r: typeof cr) =>
+    r.prepEnabled
+      ? `泡池派钟先准备 ${r.prepMinutes} 分钟${r.prepMaleMinutes !== null ? `（男宾区 ${r.prepMaleMinutes}）` : ''}${r.prepFemaleMinutes !== null ? `（女宾区 ${r.prepFemaleMinutes}）` : ''}，到岗确认才上钟；超时${PREP_OVERDUE_LABELS[r.prepOverdue]}`
+      : '泡池派了就上钟（不设准备期）';
+  add({
+    key: 'clockroom_rules.prep',
+    group: 'technicians',
+    label: '泡池准备期',
+    value: prepText(cr),
+    defaultValue: prepText(crd),
+    pending: true,
+    section: 'technicians',
+    current: [cr.prepEnabled, cr.prepMinutes, cr.prepMaleMinutes, cr.prepFemaleMinutes, cr.prepOverdue],
+    dflt: [crd.prepEnabled, crd.prepMinutes, crd.prepMaleMinutes, crd.prepFemaleMinutes, crd.prepOverdue],
     metaKey: 'clockroom_rules',
   });
   const cs = await commissionSettings(db);
@@ -1509,6 +1526,7 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       if (detail.key === 'technician_rotas') return '修改了技师的轮班周期';
       if (detail.key === 'clockroom_rules') return '修改了钟房与轮钟规则';
       if (detail.key === 'commission_rules') return '修改了技师提成规则';
+      if (detail.key === 'item_category_keys') return '修改了项目分类的数字快捷键';
       if (detail.key === 'dining_rules') return '修改了餐饮规则';
       if (detail.key === 'room_rules') return '修改了客房规则';
       if (detail.key === 'location_rules') return '修改了实时位置的开关与区域';
