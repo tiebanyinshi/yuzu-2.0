@@ -38,7 +38,8 @@ import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { bytesToBase64, loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { isMediaPart, slimXlsx, zipEntries, type ZipEntry } from '../../lib/xlsx-slim';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -49,6 +50,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ChangeLines, PriceEntryDialog, PriceEntryHistory } from './PriceEntryDialog';
 import { PriceCategoryChecks } from './PriceCategoryChecks';
 import { PriceLinksCard } from './PriceLinksCard';
+import { PriceDishPreview, priceImageUrl, uploadSheetImages } from './PriceDishPreview';
 import { invalidatePriceCaches, PENDING_TYPES } from './priceOps';
 
 /** 价目表的查询都在这个前缀下：改了任何一处整体刷新（概要、条目、改动记录） */
@@ -282,10 +284,20 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
       key: 'name',
       header: '名称',
       cell: (e) => (
-        <span className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold">{e.name}</span>
-          {!e.orderable && <Badge tone="ember">不可下单</Badge>}
-          {!e.active && <Badge>已停用</Badge>}
+        <span className="flex items-center gap-2">
+          {e.imageId ? <img src={priceImageUrl(e.imageId)} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border border-line object-cover" data-testid="price-entry-image" /> : null}
+          <span className="min-w-0">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold">{e.name}</span>
+              {!e.orderable && <Badge tone="ember">不可下单</Badge>}
+              {!e.active && <Badge>已停用</Badge>}
+            </span>
+            {e.nameEn ? (
+              <span className="block text-[12px] text-ink-3" lang="en" data-testid="price-entry-en">
+                {e.nameEn}
+              </span>
+            ) : null}
+          </span>
         </span>
       ),
       dataLabel: '名称',
@@ -684,6 +696,11 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
   const [target, setTarget] = useState<'all' | PriceSheet>(initial ?? 'all');
   const sheetOf = target === 'all' ? {} : { sheet: target };
   const [file, setFile] = useState<LoadedTable | null>(null);
+  // 带图片的表格（品牌部的零点总表）：原文件留在本机，表格部分去掉图片本体后上传；图片逐张取出、压缩、上传（docs/PRICE_CATALOG.md 第 11 节）
+  const [source, setSource] = useState<{ file: File; entries: ZipEntry[]; droppedBytes: number } | null>(null);
+  const [images, setImages] = useState<Record<string, number>>({});
+  const [progress, setProgress] = useState<{ n: number; total: number } | null>(null);
+  const [replaceDishes, setReplaceDishes] = useState(false);
   const session = useSession();
   const pending = useErpRecorded(PENDING_TYPES);
   const [preview, setPreview] = useState<(PriceImportPreview & { digest: string }) | null>(null);
@@ -694,8 +711,22 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     setPreview(null);
     setError(null);
     setDone(null);
+    setSource(null);
+    setImages({});
+    setReplaceDishes(false);
     if (!f) return;
     try {
+      if (!/\.xlsx$/i.test(f.name)) throw new Error('价目表要用 Excel（.xlsx）导入');
+      // 里面有图片本体的：只拷表格部分上传（几百 MB 的原图不整个读进来、也不上传原图）
+      const parts = await zipEntries(f);
+      if (parts.some((e) => isMediaPart(e.name))) {
+        const slim = await slimXlsx(f);
+        setSource({ file: f, entries: slim.entries, droppedBytes: slim.droppedBytes });
+        // 带图的是品牌部的零点菜品表（只有菜品）：只导「零点菜品价格」，别的表照原样
+        if (target === 'all') setTarget('dish');
+        setFile({ fileName: f.name, xlsxBase64: bytesToBase64(slim.bytes.buffer as ArrayBuffer), encoding: 'Excel' });
+        return;
+      }
       const loaded = await loadTableFile(f);
       if (!loaded.xlsxBase64) throw new Error('价目表要用 Excel（.xlsx）导入');
       setFile(loaded);
@@ -709,10 +740,24 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     setBusy('preview');
     setError(null);
     try {
-      setPreview(await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf }));
+      const body = { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf };
+      let p = await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', body);
+      const refs = p.imageRefs ?? [];
+      if (refs.length) {
+        if (!source) throw new Error('这份表格里的图片读不出来，请重新选文件');
+        // 每张图按它在文件里的路径取、传完一张再传下一张；预览再按路径把图对回每一格
+        const dishOf = (ref: string) => p.entries.find((e) => e.imageRef === ref)?.name ?? ref;
+        const map = await uploadSheetImages(source.file, source.entries, refs, images, dishOf, (n, total) => setProgress({ n, total }));
+        setImages(map);
+        p = await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', { ...body, images: map });
+        // 品牌部的表（有图、有英文）默认按「覆盖」导：切换生效时餐厅里没对上的菜下架；可以取消勾选
+        if (target === 'dish' || target === 'all') setReplaceDishes(true);
+      }
+      setPreview(p);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      setProgress(null);
       setBusy(null);
     }
   };
@@ -724,21 +769,25 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     setError(null);
     try {
       const key = uuid();
+      const withImages = preview.imageRefs?.length ? { images } : {};
+      const replace = replaceDishes && (target === 'dish' || target === 'all') ? { replaceDishes: true } : {};
       const set = await sendErpOp<PriceCatalogSet>({
         key,
         type: 'price_import',
         url: '/api/admin/price-catalog/import',
-        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, previewDigest: preview.digest, opKey: key },
-        summary: `价目表导入${target === 'all' ? '' : `（${PRICE_SHEET_NAMES[target]}）`} · ${file.fileName} · ${preview.total.actual} 项`,
+        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, ...withImages, ...replace, previewDigest: preview.digest, opKey: key },
+        summary: `价目表导入${target === 'all' ? '' : `（${PRICE_SHEET_NAMES[target]}）`} · ${file.fileName} · ${preview.total.actual} 项${replace.replaceDishes ? ' · 覆盖餐厅原有的菜' : ''}`,
         staffName: session.staff.displayName,
       });
       setDone(
-        target === 'all'
+        (target === 'all'
           ? `已存成草稿「${set.title}」：${set.total.actual} 项。核对下面的条数与价格，确认后再切换生效。`
-          : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`,
+          : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`) +
+          (replace.replaceDishes ? '切换生效时，餐厅里没对上这份零点菜品的菜会下架（不删）。' : ''),
       );
       setPreview(null);
       setFile(null);
+      setSource(null);
       onImported();
       await qc.invalidateQueries({ queryKey: overviewKey });
     } catch (e) {
@@ -746,6 +795,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
         setError('导入结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要换了文件再导入');
         setPreview(null);
         setFile(null);
+        setSource(null);
       } else if (e instanceof ErpPendingStoreError) setError(e.message);
       else setError(e instanceof ApiError ? e.message : errorMessage(e));
     } finally {
@@ -807,7 +857,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
       </label>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="secondary" disabled={!file || busy !== null || pending.length > 0} loading={busy === 'preview'} onClick={() => void runPreview()} data-testid="price-catalog-preview">
-          预览
+          {source ? '上传图片并预览' : '预览'}
         </Button>
         <Button
           variant="primary"
@@ -819,6 +869,25 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
           {preview && errors.length === 0 ? `导入成草稿（${preview.total.actual} 项）` : '导入成草稿'}
         </Button>
       </div>
+      {source && (
+        <p className="mt-2 text-[12.5px] text-ink-2" data-testid="price-catalog-slim">
+          这份表格带图片（约 {Math.round(source.droppedBytes / 1024 / 1024)} MB）：表格部分直接上传；图片按每一格自己的图片编号逐张取出、压缩到 1 MB 以内再传，传完一张再传下一张，不会错位。
+        </p>
+      )}
+      {progress && (
+        <p className="mt-2 text-[13px] font-semibold text-pine" role="status" data-testid="price-catalog-progress">
+          正在上传图片 {progress.n} / {progress.total}…
+        </p>
+      )}
+      {preview && (target === 'dish' || target === 'all') && preview.entries.some((e) => e.sheet === 'dish') && (
+        <label className="mt-3 flex items-start gap-2 rounded-md border border-line px-3 py-2 text-[13px]" data-testid="price-catalog-replace">
+          <input type="checkbox" className="mt-0.5 size-4" checked={replaceDishes} disabled={busy !== null} onChange={(e) => setReplaceDishes(e.target.checked)} />
+          <span>
+            <span className="font-bold">覆盖餐厅原有的菜</span> <Badge tone="ember">待确认</Badge>
+            <span className="block text-ink-3">切换生效时，餐厅里（不含酒水）没对上这份零点菜品的菜一律下架，不删；已开的单照旧。表格里的图片、英文名、单位写到菜品与电子菜单。</span>
+          </span>
+        </label>
+      )}
       {error && <Notice tone="error" title={error} className="mt-3" />}
       {done && <Notice tone="success" title={done} className="mt-3" data-testid="price-catalog-done" />}
       {preview && (
@@ -829,6 +898,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
             <Notice tone="success" title={`没有问题：${preview.total.actual} 项（表格应有 ${preview.total.expected} 项）${warnings.length ? `，另有 ${warnings.length} 条提醒` : ''}`} />
           )}
           <CountTable counts={preview.counts} total={preview.total} />
+          {preview.entries.some((e) => e.sheet === 'dish' && (e.imageRef !== undefined || e.nameEn)) && <PriceDishPreview entries={preview.entries} />}
           {preview.issues.length > 0 && (
             <ul className="max-h-72 divide-y divide-line/70 overflow-y-auto rounded-lg border border-line text-[12.5px]" data-testid="price-catalog-issues">
               {preview.issues.map((i, n) => (

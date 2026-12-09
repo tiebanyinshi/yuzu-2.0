@@ -20,7 +20,7 @@ import {
   type PriceVariant,
   type PriceVenue,
 } from '@shared/price-catalog';
-import type { XlsxSheet, XlsxWorkbook } from '../../lib/xlsx-read';
+import { dispImgId, type XlsxSheet, type XlsxWorkbook } from '../../lib/xlsx-read';
 
 type Grid = Map<number, Map<number, string>>;
 
@@ -531,8 +531,37 @@ export const dishCategory = (text: string) => (/^中[餐式]零点$/.test(text) 
 
 const DISH_HEADS = ['序号', '菜品分类', '菜品名称', '售价', '单位'];
 const DISH_REQUIRED = ['菜品分类', '菜品名称', '售价', '单位'];
+/** 品牌部的表（《厨房零点总表 1208》）多一列「图片」：WPS「嵌入单元格」的图，一格一张 */
+const DISH_IMAGE_HEAD = '图片';
 
-function dishSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
+const CJK = /[㐀-鿿豈-﫿]/;
+/**
+ * 一格里「中文 换行 英文」分开（品牌部的表：「蚝皇扣鲍鱼\nAbalone with Oyster Sauce」「中餐零点\nChinese À La Carte」）：
+ * 带汉字的行是中文，不带汉字的行是英文（「Mini牛肉汉堡」带汉字，整行算中文）；只有一行的照旧全是中文，不猜英文从哪里起。
+ */
+export function splitZhEn(text: string): { zh: string; en: string } {
+  const lines = text.split(/\r?\n/).map(oneLine).filter(Boolean);
+  if (lines.length < 2) return { zh: lines[0] ?? '', en: '' };
+  const zh = lines.filter((l) => CJK.test(l));
+  const en = lines.filter((l) => !CJK.test(l));
+  // 全是英文（没有中文名）：第一行当名称，免得名称空着
+  if (!zh.length) return { zh: en[0]!, en: en.slice(1).join(' ') };
+  return { zh: zh.join(' '), en: en.join(' ') };
+}
+
+/** 分段标题 → 餐段：「2楼餐厅零点菜品」「早餐自助零点菜品」……；认不出的原样（截 20 个字，由调用方报错） */
+const dishSectionOf = (titleText: string) =>
+  /早餐/.test(titleText) ? '早餐' : /午餐/.test(titleText) ? '午餐' : /晚餐/.test(titleText) ? '晚餐' : /2\s*楼|二楼/.test(titleText) ? '2楼零点' : titleText.slice(0, 20);
+/** 一整行只有一段字、带「菜品」的是分段标题（合并成一整行） */
+const titleOf = (texts: string[]) => (texts.length && new Set(texts).size === 1 && /菜品/.test(texts[0]!) ? texts[0]! : null);
+
+/** 读单元格图用：工作表原样（公式在这里，网格里只有值）与「图片编号 → 文件里的路径」 */
+interface DishImages {
+  sheet: XlsxSheet;
+  targets: Map<string, string>;
+}
+
+function dishSheet(g: Grid, ctx: Ctx, images?: DishImages): PriceCatalogEntry[] {
   const S: PriceSheet = 'dish';
   const out: PriceCatalogEntry[] = [];
   let section = '';
@@ -540,18 +569,20 @@ function dishSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
   // 这一段已经报过「表头不对」
   let headless = false;
   let category = '';
+  let categoryEn = '';
   const seen = new Map<string, number>();
   for (const r of rowsOf(g)) {
     const line = g.get(r)!;
     const texts = [...line.values()].map(oneLine);
     // 分段标题：「2楼餐厅零点菜品」「早餐自助零点菜品」……（合并成一整行）
-    const titleText = texts.length && new Set(texts).size === 1 && /菜品/.test(texts[0]!) ? texts[0]! : null;
+    const titleText = titleOf(texts);
     if (titleText) {
-      section = /早餐/.test(titleText) ? '早餐' : /午餐/.test(titleText) ? '午餐' : /晚餐/.test(titleText) ? '晚餐' : /2\s*楼|二楼/.test(titleText) ? '2楼零点' : titleText.slice(0, 20);
+      section = dishSectionOf(titleText);
       if (!(DISH_SECTIONS as readonly string[]).includes(section)) ctx.error(S, r, '餐段', `餐段「${titleText}」不认识（2楼零点、早餐、午餐、晚餐）`);
       cols = null;
       headless = false;
       category = '';
+      categoryEn = '';
       continue;
     }
     // 表头行：含「序号 / 菜品分类 / 菜品名称 / 售价 / 单位」里的两个以上；必要的列缺了（写错字）整份报错，不悄悄跳过
@@ -571,14 +602,24 @@ function dishSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       }
       continue;
     }
-    const name = oneLine(at(g, r, cols.get('菜品名称') ?? -1));
+    // 这一行的图：「图片」一列里 WPS 的单元格图（DISPIMG 公式指到图片编号）；按这一格自己的编号找图，不按先后对
+    const imageCol = cols.get(DISH_IMAGE_HEAD);
+    const imageCell = imageCol === undefined ? undefined : images?.sheet.rows.get(r)?.get(imageCol);
+    const imageId = dispImgId(imageCell?.formula ?? null);
+    const named = splitZhEn(at(g, r, cols.get('菜品名称') ?? -1));
+    const name = named.zh;
     if (!name) {
       // 名称空着、售价或单位却还写着：多半是名称被误删，报错，不当空行跳过（悄悄少导一道菜）
       if (at(g, r, cols.get('售价') ?? -1) || at(g, r, cols.get('单位') ?? -1)) ctx.error(S, r, '菜品名称', '菜品名称为空（这一行还写着售价 / 单位）');
+      else if (imageId) ctx.error(S, r, '菜品名称', '菜品名称为空（这一行还放着图片）');
       continue;
     }
-    const cat = dishCategory(oneLine(at(g, r, cols.get('菜品分类') ?? -1)));
-    if (cat) category = cat;
+    // 分类只在组首行写（合并或没合并都一样）：写了就换，留空沿用上一行；英文跟着中文一起换
+    const catCell = splitZhEn(at(g, r, cols.get('菜品分类') ?? -1));
+    if (catCell.zh) {
+      category = dishCategory(catCell.zh);
+      categoryEn = catCell.en;
+    }
     const priceText = at(g, r, cols.get('售价') ?? -1);
     const unit = oneLine(at(g, r, cols.get('单位') ?? -1));
     const cents = priceText ? yuanToCents(priceText) : null;
@@ -589,6 +630,14 @@ function dishSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     if (seen.has(key)) ctx.error(S, r, '菜品名称', `名称重复：「${name}」在${section}「${category}」里第 ${seen.get(key)} 行已经有了`);
     seen.set(key, r);
     if (!priceText) ctx.warn(S, r, '售价', `「${name}」暂无售价：录为「待定价」，不能下单，补价后启用`);
+    let imageRef: string | null = null;
+    if (imageCol !== undefined && images) {
+      if (imageId) {
+        imageRef = images.targets.get(imageId) ?? null;
+        if (!imageRef) ctx.error(S, r, DISH_IMAGE_HEAD, `「${name}」这一格的图片在文件里找不到（图片编号 ${imageId.slice(0, 40)}），请在 WPS 里重新插入这张图`);
+      } else if (imageCell) ctx.error(S, r, DISH_IMAGE_HEAD, `「${name}」这一格的图片认不出：请用 WPS「嵌入单元格」插图（浮在表格上面的图对不上是哪一行）`);
+      else ctx.warn(S, r, DISH_IMAGE_HEAD, `「${name}」表格里没有图片：这道菜不配图（原来有图的不动）`);
+    }
     out.push({
       ...single(blank(S, 'dish', name, r, out.length + 1), cents),
       section,
@@ -596,9 +645,28 @@ function dishSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       code: oneLine(at(g, r, cols.get('序号') ?? -1)),
       unit,
       orderable: cents !== null,
+      nameEn: named.en,
+      categoryEn,
+      ...(imageCol !== undefined && images ? { imageRef } : {}),
     });
   }
   return out;
+}
+
+/** 品牌部的表一个餐段一张工作表（「餐厅零点菜单」「早餐零点」……）：第一行是认得出的分段标题的那几张；成本卡之类的别的表不读 */
+function dishSectionSheets(book: XlsxWorkbook): XlsxSheet[] {
+  const picked: { ws: XlsxSheet; at: number }[] = [];
+  for (const ws of book.sheets) {
+    const first = [...ws.rows.keys()].sort((a, b) => a - b)[0];
+    if (first === undefined) continue;
+    const texts = [...ws.rows.get(first)!.values()].map((c) => oneLine(c.value ?? '')).filter(Boolean);
+    const title = titleOf(texts);
+    if (!title || !/零点/.test(title)) continue;
+    const at = (DISH_SECTIONS as readonly string[]).indexOf(dishSectionOf(title));
+    if (at >= 0) picked.push({ ws, at });
+  }
+  // 照餐段的先后（2 楼零点、早餐、午餐、晚餐），与原来一张表四节的顺序一样
+  return picked.sort((a, b) => a.at - b.at).map((p) => p.ws);
 }
 
 // ───────────────────────── 按摩及助浴价格 ─────────────────────────
@@ -698,16 +766,22 @@ const PARSERS: Record<PriceSheet, (g: Grid, ctx: Ctx) => PriceCatalogEntry[]> = 
 /**
  * 六张表按工作表名认（名字前后的空格不管）；少了哪张报哪张。
  * only：只读这一张表（各模块单独的模板，店主 2026-11-24）——文件里只有这一张也行，工作表名对不上、但整份只有一张表的照样认；
+ * 零点菜品还认品牌部的表（《厨房零点总表 1208》，店主 2026-12-09）：没有「零点菜品价格」这张表时，一个餐段一张工作表、第一行是分段标题的那几张
+ * 按餐段先后读，问题写明是哪张工作表、第几行；「图片」一列里 WPS 的单元格图按这一格的图片编号对到文件里的路径（imageRef）。
  * fileName：写进每条问题，报错指明文件、行号、字段与原因。
  */
 export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet; fileName?: string } = {}): ParsedPriceCatalog {
   const issues: PriceImportIssue[] = [];
   const file = opts.fileName ? { file: opts.fileName } : {};
-  const ctx: Ctx = {
+  /** label：问题里写的工作表名（品牌部的表写它自己的工作表名「早餐零点」，别的照六张表的名字） */
+  const ctxOf = (label?: string): Ctx => ({
     issues,
-    error: (sheet, row, field, message) => issues.push({ ...file, sheet: PRICE_SHEET_NAMES[sheet], row, field, message, level: 'error' }),
-    warn: (sheet, row, field, message) => issues.push({ ...file, sheet: PRICE_SHEET_NAMES[sheet], row, field, message, level: 'warning' }),
-  };
+    error: (sheet, row, field, message) => issues.push({ ...file, sheet: label ?? PRICE_SHEET_NAMES[sheet], row, field, message, level: 'error' }),
+    warn: (sheet, row, field, message) => issues.push({ ...file, sheet: label ?? PRICE_SHEET_NAMES[sheet], row, field, message, level: 'warning' }),
+  });
+  const ctx = ctxOf();
+  /** 每一项读自哪张工作表（最后逐项校验时问题写到那张表、那一行） */
+  const labelOf = new Map<PriceCatalogEntry, string>();
   const byName = new Map(book.sheets.map((s) => [s.name.trim(), s]));
   // 单独的模板：工作表名可能被改过（「Sheet1」），整份只有一张有内容的表时就认它
   if (opts.only && !byName.has(PRICE_SHEET_NAMES[opts.only])) {
@@ -715,22 +789,37 @@ export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet;
     if (filled.length === 1) byName.set(PRICE_SHEET_NAMES[opts.only], filled[0]!);
   }
   const entries: PriceCatalogEntry[] = [];
-  for (const sheet of (opts.only ? [opts.only] : Object.keys(PARSERS)) as PriceSheet[]) {
-    const ws = byName.get(PRICE_SHEET_NAMES[sheet]);
-    if (!ws) {
-      ctx.error(sheet, null, '工作表', opts.only ? `文件里没有「${PRICE_SHEET_NAMES[sheet]}」这张表` : `少了「${PRICE_SHEET_NAMES[sheet]}」这张表`);
-      continue;
-    }
+  const read = (sheet: PriceSheet, ws: XlsxSheet, label?: string) => {
     const grid = gridOf(ws);
     // 行数先核对，再逐行读：原表最多一百多行，几千上万行的不像价目表，整份拒绝（不先建一大堆条目）
     if (grid.size > SHEET_ROWS_MAX) throw new PriceFileError(`「${ws.name}」有 ${grid.size} 行，超过 ${SHEET_ROWS_MAX} 行，不像价目表；请检查表格后再导入`);
-    entries.push(...PARSERS[sheet](grid, ctx));
+    const got = sheet === 'dish' ? dishSheet(grid, ctxOf(label), { sheet: ws, targets: book.cellImageTargets }) : PARSERS[sheet](grid, ctx);
+    for (const e of got) {
+      // 几张工作表接着排：排序号接在前面那张后面
+      e.sortOrder = entries.length + 1;
+      entries.push(e);
+      labelOf.set(e, label ?? PRICE_SHEET_NAMES[sheet]);
+    }
     if (entries.length > ENTRIES_MAX) throw new PriceFileError(`整份价目表认出了 ${entries.length} 项，超过 ${ENTRIES_MAX} 项，不像价目表；请检查表格后再导入`);
+  };
+  for (const sheet of (opts.only ? [opts.only] : Object.keys(PARSERS)) as PriceSheet[]) {
+    const ws = byName.get(PRICE_SHEET_NAMES[sheet]);
+    if (ws) {
+      read(sheet, ws);
+      continue;
+    }
+    const parts = sheet === 'dish' ? dishSectionSheets(book) : [];
+    if (parts.length) {
+      for (const p of parts) read(sheet, p, p.name.trim() || PRICE_SHEET_NAMES[sheet]);
+      continue;
+    }
+    ctx.error(sheet, null, '工作表', opts.only ? `文件里没有「${PRICE_SHEET_NAMES[sheet]}」这张表` : `少了「${PRICE_SHEET_NAMES[sheet]}」这张表`);
   }
+  const at = (e: PriceCatalogEntry) => ctxOf(labelOf.get(e));
   // 一项的分档太多（一格里写了成百上千行）：报错，只留前面的档，后面的校验不再逐档展开
   for (const e of entries) {
     if (e.variants.length > PRICE_VARIANTS_MAX) {
-      ctx.error(e.sheet, e.sourceRow, '收费参考', `「${e.name}」认出了 ${e.variants.length} 档价格，超过 ${PRICE_VARIANTS_MAX} 档，请核对这一格`);
+      at(e).error(e.sheet, e.sourceRow, '收费参考', `「${e.name}」认出了 ${e.variants.length} 档价格，超过 ${PRICE_VARIANTS_MAX} 档，请核对这一格`);
       e.variants = e.variants.slice(0, PRICE_VARIANTS_MAX);
     }
   }
@@ -741,10 +830,10 @@ export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet;
   // 不然导得进、以后改任何一项都被「名称重复」挡住
   const firstRow = new Map<string, number | null>();
   for (const e of entries) {
-    const where = `${PRICE_SHEET_NAMES[e.sheet]}|${e.sourceRow}`;
+    const where = `${labelOf.get(e) ?? PRICE_SHEET_NAMES[e.sheet]}|${e.sourceRow}`;
     const key = priceNameKey(e);
     if (e.active && firstRow.has(key)) {
-      if (!reported.has(where)) ctx.error(e.sheet, e.sourceRow, '名称', `名称重复：「${e.name}」第 ${firstRow.get(key) ?? '?'} 行已经有了`);
+      if (!reported.has(where)) at(e).error(e.sheet, e.sourceRow, '名称', `名称重复：「${e.name}」第 ${firstRow.get(key) ?? '?'} 行已经有了`);
       reported.add(where);
       continue;
     }
@@ -752,9 +841,9 @@ export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet;
     if (reported.has(where)) continue;
     // 房间的分档都是从表里认出来的金额生成的：价格空着，就是写了但不合法（0 元、多于两位小数……），不当成「没填」
     for (const v of e.sheet === 'room' ? e.variants : []) {
-      if (v.priceCents === null) ctx.error(e.sheet, e.sourceRow, '收费参考', `「${e.name}」的「${v.label}」金额不对：要大于 0、按元写、最多两位小数`);
+      if (v.priceCents === null) at(e).error(e.sheet, e.sourceRow, '收费参考', `「${e.name}」的「${v.label}」金额不对：要大于 0、按元写、最多两位小数`);
     }
-    for (const problem of priceEntryProblems(e)) ctx.error(e.sheet, e.sourceRow, e.name, problem);
+    for (const problem of priceEntryProblems(e)) at(e).error(e.sheet, e.sourceRow, e.name, problem);
   }
   const notes: Record<string, string> = {};
   const sv = opts.only ? undefined : byName.get(STORED_VALUE_SHEET_NAME);

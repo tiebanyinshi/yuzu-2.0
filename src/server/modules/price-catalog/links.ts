@@ -107,11 +107,26 @@ async function itemPrices(db: Db | Tx, ids: number[]): Promise<Map<number, { nam
  */
 export async function syncLinkedPrices(tx: Tx, ctx: OpContext, opts: { keys?: string[]; why: string }): Promise<PriceSyncResult[]> {
   const storeId = currentStoreId();
-  const [active] = await tx<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE store_id = ${storeId} AND status = 'active'`;
+  const [active] = await tx<{ id: number; replaceDishes: boolean }[]>`SELECT id, replace_dishes FROM price_catalog_sets WHERE store_id = ${storeId} AND status = 'active'`;
   if (!active) return [];
   const entries = await entriesOf(tx, Number(active.id));
-  // 重做第一批：先落库（没对接的新建收银项目并对上、补分类），再按对接写价
-  const made = await materializeCatalog(tx, entries, { keys: opts.keys, staffId: ctx.actor.id });
+  // 重做第一批：先落库（没对接的新建收银项目并对上、补分类），再按对接写价；勾了「覆盖餐厅原有的菜」的整份同步时照这份写图片、英文并下架别的餐厅菜（迁移 990）
+  const made = await materializeCatalog(tx, entries, { keys: opts.keys, staffId: ctx.actor.id, replaceDishes: active.replaceDishes });
+  if (made.dressed.length || made.retired.length) {
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'price_catalog',
+      targetType: 'price_catalog_set',
+      targetId: String(active.id),
+      detail: {
+        action: 'dress_dishes',
+        label: `${opts.why}：${made.dressed.length} 道菜写了图片、英文名或单位${made.retired.length ? `，餐厅原有的 ${made.retired.length} 道菜下架（覆盖）` : ''}`,
+        dressed: made.dressed,
+        retired: made.retired,
+      },
+      ip: ctx.ip,
+    });
+  }
   // 原有的同名收银项目补齐了设置（PC28）：记一条审计，写明哪几个、改了什么
   if (made.fitted.length) {
     await writeAudit(tx, {

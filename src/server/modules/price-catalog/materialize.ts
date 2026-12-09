@@ -10,9 +10,11 @@
 // 对上以后房态中心、点单页看不到）：按摩及助浴标「需要技师」、时长照价目表；菜品没挂（或挂的停用了）档口的挂上；名称、类别、点单分区、价格以外的不动。
 // 双价的「专业 / 优选」两档由 syncLinkedPrices 写（本店去掉原来的「标准」档）。
 
+import { diningSlotOf } from '@shared/dining';
 import { PRICE_NOT_ITEM_KINDS, priceCategoriesOf, priceNameKey, type PriceCatalogEntry, type PriceCategory } from '@shared/price-catalog';
 import type { Tx } from '../../db';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
+import { loadDiningOutlets } from '../dining-v8139';
 
 /**
  * 不落库的类型。门票、夜间票（8.1.34，店主 2026-11-24 价目重构）也不建收银项目：门票费由前台结账按「门票」票种（ticket_types）按在店时长算，
@@ -46,6 +48,81 @@ export interface MaterializeResult {
   skipped: { key: string; name: string; reason: string }[];
   /** 补齐了设置的原有收银项目 */
   fitted: { itemId: number; name: string; changes: string[] }[];
+  /** 写了图片、英文名、单位的菜（品牌部零点总表，迁移 990） */
+  dressed: { itemId: number; name: string; changes: string[] }[];
+  /** 覆盖餐厅原有的菜：下架的（没对上这份零点菜品的餐厅菜） */
+  retired: { itemId: number; name: string }[];
+}
+
+/** 菜品上的单位只放得下 4 个字（与电子菜单一样）；更长的不写 */
+const DISH_UNIT_MAX = 4;
+
+/**
+ * 零点菜品的图、英文名、单位写到菜品（迁移 990）与电子菜单里只有这一个规格的那道菜。表里空着的不动（不把原来的图、英文清掉）。
+ * 调用方已按 id 升序锁住这个收银项目；电子菜单的菜随后锁（FOR UPDATE，只有电子菜单自己的保存锁它，不会反过来先锁它再锁收银项目）
+ */
+async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: number): Promise<string[]> {
+  const nameEn = (e.nameEn ?? '').trim();
+  const unit = e.unit.trim().length <= DISH_UNIT_MAX ? e.unit.trim() : '';
+  const imageId = e.imageId ?? null;
+  if (!nameEn && !unit && imageId === null) return [];
+  const [it] = await tx<{ dishNameEn: string; dishUnit: string; dishImageId: number | null }[]>`
+    SELECT dish_name_en, dish_unit, dish_image_id FROM service_items WHERE id = ${id}`;
+  if (!it) return [];
+  const changes: string[] = [];
+  const next = {
+    nameEn: nameEn || it.dishNameEn,
+    unit: unit || it.dishUnit,
+    imageId: imageId ?? (it.dishImageId === null ? null : Number(it.dishImageId)),
+  };
+  if (next.nameEn !== it.dishNameEn) changes.push(`英文名「${next.nameEn}」`);
+  if (next.unit !== it.dishUnit) changes.push(`单位「${next.unit}」`);
+  if (next.imageId !== (it.dishImageId === null ? null : Number(it.dishImageId))) changes.push('换了图片');
+  if (changes.length) {
+    await tx`
+      UPDATE service_items SET dish_name_en = ${next.nameEn}, dish_unit = ${next.unit}, dish_image_id = ${next.imageId}, updated_at = clock_timestamp()
+      WHERE id = ${id}`;
+  }
+  // 电子菜单里这道菜（只有这一个规格的；大份 / 小份并成一道的不动，免得一个规格的表把整道菜改了）
+  const [ed] = await tx<{ id: number; nameEn: string; unit: string; imageId: number | null }[]>`
+    SELECT d.id, d.name_en, d.unit, d.image_id FROM emenu_dishes d JOIN emenu_dish_specs sp ON sp.dish_id = d.id
+    WHERE sp.item_id = ${id} AND (SELECT count(*) FROM emenu_dish_specs x WHERE x.dish_id = d.id) = 1
+    FOR UPDATE OF d`;
+  if (ed) {
+    const want = { nameEn: nameEn || ed.nameEn, unit: unit || ed.unit, imageId: imageId ?? (ed.imageId === null ? null : Number(ed.imageId)) };
+    if (want.nameEn !== ed.nameEn || want.unit !== ed.unit || want.imageId !== (ed.imageId === null ? null : Number(ed.imageId))) {
+      await tx`
+        UPDATE emenu_dishes SET name_en = ${want.nameEn}, unit = ${want.unit}, image_id = ${want.imageId}, version = version + 1, updated_by = ${actorId}, updated_at = now()
+        WHERE id = ${ed.id}`;
+      changes.push('电子菜单跟着改');
+    }
+  }
+  return changes;
+}
+
+/** 餐厅里的酒水、饮品类小分类（不下架）。不写成 /饮/：默认的菜品小分类「餐饮」也带「饮」 */
+const DRINK_GROUP = /酒|饮料|饮品|茶|咖啡/;
+
+/**
+ * 覆盖餐厅原有的菜（迁移 990，数据集勾了 replace_dishes、整份同步时）：餐厅里（不含酒水）在用的菜，没对上这份价目表里在用的零点菜品的，
+ * 一律下架（不删；已开的单照旧显示原名称、原价）。水吧、果吧、要技师的项目不动。调用方已锁住对接的收银项目；这里再按 id 升序锁要下架的那几个
+ */
+async function retireOtherDishes(tx: Tx, keep: Set<number>): Promise<{ itemId: number; name: string }[]> {
+  const rows = await tx<{ id: number; name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
+    SELECT i.id, i.name, i.category, i.dining_outlet, i.dining_group, k.name AS station_name
+    FROM service_items i JOIN kitchen_stations k ON k.id = i.station_id
+    WHERE i.active AND NOT i.technician_required AND i.dish_deleted_at IS NULL ORDER BY i.id`;
+  const outlets = await loadDiningOutlets(tx);
+  const off = rows.filter((r) => {
+    if (keep.has(Number(r.id))) return false;
+    const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
+    return slot.outlet === 'restaurant' && !DRINK_GROUP.test(slot.group);
+  });
+  if (!off.length) return [];
+  const ids = off.map((r) => Number(r.id));
+  await tx`SELECT id FROM service_items WHERE id IN ${tx(ids)} ORDER BY id FOR NO KEY UPDATE`;
+  await tx`UPDATE service_items SET active = false, updated_at = clock_timestamp() WHERE id IN ${tx(ids)} AND active`;
+  return off.map((r) => ({ itemId: Number(r.id), name: r.name }));
 }
 
 /** 餐厅原有的菜用得最多的档口（不挂到水吧、果吧）；还没有餐厅的菜时用第一个在用的档口；没有在用的档口为 null */
@@ -91,9 +168,13 @@ async function fitExisting(tx: Tx, id: number, e: PriceCatalogEntry, station: ()
  * 在调用方的事务里（价目表那几行已经锁住）把生效中的价目表落到收银项目。keys 给了只处理这几项。
  * 返回新建了几个、哪些没建。
  */
-export async function materializeCatalog(tx: Tx, entries: PriceCatalogEntry[], opts: { keys?: string[]; staffId: number }): Promise<MaterializeResult> {
+export async function materializeCatalog(
+  tx: Tx,
+  entries: PriceCatalogEntry[],
+  opts: { keys?: string[]; staffId: number; /** 这份价目表勾了「覆盖餐厅原有的菜」（迁移 990） */ replaceDishes?: boolean },
+): Promise<MaterializeResult> {
   const storeId = currentStoreId();
-  const out: MaterializeResult = { created: 0, skipped: [], fitted: [] };
+  const out: MaterializeResult = { created: 0, skipped: [], fitted: [], dressed: [], retired: [] };
   // 收银项目全公司一份，名称、分类、停用只跟本店（编号 1）的价目表走；第二家店的价目表只写本店价（syncLinkedPrices），
   // 不碰收银项目这一行——否则第二家店切换生效时会按它那份把总店在售的项目停用、改名（测试会话 8.1.32 报告：分店启用后总店的「斯诺克」被停用）
   if (storeId !== DEFAULT_STORE_ID) return out;
@@ -131,6 +212,14 @@ export async function materializeCatalog(tx: Tx, entries: PriceCatalogEntry[], o
       if (r.length) out.fitted.push({ itemId: id, name: e.name, changes: r });
     } else out.skipped.push({ key, name: e.name, reason: r.reason });
   };
+  // 图片、英文名、单位：新对上（新建或按名称对上）的菜写上；勾了「覆盖餐厅原有的菜」的整份同步时已经对接的也照这份写一遍。
+  // 平时（导别的表、改一项价）切换不动已经对接的菜，免得把菜品管理、电子菜单里后来换的图又换回去
+  const overwrite = !!opts.replaceDishes && !wanted;
+  const dress = async (id: number, e: PriceCatalogEntry) => {
+    if (e.sheet !== 'dish' || !sellable(e)) return;
+    const changes = await dressDish(tx, id, e, opts.staffId);
+    if (changes.length) out.dressed.push({ itemId: id, name: e.name, changes });
+  };
   for (const [key, { e, c }] of byKey) {
     if (wanted && !wanted.has(key)) continue;
     const itemId = links.get(key);
@@ -145,6 +234,7 @@ export async function materializeCatalog(tx: Tx, entries: PriceCatalogEntry[], o
           active = ${sellable(e)}, updated_at = clock_timestamp()
         WHERE id = ${itemId} AND catalog_managed AND dish_deleted_at IS NULL`;
       if (sellable(e)) await fit(itemId, key, e);
+      if (overwrite) await dress(itemId, e);
       continue;
     }
     // 待定价的先不建（收银项目必须有价），补价后再建
@@ -206,6 +296,7 @@ export async function materializeCatalog(tx: Tx, entries: PriceCatalogEntry[], o
     await tx`INSERT INTO price_catalog_links (store_id, entry_key, item_id, created_by) VALUES (${storeId}, ${key}, ${id}, ${opts.staffId})`;
     links.set(key, id);
     usedItems.add(id);
+    await dress(id, e);
   }
   // 整份同步（切换生效、回滚）时：价目表新建的、这份价目表里已经没有的那些停用（已开的单照旧显示原名称、原价）
   if (!wanted) {
@@ -213,6 +304,11 @@ export async function materializeCatalog(tx: Tx, entries: PriceCatalogEntry[], o
     await tx`
       UPDATE service_items SET active = false, updated_at = clock_timestamp()
       WHERE catalog_managed AND active AND NOT (catalog_key = ANY(${keep}::text[]))`;
+    // 覆盖餐厅原有的菜：留下的是对上这份价目表里在用的零点菜品的那几个，别的餐厅菜下架
+    if (opts.replaceDishes) {
+      const live = new Set([...byKey].filter(([, { e }]) => e.sheet === 'dish' && sellable(e)).map(([k]) => k));
+      out.retired = await retireOtherDishes(tx, new Set([...links].filter(([k]) => live.has(k)).map(([, id]) => id)));
+    }
   }
   return out;
 }
