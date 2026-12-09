@@ -1,5 +1,5 @@
 import { NavLink, Navigate, useLocation, useParams } from 'react-router';
-import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageOpen } from 'lucide-react';
+import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageOpen, Truck } from 'lucide-react';
 import { INFO_PATH } from '@shared/erp';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -10,6 +10,7 @@ import { CostTab } from './CostTab';
 import { DispatchTab } from './DispatchTab';
 import { DocsTab } from './DocsTab';
 import { GiftsTab } from './GiftsTab';
+import { InTransitTab } from './InTransitTab';
 import { useInvSettings, useWarehouses } from './queries';
 import { TransfersTab } from './TransfersTab';
 import { StockTab } from './StockTab';
@@ -18,6 +19,8 @@ import { SummaryTab } from './SummaryTab';
 const TABS = [
   { key: 'stock', label: '库存', icon: Boxes },
   { key: 'docs', label: '单据', icon: FileStack },
+  // 采购在途（2026-12-09《ERP 供应链模块优化》需求 7）：已确认、没到齐的采购单，给哪些部门买的
+  { key: 'transit', label: '采购在途', icon: Truck },
   { key: 'summary', label: '收发汇总', icon: BarChart3 },
   // 物料发配记录（8.2.6，docs/MALL_V826.md）：部门申请的物料分批给、到货后补发
   { key: 'dispatch', label: '物料发配记录', icon: PackageOpen },
@@ -67,6 +70,7 @@ export function InventoryPage() {
       </div>
       {tab === 'stock' && <StockTab />}
       {tab === 'docs' && <DocsTab />}
+      {tab === 'transit' && <InTransitTab />}
       {tab === 'summary' && <SummaryTab />}
       {tab === 'dispatch' && <DispatchTab />}
       {tab === 'aging' && <AgingTab />}
