@@ -30,7 +30,7 @@ import { consumeForDeposit, reverseForCheckout } from '../wallet';
 import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 import { assertDepositNotLocking } from './away-lock';
-import { assertPinInTx, PayPinField, verifyPayPins, type PinProofs } from './pay-pin';
+import { assertPinInTx, PayPinField, verifyPayPinsForOp, type PinProofs } from './pay-pin';
 
 export const CollectDepositInput = z
   .object({
@@ -148,7 +148,7 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
   // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上；消费密码不进摘要（CX61）
   const requestHash = hashRequest({ visitId, ...payload, ...(kind !== 'deposit' ? { kind } : {}), ...(payerNote ? { payerNote } : {}) });
   // CX61：储值扣的先核对这张手牌上会员的消费密码（事务外）；入账时锁住会员以后再核对要不要
-  const pinProofs = input.method === 'wallet' ? await depositPinProofs(deps, visitId, pin, ctx) : undefined;
+  const pinProofs = input.method === 'wallet' ? await depositPinProofs(deps, visitId, pin, ctx, { key, opType: 'tag_deposit', requestHash }) : undefined;
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key, opType: 'tag_deposit', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -163,11 +163,20 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
-/** 储值押金（CX61）：事务外核对这张手牌上此刻的会员带来的消费密码（收押金、锁牌外出收预售共用） */
-export async function depositPinProofs(deps: Deps, visitId: number, pin: string | undefined, ctx: OpContext): Promise<PinProofs | undefined> {
+/**
+ * 储值押金（CX61）：事务外核对这张手牌上此刻的会员带来的消费密码（收押金、锁牌外出收预售共用）；
+ * 同一编号已经入账的原样重提不再核对（verifyPayPinsForOp）
+ */
+export async function depositPinProofs(
+  deps: Deps,
+  visitId: number,
+  pin: string | undefined,
+  ctx: OpContext,
+  op: { key: string; opType: 'tag_deposit' | 'tag_away_lock'; requestHash: string },
+): Promise<PinProofs | undefined> {
   const [v] = await deps.sql<{ memberId: number | null }[]>`SELECT member_id FROM visits WHERE id = ${visitId} AND store_id = ${currentStoreId()}`;
   if (!v?.memberId) return undefined;
-  return verifyPayPins(deps, [{ memberId: Number(v.memberId), pin }], ctx.at ?? new Date());
+  return verifyPayPinsForOp(deps, op, [{ memberId: Number(v.memberId), pin }], ctx.at ?? new Date());
 }
 
 /** 团队主牌预付（8.3.39 I09）只收在团队的主手牌上（主手牌先离场时收全团的预付） */

@@ -556,8 +556,12 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     if (input.monthlyCents < input.dailyCents) throw unprocessable('GF_QUOTA', '月额度不能小于日额度');
     const requestHash = hashRequest({ ...input, clientKey: undefined });
     const docId = await sql.begin(async (tx) => {
-      const [r] = await tx<{ id: number }[]>`SELECT id FROM gf_docs WHERE client_key = ${input.clientKey}`;
-      if (r) return Number(r.id);
+      // 同一编号原样重提拿回原来那一份；换了内容或换了人的拒绝（锁里核对内容，2026-12-09 同类排查）
+      const [r] = await tx<{ id: number; createdBy: number; requestHash: string | null }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;
+      if (r) {
+        if (Number(r.createdBy) !== req.actor.id || r.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一份额度建议，请刷新页面后重新填写');
+        return Number(r.id);
+      }
       const [d] = await tx<{ name: string }[]>`SELECT name FROM departments WHERE id = ${input.departmentId} AND active`;
       if (!d) throw unprocessable('GF_DEPT', '部门不存在或已停用');
       const id = await insertDoc(

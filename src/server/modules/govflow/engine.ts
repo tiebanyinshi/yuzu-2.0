@@ -488,8 +488,14 @@ export type ActKind = 'approve' | 'return' | 'reject';
  * return：退回提交人改了再交；reject：驳回（不通过，会签任一人不同意即不通过）。调用方已锁住事项一行。
  */
 export async function actFlow(tx: Tx, doc: DocRow, actor: Actor, input: { action: ActKind; level: number; comment: string; clientKey: string; extra?: unknown }) {
-  const [done] = await tx<{ flowId: number }[]>`SELECT flow_id FROM gf_flow_actions WHERE client_key = ${input.clientKey}`;
-  if (done) return { replayed: true };
+  // 同一编号原样重提拿回「已办过」；编号用在了别的事项、别的动作上拒绝（锁里核对内容，2026-12-09 同类排查）
+  const [done] = await tx<{ docId: number; level: number; action: string; actorId: number; comment: string }[]>`
+    SELECT f.doc_id, a.level, a.action, a.actor_id, a.comment FROM gf_flow_actions a JOIN gf_flows f ON f.id = a.flow_id WHERE a.client_key = ${input.clientKey}`;
+  if (done) {
+    if (Number(done.docId) !== doc.id || Number(done.level) !== input.level || done.action !== input.action || Number(done.actorId) !== actor.id || done.comment !== input.comment)
+      throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次审批，请刷新页面后重新操作');
+    return { replayed: true };
+  }
   // 同意、退回、驳回：确认作废过的编号不再记（8.2.46）
   await assertNotFenced(tx, input.clientKey, 'gf_act', erpOpAbandoned);
   const flow = await latestFlow(tx, doc.id, true);

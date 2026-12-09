@@ -12,7 +12,7 @@ export { insertAutoDiscount } from './line-discounts';
 export { visitTicket } from './tickets';
 export { isAutoPick, loadTicketPick, pickVisitTicket } from './ticket-pick';
 // 收银台改版 CX61：桌台结账用储值也要核对会员的消费密码
-export { verifyPayPins, walletPinsOf, withoutPins } from './pay-pin';
+export { verifyPayPinsForOp, walletPinsOf, withoutPins } from './pay-pin';
 
 /** 前台挂账（bills.ts）按需加载：钟房的派钟、加钟、换项目要用，静态引用会与钟房绕成环 */
 export const loadBills = () => import('./bills');

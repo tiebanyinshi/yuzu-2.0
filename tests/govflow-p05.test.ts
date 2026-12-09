@@ -109,8 +109,15 @@ describe('正常付款（场景 11）', () => {
       accountConfirm: '6222000000000000',
     });
     expect(wrong.body.error.code).toBe('GF_ACCOUNT_MISMATCH');
-    const part = await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: randomUUID(), amountCents: yuan(1_000), bankRef: 'YH-1', accountConfirm: ACCOUNT });
+    const partKey = randomUUID();
+    const part = await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: partKey, amountCents: yuan(1_000), bankRef: 'YH-1', accountConfirm: ACCOUNT });
     expect(part.body.paidCents).toBe(yuan(1_000));
+    // 同一编号原样重提不再付；换了金额、流水号的拒绝，不当成已付（2026-12-09 同类排查：锁里按编号查到要核对内容）
+    const replay = await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: partKey, amountCents: yuan(1_000), bankRef: 'YH-1', accountConfirm: ACCOUNT });
+    expect(replay.body.paidCents).toBe(yuan(1_000));
+    const reused = await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: partKey, amountCents: yuan(2_000), bankRef: 'YH-2', accountConfirm: ACCOUNT });
+    expect(reused.status).toBe(409);
+    expect(reused.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
     expect((await doc(r.body.docId)).status).toBe('executing');
     expect(
       (await api(ctx.app, c('gf_cash'), 'POST', `/api/gf/payments/${r.body.docId}/pay`, { clientKey: randomUUID(), amountCents: yuan(2_000), bankRef: 'YH-1', accountConfirm: ACCOUNT })).body.error

@@ -58,7 +58,7 @@ import { lineDiscountsOf } from './line-discount-read';
 import { prepayQuote } from './prepay';
 import { derivedKey, insertDeposit, settleDepositsAtCheckout } from './tag-deposits';
 import { assertPayByTogether } from './pay-by';
-import { verifyPayPins, walletPinsOf, withoutPins } from './pay-pin';
+import { verifyPayPinsForOp, walletPinsOf, withoutPins } from './pay-pin';
 import { applyTicketDiscount, ticketDiscountsAtCheckout } from './ticket-line-discount';
 import { applyVisitTicket, assertTicketWindow, resolveTicketType } from './tickets';
 
@@ -133,8 +133,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   const { clientKey: key, ...payload } = input;
   // 收银台改版 CX61：储值的消费密码不进请求摘要（同一笔原样重提，页面不存密码）
   const requestHash = hashRequest({ ...payload, payments: withoutPins(payload.payments) });
-  // CX61：带了密码的先核对（事务外：scrypt 要几十毫秒；错了在自己的短事务里记次数），入账时锁住会员以后再核对要不要
-  const pinProofs = await verifyPayPins(deps, walletPinsOf(input.payments), ctx.at ?? new Date());
+  // CX61：带了密码的先核对（事务外：scrypt 要几十毫秒；错了在自己的短事务里记次数），入账时锁住会员以后再核对要不要；
+  // 同一编号已经入账的原样重提不再核对（改过密码也照样查回，不记输错）
+  const pinProofs = await verifyPayPinsForOp(deps, { key, opType: 'checkout', requestHash }, walletPinsOf(input.payments), ctx.at ?? new Date());
   // 收款开始处理时经办人所在的班次：入账前这个班次已交班则整笔拒绝（见 shifts.ts lockPaymentShift）
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   // 会员到期的赠金先单独作废并提交（与会员消费一致），入账时核对的余额不含到期赠金

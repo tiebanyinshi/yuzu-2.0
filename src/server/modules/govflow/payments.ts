@@ -458,8 +458,14 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'payment') throw notFound('不是付款申请');
       if (!(await hasRole(req.actor, ['cashier'], doc))) throw forbidden('付款由出纳操作');
-      const [done] = await tx<{ docId: number }[]>`SELECT doc_id FROM gf_payouts WHERE client_key = ${input.clientKey}`;
-      if (done) return;
+      // 同一编号原样重提不再付；编号用在了别的付款申请、别的金额或流水号上拒绝（锁里核对内容，2026-12-09 同类排查）
+      const [done] = await tx<{ docId: number; amountCents: number; bankRef: string }[]>`
+        SELECT doc_id, amount_cents, bank_ref FROM gf_payouts WHERE client_key = ${input.clientKey}`;
+      if (done) {
+        if (Number(done.docId) !== id || Number(done.amountCents) !== input.amountCents || done.bankRef !== input.bankRef)
+          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔付款，请刷新页面后重新操作');
+        return;
+      }
       const flow = await latestFlow(tx, id);
       if (flow?.status !== 'approved') throw conflict('GF_NOT_APPROVED', '审批通过以后才能付款');
       if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '已撤回');
