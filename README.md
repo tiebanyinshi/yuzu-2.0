@@ -24,6 +24,7 @@
 | 要部署、发版、回滚 | [Mac mini 部署手册](docs/DEPLOY_MAC_MINI.md) · [测试服部署手册](docs/DEPLOY_TEST_SERVER.md) · [正式版的环境安排](docs/RELEASE_V800.md) |
 | 要在测试服上评测 | [上线评测说明](docs/EVALUATION.md) |
 | 找某个模块的设计、某一版的交接说明 | [文档索引](docs/README.md) |
+| 发现了安全问题 | [安全策略](SECURITY.md)（走 GitHub 私密漏洞报告，不要公开提 Issue） |
 
 ## 技术选择
 
