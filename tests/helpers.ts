@@ -612,6 +612,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '963_gf_authz_v2_validate.sql',
   '970_commission_call_reviews.sql',
   '971_commission_call_reviews_validate.sql',
+  '980_room_auto_dirty.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

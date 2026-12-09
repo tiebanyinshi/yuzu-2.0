@@ -705,7 +705,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
     test.skip(!card.orderOutlets.includes('water'), `${PARTY} 这一类房间没开水吧点单`);
     const tag = await checkin(page, 'E2E 前端线派对房');
     try {
-      await page.goto(NEW_URL);
+      // CRM 房态 P02 需求 11 起派对房归「休闲娱乐」，房态中心默认只显示康美部：切到休闲娱乐（?dept=leisure）
+      await page.goto(`${NEW_URL}?dept=leisure`);
       await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
       const ask = page.getByTestId('room-ask');
       const recent = page.getByTestId('room-recent');
@@ -964,7 +965,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
           guestPhone: '13900000096',
         });
         try {
-          await page.reload();
+          // 派对房归「休闲娱乐」（CRM 房态 P02 需求 11）：切过去再点
+          await page.goto(`${NEW_URL}?dept=leisure`);
           await page.getByTestId(`room-${PARTY}`).click();
           await expect(page.getByTestId('room-detail-booking')).toContainText(bk.bookingNo);
           await expect(page.getByTestId('room-detail-booking-go')).toHaveAttribute('href', '/crm/bookings');

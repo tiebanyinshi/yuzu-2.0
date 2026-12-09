@@ -4,7 +4,7 @@
  * 每一行就是房态中心的一次登记；提交前逐行核对，服务端整批再核一遍，任何一行不过整批不出，提示第几行。
  * 超时、断网照「结果待确认」：按原编号查回、原样重提或确认作废（挂账一类，记着这几位客人）。
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Plus, Trash2 } from 'lucide-react';
 import type { ClockroomBoard } from '@shared/clockroom';
@@ -47,6 +47,8 @@ export function RoomArrangePage() {
   const [problems, setProblems] = useState<RowProblem[]>([]);
   const [confirm, setConfirm] = useState<PlannedRow[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行 */
+  const sent = useRef<{ id: string; tag: string }[]>([]);
   const allPending = useFrontdeskPending();
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: foundPosted });
   const tagCheck = board?.tagCheck ?? true;
@@ -62,11 +64,13 @@ export function RoomArrangePage() {
   const lookup = async (r: ArrangeRow) => {
     const tag = r.tag.trim();
     if (!tag) return patch(r.id, { guest: null, lookupError: null });
+    // 查回来时这一行的手牌已经改了（又刷了另一张）：旧的结果不盖新输入
+    const settle = (p: Partial<ArrangeRow>) => setRows((list) => list.map((x) => (x.id === r.id && x.tag.trim() === tag ? { ...x, ...p } : x)));
     try {
       const g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(tag)}`);
-      patch(r.id, { guest: g, tag: g.tagCode, lookupError: null });
+      settle({ guest: g, tag: g.tagCode, lookupError: null });
     } catch (e) {
-      patch(r.id, { guest: null, lookupError: errorMessage(e) });
+      settle({ guest: null, lookupError: errorMessage(e) });
     }
   };
 
@@ -88,6 +92,7 @@ export function RoomArrangePage() {
   };
   const submit = async (plan: PlannedRow[]) => {
     const total = plan.reduce((s, p) => s + p.unit, 0);
+    sent.current = plan.map((p) => ({ id: rows[p.row - 1]!.id, tag: p.tagCode }));
     const r = await op.submit((key) => ({
       url: BATCH_URL,
       body: {
@@ -112,10 +117,16 @@ export function RoomArrangePage() {
     setConfirm(null);
     if (r) finished(plan.length);
   };
+  /** 出单成功只清这一批提交的行；「结果待确认」期间改了手牌（换了客人）的行、新加的行留着 */
   const finished = (n: number | null) => {
     refresh();
     void clockQ.refetch();
-    setRows([nextRow(), nextRow()]);
+    const out = sent.current;
+    sent.current = [];
+    setRows((list) => {
+      const left = list.filter((r) => !out.some((o) => o.id === r.id && o.tag === r.tag.trim()));
+      return left.length ? left : [nextRow(), nextRow()];
+    });
     setProblems([]);
     setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：房态中心、钟房跟着更新`);
   };
@@ -333,13 +344,15 @@ export function RoomArrangePage() {
 
       <Dialog
         open={confirm !== null}
-        onClose={() => setConfirm(null)}
+        onClose={() => !op.busy && setConfirm(null)}
         title={`核对 ${confirm?.length ?? 0} 单`}
         description="轮钟的技师按此刻的排位派；要换成点钟，返回改那一行的技师"
         width="max-w-2xl"
         footer={
           <>
-            <Button onClick={() => setConfirm(null)}>返回修改</Button>
+            <Button onClick={() => setConfirm(null)} disabled={op.busy}>
+              返回修改
+            </Button>
             <Button variant="primary" loading={op.busy} onClick={() => confirm && void submit(confirm)} data-testid="arrange-confirm">
               确认出单（{confirm?.length ?? 0} 单）
             </Button>
