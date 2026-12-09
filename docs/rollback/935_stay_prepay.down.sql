@@ -1,6 +1,6 @@
 -- 回滚 935_stay_prepay.sql（收银台改版 ⑤a 买单不离场按手牌；先执行 936_stay_prepay_validate.down.sql）。先停服务、先备份；只在回到这一版以前的版本时执行。
 -- 会丢掉：预付是哪笔扫码的钱、在哪张结账单里一起收的（预付本身留着，结账照旧抵扣；之后多出的、单独退的不再自动原路退回，要手工退）。
--- 授权用途约束不收紧：多认三种用途（prepay_refund、member_attach、member_detach）无害，用过的授权记录也留着。
+-- 授权用途约束：这三种用途（prepay_refund、member_attach、member_detach）还没被用过时收紧回去（照 933 的写法）；用过的授权记录留着，约束也就不收紧。
 BEGIN;
 DROP INDEX IF EXISTS tag_deposits_paid_in_checkout_idx;
 DROP INDEX IF EXISTS tag_deposits_pay_tx_idx;
@@ -24,5 +24,16 @@ ALTER TABLE tag_deposits DROP CONSTRAINT IF EXISTS tag_deposits_paid_in_checkout
 ALTER TABLE tag_deposits DROP CONSTRAINT IF EXISTS tag_deposits_pay_tx_id_fkey;
 ALTER TABLE tag_deposits DROP COLUMN IF EXISTS paid_in_checkout_id;
 ALTER TABLE tag_deposits DROP COLUMN IF EXISTS pay_tx_id;
+DO $$
+DECLARE
+  expression text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM auth_grants WHERE purpose IN ('prepay_refund', 'member_attach', 'member_detach')) THEN
+    SELECT pg_get_expr(conbin, conrelid) INTO expression FROM pg_constraint WHERE conrelid = 'auth_grants'::regclass AND conname = 'auth_grants_purpose_check';
+    ALTER TABLE auth_grants DROP CONSTRAINT auth_grants_purpose_check;
+    EXECUTE format('ALTER TABLE auth_grants ADD CONSTRAINT auth_grants_purpose_check CHECK (%s)',
+      replace(expression, ' OR (purpose = ANY (ARRAY[''prepay_refund''::text, ''member_attach''::text, ''member_detach''::text]))', ''));
+  END IF;
+END $$;
 DELETE FROM schema_migrations WHERE version IN ('936_stay_prepay_validate.sql', '935_stay_prepay.sql');
 COMMIT;
