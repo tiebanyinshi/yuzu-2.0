@@ -11,6 +11,7 @@ import {
   PRICE_MOVED_HINT,
   PRICE_ROOM_NUMBERS_MAX,
   PRICE_SHEET_NAMES,
+  PRICE_SHEETS,
   PRICE_VARIANTS_MAX,
   STORED_VALUE_SHEET_NAME,
   type PriceCatalogEntry,
@@ -755,13 +756,21 @@ export interface ParsedPriceCatalog {
   notes: Record<string, string>;
 }
 
-const PARSERS: Record<PriceSheet, (g: Grid, ctx: Ctx) => PriceCatalogEntry[]> = {
-  store: storeSheet,
-  entertainment: entertainmentSheet,
-  room: roomSheet,
-  dish: dishSheet,
-  massage: massageSheet,
-};
+/** 照表取读法：只认五张表的名字（请求里的 sheet 由接口的枚举核对过，这里再写成固定分支，不按传进来的字符串取方法） */
+function parserOf(sheet: PriceSheet): (g: Grid, ctx: Ctx) => PriceCatalogEntry[] {
+  switch (sheet) {
+    case 'store':
+      return storeSheet;
+    case 'entertainment':
+      return entertainmentSheet;
+    case 'room':
+      return roomSheet;
+    case 'dish':
+      return dishSheet;
+    case 'massage':
+      return massageSheet;
+  }
+}
 
 /**
  * 六张表按工作表名认（名字前后的空格不管）；少了哪张报哪张。
@@ -793,7 +802,7 @@ export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet;
     const grid = gridOf(ws);
     // 行数先核对，再逐行读：原表最多一百多行，几千上万行的不像价目表，整份拒绝（不先建一大堆条目）
     if (grid.size > SHEET_ROWS_MAX) throw new PriceFileError(`「${ws.name}」有 ${grid.size} 行，超过 ${SHEET_ROWS_MAX} 行，不像价目表；请检查表格后再导入`);
-    const got = sheet === 'dish' ? dishSheet(grid, ctxOf(label), { sheet: ws, targets: book.cellImageTargets }) : PARSERS[sheet](grid, ctx);
+    const got = sheet === 'dish' ? dishSheet(grid, ctxOf(label), { sheet: ws, targets: book.cellImageTargets }) : parserOf(sheet)(grid, ctx);
     for (const e of got) {
       // 几张工作表接着排：排序号接在前面那张后面
       e.sortOrder = entries.length + 1;
@@ -802,7 +811,7 @@ export function parsePriceCatalog(book: XlsxWorkbook, opts: { only?: PriceSheet;
     }
     if (entries.length > ENTRIES_MAX) throw new PriceFileError(`整份价目表认出了 ${entries.length} 项，超过 ${ENTRIES_MAX} 项，不像价目表；请检查表格后再导入`);
   };
-  for (const sheet of (opts.only ? [opts.only] : Object.keys(PARSERS)) as PriceSheet[]) {
+  for (const sheet of opts.only ? [opts.only] : PRICE_SHEETS) {
     const ws = byName.get(PRICE_SHEET_NAMES[sheet]);
     if (ws) {
       read(sheet, ws);
