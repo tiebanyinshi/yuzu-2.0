@@ -2,7 +2,8 @@
 //   · 后台「电子菜单 → 设置」里一个「自助餐」开关（全店一个，ZB18），勾哪几个桌台区域是自助餐区（ZB19）；
 //   · 自助餐区的桌开台就是自助桌（table_sessions.kind = 'buffet'，开台时定、之后不变，ZB24）；
 //   · 自助桌只点餐厅的菜（ZB22），照价记明细、同一笔里自动折成 0「自助」（与进门登记过这一餐的手牌客人同一条规则，ZB23）；
-//   · 吃完「清台」：账单与开台一起结束（不生成结账单、不进收银），还有没上的菜时列出来，写原因全部退掉才能清（ZB13、ZB25）。
+//   · 吃完「清台」：账单与开台一起结束（不生成结账单、不进收银），还有没上的菜时列出来，写原因全部退掉才能清（ZB13、ZB25）；
+//     分次上菜上了几份的只退没上的那几份（明细留着、沽清只加回没上的，#332）。
 //
 // 加锁（docs/LOCKING.md 第 1 节）：清台与桌台动作同一个外壳（操作编号的咨询锁），之后 桌台 → 开台 → 账单 → 明细（id 升序）→
 // 出品单 → 子项单 → 沽清（lockKitchenForVoid，与退菜同一个顺序），没有反过来的路径。
@@ -126,8 +127,9 @@ export async function clearBuffetSession(deps: Deps, sessionId: number, raw: unk
     await tx`SELECT id FROM bills WHERE id = ${s.billId} FOR UPDATE`;
     // 没上的菜按出品单算：排队、在做、出了没上桌的都算。赠送的那一行明细已作废、菜照出（tables.ts 退菜的 gift），也算——
     // 只按有效明细找会漏掉它，清台以后它还在厨房屏上、出餐时挂到下一桌的同一个桌号上（Codex 审查 #300）
+    // 分次上菜（8.2.30）上了几份的只算剩下没上的份数（与包房结单同一个口径，#332 buffet-clear-partially-served）
     const unserved = await tx<{ lineId: number; name: string; quantity: number; status: string }[]>`
-      SELECT k.bill_line_id AS line_id, l.name, k.quantity, k.status
+      SELECT k.bill_line_id AS line_id, l.name, k.quantity - k.served_qty AS quantity, k.status
       FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
       WHERE k.table_session_id = ${s.id} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
     if (unserved.length && !input.voidReason) {
@@ -146,10 +148,17 @@ export async function clearBuffetSession(deps: Deps, sessionId: number, raw: unk
         lines.map((l) => l.id),
       );
       const reason = `清台退菜：${input.voidReason!}`;
-      // 有效的明细作废、冲减账单；赠送的那几行明细早已作废、账单早已冲减，只撤出品单
-      const active = lines.filter((l) => l.status === 'active');
+      // 出品单已锁：按锁住以后的样子再看一遍（读没上的菜到锁住之间，厨房屏可能刚上了几份或上齐了）
+      const kitchen = await tx<{ lineId: number; servedQty: number; status: string }[]>`
+        SELECT bill_line_id AS line_id, served_qty, status FROM kitchen_items WHERE bill_line_id IN ${tx(lineIds)} ORDER BY id`;
+      const stateOf = new Map(kitchen.map((k) => [Number(k.lineId), k]));
+      const open = (id: number) => ['queued', 'cooking', 'done'].includes(stateOf.get(id)?.status ?? '');
+      // 上过几份的（分次上菜）那几份客人吃了：明细不作废、不冲减，只撤没上的那几份出品（沽清只加回没上的）；
+      // 一份都没上的有效明细作废、冲减账单；赠送的那几行明细早已作废、账单早已冲减，只撤出品单
+      const active = lines.filter((l) => l.status === 'active' && open(l.id) && Number(stateOf.get(l.id)!.servedQty) === 0);
       for (const l of lines) {
-        if (l.status === 'active') await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
+        if (!open(l.id)) continue;
+        if (active.includes(l)) await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
         await cancelKitchenItem(tx, l.id, `退菜：${input.voidReason!}（清台）`, ctx.actor, at);
       }
       if (active.length) {

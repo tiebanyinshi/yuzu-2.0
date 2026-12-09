@@ -1110,6 +1110,8 @@ export function EmenuPage() {
                   serve: remark.serve,
                   customNote: remark.custom.trim(),
                   expectedTotal: overlay.total,
+                  // 只填桌号的：核对桌号时门店系统答的时刻（#332）；结果待确认原样重提也带着它
+                  ...(next.visitId === 0 && next.seenAt ? { seenAt: next.seenAt } : {}),
                 };
                 // 从这份未下单发出：结果待确认期间（断网也一样）不能再拿它下一单
                 setHeldCart(cart);
@@ -1324,12 +1326,12 @@ async function resolveInfo(
   tag: string,
   table: string,
   m: Messages,
-): Promise<{ guest: EmenuGuest; tableName: string } | { pick: 'tag' | 'table'; candidates: string[]; text: string } | { needTag: true }> {
+): Promise<{ guest: EmenuGuest; tableName: string; checkedAt?: string } | { pick: 'tag' | 'table'; candidates: string[]; text: string } | { needTag: true }> {
   if (inStudioPreview()) return { guest: { visitId: -1, tagCode: tag.toUpperCase() || 'A8060', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0 }, tableName: table || 'A01' };
   if (!tag) {
     try {
       const r = await api.get<EmenuTableCheck>(`/api/emenu/table?table=${encodeURIComponent(table)}`);
-      return r.buffet && r.guest ? { guest: r.guest, tableName: r.tableName } : { needTag: true };
+      return r.buffet && r.guest ? { guest: r.guest, tableName: r.tableName, checkedAt: r.checkedAt } : { needTag: true };
     } catch (error) {
       const c = candidatesOf(error);
       if (c) return { pick: 'table', candidates: c, text: m.pickTable };
@@ -1554,8 +1556,9 @@ function ConfirmOrder({
     }
     let next: TableSession = { ...session, guests: guests! };
     setLocal(null);
-    // 手牌、桌号改过：先向门店系统核对
-    if (v.tag !== session.tagCode || v.table !== session.tableName) {
+    // 手牌、桌号改过：先向门店系统核对。只填桌号的每次下单前都再核对一次：带上门店系统答的时刻（seenAt），
+    // 这一单要是晚到、这张桌那时已经清过台换了一拨客人，门店系统不记（#332 buffet-order-stale-session）
+    if (v.tag !== session.tagCode || v.table !== session.tableName || (session.visitId === 0 && !v.tag)) {
       setChecking(true);
       try {
         const r = await resolveInfo(v.tag, v.table, m);
@@ -1569,7 +1572,7 @@ function ConfirmOrder({
           setLocal({ hint: staff((t) => (r.pick === 'tag' ? t.pickTag : t.pickTable)), pick: r.pick, candidates: r.candidates });
           return;
         }
-        next = { visitId: r.guest.visitId, tagCode: r.guest.tagCode, tableName: r.tableName, guests: guests! };
+        next = { visitId: r.guest.visitId, tagCode: r.guest.tagCode, tableName: r.tableName, guests: guests!, ...(r.guest.visitId === 0 && r.checkedAt ? { seenAt: r.checkedAt } : {}) };
         setValues((cur) => ({ ...cur, tag: next.tagCode, table: next.tableName }));
       } catch (error) {
         setLocal({ error: bothText(error instanceof ApiError ? reasonOf(error) : both((t) => t.network), lang) });

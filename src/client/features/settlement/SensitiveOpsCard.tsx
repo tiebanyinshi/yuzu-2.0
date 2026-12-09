@@ -38,7 +38,7 @@ export function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
             <h3 className="text-[12.5px] font-bold text-ink-2">按经办人</h3>
             <ul className="mt-1.5 space-y-1.5">
               {r.byStaff.map((p) => (
-                <li key={p.name} className="text-[13px]" data-testid={`sensitive-staff-${p.name}`}>
+                <li key={p.staffId ?? p.name} className="text-[13px]" data-testid={`sensitive-staff-${p.name}`}>
                   <span className="font-bold text-ink">{p.name}</span>
                   <span className="ml-2 text-ink-3 tabular-nums">{p.count} 笔</span>
                   <span className="ml-2 text-[12.5px] text-ink-2">{p.kinds.map((k) => `${k.label} ${k.count}`).join(' · ')}</span>

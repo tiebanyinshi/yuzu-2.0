@@ -74,6 +74,8 @@ const ApplyInput = z
     /** 2026-12-08 店主：「覆盖房型」可以跳过有问题的行、先写其余的（表头缺列、空文件这类整份的问题照旧拦；「只用导入的房型」要整份没有问题） */
     skipInvalid: z.boolean().default(false),
     clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+    /** 页面提交时的门店（#332 room-type-import-wrong-store-on-retry）：切了店再重提的拒绝，不写进另一家店；升级前的页面不带 */
+    storeId: z.number().int().positive().optional(),
   })
   .refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['xlsxBase64'] })
   .refine((f) => f.mode !== 'replace' || !f.skipInvalid, { message: '「只用导入的房型」要整份文件没有问题，不能跳过有问题的行', path: ['skipInvalid'] })
@@ -297,7 +299,13 @@ export async function listRoomTypeImports(db: Db): Promise<RoomTypeImportRecord[
 
 export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: RoomTypeImportRecord; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
-  const requestHash = hashRequest({ ...f, clientKey: undefined });
+  if (f.storeId !== undefined && f.storeId !== currentStoreId()) {
+    throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
+  }
+  // 后加的、取默认值的 skipInvalid 不进摘要（#332 room-type-import-skip-invalid-default-false-request-hash）：
+  // 加它之前提交、「结果待确认」的导入升级后原样重提照样认得出；加它以后、这次修之前记下的摘要（带 skipInvalid: false）也认
+  const requestHash = hashRequest({ ...f, clientKey: undefined, skipInvalid: f.skipInvalid || undefined });
+  const with326Hash = hashRequest({ ...f, clientKey: undefined });
   const confirmedNames = new Set(f.confirmNew.map((n) => n.toLowerCase()));
   const confirmed = (name: string) => confirmedNames.has(name.toLowerCase());
   const r = await deps.sql.begin(async (tx) => {
@@ -306,7 +314,8 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
       SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
     if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
+      if (seen.opType !== 'space_import' || (seen.requestHash !== requestHash && seen.requestHash !== with326Hash))
+        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
       return { id: Number(seen.refId), replayed: true };
     }
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);

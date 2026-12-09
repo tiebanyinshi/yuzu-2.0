@@ -1042,6 +1042,8 @@ async function prepare(
       );
       let poLines = new Map<number, { id: number; materialId: number; baseQtyMilli: number; priceCents: number; factorMilli: number; purchaseUnit: string; inventoryUnit: string }>();
       let received = new Map<number, number>();
+      /** 这张采购单里有的物料：另加的行不能是它们，不然绕过采购单的单价与未到数量 */
+      let poMaterialIds = new Set<number>();
       let priceBasis = (await loadInventorySettings(db)).priceBasis;
       if (body.purchaseOrderId) {
         const [po] = await db<{ supplierId: number | null; status: string; docNo: string; priceBasis: string }[]>`
@@ -1055,6 +1057,11 @@ async function prepare(
           FROM purchase_order_lines WHERE po_id = ${body.purchaseOrderId}`;
         poLines = new Map(rows.map((r) => [r.id, r]));
         received = await receivedByPoLine(db, body.purchaseOrderId, existing?.id ?? null);
+        // 另加采购单以外的物品（IB7）等于这几行按库管入库收：库存设置里关掉库管入库后不能另加（基线 #332 ib7-po-extra-line）
+        if (!settings.directReceipt && body.lines.some((l) => l.poLineId === null)) {
+          throw unprocessable('DIRECT_RECEIPT_OFF', '库管入库已在库存设置里关掉：采购单以外的物品不能另加，请让采购补开采购单后按采购单收货');
+        }
+        poMaterialIds = new Set(rows.map((r) => Number(r.materialId)));
       }
       // 逐行核对仓库、货架位置与扫到的条码（2026-12-07 库存入库优化 P02、P03）：有问题的行一起列出行号，整单不保存
       const problems = [...receiptLineProblems(wh?.id ?? CENTRAL_WAREHOUSE_ID, body.lines), ...(await barcodeProblems(db, body.lines))].sort((a, b) => a.row - b.row);
@@ -1092,6 +1099,8 @@ async function prepare(
           factor = pl.factorMilli;
           purchaseUnit = pl.purchaseUnit;
           inventoryUnit = pl.inventoryUnit;
+        } else if (poMaterialIds.has(m.id)) {
+          throw unprocessable('PO_LINE_REQUIRED', `「${m.name}」在这张采购单里，请在采购单带出的那一行收（按采购单的单价、不超过未到数量）`, { materialId: m.id });
         } else if (price === null) {
           throw badRequest(`「${m.name}」请填写成交价（每${m.purchaseUnit}）`);
         }
@@ -1348,14 +1357,20 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
     }
     case 'receipt': {
       if (doc.purchaseOrderId) {
-        const ordered = new Map(
-          (await tx<{ id: number; baseQtyMilli: number }[]>`SELECT id, base_qty_milli FROM purchase_order_lines WHERE po_id = ${doc.purchaseOrderId}`).map((r) => [r.id, r.baseQtyMilli]),
-        );
+        const poRows = await tx<{ id: number; materialId: number; baseQtyMilli: number }[]>`
+          SELECT id, material_id, base_qty_milli FROM purchase_order_lines WHERE po_id = ${doc.purchaseOrderId}`;
+        const ordered = new Map(poRows.map((r) => [r.id, r.baseQtyMilli]));
+        const poMaterialIds = new Set(poRows.map((r) => Number(r.materialId)));
         const received = await receivedByPoLine(tx, doc.purchaseOrderId, doc.id);
         const { weighTolerancePct } = await loadInventorySettings(tx);
-        // 采购单以外追加的行（2026-12-07 IB7）不占采购单的未到数量
+        // 采购单以外追加的行（2026-12-07 IB7）不占采购单的未到数量；但不能是采购单里有的物料（保存后采购单改版加了它也一样）
         for (const l of lines) {
-          if (l.poLineId === null) continue;
+          if (l.poLineId === null) {
+            if (poMaterialIds.has(l.materialId)) {
+              throw conflict('PO_RECEIPT_STALE', `「${mats.get(l.materialId)!.name}」在这张采购单里，另加的这一行不能按手填单价收；请重新打开收货单，在采购单带出的那一行收`);
+            }
+            continue;
+          }
           const m = mats.get(l.materialId)!;
           const orderedMilli = ordered.get(l.poLineId) ?? 0;
           const got = received.get(l.poLineId) ?? 0;

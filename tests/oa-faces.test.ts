@@ -433,4 +433,20 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect(again.r.status, JSON.stringify(again.r.body)).toBe(200);
     expect((await me(c3)).status).toBe('pending');
   });
+
+  // 重点观察：批量人脸审核的请求摘要不带门店；到期 2027-03-09；来源 Issue #332 oa-face-review-batch-hash-omits-store-id
+  it('同一个操作编号换一家店提交不算原样重提（基线 #332）：请求摘要带门店', async () => {
+    const entity = await api(ctx.app, ctx.owner, 'POST', '/api/admin/entities', { name: '人脸二店主体' });
+    const store = (await api(ctx.app, ctx.owner, 'POST', '/api/admin/stores', { code: 'FC', name: '人脸二店', entityId: entity.body.id })).body.id as number;
+    const send = (storeId: number, key: string) => api(ctx.app, ctx.owner, 'POST', '/api/oa/face/enrollments/review-batch', { clientKey: key, storeId, decision: 'approve', ids: [99_999_998] });
+    const key = randomUUID();
+    expect((await send(DEFAULT_STORE_ID, key)).body).toMatchObject({ done: 0, replayed: false });
+    expect((await send(DEFAULT_STORE_ID, key)).body).toMatchObject({ replayed: true });
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: store })).status).toBe(200);
+    try {
+      expect(code(await send(store, key))).toBe('IDEMPOTENCY_CONFLICT');
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: DEFAULT_STORE_ID })).status).toBe(200);
+    }
+  });
 });

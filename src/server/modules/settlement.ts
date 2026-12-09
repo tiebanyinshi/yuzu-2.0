@@ -432,14 +432,15 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       reason: string;
       consumptionDocNo: string;
       consumptionDate: string;
+      operatorId: number;
       operatorName: string;
     }[]
   >`
     SELECT r.doc_no, r.created_at, m.name AS member_name, r.principal_amount + r.bonus_amount AS amount, r.reason,
-           c.doc_no AS consumption_doc_no, c.business_date AS consumption_date, s.display_name AS operator_name
+           c.doc_no AS consumption_doc_no, c.business_date AS consumption_date, s.id AS operator_id, s.display_name AS operator_name
     FROM reversals r JOIN consumptions c ON c.id = r.consumption_id
     JOIN members m ON m.id = r.member_id JOIN staff s ON s.id = r.operator_id
-    WHERE r.business_date = ${date} ORDER BY r.id`;
+    WHERE r.business_date = ${date} AND r.store_id = ${sid()} ORDER BY r.id`;
   for (const r of reversals) {
     const crossDay = r.consumptionDate !== date;
     anomalies.push({
@@ -448,6 +449,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.docNo,
       memberName: r.memberName,
       amount: r.amount,
+      staffId: Number(r.operatorId),
       staffName: r.operatorName,
       description: `${crossDay ? `跨营业日撤销（原单营业日 ${r.consumptionDate}）` : '撤销消费'} · 原单 ${r.consumptionDocNo} · ${r.reason} · ${r.operatorName}`,
     });
@@ -456,7 +458,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     SELECT a.action, a.created_at, a.detail, s.display_name AS staff_name,
            CASE WHEN a.target_type = 'member' THEN (SELECT name FROM members WHERE id::text = a.target_id) END AS member_name
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
-    WHERE a.business_date = ${date} AND a.action IN ('duplicate_blocked', 'consume_rejected', 'operation_abandoned')
+    WHERE a.business_date = ${date} AND a.store_id = ${sid()} AND a.action IN ('duplicate_blocked', 'consume_rejected', 'operation_abandoned')
     ORDER BY a.id`;
   for (const e of events) {
     if (e.action === 'operation_abandoned') {
@@ -490,9 +492,9 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     }
   }
   // 反结账：原单若收过现金，需核对是否已退还或已在重新结账时收回
-  const checkoutVoids = await db<{ checkoutNo: string; voidedAt: string; total: number; reason: string; staffName: string; createdDate: string }[]>`
-    SELECT c.checkout_no, c.voided_at, c.total_amount AS total, c.void_reason AS reason, s.display_name AS staff_name, c.business_date AS created_date
-    FROM checkouts c JOIN staff s ON s.id = c.voided_by WHERE c.void_business_date = ${date} ORDER BY c.voided_at`;
+  const checkoutVoids = await db<{ checkoutNo: string; voidedAt: string; total: number; reason: string; staffId: number; staffName: string; createdDate: string }[]>`
+    SELECT c.checkout_no, c.voided_at, c.total_amount AS total, c.void_reason AS reason, s.id AS staff_id, s.display_name AS staff_name, c.business_date AS created_date
+    FROM checkouts c JOIN staff s ON s.id = c.voided_by WHERE c.void_business_date = ${date} AND c.store_id = ${sid()} ORDER BY c.voided_at`;
   for (const v of checkoutVoids) {
     anomalies.push({
       kind: 'checkout_void',
@@ -500,6 +502,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: v.checkoutNo,
       memberName: null,
       amount: v.total,
+      staffId: Number(v.staffId),
       staffName: v.staffName,
       description: `反结账${v.createdDate !== date ? `（原单营业日 ${v.createdDate}）` : ''} · ${v.reason} · ${v.staffName}；储值已按原单撤销，现金等请核对是否已退还或重新收取`,
     });
@@ -511,21 +514,23 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       createdAt: string;
       amount: number;
       reason: string;
+      staffId: number;
       staffName: string;
       checkoutNo: string;
       checkoutDate: string;
       status: string;
       voidedAt: string | null;
       voidReason: string | null;
+      voidedById: number | null;
       voidedByName: string | null;
       pays: { method: PaymentMethod; amount: number; ref: string }[];
     }[]
   >`
-    SELECT r.refund_no, r.created_at, r.amount, r.reason, s.display_name AS staff_name, c.checkout_no, c.business_date AS checkout_date,
-           r.status, r.voided_at, r.void_reason, vb.display_name AS voided_by_name,
+    SELECT r.refund_no, r.created_at, r.amount, r.reason, s.id AS staff_id, s.display_name AS staff_name, c.checkout_no, c.business_date AS checkout_date,
+           r.status, r.voided_at, r.void_reason, vb.id AS voided_by_id, vb.display_name AS voided_by_name,
            (SELECT json_agg(json_build_object('method', p.method, 'amount', p.amount, 'ref', p.ref) ORDER BY p.id) FROM refund_payments p WHERE p.refund_id = r.id) AS pays
     FROM refunds r JOIN staff s ON s.id = r.operator_id JOIN checkouts c ON c.id = r.checkout_id LEFT JOIN staff vb ON vb.id = r.voided_by
-    WHERE r.business_date = ${date} ORDER BY r.id`;
+    WHERE r.business_date = ${date} AND r.store_id = ${sid()} ORDER BY r.id`;
   for (const r of refundRows) {
     const pays = r.pays.map((p) => `${PAYMENT_METHOD_LABELS[p.method]} ${formatYuan(p.amount)}${p.ref ? `（${p.ref}）` : ''}`).join('、');
     anomalies.push({
@@ -534,6 +539,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.refundNo,
       memberName: null,
       amount: r.amount,
+      staffId: Number(r.staffId),
       staffName: r.staffName,
       description: `退款单 · 原结账单 ${r.checkoutNo}${r.checkoutDate !== date ? `（营业日 ${r.checkoutDate}）` : ''} · ${pays} · ${r.reason} · ${r.staffName}${r.status === 'voided' ? '（已作废）' : ''}`,
     });
@@ -544,6 +550,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         docNo: r.refundNo,
         memberName: null,
         amount: r.amount,
+        staffId: r.voidedById === null ? null : Number(r.voidedById),
         staffName: r.voidedByName,
         description: `作废退款单 · ${r.voidReason ?? ''} · ${r.voidedByName ?? ''}；钱已退出去的请核对是否收回`,
       });
@@ -558,15 +565,16 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       principal: number;
       bonus: number;
       reason: string;
+      staffId: number;
       staffName: string;
       approverName: string;
       pays: { method: PaymentMethod; amount: number; ref: string; route: string }[];
     }[]
   >`
-    SELECT r.refund_no, r.created_at, m.name AS member_name, r.principal, r.bonus, r.reason, s.display_name AS staff_name, a.display_name AS approver_name,
+    SELECT r.refund_no, r.created_at, m.name AS member_name, r.principal, r.bonus, r.reason, s.id AS staff_id, s.display_name AS staff_name, a.display_name AS approver_name,
            (SELECT json_agg(json_build_object('method', l.method, 'amount', l.amount, 'ref', l.ref, 'route', l.route) ORDER BY l.id) FROM member_refund_lines l WHERE l.refund_id = r.id) AS pays
     FROM member_refunds r JOIN members m ON m.id = r.member_id JOIN staff s ON s.id = r.operator_id JOIN staff a ON a.id = r.approved_by
-    WHERE r.business_date = ${date} ORDER BY r.id`;
+    WHERE r.business_date = ${date} AND r.store_id = ${sid()} ORDER BY r.id`;
   for (const r of memberRefunds) {
     const pays = r.pays.map((p) => `${PAYMENT_METHOD_LABELS[p.method]} ${formatYuan(p.amount)}${p.ref ? `（${p.ref}）` : p.route === 'mp_auto' ? '（门店系统原路退回）' : ''}`).join('、');
     anomalies.push({
@@ -575,29 +583,32 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       docNo: r.refundNo,
       memberName: r.memberName,
       amount: Number(r.principal),
+      staffId: Number(r.staffId),
       staffName: r.staffName,
       description: `储值退回 · ${pays}${Number(r.bonus) ? ` · 扣回赠金 ${formatYuan(Number(r.bonus))}` : ''} · ${r.reason} · 经办 ${r.staffName}，${r.approverName}当场授权`,
     });
   }
   // 前台少收与更正（R1.2，店主 2026-10-29 签认）：优惠 / 免单、降低票种或免票、接待超过时限后撤销误开的牌、作废明细
-  const discounts = await db<{ checkoutNo: string; createdAt: string; amount: number; reason: string; operatorName: string; approverName: string; status: string }[]>`
-    SELECT c.checkout_no, c.created_at, p.amount, p.ref AS reason, s.display_name AS operator_name, ap.display_name AS approver_name, c.status
+  const discounts = await db<{ checkoutNo: string; createdAt: string; amount: number; reason: string; operatorId: number; operatorName: string; approverName: string; status: string }[]>`
+    SELECT c.checkout_no, c.created_at, p.amount, p.ref AS reason, s.id AS operator_id, s.display_name AS operator_name, ap.display_name AS approver_name, c.status
     FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id JOIN staff s ON s.id = c.operator_id JOIN staff ap ON ap.id = p.approved_by
-    WHERE p.method = 'discount' AND c.business_date = ${date} ORDER BY c.created_at, p.id`;
+    WHERE p.method = 'discount' AND c.business_date = ${date} AND c.store_id = ${sid()} ORDER BY c.created_at, p.id`;
   for (const d of discounts) {
     anomalies.push({
       kind: 'discount',
       at: d.createdAt,
       docNo: d.checkoutNo,
       memberName: null,
-      amount: d.amount,
+      // 结账单反结账了：照样列出，金额记空（反结账那一行已按整单金额记了；与 CX70 的几类一样，#332）
+      amount: d.status === 'voided' ? null : d.amount,
+      staffId: Number(d.operatorId),
       staffName: d.operatorName,
       description: `优惠 / 免单 · ${d.reason} · 经办 ${d.operatorName}，${d.approverName}当场授权${d.status === 'voided' ? '（结账单已反结账）' : ''}`,
     });
   }
   // 8.2.4 公司承担（docs/V8224_DINING.md 第 5 节）：每一笔单独列出——原因、经办、授权人
-  const companies = await db<{ checkoutNo: string; createdAt: string; amount: number; reason: string; operatorName: string; approverName: string; status: string }[]>`
-    SELECT c.checkout_no, c.created_at, p.amount, p.ref AS reason, s.display_name AS operator_name, ap.display_name AS approver_name, c.status
+  const companies = await db<{ checkoutNo: string; createdAt: string; amount: number; reason: string; operatorId: number; operatorName: string; approverName: string; status: string }[]>`
+    SELECT c.checkout_no, c.created_at, p.amount, p.ref AS reason, s.id AS operator_id, s.display_name AS operator_name, ap.display_name AS approver_name, c.status
     FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id JOIN staff s ON s.id = c.operator_id JOIN staff ap ON ap.id = p.approved_by
     WHERE p.method = 'company' AND c.business_date = ${date} AND c.store_id = ${sid()} ORDER BY c.created_at, p.id`;
   for (const d of companies) {
@@ -606,21 +617,24 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       at: d.createdAt,
       docNo: d.checkoutNo,
       memberName: null,
-      amount: Number(d.amount),
+      amount: d.status === 'voided' ? null : Number(d.amount),
+      staffId: Number(d.operatorId),
       staffName: d.operatorName,
       description: `公司承担 · ${d.reason} · 经办 ${d.operatorName}，${d.approverName}当场授权${d.status === 'voided' ? '（结账单已反结账）' : ''}`,
     });
   }
   const { selfVoidMinutes } = await loadFrontdeskRules(db);
-  const frontEvents = await db<{ action: string; createdAt: string; detail: Record<string, unknown>; staffName: string | null; late: boolean | null; revokedDiscount: number | null }[]>`
-    SELECT a.action, a.created_at, a.detail, s.display_name AS staff_name,
+  const frontEvents = await db<
+    { action: string; createdAt: string; detail: Record<string, unknown>; staffId: number | null; staffName: string | null; late: boolean | null; revokedDiscount: number | null }[]
+  >`
+    SELECT a.action, a.created_at, a.detail, s.id AS staff_id, s.display_name AS staff_name,
            CASE WHEN a.action = 'frontdesk_cancel'
                 THEN (SELECT v.closed_at - v.checked_in_at > make_interval(mins => ${selfVoidMinutes}) FROM visits v WHERE v.id::text = a.target_id) END AS late,
            -- 8.3.33：恢复原价的审计里没写少收多少，按那一条单项折扣补上
            CASE WHEN a.action = 'frontdesk_line_discount_revoke'
                 THEN (SELECT d.list_amount - d.final_amount FROM bill_line_discounts d WHERE d.id::text = a.detail->>'discountId') END AS revoked_discount
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
-    WHERE a.business_date = ${date}
+    WHERE a.business_date = ${date} AND a.store_id = ${sid()}
       AND (a.action IN ('frontdesk_cancel', 'frontdesk_void', 'table_void', 'frontdesk_ticket_downgrade', 'frontdesk_ticket_downgrade_revoke',
                          'frontdesk_ticket_discount', 'frontdesk_ticket_discount_revoke', 'frontdesk_line_discount', 'frontdesk_line_discount_revoke')
            OR (a.action = 'frontdesk_bill_unlocked' AND a.detail->>'kind' = 'manual')
@@ -737,7 +751,10 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       });
     }
     // CX71：经办人
-    for (const a of anomalies.slice(before)) a.staffName = e.staffName;
+    for (const a of anomalies.slice(before)) {
+      a.staffId = e.staffId === null ? null : Number(e.staffId);
+      a.staffName = e.staffName;
+    }
   }
   // 按实际时间补录的纸质单（R1.9）：每一步补录一行，时间为纸质单上的实际时间，写明补录人和隔了多久补录
   const backfills = await db<
@@ -746,6 +763,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       slipNo: string;
       actualAt: string;
       delayMinutes: number;
+      staffId: number;
       staffName: string;
       docNo: string | null;
       tagCode: string | null;
@@ -754,19 +772,21 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     }[]
   >`
     SELECT b.kind, b.slip_no, b.actual_at, round(extract(epoch FROM b.entered_at - b.actual_at) / 60)::int AS delay_minutes,
-           s.display_name AS staff_name, coalesce(c.checkout_no, v.visit_no) AS doc_no, t.code AS tag_code, c.status AS checkout_status,
+           s.id AS staff_id, s.display_name AS staff_name, coalesce(c.checkout_no, v.visit_no) AS doc_no, t.code AS tag_code, c.status AS checkout_status,
            CASE b.kind WHEN 'checkout' THEN c.total_amount
                        WHEN 'charges' THEN (SELECT coalesce(sum(l.amount), 0) FROM bill_lines l WHERE l.post_key = b.op_key) END AS amount
     FROM backfill_entries b JOIN staff s ON s.id = b.entered_by
     LEFT JOIN checkouts c ON c.id = b.checkout_id LEFT JOIN visits v ON v.id = b.visit_id LEFT JOIN hand_tags t ON t.id = v.tag_id
-    WHERE b.business_date = ${date} ORDER BY b.actual_at, b.id`;
+    WHERE b.business_date = ${date} AND b.store_id = ${sid()} ORDER BY b.actual_at, b.id`;
   for (const b of backfills) {
     anomalies.push({
       kind: 'backfill',
       at: b.actualAt,
       docNo: b.docNo,
       memberName: null,
-      amount: b.amount,
+      // 补录的结账单后来反结账了：金额记空（反结账那一行已按整单金额记了，#332）
+      amount: b.checkoutStatus === 'voided' ? null : b.amount,
+      staffId: Number(b.staffId),
       staffName: b.staffName,
       description: `补录${BACKFILL_KIND_LABELS[b.kind]}${b.tagCode ? `（手牌 ${b.tagCode}）` : ''} · 纸质单 ${b.slipNo} · ${b.staffName}在实际时间后 ${describeDelay(b.delayMinutes)}补录${b.checkoutStatus === 'voided' ? '（结账单已反结账）' : ''}`,
     });

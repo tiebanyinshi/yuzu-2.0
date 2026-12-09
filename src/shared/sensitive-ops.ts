@@ -95,12 +95,16 @@ export interface SensitiveOpItem {
   description: string;
   /** 经办人；没记的（旧的日结快照）为 null */
   staffName: string | null;
+  /** 经办人编号（#332）；没记的为 null */
+  staffId: number | null;
 }
 
 /** CX71 按经办人（收银员）分：这个人这一天各类几笔 */
 export interface SensitiveOpStaff {
-  /** 经办人；没记的写「没记经办人」 */
+  /** 经办人；没记的写「没记经办人」；同名的几个人名字后面带编号，分得开 */
   name: string;
+  /** 经办人编号；没记编号的（之前的数据）为 null，按名字分 */
+  staffId: number | null;
   count: number;
   kinds: { kind: SensitiveOpKind; label: string; count: number }[];
 }
@@ -136,28 +140,36 @@ export function sensitiveOpsOf(date: string, anomalies: readonly SettlementAnoma
     const g = groups.get(a.kind) ?? { kind: a.kind, label: SENSITIVE_OP_LABELS[a.kind], count: 0, amount: 0, items: [] };
     g.count += 1;
     g.amount += a.amount ?? 0;
-    g.items.push({ at: a.at, docNo: a.docNo, amount: a.amount, description: a.description, staffName: a.staffName ?? null });
+    g.items.push({ at: a.at, docNo: a.docNo, amount: a.amount, description: a.description, staffName: a.staffName ?? null, staffId: a.staffId ?? null });
     groups.set(a.kind, g);
   }
   const list = SENSITIVE_OP_KINDS.flatMap((k) => (groups.has(k) ? [groups.get(k)!] : []));
   return { date, groups: list, count: list.reduce((n, g) => n + g.count, 0), byStaff: byStaffOf(list) };
 }
 
+/**
+ * 按经办人分：记了编号的按编号分（同名的两个人不并成一个，#332 cashier-daily-distinct-same-name-operators-combined），
+ * 没记编号的（之前的数据）按名字分；分出来同名的几个人名字后面带编号
+ */
 function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
-  const people = new Map<string, Map<SensitiveOpKind, number>>();
+  const people = new Map<string, { name: string; staffId: number | null; kinds: Map<SensitiveOpKind, number> }>();
   for (const g of groups)
     for (const i of g.items) {
       const name = i.staffName || SENSITIVE_NO_STAFF;
-      const kinds = people.get(name) ?? new Map<SensitiveOpKind, number>();
-      kinds.set(g.kind, (kinds.get(g.kind) ?? 0) + 1);
-      people.set(name, kinds);
+      const key = i.staffId != null ? `#${i.staffId}` : `@${name}`;
+      const p = people.get(key) ?? { name, staffId: i.staffId ?? null, kinds: new Map<SensitiveOpKind, number>() };
+      p.kinds.set(g.kind, (p.kinds.get(g.kind) ?? 0) + 1);
+      people.set(key, p);
     }
-  return [...people]
-    .map(([name, kinds]) => {
+  const sameName = new Map<string, number>();
+  for (const p of people.values()) sameName.set(p.name, (sameName.get(p.name) ?? 0) + 1);
+  return [...people.values()]
+    .map(({ name, staffId, kinds }) => {
       const list = SENSITIVE_OP_KINDS.flatMap((k) => (kinds.has(k) ? [{ kind: k, label: SENSITIVE_OP_LABELS[k], count: kinds.get(k)! }] : []));
-      return { name, count: list.reduce((n, k) => n + k.count, 0), kinds: list };
+      const label = sameName.get(name)! > 1 && staffId !== null ? `${name}（编号 ${staffId}）` : name;
+      return { name: label, staffId, count: list.reduce((n, k) => n + k.count, 0), kinds: list };
     })
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || (a.staffId ?? 0) - (b.staffId ?? 0));
 }
 
 /** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒……）：只数笔数 */

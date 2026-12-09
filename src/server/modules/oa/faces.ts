@@ -251,12 +251,16 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const input = parse(ReviewInput, req.body);
     if (input.storeId !== currentStoreId()) throw conflict('STORE_SWITCHED', '这次审核是在别的门店的页面上做的：请换回那家门店再查回或重新提交');
-    const hash = hashRequest({ id, decision: input.decision, note: input.note ?? null });
+    // 摘要带上门店（#332 oa-face-review-batch-hash-omits-store-id，单份审核同类）：同一个编号换一家店的请求不算原样重提；
+    // 这次修之前记下的（不带门店）照旧认得出
+    const legacyHash = hashRequest({ id, decision: input.decision, note: input.note ?? null });
+    const hash = hashRequest({ id, decision: input.decision, note: input.note ?? null, storeId: input.storeId });
     const replayed = await sql.begin(async (tx): Promise<boolean> => {
       await lockOpKey(tx, input.clientKey);
       const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
       if (seen) {
-        if (seen.opType !== 'oa_face_review' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
+        if (seen.opType !== 'oa_face_review' || (seen.requestHash !== hash && seen.requestHash !== legacyHash))
+          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
         return true;
       }
       await assertNotFenced(tx, input.clientKey, 'oa_face_review', erpOpAbandoned);
@@ -306,13 +310,16 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     if (input.storeId !== currentStoreId()) throw conflict('STORE_SWITCHED', '这次审核是在别的门店的页面上做的：请换回那家门店再查回或重新提交');
     const ids = [...input.ids].sort((x, y) => x - y);
     const note = input.decision === 'reject' ? input.note : undefined;
-    const hash = hashRequest({ ids, decision: input.decision, note: note ?? null });
+    // 摘要带上门店（#332 oa-face-review-batch-hash-omits-store-id）：同一个编号换一家店的请求不算原样重提；这次修之前记下的（不带门店）照旧认得出
+    const legacyHash = hashRequest({ ids, decision: input.decision, note: note ?? null });
+    const hash = hashRequest({ ids, decision: input.decision, note: note ?? null, storeId: input.storeId });
     const want: FaceEnrollmentStatus = input.decision === 'approve' ? 'approved' : 'rejected';
     return sql.begin(async (tx): Promise<FaceReviewBatchSaved> => {
       await lockOpKey(tx, input.clientKey);
       const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
       if (seen) {
-        if (seen.opType !== 'oa_face_review_batch' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
+        if (seen.opType !== 'oa_face_review_batch' || (seen.requestHash !== hash && seen.requestHash !== legacyHash))
+          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
         return { done: Number(seen.refId), reviewed: [], skipped: [], replayed: true };
       }
       await assertNotFenced(tx, input.clientKey, 'oa_face_review_batch', erpOpAbandoned);

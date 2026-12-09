@@ -93,11 +93,16 @@ async function saveAccount(deps: Deps, id: number | null, raw: unknown, actor: A
       if (a.from === 'checkout' && a.creditLimitCents === null) throw badRequest('收银台新建的协议单位要填挂账额度', { field: 'creditLimitCents' });
       // 记营业日：每天的敏感操作日报按它列新建的协议单位（CX75）
       const businessDate = businessDateOf(new Date(), deps.config.timezone, (await loadSettings(deps.sql)).businessDayStartHour);
-      const [row] = await deps.sql<{ id: number }[]>`
-        INSERT INTO ar_accounts (code, name, contact, phone, credit_limit_cents, active, note, created_by)
-        VALUES (${a.code}, ${a.name}, ${a.contact}, ${a.phone}, ${a.creditLimitCents}, ${a.active}, ${a.note}, ${actor.id}) RETURNING id`;
-      await writeAudit(deps.sql, { staffId: actor.id, action: 'ar_unit', targetType: 'ar_account', targetId: row!.id, detail: { op: 'create', ...a }, ip, businessDate });
-      return Number(row!.id);
+      // 建档与审计在同一个事务里（#332 cx75-split-account-and-audit-write）：审计写不进去时档案也不留——
+      // 不然留下一个没有审计、不进日报「新建协议单位」的档案
+      return await deps.sql.begin(async (tx) => {
+        await setTxTimeouts(tx);
+        const [row] = await tx<{ id: number }[]>`
+          INSERT INTO ar_accounts (code, name, contact, phone, credit_limit_cents, active, note, created_by)
+          VALUES (${a.code}, ${a.name}, ${a.contact}, ${a.phone}, ${a.creditLimitCents}, ${a.active}, ${a.note}, ${actor.id}) RETURNING id`;
+        await writeAudit(tx, { staffId: actor.id, action: 'ar_unit', targetType: 'ar_account', targetId: row!.id, detail: { op: 'create', ...a }, ip, businessDate });
+        return Number(row!.id);
+      });
     }
     const a = parse(UpdateInput, raw);
     await deps.sql.begin(async (tx) => {

@@ -637,6 +637,8 @@ export interface EmenuTableCheck {
   tableName: string;
   buffet?: true;
   guest?: EmenuGuest;
+  /** 能只填桌号时：核对的那一刻（门店系统的钟，ISO）；平板只填桌号下单时原样带回 seenAt（#332）。升级前的没有 */
+  checkedAt?: string;
 }
 
 // ───────────────────────── 下单 ─────────────────────────
@@ -668,6 +670,8 @@ export interface EmenuOrderBody {
   expectedTotal: number;
   /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（ISO）；当场发的不带 */
   queuedAt?: string;
+  /** 只填桌号、当场发的单：核对桌号时门店系统答的 checkedAt；这之后清过台、换过台的拒绝（TABLE_TURNED_OVER，#332） */
+  seenAt?: string;
 }
 
 export interface EmenuOrderResult {

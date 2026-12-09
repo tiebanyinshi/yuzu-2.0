@@ -182,9 +182,10 @@ describe('日报加的几类（CX70）', () => {
     expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${failed.body.refunds[0].id}/resolve`, { action: 'offline', note: '商户后台手工退了', method: 'other' })).status).toBe(200);
 
     const rows = await anomalies();
+    // 原路没退成、改线下已退的那笔只列不记金额，钱记在「线下已退」（#332 cashier-daily-failed-refund-double-count）
     expect(rows.filter((x) => x.kind === 'pay_refund_back').map((x) => [x.amount, x.staffName])).toEqual([
       [600, '值班小王'],
-      [700, '值班小王'],
+      [null, '值班小王'],
     ]);
     expect(rows.filter((x) => x.kind === 'pay_refund_offline')).toEqual([
       expect.objectContaining({ amount: 700, staffName: '值班小王', docNo: bad.body.outTradeNo, description: expect.stringContaining('商户后台手工退了') }),
@@ -215,13 +216,14 @@ describe('日报的完整清单与按经办人（CX71）', () => {
     expect(r.byStaff).toEqual([
       {
         name: '小李',
+        staffId: null,
         count: 2,
         kinds: [
           { kind: 'discount', label: '整单打折 / 减免 / 免单', count: 1 },
           { kind: 'refund', label: '退款单', count: 1 },
         ],
       },
-      { name: SENSITIVE_NO_STAFF, count: 1, kinds: [{ kind: 'discount', label: '整单打折 / 减免 / 免单', count: 1 }] },
+      { name: SENSITIVE_NO_STAFF, staffId: null, count: 1, kinds: [{ kind: 'discount', label: '整单打折 / 减免 / 免单', count: 1 }] },
     ]);
     expect(r.groups[0]!.items.map((i) => i.staffName)).toEqual([null, '小李']);
   });

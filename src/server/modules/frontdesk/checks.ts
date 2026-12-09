@@ -154,7 +154,10 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
        OR ((l.status = 'voided') <> (k.status = 'cancelled')
            -- 退菜时选「赠送」（8.1.39）：这一行不收钱、菜照出，出品单不退；赠送只记在退菜的审计里（与餐饮台账认赠送同一个依据）
            AND NOT (l.status = 'voided' AND EXISTS (
-             SELECT 1 FROM audit_logs a WHERE a.action IN ('frontdesk_void', 'table_void') AND a.detail ->> 'lineId' = l.id::text AND a.detail ->> 'gift' = 'true')))
+             SELECT 1 FROM audit_logs a WHERE a.action IN ('frontdesk_void', 'table_void') AND a.detail ->> 'lineId' = l.id::text AND a.detail ->> 'gift' = 'true'))
+           -- 自助桌清台（#332 buffet-clear-partially-served）：分次上菜上过几份的，上了的客人吃了、明细不作废，没上的那几份出品撤掉
+           --（出品单记已退，已上几份照留）
+           AND NOT (l.status = 'active' AND k.status = 'cancelled' AND k.served_qty > 0 AND ts.kind = 'buffet'))
     UNION ALL
     SELECT '明细 ' || l.id FROM bill_lines l
     WHERE l.source = 'dining' AND NOT EXISTS (SELECT 1 FROM kitchen_items k WHERE k.bill_line_id = l.id)

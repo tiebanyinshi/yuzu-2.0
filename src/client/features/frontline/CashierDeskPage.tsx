@@ -44,7 +44,7 @@ import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { chooseAll, choiceOf, remainingAfter, useAnchoredTeam, useMateChoices, type MateChoice } from './cashierDeskTeam';
+import { chooseAll, choiceOf, payRoute, remainingAfter, useAnchoredTeam, useMateChoices, type MateChoice } from './cashierDeskTeam';
 import { cashReturnsOf, checkoutInvoice, stayQuoteKey, useStays } from './cashierDeskStay';
 import { notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, stagedCharges, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
@@ -642,10 +642,12 @@ export function CashierDeskPage() {
   const teamLeave = useTeamLeave({ v, askFor, refreshTeam, depositOp, maxCents: board.data?.rules.tagDepositMaxCents }); // 团队先离场（8.3.39 I09）
   // 会员（CX60–CX66）与代付（CX49）：F1、F7、抬头的两个按钮、问消费密码（cashierDeskMember.tsx）
   const member = useCashierMember({ v, mates, payByMap, codeOf, askFor, refreshTeam, setNewCard, canCreate: can('member.write') });
-  // 结账（回车、按钮、命令）：团队里不是主手牌的成员默认挂主离场（1205-11，cashierDeskTeamLeave.tsx）；补录纸质单、加了别组手牌的照常收款
+  // 结账（回车、按钮、命令）：团队里不是主手牌的成员默认挂主离场（1205-11，cashierDeskTeamLeave.tsx）；补录纸质单、加了别组手牌的照常收款；
+  // 结账结果待确认时直接进收款去查回，不收预付、不问离场（payRoute，#332）
   const payKey = () => {
+    const route = v ? payRoute({ locked: op.locked, open, backfill: backfill.state.active, merged: mates.some((m) => m.merged), stayOnly: payIds.length === 0 && stayIds.length > 0 }) : 'pay';
     // CX11：只有「留下 · 先付到现在」、没有离场的：按那几张此刻的全额收预付（在焦点那张上收，几张的按张拆开记）
-    if (v && open && payIds.length === 0 && stayIds.length > 0) {
+    if (v && route === 'stay') {
       if (!stayIds.includes(v.id)) return toast({ tone: 'info', title: '把焦点移到要先付的那张再按 F12', body: '按 Tab 换到标了「留下 · 先付到现在」的手牌' });
       return void cmdPrepay(
         v,
@@ -653,9 +655,7 @@ export function CashierDeskPage() {
         stayIds.filter((id) => id !== v.id),
       );
     }
-    return v && open && !backfill.state.active && !mates.some((m) => m.merged)
-      ? void teamLeave.checkout(v, { pay: startPay, payIds, mateIds: allIds, skip: (ids) => setSkip({ key: teamKey, ids }) })
-      : startPay();
+    return v && route === 'team' ? void teamLeave.checkout(v, { pay: startPay, payIds, mateIds: allIds, skip: (ids) => setSkip({ key: teamKey, ids }) }) : startPay();
   };
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 

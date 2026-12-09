@@ -264,19 +264,22 @@ export async function lockKitchenForVoid(tx: Tx, billLineIds: number[]) {
 }
 
 /**
- * 退菜（作废餐饮明细之后，来访、账单、明细已锁）：出品单改为已退；扣过沽清的按原份数加回（同一营业日的沽清）。
- * 套餐（8.1.17 BW7）：子项单一起改已退，子项扣过的沽清一起加回。锁的顺序：出品单 → 子项单（id 升序）→ 沽清（项目 id 升序，与下单一样）；
+ * 退菜（作废餐饮明细之后，来访、账单、明细已锁）：出品单改为已退；扣过沽清的把**还没上桌**的份数加回（同一营业日的沽清）——
+ * 已经上桌的不加回（前端线沽清第 2 项，需求方 2026-12-01 已定；分次上菜的按 served_qty 算剩下没上的，#332 buffet-clear-partially-served），
+ * 出餐了还没点上菜的照旧算没上、加回。
+ * 套餐（8.1.17 BW7）：子项单一起改已退，子项扣过的沽清按同样没上的套餐份数（× 每份几份）加回。锁的顺序：出品单 → 子项单（id 升序）→ 沽清（项目 id 升序，与下单一样）；
  * 出品单、子项单用 FOR NO KEY UPDATE（只改状态），不挡厨房屏子项单出餐时记扣料对它们的外键检查
  */
 export async function cancelKitchenItem(tx: Tx, billLineId: number, reason: string, actor: Actor, at: Date) {
-  const [k] = await tx<{ id: number; itemId: number; quantity: number; status: KitchenStatus; businessDate: string; limitTaken: boolean }[]>`
-    SELECT id, item_id, quantity, status, business_date::text AS business_date, limit_taken FROM kitchen_items WHERE bill_line_id = ${billLineId} FOR NO KEY UPDATE`;
+  const [k] = await tx<{ id: number; itemId: number; quantity: number; servedQty: number; status: KitchenStatus; businessDate: string; limitTaken: boolean }[]>`
+    SELECT id, item_id, quantity, served_qty, status, business_date::text AS business_date, limit_taken FROM kitchen_items WHERE bill_line_id = ${billLineId} FOR NO KEY UPDATE`;
   if (!k || k.status === 'cancelled') return;
-  const parts = await tx<{ id: number; itemId: number; quantity: number; limitTaken: boolean }[]>`
-    SELECT id, item_id, quantity, limit_taken FROM kitchen_item_parts WHERE kitchen_item_id = ${k.id} AND status <> 'cancelled' ORDER BY id FOR NO KEY UPDATE`;
+  const parts = await tx<{ id: number; itemId: number; perCombo: number; limitTaken: boolean }[]>`
+    SELECT id, item_id, per_combo, limit_taken FROM kitchen_item_parts WHERE kitchen_item_id = ${k.id} AND status <> 'cancelled' ORDER BY id FOR NO KEY UPDATE`;
+  const unserved = unservedPortions(k);
   const back = new Map<number, number>();
-  if (k.limitTaken) back.set(k.itemId, k.quantity);
-  for (const p of parts) if (p.limitTaken) back.set(p.itemId, (back.get(p.itemId) ?? 0) + p.quantity);
+  if (k.limitTaken && unserved > 0) back.set(k.itemId, unserved);
+  for (const p of parts) if (p.limitTaken && unserved > 0) back.set(p.itemId, (back.get(p.itemId) ?? 0) + p.perCombo * unserved);
   if (back.size) {
     const ids = [...back.keys()].sort((a, b) => a - b);
     await tx`SELECT item_id FROM dish_limits WHERE item_id IN ${tx(ids)} AND business_date = ${k.businessDate} ORDER BY item_id FOR UPDATE`;
@@ -291,6 +294,9 @@ export async function cancelKitchenItem(tx: Tx, billLineId: number, reason: stri
   // 餐厅第 2 批（ZB17）：这道菜打到过的每张厨房单各补一张退菜单（出品单已锁；原单还没交给打印机的不补）
   await registerKitchenChanges(tx, { kitchenItemIds: [Number(k.id)], kind: 'void', note: reason.replace(/^退菜：/, ''), at, actorId: actor.id });
 }
+
+/** 出品单还没上桌的份数：已上菜的为 0；分次上菜上了几份的减掉（出餐了还没点上菜的算没上） */
+export const unservedPortions = (k: { quantity: number; servedQty: number; status: KitchenStatus }) => (k.status === 'served' ? 0 : Math.max(0, Number(k.quantity) - Number(k.servedQty)));
 
 /** 结账前核对（只读）：这几位客人还没上的菜，结账页列出来提醒 */
 export async function unservedDishesOf(db: Db, visitIds: number[]) {

@@ -329,4 +329,98 @@ describe('清台', () => {
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
     expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
+
+  it('分次上菜上了几份再清台：只退没上的那几份，明细留着，沽清只加回没上的（#332 buffet-clear-partially-served）', async () => {
+    // 拦的缺陷：点 3 份、上了 1 份就清台，整行作废、沽清按 3 份加回（多退、多回补）
+    const opened = await open(table.Z2!);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    const [z] = await openSessionOf(table.Z2!);
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${item['清蒸鱼']}`, { remaining: 10 })).status).toBe(200);
+    expect((await post(z!.id, [{ itemId: item['清蒸鱼']!, quantity: 3 }], 26400)).status).toBe(200);
+    const remaining = async () => Number((await ctx.sql<{ remaining: number }[]>`SELECT remaining FROM dish_limits WHERE item_id = ${item['清蒸鱼']!}`)[0]!.remaining);
+    expect(await remaining()).toBe(7);
+    const [k] = await ctx.sql<{ id: number; lineId: number }[]>`SELECT id, bill_line_id AS line_id FROM kitchen_items WHERE table_session_id = ${z!.id} AND status <> 'cancelled'`;
+    for (const [action, body] of [
+      ['start', {}],
+      ['done', {}],
+      ['serve', { from: 'done', quantity: 1, servedQty: 0 }],
+    ] as const) {
+      const r = await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${k!.id}/${action}`, body);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    }
+    const blocked = await clear(z!.id);
+    expect(code(blocked)).toBe('BUFFET_UNSERVED');
+    expect(blocked.body.error.details.dishes).toEqual([{ name: '清蒸鱼', quantity: 2, status: 'done' }]);
+    const [billBefore] = await ctx.sql<{ amountCents: number; lineCount: number }[]>`SELECT amount_cents, line_count FROM bills WHERE id = (SELECT bill_id FROM table_sessions WHERE id = ${z!.id})`;
+    expect((await clear(z!.id, { voidReason: '客人吃不下了' })).status).toBe(200);
+    // 上了的那 1 份吃了：明细不作废、账单不冲减；没上的 2 份出品撤掉，沽清只加回 2 份
+    const [line] = await ctx.sql<{ status: string }[]>`SELECT status FROM bill_lines WHERE id = ${k!.lineId}`;
+    expect(line!.status).toBe('active');
+    const [billAfter] = await ctx.sql<
+      { amountCents: number; lineCount: number; status: string }[]
+    >`SELECT amount_cents, line_count, status FROM bills WHERE id = (SELECT bill_id FROM table_sessions WHERE id = ${z!.id})`;
+    expect(billAfter).toEqual({ ...billBefore, status: 'settled' });
+    const [after] = await ctx.sql<{ status: string; servedQty: number }[]>`SELECT status, served_qty FROM kitchen_items WHERE id = ${k!.id}`;
+    expect(after).toEqual({ status: 'cancelled', servedQty: 1 });
+    expect(await remaining()).toBe(9);
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${item['清蒸鱼']}`, { remaining: null })).status).toBe(200);
+  });
+});
+
+describe('只填桌号的单晚到（#332 buffet-order-stale-session）', () => {
+  // 拦的缺陷：上一拨客人的单在线发出去、迟迟没到（网慢、结果待确认原样重提），这期间桌清过台、开给了下一拨，单记到下一拨的账上
+  const check = async (name: string) => (await api<EmenuTableCheck>(ctx.app, pad, 'GET', `/api/emenu/table?table=${name}`)).body;
+  const order = (name: string, seenAt: string | undefined, key = randomUUID()) =>
+    api(ctx.app, pad, 'POST', '/api/emenu/orders', {
+      clientKey: key,
+      visitId: 0,
+      tagCode: '',
+      tableName: name,
+      guests: 2,
+      lines: [{ itemId: item['小炒肉']!, quantity: 1 }],
+      avoid: [],
+      serve: null,
+      customNote: '',
+      expectedTotal: 5800,
+      ...(seenAt ? { seenAt } : {}),
+    });
+
+  it('核对桌号以后清过台、开给了下一拨：晚到的单拒绝，不记到下一拨的账上；重新核对以后照常记', async () => {
+    const [cur] = await openSessionOf(table.Z2!);
+    if (cur) expect((await clear(cur.id, { voidReason: '收尾清台' })).status).toBe(200);
+    const first = await check('Z2');
+    expect(typeof first.checkedAt).toBe('string');
+    expect((await order('Z2', first.checkedAt)).status).toBe(200);
+    const [mine] = await openSessionOf(table.Z2!);
+    // 上一拨还在时又点了一单：核对、发出，但这一单迟迟没到
+    const late = await check('Z2');
+    const key = randomUUID();
+    expect((await clear(mine!.id, { voidReason: '客人走了' })).status).toBe(200);
+    expect((await open(table.Z2!)).status).toBe(200);
+    const [next] = await openSessionOf(table.Z2!);
+    const r = await order('Z2', late.checkedAt, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(code(r)).toBe('TABLE_TURNED_OVER');
+    expect((await detail(next!.id)).lines).toEqual([]);
+    // 原样重提照样拒绝（同一个编号也没记下）
+    expect(code(await order('Z2', late.checkedAt, key))).toBe('TABLE_TURNED_OVER');
+    // 下一拨重新核对桌号再点：记到下一拨的这一台
+    expect((await order('Z2', (await check('Z2')).checkedAt)).status).toBe(200);
+    expect((await detail(next!.id)).lines.map((l: { name: string }) => l.name)).toEqual(['小炒肉']);
+  });
+
+  it('核对桌号以后服务员先开了台（没清过台）：照常记到这一台', async () => {
+    const [cur] = await openSessionOf(table.Z2!);
+    expect((await clear(cur!.id, { voidReason: '收尾清台' })).status).toBe(200);
+    const seen = await check('Z2');
+    expect(seen.guest?.table?.sessionNo).toBeNull();
+    expect((await open(table.Z2!)).status).toBe(200);
+    const [waiterOpened] = await openSessionOf(table.Z2!);
+    expect((await order('Z2', seen.checkedAt)).status).toBe(200);
+    expect((await detail(waiterOpened!.id)).lines.map((l: { name: string }) => l.name)).toEqual(['小炒肉']);
+    // 旧平板不带核对时刻：与升级前一样
+    expect((await order('Z2', undefined)).status).toBe(200);
+  });
 });

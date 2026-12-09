@@ -513,6 +513,11 @@ const OrderInput = z.object({
   customNote: z.string().trim().max(EMENU_MAX_CUSTOM_NOTE, `自定义备注最多 ${EMENU_MAX_CUSTOM_NOTE} 个字`).default(''),
   /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（平板的时钟）；当场发的不带 */
   queuedAt: z.iso.datetime({ offset: true, message: '断网补单的时间格式不对' }).optional(),
+  /**
+   * 只填桌号的单：平板核对桌号时门店系统答的那一刻（GET /api/emenu/table 的 checkedAt，原样带回）。这之后这张桌清过台、换过台的不记——
+   * 那是上一拨客人的单晚到了（结果待确认原样重提、网慢），记了就挂到下一拨客人的账上（#332 buffet-order-stale-session）。旧平板不带，照旧
+   */
+  seenAt: z.iso.datetime({ offset: true, message: '核对桌号的时间格式不对' }).optional(),
   expectedTotal: positiveCents('本次合计'),
 });
 
@@ -541,7 +546,8 @@ export async function checkEmenuTable(db: Db, raw: unknown): Promise<EmenuTableC
   const guest = buffet.session
     ? await emenuTableGuestOf(db, buffet.session.id)
     : { visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: tableName, sessionNo: null } };
-  return { tableName, buffet: true, guest };
+  // 核对的这一刻（门店系统的钟）：平板只填桌号下单时原样带回（seenAt），这之后清过台、换过台的单不记
+  return { tableName, buffet: true, guest, checkedAt: new Date().toISOString() };
 }
 
 /** 这张桌在不在现在生效的自助餐区；在的话带上它现在开着的那一次开台（转挂账的不算，拼台时是先开的那一张） */
@@ -644,6 +650,7 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, device: Actor, s
   if ((input.visitId === 0) !== (input.tagCode === '')) throw badRequest('请先输入手牌', { field: 'tag' });
   // 断网补单（第 3b 批，ZB21）：断网时平板只能填桌号，补发的单只能是只填桌号的
   if (input.queuedAt !== undefined && input.visitId !== 0) throw badRequest('断网存在平板上的单只能只填桌号', { field: 'tag' });
+  if (input.seenAt !== undefined && input.visitId !== 0) throw badRequest('带手牌点的单不用带核对桌号的时间', { field: 'tag' });
 
   // 点单密码在事务外核对：密码不对、锁了、没有权限都在这里拒绝，不碰账单。
   // 后台没开「点单密码」（8.0.15 起默认不开）：不核对，经办人记这台平板登录的账号。
@@ -753,6 +760,8 @@ async function placeTableOrder(
     const at = new Date();
     // 断网补单（第 3b 批）：平板上点下单的那一刻；平板的钟比门店系统快的按收到的时刻算
     const placedAt = input.queuedAt === undefined ? null : new Date(Math.min(Date.parse(input.queuedAt), at.getTime()));
+    // 核对桌号的那一刻（门店系统答的，晚于现在的按现在算）
+    const seenAt = input.seenAt === undefined ? null : new Date(Math.min(Date.parse(input.seenAt), at.getTime()));
     await assertTablesEnabled(tx);
     const tableName = await resolveTable(tx, input.tableName);
     const [row] = await tx<{ id: number }[]>`SELECT id FROM dining_tables WHERE name = ${tableName} AND active AND store_id = ${currentStoreId()}`;
@@ -760,7 +769,8 @@ async function placeTableOrder(
     // ① 桌台
     const t = await lockTableForOpen(tx, Number(row.id));
     if ((await sessionKindFor(tx, t.area)) !== 'buffet') throw tagRequired(t.name);
-    if (placedAt) await assertNotClearedSince(tx, deps, t, placedAt);
+    if (placedAt) await assertNotClearedSince(tx, deps, t, placedAt, 'offline');
+    if (seenAt) await assertNotClearedSince(tx, deps, t, seenAt, 'online');
     // ② 开台：这张桌开着的那一次（转挂账的不算；拼台时记到先开的那一张），没有就开一张自助桌
     const [open] = await tx<{ id: number }[]>`
       SELECT id FROM table_sessions WHERE table_id = ${t.id} AND status = 'open' AND parked_at IS NULL ORDER BY shared, id LIMIT 1`;
@@ -841,7 +851,7 @@ async function placeTableOrder(
  * 原来这张桌上就查不到它后来清台了（table_session_moves 记着从哪张桌换走的）。
  * 拒绝后平板把这一单转进「结果待确认」，请服务员问一下客人、作废这一单。清台以后又开的台不算（同一拨客人可能是服务员在桌台页先开的）
  */
-async function assertNotClearedSince(tx: Tx, deps: Deps, t: { id: number; name: string }, placedAt: Date) {
+async function assertNotClearedSince(tx: Tx, deps: Deps, t: { id: number; name: string }, placedAt: Date, how: 'offline' | 'online') {
   const [left] = await tx<{ at: Date; moved: boolean }[]>`
     SELECT at, moved FROM (
       SELECT closed_at AS at, false AS moved FROM table_sessions WHERE table_id = ${t.id} AND closed_at > ${placedAt}
@@ -850,6 +860,14 @@ async function assertNotClearedSince(tx: Tx, deps: Deps, t: { id: number; name: 
     ) x ORDER BY at LIMIT 1`;
   if (!left) return;
   const tz = deps.config.timezone;
+  // 在线下的单（#332）：核对桌号以后这张桌清过台、换过台，这一单才到——是上一拨客人的，不记到这张桌后来的客人账上
+  if (how === 'online') {
+    throw conflict(
+      'TABLE_TURNED_OVER',
+      `桌 ${t.name} ${clockIn(tz, new Date(left.at))} ${left.moved ? '换过台（客人换到别的桌了）' : '清过台'}，这一单是 ${clockIn(tz, placedAt)} 核对桌号时点的，没有记、没有发给厨房：还要的请重新输入桌号再点`,
+      { field: 'table' },
+    );
+  }
   throw conflict(
     'OFFLINE_TABLE_CLEARED',
     `桌 ${t.name} ${clockIn(tz, new Date(left.at))} ${left.moved ? '换过台（客人换到别的桌了）' : '清过台'}，平板 ${clockIn(tz, placedAt)} 存的这一单没有发给厨房：请服务员问一下客人还要不要，要的在点单页重新点`,
