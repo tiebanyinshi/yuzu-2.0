@@ -57,6 +57,7 @@ import {
 import { useLeisureSetup } from './leisureDeskSetup';
 import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
 import { createDigitHold } from './roomDeskModel';
+import { LeisureSwitch } from './LeisureSwitch';
 
 const boardKey = ['usages', 'board'] as const;
 /** 底部一排键（照 demo 的键位：Enter 开台或结束、F6 结束计时、F8 撤单、方向键选台、Tab 换一类、Esc 返回） */
@@ -702,6 +703,8 @@ export function LeisureDeskPage() {
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="leisure-desk">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-4 py-2.5 lg:px-6">
         <h1 className="text-[16px] font-bold">休闲娱乐</h1>
+        {/* 第二份文档需求 3：轰趴房、电竞房这些归休闲娱乐的房间在「房间」那一页（按房态看） */}
+        <LeisureSwitch at="tables" />
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
           {!canOp && ' · 只能看'}

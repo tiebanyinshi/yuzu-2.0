@@ -89,10 +89,10 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     const before = rows.slice(0, i);
     const g = r.guest;
     if (!g) return say(row, r.lookupError ?? (r.tag.trim() ? '手牌还没查到客人：在手牌框里按回车查' : '请刷手牌'));
-    if (g.registeredIn) return say(row, `手牌 ${g.tagCode} 的客人还登记在 ${g.registeredIn}：先在房态中心退房，或用「换房」`);
+    if (g.registeredIn) return say(row, `手牌 ${g.tagCode} 的客人还登记在 ${g.registeredIn}：先在康美养生退房，或用「换房」`);
     const same = before.findIndex((x) => x.guest?.visitId === g.visitId);
     if (same >= 0) return say(row, `手牌 ${g.tagCode} 和第 ${same + 1} 行是同一位客人：一位客人一行`);
-    if (env.pendingVisit(g.visitId)) return say(row, `手牌 ${g.tagCode} 上一笔挂账结果待确认：先到房态中心查回或作废，再安排`);
+    if (env.pendingVisit(g.visitId)) return say(row, `手牌 ${g.tagCode} 上一笔挂账结果待确认：先到康美养生查回或作废，再安排`);
     const item = roomItemsFor(env.items, g.zone).find((x) => x.id === r.itemId);
     if (!item) return say(row, r.itemId === null ? '请选项目' : '这个项目在房间里做不了（或不合这位客人），请换一个');
     const room = env.rooms.find((x) => x.key === r.roomKey);

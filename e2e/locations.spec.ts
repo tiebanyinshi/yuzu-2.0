@@ -188,7 +188,7 @@ test.describe('v0.7.17 第一级实时位置', () => {
       visit = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
 
       // 8.3.23 起房态中心是新版（旧版删了，QM9、QM10）：筛选一排右边的「平面图」
-      await clickNav(page, '房态中心');
+      await clickNav(page, '康美养生');
       await page.getByTestId('room-view-map').click();
       await expect(page.getByTestId('floormap-show-people')).toBeChecked();
       const zoneBadge = page.getByTestId(`map-zone-${zone.spa}`);

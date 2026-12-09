@@ -119,8 +119,9 @@ const STORE_NAV: StoreNavDomain[] = [
       // 只有「客房打扫、维修」的（后勤账号，库存、采购、财务也是后勤）照 8.1.15 以前的「客房」入口，客房功能开着才有：
       // 不然只用 ERP 的人都多出门店主导航与「返回门店」（FT11 补充，待确认）
       {
+        // 第二份文档需求 3（店主 2026-12-09）：房态中心改名「康美养生」，只看康美的房间（休息大厅、按摩、足浴、娱乐室、SPA、客房）
         to: '/crm/room-center',
-        label: '房态中心',
+        label: '康美养生',
         icon: BedDouble,
         // 回测整改 P08：能在水吧、果吧下单的（康美部）也有入口，在「在用」的房间上点单
         perm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
@@ -135,7 +136,15 @@ const STORE_NAV: StoreNavDomain[] = [
         when: (s) => s.technicians && s.permissions.includes('frontdesk.operate'),
       },
       // 休闲娱乐（8.2.20，docs/V82220_LEISURE.md）：网吧、桌球按台位刷手牌计时；有开单权限的岗位都有入口
+      // 第二份文档需求 3：休闲娱乐板块（轰趴房、电竞房这些房间在页头「房间」，/crm/leisure/rooms）；没有开单权限、只看房态或打扫的岗位直接进「房间」
       { to: '/crm/leisure', label: '休闲娱乐', icon: Gamepad2, perm: 'room.operate' },
+      {
+        to: '/crm/leisure/rooms',
+        label: '休闲娱乐',
+        icon: Gamepad2,
+        perm: ['room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
+        when: (s) => !s.permissions.includes('room.operate') && (s.rooms || ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p))),
+      },
     ],
   },
   {
@@ -249,6 +258,7 @@ const LEGACY_ORDER = [
   '/crm/room-center',
   '/crm/room-arrange',
   '/crm/leisure',
+  '/crm/leisure/rooms',
   '/crm/bookings',
   '/crm/group-bookings',
   '/crm',

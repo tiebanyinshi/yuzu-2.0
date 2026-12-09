@@ -705,8 +705,9 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
     test.skip(!card.orderOutlets.includes('water'), `${PARTY} 这一类房间没开水吧点单`);
     const tag = await checkin(page, 'E2E 前端线派对房');
     try {
-      // CRM 房态 P02 需求 11 起派对房归「休闲娱乐」，房态中心默认只显示康美部：切到休闲娱乐（?dept=leisure）
-      await page.goto(`${NEW_URL}?dept=leisure`);
+      // CRM 房态 P02 需求 11 起派对房归「休闲娱乐」；第二份文档需求 3 起休闲娱乐的房间是另一页（侧栏「休闲娱乐」→ 房间）
+      await page.goto('/crm/leisure/rooms');
+      await expect(page.getByTestId('room-desk-title')).toHaveText('休闲娱乐');
       await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
       const ask = page.getByTestId('room-ask');
       const recent = page.getByTestId('room-recent');
@@ -965,8 +966,9 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
           guestPhone: '13900000096',
         });
         try {
-          // 派对房归「休闲娱乐」（CRM 房态 P02 需求 11）：切过去再点
+          // 派对房归「休闲娱乐」（CRM 房态 P02 需求 11）；第一份文档时的旧地址（?dept=leisure）跳到休闲娱乐的「房间」（第二份文档需求 3）
           await page.goto(`${NEW_URL}?dept=leisure`);
+          await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
           await page.getByTestId(`room-${PARTY}`).click();
           await expect(page.getByTestId('room-detail-booking')).toContainText(bk.bookingNo);
           await expect(page.getByTestId('room-detail-booking-go')).toHaveAttribute('href', '/crm/bookings');
@@ -1344,7 +1346,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId('room-recent')).toContainText(`已派钟：${TECH2.techNo} 号`);
       await expect(page.getByTestId('room-batch')).toHaveCount(0);
       // 卡片：当前 / 核定人数；满了 F8 同房加人说「已达房间人数上限」
-      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('2/2 人');
+      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('2 位');
       await typeEnter(page, PAIR[0]);
       await page.keyboard.press('F8');
       await expect(page.getByText('已达房间人数上限').first()).toBeVisible();
@@ -1363,7 +1365,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       const [from, to] = [await cardBySpace(page, ids[0]!), await cardBySpace(page, ids[1]!)];
       expect(from.guests.map((g) => g.tagCode)).toEqual([a]);
       expect(to.guests.map((g) => g.tagCode)).toEqual([b]);
-      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('1/2 人');
+      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('1 位');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       for (const id of ids) await clearRoom(page, id);

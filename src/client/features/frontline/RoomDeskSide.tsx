@@ -9,7 +9,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
 import type { BoardTechnician } from '@shared/clockroom';
-import { ROOM_STATUS_LABELS, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomTagAlert } from '@shared/room-center';
+import { ROOM_STATUS_LABELS, asksOvernight, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomGuestView, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -42,7 +42,8 @@ export function OrderBox({
   visitId,
   children,
 }: {
-  rows: { k: string; v: string; ok: boolean }[];
+  /** act：这一行点一下就改（第二份文档需求 8 的「过夜」：点了切换过夜 / 不过夜） */
+  rows: { k: string; v: string; ok: boolean; act?: () => void }[];
   need: string | null;
   /** 现在在哪一步（CRM 房态 P01 需求 7：Esc 退回到的那一步也高亮，填过的照样显示） */
   at?: string | null;
@@ -63,7 +64,19 @@ export function OrderBox({
             aria-current={at === r.k ? 'step' : undefined}
           >
             <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
-            <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
+            {r.act ? (
+              <button
+                type="button"
+                onClick={r.act}
+                className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
+                data-testid={`room-order-${r.k}-toggle`}
+              >
+                <span className="min-w-0 truncate">{r.v}</span>
+                <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
+              </button>
+            ) : (
+              <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
+            )}
           </li>
         ))}
       </ul>
@@ -82,11 +95,16 @@ export function RoomDetailBox({
   acts,
   showMoney,
   canBook,
+  onOvernight,
+  overnightBusy = false,
   children,
 }: {
   room: Room;
   now: number;
   dispatchedAt: (sessionId: number) => string | null;
+  /** 第二份文档需求 8：在详情里直接切换这位客人过夜 / 不过夜（登记了的、技师房的客人；没有权限的不给） */
+  onOvernight?: (g: RoomGuestView) => void;
+  overnightBusy?: boolean;
   acts: { key: string; name: string; on: boolean; why?: string; run?: () => void }[];
   showMoney: boolean;
   /** 能不能去预约看板（「预约派对房、客房」权限 booking.manage，照旧版房间详情） */
@@ -147,6 +165,24 @@ export function RoomDetailBox({
               </span>
               {g.memberGradeLabel && <Badge tone="yuzu">{g.memberGradeLabel}</Badge>}
               {g.note && <span>备注：{g.note}</span>}
+              {onOvernight && g.registrationId !== null && g.kind !== 'rest' && asksOvernight(room.kind, room.businessType) && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={g.overnight}
+                  disabled={overnightBusy}
+                  onClick={() => onOvernight(g)}
+                  className={cn(
+                    'tap relative ml-auto flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold disabled:opacity-60',
+                    g.overnight ? 'border-lake bg-lake-soft text-lake' : 'border-line bg-paper-2 text-ink-2 hover:border-line-strong',
+                  )}
+                  title="点一下切换过夜 / 不过夜"
+                  data-testid={`room-detail-overnight-${g.tagCode}`}
+                >
+                  <span className={cn('size-2 rounded-full', g.overnight ? 'bg-lake' : 'bg-ink-4')} aria-hidden />
+                  {g.overnight ? '过夜' : '不过夜'}
+                </button>
+              )}
             </span>
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
           </li>

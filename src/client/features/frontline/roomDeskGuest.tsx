@@ -2,6 +2,7 @@
  * CRM 房态流程优化 P03 需求 4（店主 2026-12-08）：刷了手牌，安排这一单的框里多一块客人信息（只读）——
  * ① 手牌、姓名、性别、联系方式（会员手机号打码）；② 这次在店的消费分「餐饮娱乐」「按摩项目」两类（金额、件数、最近一笔的时刻），没有写「暂无消费」；
  * ③ 前台登记的备注原样，没有写「无备注」。数据只是这一次来访的（服务端 lookupGuest 的 profile）。
+ * 第二份文档需求 7（店主 2026-12-09）：①手牌、姓名、性别、联系方式只在「这一单」最上面的手牌一行写一次，这一块不再重复，只留消费与备注。
  */
 import { formatYuan } from '@shared/money';
 import type { RoomGuestLookup, RoomGuestSpend } from '@shared/room-center';
@@ -29,12 +30,6 @@ export function GuestProfileBox({ guest, showMoney }: { guest: RoomGuestLookup; 
   const none = p.dining.count === 0 && p.massage.count === 0;
   return (
     <section className="mt-2 space-y-1 rounded-lg border border-line bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2" aria-label="客人信息" data-testid="room-guest-profile">
-      <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
-        <b className="num text-ink">手牌 {guest.tagCode}</b>
-        <span className="font-semibold text-ink">{guest.guest}</span>
-        <span>{p.gender}</span>
-        <span className="num">{p.phone ?? '没有联系方式'}</span>
-      </p>
       {none ? (
         <p className="text-ink-3" data-testid="room-guest-nospend">
           暂无消费

@@ -227,7 +227,7 @@ export function TechnicianDialog({
             <Segmented ariaLabel="技师等级" value={grade} onChange={setGrade} className="w-full" options={TECH_GRADES.map((g) => ({ value: g, label: TECH_GRADE_LABELS[g] }))} />
           </Field>
         </div>
-        <Field label="挂牌" hint={listed ? '挂牌的技师上班上牌后，房态中心、钟房才能给他安排项目' : '未挂牌：不能上牌、不能排班、不能派钟'}>
+        <Field label="挂牌" hint={listed ? '挂牌的技师上班上牌后，康美养生、钟房才能给他安排项目' : '未挂牌：不能上牌、不能排班、不能派钟'}>
           <Segmented
             ariaLabel="挂牌"
             value={listed ? 'on' : 'off'}

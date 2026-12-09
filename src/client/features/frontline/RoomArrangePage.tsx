@@ -129,7 +129,7 @@ export function RoomArrangePage() {
       return left.length ? left : [nextRow(), nextRow()];
     });
     setProblems([]);
-    setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：房态中心、钟房跟着更新`);
+    setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：康美养生、钟房跟着更新`);
   };
 
   if (boardQ.isError || clockQ.isError || catalog.isError) {

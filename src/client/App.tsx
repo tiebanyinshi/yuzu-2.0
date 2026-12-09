@@ -602,6 +602,8 @@ const router = createBrowserRouter([
       { path: 'room-arrange', element: <RoomArrangePage /> },
       // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
       ...replacedRoutes('leisure', <LeisureDeskPage />),
+      // 第二份文档需求 3（店主 2026-12-09）：休闲娱乐的房间（轰趴房、电竞房……），与「康美养生」同一个页面、只看休闲娱乐部门
+      { path: 'leisure/rooms', element: <RoomDeskPage dept="leisure" /> },
       newAtRoute('soldout', <SoldoutDeskPage />),
       newAtRoute('mealgate', <MealGateDeskPage />),
       newAtRoute('tablet', <TabletDeskPage />),

@@ -4,8 +4,9 @@
  * ?tab=（房型的键，或 hotel / party = 第一个客房 / 派对房页签）、?status=、?overnight=1、?zone=（分区编号或 none）；
  * 页面上改了筛选也写回地址（刷新、转发照样是这几样），房间消费不写。
  * 第三批：平面图视图（?view=map，R-17）也记在地址上；房号从大到小排（R-18）照旧版记在这台设备上（与旧版同一个键）。
- * CRM 房态 P02 需求 11（店主 2026-12-08）：按部门分开——默认只看康美部的房间，「休闲娱乐」一个开关切过去（?dept=leisure），
- * 房型页签、状态小块、数量都只算这个部门的，不交叉显示；地址上的房型页签是休闲娱乐的、要选中的房间在另一个部门的，自动切过去。
+ * CRM 房态 P02 需求 11（店主 2026-12-08）：按部门分开，房型页签、状态小块、数量都只算这个部门的，不交叉显示。
+ * 第二份文档需求 3（店主 2026-12-09）：两个部门各是侧栏上的一个入口——「康美养生」（/crm/room-center）、休闲娱乐的房间（/crm/leisure/rooms），
+ * 页面里不再切；另一个部门的房间（敲房号、提醒点进来的）右边照样看详情，格子不动。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { SetURLSearchParams } from 'react-router';
@@ -42,11 +43,8 @@ const inSpend = (r: Room, sp: Spend) => r.amount !== null && r.amount > 0 && (sp
 
 type Extra = 'overdue' | 'overnight' | null;
 
-/** 需求 11 的两个部门（板块） */
-export const DEPARTMENTS: { key: RoomDepartment; label: string }[] = [
-  { key: 'kangmei', label: '康美部' },
-  { key: 'leisure', label: '休闲娱乐' },
-];
+/** 两个部门（板块）的名字：第二份文档需求 3（店主 2026-12-09）房态中心改名「康美养生」，休闲娱乐在侧栏另有入口 */
+export const DEPARTMENT_LABELS: Record<RoomDepartment, string> = { kangmei: '康美养生', leisure: '休闲娱乐' };
 
 export function useRoomFilters(c: {
   board: RoomCenterBoard | undefined;
@@ -57,20 +55,24 @@ export function useRoomFilters(c: {
   params: URLSearchParams;
   setParams: SetURLSearchParams;
   no: (title: string, body?: string) => void;
+  /** 这一页是哪个部门（板块）：康美养生（/crm/room-center）或休闲娱乐的房间（/crm/leisure/rooms），各是侧栏上的一个入口，页面里不切 */
+  dept: RoomDepartment;
 }) {
-  const { board, rooms: all, params, setParams, no } = c;
-  const [dept, setDept] = useState<RoomDepartment>(() => (params.get('dept') === 'leisure' ? 'leisure' : 'kangmei'));
+  const { board, rooms: all, params, setParams, no, dept } = c;
   const rooms = useMemo(() => all.filter((r) => r.department === dept), [all, dept]);
   // 需求 11：页签只列这个部门的房间所在的房型，数量也按这个部门的算（一间都没有的空房型只在康美部列）
   const cats = useMemo(
     () =>
       (board?.categories ?? []).flatMap((x) => {
-        const n = rooms.filter((r) => r.categoryKey === x.key).length;
-        return n > 0 || (x.counts.total === 0 && dept === 'kangmei') ? [{ ...x, counts: { ...x.counts, total: n } }] : [];
+        const mine = rooms.filter((r) => r.categoryKey === x.key);
+        const n = mine.length;
+        if (!(n > 0 || (x.counts.total === 0 && dept === 'kangmei'))) return [];
+        // 第二份文档需求 3：一个房型的房间分在两个部门（旧的默认房型「派对房」里有娱乐室，娱乐室这一版起归康美养生）——页签写这个部门里的业态
+        const split = n > 0 && all.some((r) => r.categoryKey === x.key && r.department !== dept);
+        return [{ ...x, name: split ? [...new Set(mine.map((r) => r.businessType))].join('、') : x.name, counts: { ...x.counts, total: n } }];
       }),
-    [board, rooms, dept],
+    [board, rooms, all, dept],
   );
-  const deptCount = (d: RoomDepartment) => all.filter((r) => r.department === d).length;
   // 不用看板就认得的（状态、只看过夜、视图）打开页面就照地址摆好：看板还没取到时点了「平面图」、状态，不能等看板到了又被地址改回去
   const [first] = useState(() => filtersFromUrl(params, [], []));
   const [tab, setTab] = useState(ALL_TABS);
@@ -89,20 +91,16 @@ export function useRoomFilters(c: {
       board.categories,
       board.hallZones.map((z) => z.id),
     );
-    setTab(f.tab);
+    // 地址上的房型页签在这个部门没有房间的（另一个部门的）不认，看全部
+    setTab(f.tab !== ALL_TABS && !board.rooms.some((r) => r.categoryKey === f.tab && r.department === dept) ? ALL_TABS : f.tab);
     setZone(f.zone);
-    // 地址上的房型页签是另一个部门的（旧地址 ?tab=party 这一类）：切到那个部门
-    const tabRoom = f.tab === ALL_TABS ? undefined : board.rooms.find((r) => r.categoryKey === f.tab);
-    if (tabRoom) setDept(tabRoom.department);
     setReady(true);
-  }, [ready, board, params]);
+  }, [ready, board, params, dept]);
   useEffect(() => {
     if (!ready) return;
     const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone, view });
-    if (dept === 'leisure') next.set('dept', 'leisure');
-    else next.delete('dept');
     if (next.toString() !== params.toString()) setParams(next, { replace: true });
-  }, [ready, params, setParams, tab, status, extra, zone, view, dept]);
+  }, [ready, params, setParams, tab, status, extra, zone, view]);
 
   const inTab = useMemo(() => rooms.filter((r) => tab === ALL_TABS || r.categoryKey === tab), [rooms, tab]);
   const { gridNow } = c;
@@ -130,16 +128,8 @@ export function useRoomFilters(c: {
     view,
     order,
     dept,
-    deptCount,
     /** 这个部门的房间（「全部」页签的数量） */
     rooms,
-    pickDept: (d: RoomDepartment) => {
-      setDept(d);
-      setTab(ALL_TABS);
-      setStatus(null);
-      setExtra(null);
-      setZone(null);
-    },
     tab,
     status,
     extra,
@@ -168,7 +158,6 @@ export function useRoomFilters(c: {
     },
     /** 按预约入住（R-20）：到房间卡片、第一个客房页签，筛选清掉 */
     goHotel: () => {
-      setDept('kangmei');
       setTab(board?.categories.find((x) => x.source === 'hotel')?.key ?? ALL_TABS);
       setStatus(null);
       setExtra(null);
@@ -185,11 +174,8 @@ export function useRoomFilters(c: {
     },
     /** 要选中的房间被页签、状态筛选挡住时放开，让它看得见（照 demo）；anyStatus：有状态筛选就放开 */
     reveal: (r: Room | null | undefined, anyStatus: boolean) => {
-      if (r && r.department !== dept) {
-        setDept(r.department);
-        setTab(ALL_TABS);
-        setZone(null);
-      }
+      // 另一个部门的房间（敲房号、提醒点进来的）不在这一页的格子里：右边照样是它的详情，格子不动
+      if (r && r.department !== dept) return;
       if (r && tab !== ALL_TABS && r.categoryKey !== tab) setTab(ALL_TABS);
       if (status && (anyStatus || r?.status !== status)) setStatus(null);
     },
@@ -275,23 +261,6 @@ export function RoomFilterBars({ f, board, showMoney }: { f: Filters; board: Roo
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
-        {/* 需求 11：先选部门（板块），下面的房型、状态只算这个部门的 */}
-        {f.deptCount('leisure') > 0 && (
-          <div className="flex rounded-full border border-line bg-paper-2 p-0.5" role="group" aria-label="部门" data-testid="room-dept">
-            {DEPARTMENTS.map((d) => (
-              <button
-                key={d.key}
-                type="button"
-                onClick={() => f.pickDept(d.key)}
-                aria-pressed={f.dept === d.key}
-                className={cn('tap relative h-8 rounded-full px-3 text-[13px] font-semibold', f.dept === d.key ? 'bg-ink text-paper' : 'text-ink-2')}
-                data-testid={`room-dept-${d.key}`}
-              >
-                {d.label} <span className="num opacity-80">{f.deptCount(d.key)}</span>
-              </button>
-            ))}
-          </div>
-        )}
         <div role="tablist" aria-label="房型" className="flex flex-wrap gap-1" data-testid="room-tabs">
           {[{ key: ALL_TABS, name: '全部', n: total }, ...f.cats.map((x) => ({ key: x.key, name: x.name, n: x.counts.total }))].map((x) => (
             <button

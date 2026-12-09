@@ -68,6 +68,7 @@ import {
   assignTechnician,
   checkoutRoom,
   extendRoom,
+  setRoomOvernight,
   findSeller,
   finishedLobbyRegSql,
   markCleaned,
@@ -555,7 +556,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
       autoDirtyAt: autoDirtyDue(lastEnd, rules.autoDirtyMinutes, { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null }),
-      department: roomDepartmentOf(rules, { businessType: sp.businessType, categoryId: categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1)), party: kind === 'party' }),
+      department: roomDepartmentOf(rules, { businessType: sp.businessType, categoryId: categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1)) }),
       orders: sumOrders([...guests.map((g) => g.visitId), ...(usage ? [usage.visitId] : [])]),
       orderOutlets: switchesOf(sp.businessType, id, sp.roomCategoryId),
     });
@@ -1058,6 +1059,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/room-center/rooms/:id/extend', { preHandler: post }, async (req) => {
     await extendRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // CRM 房态 第二份文档 需求 8：详情里直接切换过夜 / 不过夜（与登记同一组岗位）
+  app.post('/api/room-center/rooms/:id/overnight', { preHandler: post }, async (req) => {
+    await setRoomOvernight(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
   app.post('/api/room-center/rooms/:id/usage', { preHandler: guard('room.operate') }, async (req) => openRoomUsage(deps, await space(req), req.body, ctxOf(req)));

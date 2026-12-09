@@ -25,18 +25,30 @@ describe('需求 2 下钟后到点时刻', () => {
 });
 
 describe('需求 11 部门归属', () => {
-  it('旧的规则里没有这几项：补默认值（20 分钟、点钟只派空闲的、电竞房归休闲娱乐）', () => {
+  // 第二份文档需求 3（店主 2026-12-09）改了归属：轰趴房（派对房、宠物轰趴房）、电竞房归休闲娱乐，娱乐室（棋牌房）归康美养生
+  it('旧的规则里没有这几项：补默认值（20 分钟、点钟只派空闲的、派对房 / 宠物轰趴房 / 电竞房归休闲娱乐）', () => {
     const r = normalizeRoomCenterRules({});
     expect(r.autoDirtyMinutes).toBe(20);
     expect(r.designatedIdleOnly).toBe(true);
-    expect(r.leisure).toEqual({ categoryIds: [], businessTypes: ['电竞房'] });
+    expect(r.leisure).toEqual({ categoryIds: [], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 });
   });
-  it('派对房（按使用单计费的）一律休闲娱乐；列进去的房型、业态归休闲娱乐；其余康美部', () => {
-    const rules = { leisure: { categoryIds: [7], businessTypes: ['电竞房'] } };
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: null, party: true })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 7, party: false })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: '电竞房', categoryId: null, party: false })).toBe('leisure');
-    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 3, party: false })).toBe('kangmei');
+  it('第一份文档时存的清单（只写了另外加的业态）读出来补上派对房、宠物轰趴房；这一版存的照存的（能去掉派对房）', () => {
+    expect(normalizeRoomCenterRules({ leisure: { categoryIds: [7], businessTypes: ['电竞房'] } }).leisure).toEqual({
+      categoryIds: [7],
+      businessTypes: ['派对房', '宠物轰趴房', '电竞房'],
+      rev: 2,
+    });
+    expect(normalizeRoomCenterRules({ leisure: { categoryIds: [], businessTypes: ['电竞房'], rev: 2 } }).leisure.businessTypes).toEqual(['电竞房']);
+  });
+  it('业态在清单里的、勾了房型的归休闲娱乐；娱乐室（也按使用单计时）、技师房、大厅归康美养生', () => {
+    const rules = normalizeRoomCenterRules({ leisure: { categoryIds: [7], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 } });
+    expect(roomDepartmentOf(rules, { businessType: '派对房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '宠物轰趴房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '电竞房', categoryId: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 7 })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '娱乐室', categoryId: null })).toBe('kangmei');
+    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 3 })).toBe('kangmei');
+    expect(roomDepartmentOf(rules, { businessType: '休息大厅', categoryId: null })).toBe('kangmei');
   });
 });
 

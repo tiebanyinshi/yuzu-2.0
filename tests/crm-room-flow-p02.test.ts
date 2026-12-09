@@ -281,11 +281,11 @@ describe('需求 4 刷手牌的客人信息', () => {
 describe('需求 11 按部门划分', () => {
   it('默认都是康美部；后台把业态列进休闲娱乐以后那几间归休闲娱乐', async () => {
     expect((await board()).rooms.filter((r) => r.spaceId !== null).every((r) => r.department === 'kangmei')).toBe(true);
-    const cur = await rules({ leisure: { categoryIds: [], businessTypes: ['电竞房', '按摩'] } });
+    const cur = await rules({ leisure: { categoryIds: [], businessTypes: ['电竞房', '按摩'], rev: 2 } });
     expect(cur.leisure.businessTypes).toEqual(['电竞房', '按摩']);
     expect((await room('A401')).department).toBe('leisure');
     expect((await room('S401')).department).toBe('kangmei');
-    await rules({ leisure: { categoryIds: [], businessTypes: ['电竞房'] } });
+    await rules({ leisure: { categoryIds: [], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 } });
     expect((await room('A401')).department).toBe('kangmei');
   });
 });
