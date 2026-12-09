@@ -1,0 +1,181 @@
+// 收银台改版 ⑤a（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 10 节）与 CX09 服务端的几条：
+//   · CX12 买单不离场按手牌：离场的照常结账，留下的几张在同一次收款里各记一笔「预付当前消费」（写付款人）；金额按此刻的全额核对；
+//     只能从现金、银行卡、微信、支付宝里取；扫码的钱替留下的先付，记下是哪笔扫码、在哪张结账单里收的；那张结账单不能反结账；
+//   · CX13 多付的退给谁：扫码先付的多出的原路退回付款人；别人付的现金多出的要写退给谁；单独退扫码先付的也原路退；
+//   · CX09 手牌还在店时退预付要值班经理授权（值班经理以上退自己收的除外），固定押金照旧一键退。
+//   模拟的付款码（tests/helpers.ts 的配置）：尾号 3333 到账但退款失败，其余直接成功。
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let duty: string;
+let tagNo = 0;
+let seq = 0;
+
+const enter = async () => {
+  tagNo += 1;
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `S${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  return r.body.visits[0].id as number;
+};
+const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
+const quote = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}/prepay-quote`)).body.currentDueCents as number;
+const scan = async (amountCents: number, visitIds?: number[]) => {
+  seq += 1;
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', {
+    clientKey: randomUUID(),
+    provider: 'wechat',
+    purpose: 'checkout',
+    authCode: `1345${String(Date.now() + seq).slice(-10)}5200`,
+    amountCents,
+    ...(visitIds ? { visitIds } : {}),
+  });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  return r.body as { id: number; outTradeNo: string };
+};
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
+  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+const depositsOf = async (id: number) =>
+  (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body.deposits as {
+    id: number;
+    depositNo: string;
+    method: string;
+    amount: number;
+    kind: string;
+    payerNote: string;
+    status: string;
+    paidByOther?: boolean;
+    byScan?: boolean;
+  }[];
+const txOf = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${id}`)).body as { refundCents: number; refunds: { status: string; amountCents: number }[] };
+
+beforeAll(async () => {
+  ctx = await setup();
+  await createStaff(ctx.sql, { username: 'sduty', displayName: '值班小沈', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
+  duty = await login(ctx.app, 'sduty');
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
+  expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
+  expect((await api(ctx.app, duty, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
+}, 60_000);
+afterAll(async () => ctx?.close());
+
+describe('买单不离场按手牌（CX12）', () => {
+  it('A 离场、B 留下：一次收齐，A 照常结账，B 记一笔预付写付款人；金额按此刻的全额核对；只能从现金类里取', async () => {
+    const a = await enter();
+    const b = await enter();
+    const due = await total([a]);
+    const stay = await quote(b);
+    expect(stay).toBeGreaterThan(0);
+    // 页面看到的全额过时了：拒绝
+    const stale = await checkout([a], due, [{ method: 'cash', amount: due + stay - 1, ref: '' }], { stays: [{ visitId: b, amount: stay - 1 }] });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toMatchObject({ code: 'STAY_AMOUNT_CHANGED', details: { amount: stay } });
+    // 「其他」不能替别人先付
+    const other = await checkout([a], due, [{ method: 'other', amount: due + stay, ref: '朋友转账' }], { stays: [{ visitId: b, amount: stay }] });
+    expect(other.status).toBe(422);
+    expect(other.body.error.code).toBe('STAY_NOT_COVERED');
+    // 离场的不能同时留下
+    expect((await checkout([a], due, [{ method: 'cash', amount: due, ref: '' }], { stays: [{ visitId: a, amount: due }] })).status).toBe(400);
+
+    const done = await checkout([a], due, [{ method: 'cash', amount: due + stay, ref: '' }], { stays: [{ visitId: b, amount: stay }] });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.payments).toMatchObject([{ method: 'cash', amount: due }]);
+    const [d] = await depositsOf(b);
+    expect(d).toMatchObject({ method: 'cash', amount: stay, kind: 'current_bill_prepay', status: 'held', paidByOther: true, byScan: false });
+    expect(d!.payerNote).toMatch(/^由 S\d{3} 结账时先付$/);
+    // B 还在店，结账时照押金抵扣：已先付够了
+    expect(await quote(b)).toBe(0);
+  });
+
+  it('扫码一笔替留下的先付：扫码金额 = 结账 + 先付；记下是哪笔扫码；那张结账单不能反结账；先单独退掉（原路退回付款人）才能反结账', async () => {
+    const a = await enter();
+    const b = await enter();
+    const due = await total([a]);
+    const stay = await quote(b);
+    // 扫码时只为 A 收的，留下的 B 也算这次的（不用挪用授权）
+    const t = await scan(due + stay, [a]);
+    const done = await checkout([a], due, [{ method: 'wechat', amount: due + stay, ref: '', payTxId: t.id }], { stays: [{ visitId: b, amount: stay }] });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.payments).toMatchObject([{ method: 'wechat', amount: due }]);
+    const [d] = await depositsOf(b);
+    expect(d).toMatchObject({ method: 'wechat', amount: stay, byScan: true, paidByOther: true });
+
+    const voided = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${done.body.id}/void`, { reason: '收错了' });
+    expect(voided.status).toBe(409);
+    expect(voided.body.error.code).toBe('STAY_PREPAY_LINKED');
+
+    // CX09：收银员退预付要值班经理授权
+    const noGrant = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${d!.id}/refund`, { clientKey: randomUUID() });
+    expect(noGrant.status).toBe(422);
+    expect(noGrant.body.error.code).toBe('GRANT_REQUIRED');
+    const g = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: 'sduty', password: PASSWORD, purpose: 'prepay_refund', scope: { depositId: d!.id } });
+    expect(g.status, JSON.stringify(g.body)).toBe(200);
+    const refunded = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${d!.id}/refund`, { clientKey: randomUUID(), grantId: g.body.grantId });
+    expect(refunded.status, JSON.stringify(refunded.body)).toBe(200);
+    // 原路退回付款人
+    expect(await txOf(t.id)).toMatchObject({ refundCents: stay, refunds: [{ status: 'done', amountCents: stay }] });
+    // 退掉以后能反结账了
+    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${done.body.id}/void`, { reason: '收错了' })).status).toBe(200);
+  });
+
+  it('CX13：留下的那张结账时扫码先付的比应收多，多出的原路退回付款人；日报「收款中原路退回」写明', async () => {
+    const a = await enter();
+    const b = await enter();
+    const due = await total([a]);
+    const stay = await quote(b);
+    const t = await scan(due + stay, [a]);
+    expect((await checkout([a], due, [{ method: 'wechat', amount: due + stay, ref: '', payTxId: t.id }], { stays: [{ visitId: b, amount: stay }] })).status).toBe(200);
+    const [d] = await depositsOf(b);
+    // B 结账：只抵 stay − 100，另收 100 现金（模拟预付比应收多 100）
+    const bTotal = await total([b]);
+    const r = await checkout([b], bTotal, [
+      { method: 'wechat', amount: bTotal - 100, ref: `押金 ${d!.depositNo} 抵扣`, depositNo: d!.depositNo },
+      { method: 'cash', amount: 100, ref: '' },
+    ]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await txOf(t.id)).toMatchObject({ refundCents: 100, refunds: [{ status: 'done', amountCents: 100 }] });
+    const report = (await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${r.body.businessDate}`)).body as { groups: { kind: string; items: { description: string }[] }[] };
+    const back = report.groups.find((x) => x.kind === 'pay_refund_back')!;
+    expect(back.items.some((i) => i.description.includes(d!.depositNo) && i.description.includes('原路退回付款人'))).toBe(true);
+  });
+
+  it('CX13：别人付的现金预付多出来，结账要写一句退给谁（记在结账单备注）；抵扣行的方式、编号要对得上', async () => {
+    const a = await enter();
+    const b = await enter();
+    const due = await total([a]);
+    const stay = await quote(b);
+    expect((await checkout([a], due, [{ method: 'cash', amount: due + stay, ref: '' }], { stays: [{ visitId: b, amount: stay }] })).status).toBe(200);
+    const [d] = await depositsOf(b);
+    const bTotal = await total([b]);
+    const pays = [
+      { method: 'cash', amount: bTotal - 100, ref: `押金 ${d!.depositNo} 抵扣`, depositNo: d!.depositNo },
+      { method: 'bank_card', amount: 100, ref: 'POS12345' },
+    ];
+    const noNote = await checkout([b], bTotal, pays);
+    expect(noNote.status).toBe(422);
+    expect(noNote.body.error.code).toBe('DEPOSIT_RETURN_NOTE');
+    const wrong = await checkout([b], bTotal, [{ ...pays[0]!, method: 'wechat' }, pays[1]!], { depositReturnNote: '退给 A 本人' });
+    expect(wrong.status).toBe(422);
+    expect(wrong.body.error.code).toBe('DEPOSIT_CHANGED');
+    const ok = await checkout([b], bTotal, pays, { depositReturnNote: '退给 A 本人' });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.note).toContain('多出的预付退给：退给 A 本人');
+  });
+
+  it('CX09：固定押金照旧一键退；值班经理退自己收的预付不用授权', async () => {
+    const v = await enter();
+    const dep = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/deposits`, { clientKey: randomUUID(), amount: 5000, method: 'cash', reason: '外出留牌' });
+    expect(dep.status, JSON.stringify(dep.body)).toBe(200);
+    const fixed = dep.body.deposits.find((x: { kind: string }) => x.kind === 'deposit');
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${fixed.id}/refund`, { clientKey: randomUUID() })).status).toBe(200);
+    const pre = await api(ctx.app, duty, 'POST', `/api/frontdesk/visits/${v}/deposits`, { clientKey: randomUUID(), amount: 3000, method: 'cash', reason: '预付当前消费', kind: 'current_bill_prepay' });
+    expect(pre.status, JSON.stringify(pre.body)).toBe(200);
+    const mine = pre.body.deposits.find((x: { kind: string; status: string }) => x.kind === 'current_bill_prepay' && x.status === 'held');
+    // 授权不用开：经理退自己收的
+    const g = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: 'sduty', password: PASSWORD, purpose: 'prepay_refund', scope: { depositId: mine.id } });
+    expect(g.status).toBe(200); // 收银员申请照样要授权（不是收银员自己收的）
+    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/deposits/${mine.id}/refund`, { clientKey: randomUUID() })).status).toBe(200);
+  });
+});

@@ -604,6 +604,14 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '932_pay_refund_offline_validate.sql',
   '933_pay_tx_scope.sql',
   '934_pay_tx_scope_validate.sql',
+  '935_stay_prepay.sql',
+  '936_stay_prepay_validate.sql',
+  '937_away_keep_overtime.sql',
+  '938_away_keep_overtime_validate.sql',
+  '939_team_revamp.sql',
+  '940_team_revamp_validate.sql',
+  '941_cashier_member.sql',
+  '942_cashier_member_validate.sql',
   '950_inbound_shelf.sql',
   '951_inbound_shelf_validate.sql',
   '960_face_review_batch_op.sql',
@@ -614,6 +622,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '971_commission_call_reviews_validate.sql',
   '972_tech_prep_clock_kind.sql',
   '973_tech_prep_clock_kind_validate.sql',
+  '980_room_auto_dirty.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

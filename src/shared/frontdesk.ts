@@ -401,6 +401,8 @@ export interface BoardVisit {
   awayLocked?: boolean;
   /** 这次来访上没处理完的异常待办（上报、未结离店）几条 */
   openTodos: number;
+  /** 值班经理取消过的超时提醒到第几小时（收银台改版 CX37）；没有为 0，升级前的服务端没有这一项 */
+  overtimeDismissedHours?: number;
   /** 前台备注（8.1.44）：这位客人与他所在同行组上没撤下的备注带的标签（去重，如「客诉」），收银台清单上标出来 */
   remarkTags: string[];
   /** 客人类别（8.2.3，docs/V8223_FRONTDESK.md）：普通、港客、外宾、儿童……（默认类别手牌上不标） */
@@ -476,6 +478,8 @@ export interface VisitMember {
   /** 仅供前台查看；S2 挂账不会扣减 */
   principalBalance: number;
   bonusBalance: number;
+  /** 收银台改版 CX61：消费密码设没设、今天锁没锁、还能错几次（储值付款、储值押金要输）；升级前的服务端没有这一项 */
+  payPin?: { set: boolean; locked: boolean; remaining: number };
 }
 
 export interface GroupMate {
@@ -489,6 +493,8 @@ export interface GroupMate {
   amountCents: number;
   lineCount: number;
   checkedInAt: string;
+  /** 收银台改版 CX49：由哪张来访代付（只认在店的）；没有为 null，升级前的服务端没有这一项 */
+  payByVisitId?: number | null;
 }
 
 export interface VisitHistoryEvent {
@@ -612,10 +618,18 @@ export interface VisitDetail {
   deposits?: import('./tag-deposit').TagDeposit[];
   /** 锁牌外出（8.2.7）：此刻锁着的那一把（含锁之前收的预售）；没锁为 null */
   awayLock?: import('./away-lock').AwayLock | null;
+  /** 值班经理取消过的超时提醒到第几小时（收银台改版 CX37：取消的是这一张浴票的提醒，下一张照旧标红）；没有为 0，升级前的服务端没有这一项 */
+  overtimeDismissedHours?: number;
   /** 结账锁单（8.3.27 I04）：锁着的时间、谁锁的、原因；没锁为 null。锁着不能挂账、转单、作废、打折、改票种 */
   billLock?: BillLock | null;
   lines: BillLine[];
   group: { id: number; groupNo: string; status: 'open' | 'closed'; mates: GroupMate[]; openAmountCents: number } | null;
+  /** 收银台改版 CX66：会员是谁、什么时候、怎么挂上的（撤下会员 15 分钟的规矩按它）；没有会员为 null，升级前的服务端没有这一项 */
+  memberAttach?: import('./member-pin').VisitMemberAttach | null;
+  /** 收银台改版 CX49：这张由哪张手牌代付（两张都在店才有）；自己付为 null，升级前的服务端没有这一项 */
+  payBy?: { visitId: number; tagCode: string } | null;
+  /** 收银台改版 CX49：这张替哪几张代付（在店的） */
+  paysFor?: { visitId: number; tagCode: string }[];
   history: VisitHistoryEvent[];
   serverTime: string;
 }
@@ -648,7 +662,11 @@ export type FrontdeskOpLookup =
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
         | 'team_leave'
-        | 'group_master';
+        | 'group_master'
+        | 'member_detach'
+        | 'visit_pay_by'
+        | 'team_preauth'
+        | 'overtime_dismiss';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

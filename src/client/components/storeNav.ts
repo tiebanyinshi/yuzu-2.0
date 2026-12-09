@@ -19,6 +19,7 @@ import {
   Hourglass,
   IdCard,
   LayoutGrid,
+  ListChecks,
   MapPinned,
   Megaphone,
   MessageSquareWarning,
@@ -124,6 +125,14 @@ const STORE_NAV: StoreNavDomain[] = [
         // 回测整改 P08：能在水吧、果吧下单的（康美部）也有入口，在「在用」的房间上点单
         perm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
         when: (s) => s.rooms || ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p)),
+      },
+      // 项目安排（CRM 房态流程优化 P04 需求 12，店主 2026-12-08）：几位客人一张表、一次出单；与房态中心的登记同一组岗位（派钟 + 前台操作），技师功能开着才有
+      {
+        to: '/crm/room-arrange',
+        label: '项目安排',
+        icon: ListChecks,
+        perm: 'technician.dispatch',
+        when: (s) => s.technicians && s.permissions.includes('frontdesk.operate'),
       },
       // 休闲娱乐（8.2.20，docs/V82220_LEISURE.md）：网吧、桌球按台位刷手牌计时；有开单权限的岗位都有入口
       { to: '/crm/leisure', label: '休闲娱乐', icon: Gamepad2, perm: 'room.operate' },
@@ -238,6 +247,7 @@ const LEGACY_ORDER = [
   '/crm/tech-board',
   '/crm/dining',
   '/crm/room-center',
+  '/crm/room-arrange',
   '/crm/leisure',
   '/crm/bookings',
   '/crm/group-bookings',

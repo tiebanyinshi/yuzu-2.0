@@ -14,15 +14,20 @@ import { Money } from '../../components/Money';
 import { useVisitsBatch } from '../frontdesk/queries';
 import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
+import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
 
 /** 中栏连续排要的东西（页面一个对象传进来） */
 export type MateStream = {
   select: (id: number | null) => void;
   payIds: number[];
+  /** 留下 · 先付到现在的几张（CX10–CX12）：区块头写这一种，不写「这次不管」 */
+  stayIds?: number[];
   dueShown: number | null;
   recharge?: (memberId: number) => void;
   /** 解开这次勾了结的几张的锁单（8.3.27 I04，要写原因） */
   unlock?: () => void;
+  /** 收银台改版 ⑦：抬头会员那一行的「设 / 改消费密码」「撤下会员」（cashierDeskMember.tsx） */
+  memberActs?: import('./cashierDeskMember').MemberActs;
 };
 
 /** 会员条（I14 / I15）：可用储值、当天额度，与够不够这一单（「可一次扣清」/「储值不足，还差 ¥x」） */
@@ -78,6 +83,7 @@ function BlockHead({
   d,
   mate,
   on,
+  stay = false,
   focused,
   onClick,
   headRef,
@@ -85,6 +91,7 @@ function BlockHead({
   d: VisitDetail | undefined;
   mate: Mate;
   on: boolean;
+  stay?: boolean;
   focused: boolean;
   onClick: () => void;
   headRef?: (el: HTMLButtonElement | null) => void;
@@ -99,6 +106,7 @@ function BlockHead({
       data-testid={`mate-head-${mate.tagCode}`}
       data-focused={focused}
       data-checked={on}
+      data-stay={stay}
     >
       <span className="num text-[16px] font-bold">{mate.tagCode}</span>
       {d?.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{d.memberGrade.label}</span>}
@@ -108,18 +116,19 @@ function BlockHead({
         </span>
       )}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
-      {/* 这次结不结看左栏的勾；中栏只把例外的「这次不结」写出来（收银台抢救，店主 2026-12-05） */}
-      {!on && <span className="text-[12px] font-semibold text-ink-3">这次不结</span>}
+      {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：留下 · 先付到现在 / 这次不管） */}
+      {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">{MATE_CHOICE_LABELS.stay}</span>}
+      {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">{MATE_CHOICE_LABELS.skip}</span>}
       <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
     </button>
   );
 }
 
 /** 别的手牌的区块：只读的门票与明细，点一行切过去并选中它 */
-function MateBlock({ d, mate, on, onPick }: { d: VisitBatchItem | undefined; mate: Mate; on: boolean; onPick: (lineId: number | null) => void }) {
+function MateBlock({ d, mate, on, stay, onPick }: { d: VisitBatchItem | undefined; mate: Mate; on: boolean; stay: boolean; onPick: (lineId: number | null) => void }) {
   return (
-    <div className={cn(!on && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
-      <BlockHead d={d} mate={mate} on={on} focused={false} onClick={() => onPick(null)} />
+    <div className={cn(!on && !stay && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
+      <BlockHead d={d} mate={mate} on={on} stay={stay} focused={false} onClick={() => onPick(null)} />
       {!d ? (
         <p className="px-5 py-2 text-[12.5px] text-ink-3">正在取这张手牌的明细…</p>
       ) : (
@@ -184,6 +193,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
       d={byId.get(m.visitId)}
       mate={m}
       on={s.payIds.includes(m.visitId)}
+      stay={!!s.stayIds?.includes(m.visitId)}
       onPick={(lineId) => {
         s.select(m.visitId);
         if (lineId !== null) pickLine(lineId);
@@ -199,6 +209,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
           d={v}
           mate={me}
           on={s.payIds.includes(v.id)}
+          stay={!!s.stayIds?.includes(v.id)}
           focused
           onClick={() => undefined}
           headRef={(el) => {

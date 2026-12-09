@@ -49,19 +49,35 @@ export function useAnchoredTeam(v: VisitDetail | null, open: boolean, extra: { k
   return { teamKey: r.teamKey, mates };
 }
 
-/** 全选 / 全不选（I06）：全不选时只勾掉付钱的那几张（由别人代付的跟着付钱的那张走，不单独记） */
-export function skipAll(mates: readonly Mate[], payByMap: Record<number, number>, on: boolean): number[] {
-  return on ? [] : mates.filter((m) => !payByMap[m.visitId]).map((m) => m.visitId);
+/**
+ * 收银台改版 CX10（店主 2026-12-07）：每张手牌三种之一——结账离场 / 留下 · 先付到现在 / 这次不管。
+ * 手选过的照手选的；没选过的，滴过的（敲牌号、刷卡、扫码打开）是结账离场，其余这次不管（在组里 Tab 换焦点不算滴）。
+ * 代付的跟着付钱的那张走：付钱的离场它就结，付钱的留下或不管，它这次不结
+ */
+export type MateChoice = 'leave' | 'stay' | 'skip';
+export const MATE_CHOICE_LABELS: Record<MateChoice, string> = { leave: '结账离场', stay: '留下 · 先付到现在', skip: '这次不管' };
+export function choiceOf(id: number, picks: Readonly<Record<number, MateChoice>>, scanned: readonly number[], payByMap: Readonly<Record<number, number>>): MateChoice {
+  const payer = payByMap[id] ?? id;
+  const c = picks[payer] ?? (scanned.includes(payer) ? 'leave' : 'skip');
+  return payer !== id && c === 'stay' ? 'skip' : c;
+}
+
+/** 「全组离场 / 全部不管」（CX11，Ctrl+A 在两者之间切）：代付的跟着付钱的那张走，不单独记 */
+export function chooseAll(mates: readonly Mate[], payByMap: Record<number, number>, c: 'leave' | 'skip'): Record<number, MateChoice> {
+  return Object.fromEntries(mates.filter((m) => !payByMap[m.visitId]).map((m) => [m.visitId, c]));
 }
 
 /** 结清以后同组还没结的手牌（I06）：这次结账以前组里在店、这次没结的；加进来的别组手牌不算 */
 /**
- * 回车、「结账」按钮、命令「结账」走哪条路（#332 cashier-pending-team-member-recovery）：一般团队成员先问「挂主离场」（team）。
- * 这一单结账结果待确认时一律直接进收款（pay），在那里的「结果待确认」查回——不然团队副手牌按回车就弹出离场，
- * 待确认的结账还没查回又办一笔离场。补录纸质单、加了别组手牌的照常收款
+ * 回车、「结账」按钮、命令「结账」走哪条路（#332 cashier-pending-team-member-recovery）：一般团队成员先问「挂主离场」（team）；
+ * 只有「留下 · 先付到现在」、没有离场的（stayOnly）收那几张的预付（stay，CX11）。
+ * 这一单结账结果待确认时一律直接进收款（pay），在那里的「结果待确认」查回——不然团队副手牌按回车就弹出离场、
+ * 或又收一笔预付，待确认的结账还没查回又办一笔（预付与 CX47 锁着时不让用的命令一样不让走）。补录纸质单、加了别组手牌的照常收款
  */
-export function payRoute(o: { locked: boolean; open: boolean; backfill: boolean; merged: boolean }): 'team' | 'pay' {
-  return !o.locked && o.open && !o.backfill && !o.merged ? 'team' : 'pay';
+export function payRoute(o: { locked: boolean; open: boolean; backfill: boolean; merged: boolean; stayOnly?: boolean }): 'stay' | 'team' | 'pay' {
+  if (o.locked || !o.open) return 'pay';
+  if (o.stayOnly) return 'stay';
+  return !o.backfill && !o.merged ? 'team' : 'pay';
 }
 
 export function remainingAfter(mates: readonly Mate[], settledVisitIds: readonly (number | null)[]): Mate[] {
@@ -69,22 +85,20 @@ export function remainingAfter(mates: readonly Mate[], settledVisitIds: readonly
   return mates.filter((m) => !m.merged && !done.has(m.visitId));
 }
 
-type PayBy = { key: string; map: Record<number, number> };
-type Skip = { key: string; ids: number[] };
+type Picks = { key: string; map: Record<number, MateChoice> };
 
-/** 设代付时把被代付的那张从「这次不结」里拿掉：它跟着付钱的那张走，撤销代付以后照页面上看到的（勾着）留着，不悄悄变回没勾（收银台排查 2026-12-05） */
-export const dropPayees = (skip: Skip, map: Record<number, number>): Skip => {
-  const ids = skip.ids.filter((id) => !(id in map));
-  return ids.length === skip.ids.length ? skip : { ...skip, ids };
+/** 设代付时把被代付的那张手选的去掉：它跟着付钱的那张走（收银台排查 2026-12-05） */
+export const dropPayees = (picks: Picks, map: Record<number, number>): Picks => {
+  const keys = Object.keys(picks.map).filter((id) => Number(id) in map);
+  if (!keys.length) return picks;
+  const next = { ...picks.map };
+  for (const k of keys) delete next[Number(k)];
+  return { ...picks, map: next };
 };
 
-/** 团队手牌的两样选择：代付（谁由谁买单）与「这次不结」的几张；设代付时顺带 dropPayees */
+/** 团队手牌每张手选的那一种（CX10）；被代付的那张跟着付钱的那张走（choiceOf），手选的不算 */
 export function useMateChoices() {
-  const [payBy, setPayByOnly] = useState<PayBy>({ key: '', map: {} });
-  const [skip, setSkip] = useState<Skip>({ key: '', ids: [] });
-  const setPayBy = (x: PayBy) => {
-    setPayByOnly(x);
-    setSkip((s) => (s.key === x.key ? dropPayees(s, x.map) : s));
-  };
-  return { payBy, setPayBy, skip, setSkip };
+  // 代付（A11）存在服务端（CX49，cashierDeskMember.ts 的 useServerPayBy）；这里只记每张手选的那一种
+  const [picks, setPicks] = useState<Picks>({ key: '', map: {} });
+  return { picks, setPicks };
 }

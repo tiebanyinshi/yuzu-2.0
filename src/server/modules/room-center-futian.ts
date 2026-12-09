@@ -76,6 +76,15 @@ export const RoomCenterRulesInput = z.object({
   awaitTechAlertMinutes: minutesField('候排提醒时长').optional(),
   /** CRM 房态 P01 需求 3：按核定人数拦；旧页面不带时保持原值 */
   capacityCheck: z.boolean().optional(),
+  /** CRM 房态 P02 需求 2、9、11：下钟后自动转待清（分钟，0 不自动）、点钟只选当班空闲的、休闲娱乐的房型与业态；旧页面不带时保持原值 */
+  autoDirtyMinutes: minutesField('自动转待清的时长').optional(),
+  designatedIdleOnly: z.boolean().optional(),
+  leisure: z
+    .object({
+      categoryIds: z.array(z.number().int().positive()).max(50),
+      businessTypes: z.array(z.string().trim().min(1).max(20)).max(20),
+    })
+    .optional(),
 });
 
 async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Promise<RoomCenterRules> {
@@ -98,6 +107,9 @@ async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Pr
         tagCheck: input.tagCheck ?? before.tagCheck,
         awaitTechAlertMinutes: input.awaitTechAlertMinutes ?? before.awaitTechAlertMinutes,
         capacityCheck: input.capacityCheck ?? before.capacityCheck,
+        autoDirtyMinutes: input.autoDirtyMinutes ?? before.autoDirtyMinutes,
+        designatedIdleOnly: input.designatedIdleOnly ?? before.designatedIdleOnly,
+        leisure: input.leisure ?? before.leisure,
       });
     },
     ctx,

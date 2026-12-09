@@ -17,6 +17,9 @@
 //     绑定这位客人与降完以后一共降几档、原因。
 //   · ticket_line_discount：门票打折 / 赠送 / 改价超过打折人那一档的下限（8.3.32 I16，授权人那一档要够打到这个价），绑定这位客人、此刻的门票原价与折后价、原因。
 //   · pay_tx_reuse：没入账的扫码钱挪到别的手牌（桌台）结账（收银台改版 CX54，值班经理、店总、店主可授权），绑定这笔交易、要结的来访或开台与原因；进日报。
+//   · prepay_refund：手牌还在店时退预付（收银台改版 CX09，值班经理、店总、店主可授权；值班经理以上退自己收的不用），绑定这一笔预付。
+//   · member_attach：没带卡也没手机时按手机号挂会员（CX62，值班经理、店总、店主可授权），绑定这位客人与这位会员；进日报。
+//   · member_detach：挂上超过 15 分钟、或不是本人挂的撤下会员（CX66，值班经理、店总、店主可授权），绑定这位客人、这位会员与原因；进日报。
 import type { Permission } from './permissions';
 
 export const GRANT_PURPOSES = [
@@ -34,6 +37,9 @@ export const GRANT_PURPOSES = [
   'ticket_downgrade',
   'ticket_line_discount',
   'pay_tx_reuse',
+  'prepay_refund',
+  'member_attach',
+  'member_detach',
 ] as const;
 export type GrantPurpose = (typeof GRANT_PURPOSES)[number];
 
@@ -55,6 +61,9 @@ export const GRANT_APPROVER_PERMISSION: Record<GrantPurpose, Permission> = {
   ticket_downgrade: 'auth.discount',
   ticket_line_discount: 'auth.discount',
   pay_tx_reuse: 'auth.discount',
+  prepay_refund: 'auth.discount',
+  member_attach: 'auth.discount',
+  member_detach: 'auth.discount',
 };
 /** 能授权至少一种用途的权限（有其中一项的人才用得上授权密码、权限卡） */
 export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Object.values(GRANT_APPROVER_PERMISSION))];
@@ -188,6 +197,33 @@ export interface PayTxReuseScope {
   reason: string;
 }
 
+/** 手牌还在店时退预付（CX09）：哪一笔预付（给授权人看手牌、金额、谁付的） */
+export interface PrepayRefundScope {
+  depositId: number;
+  depositNo: string;
+  tagCode: string;
+  amount: number;
+  payerNote: string;
+}
+
+/** 按手机号挂会员（CX62）：哪位客人（来访）、哪位会员（给授权人看手机后 4 位） */
+export interface MemberAttachScope {
+  visitId: number;
+  tagCode: string;
+  memberId: number;
+  memberName: string;
+  phoneLast4: string;
+}
+
+/** 撤下会员（CX66）：哪位客人、挂着的哪位会员、原因 */
+export interface MemberDetachScope {
+  visitId: number;
+  tagCode: string;
+  memberId: number;
+  memberName: string;
+  reason: string;
+}
+
 export type VipGrantRequest = { purpose: 'vip_tag'; scope: VipTagScope };
 export type OverLimitGrantRequest = { purpose: 'over_limit'; scope: OverLimitScope };
 export type DiscountGrantRequest = { purpose: 'checkout_discount'; scope: DiscountScope };
@@ -203,6 +239,9 @@ export type BillUnlockGrantRequest = { purpose: 'bill_unlock'; scope: BillUnlock
 export type TicketDowngradeGrantRequest = { purpose: 'ticket_downgrade'; scope: TicketDowngradeScope };
 export type TicketLineDiscountGrantRequest = { purpose: 'ticket_line_discount'; scope: TicketLineDiscountScope };
 export type PayTxReuseGrantRequest = { purpose: 'pay_tx_reuse'; scope: PayTxReuseScope };
+export type PrepayRefundGrantRequest = { purpose: 'prepay_refund'; scope: Pick<PrepayRefundScope, 'depositId'> & Partial<PrepayRefundScope> };
+export type MemberAttachGrantRequest = { purpose: 'member_attach'; scope: Pick<MemberAttachScope, 'visitId' | 'memberId'> & Partial<MemberAttachScope> };
+export type MemberDetachGrantRequest = { purpose: 'member_detach'; scope: Pick<MemberDetachScope, 'visitId' | 'reason'> & Partial<MemberDetachScope> };
 export type GrantRequest =
   | VipGrantRequest
   | OverLimitGrantRequest
@@ -217,7 +256,10 @@ export type GrantRequest =
   | BillUnlockGrantRequest
   | TicketDowngradeGrantRequest
   | TicketLineDiscountGrantRequest
-  | PayTxReuseGrantRequest;
+  | PayTxReuseGrantRequest
+  | PrepayRefundGrantRequest
+  | MemberAttachGrantRequest
+  | MemberDetachGrantRequest;
 
 /** 签发的授权：授权编号、授权人与有效期，连同申请时的用途与对象 */
 export type Granted<R extends GrantRequest = GrantRequest> = R & {

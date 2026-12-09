@@ -16,7 +16,8 @@ import { api, setup, TEST_DB, type TestContext } from './helpers';
 import { UPGRADE_TEST_TIMEOUT } from './upgrade-timeout';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-const DOWN = ['823_team_leave_validate', '822_team_leave', '821_group_reception_validate', '820_group_reception'];
+// 收银台改版 ⑥（迁移 939 / 940）的预授权、超额预警、负责人回来另发的牌都挂在团队预订与同行组上：回到 8.3.37 要先回退它们
+const DOWN = ['940_team_revamp_validate', '939_team_revamp', '823_team_leave_validate', '822_team_leave', '821_group_reception_validate', '820_group_reception'];
 let ctx: TestContext;
 let one: Sql;
 let fruit = 0;

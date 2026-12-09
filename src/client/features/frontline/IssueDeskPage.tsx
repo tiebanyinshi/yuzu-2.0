@@ -48,6 +48,7 @@ import { cn, isTypingTarget, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useAsk } from './deskKit';
+import { memberProofOf, useDeskMember } from './deskMember';
 import { defaultSwipeTarget, restoreField, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } from './IssueDeskGuests';
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
@@ -72,7 +73,7 @@ import {
   type View,
 } from './issueDeskModel';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, KID_CAT, setAllCat, setCatCount, type CatState } from './issueDeskCats';
-import { CASHIER_OPS, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
+import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
 // 柚子原有的几个工具框（demo 把它们放在柜况页、风险手牌页；那两页做好之前先留在发卡台页头）
@@ -422,7 +423,7 @@ export function IssueDeskPage() {
       toast({ tone: 'success', title: `手牌 ${code} 票种「${t.name}」`, body: TICKET_AUTH_ENABLED && isFreeTicket(t) ? '免票：发牌时要值班经理及以上当场授权' : undefined });
     }
   };
-  /** F4 会员：这一单的某张牌记会员（多张先问哪张）；敲手机尾号、手机号、姓名或会员号查 */
+  /** F4 会员：这一单的某张牌记会员（多张先问哪张）；收银台改版 CX60 起只认刷会员卡、扫小程序会员码（deskMember.tsx 的 memberProofOf） */
   const cmdMember = async () => {
     if (!allCodes.length) return toast({ tone: 'info', title: '先输入人数或点一张空牌', body: '有了这一单的手牌，再按 F4 记会员' });
     const code =
@@ -437,9 +438,10 @@ export function IssueDeskPage() {
     const had = memberOf[code];
     const q = await kit.askFor({
       title: '会员',
-      prompt: `手牌 ${code}：敲手机尾号 4 位（或手机号、姓名、会员号），回车查${had ? `；空着回车 = 不记「${had.name}」了` : ''}`,
-      placeholder: '手机尾号',
+      prompt: `手牌 ${code}：请客人刷会员卡或扫小程序会员码${had ? `；空着回车 = 不记「${had.name}」了` : ''}`,
+      placeholder: '刷卡 / 扫会员码',
       fallback: had ? '' : undefined,
+      swipe: 'off',
     });
     if (q === null) return;
     if (!q.trim()) {
@@ -448,28 +450,17 @@ export function IssueDeskPage() {
       setMemberOf(next);
       return toast({ tone: 'info', title: `手牌 ${code} 不记会员了` });
     }
-    let hits: CashierMemberHit[];
+    // 只认刷卡、扫码（CX60）：手机号、姓名查到的不能记；没带卡也没手机的先按散客发，发完在客人卡「会员」里按手机号挂（要值班经理授权）
+    const proof = memberProofOf(q.trim());
+    if (proof.kind === 'other' || proof.kind === 'phone')
+      return toast({ tone: 'error', title: '记会员只能刷会员卡或扫小程序会员码', body: '没带卡也没手机的先按散客发牌，发完在客人卡的「会员」里按手机号挂（要值班经理授权）' });
+    let m: CashierMemberHit;
     try {
-      hits = (await api.get<CashierMemberHit[]>(`/api/frontdesk/member-lookup?q=${encodeURIComponent(q.trim())}`)).filter((m) => !m.merged);
+      m = await api.get<CashierMemberHit>(`/api/frontdesk/member-proof?${proof.kind === 'card' ? `card=${encodeURIComponent(proof.cardNo)}` : `code=${proof.code}`}`);
     } catch (e) {
-      return toast({ tone: 'error', title: '会员没查到', body: errorMessage(e) });
+      return toast({ tone: 'error', title: proof.kind === 'card' ? '这张卡没认出来' : '会员码没认出来', body: errorMessage(e) });
     }
-    if (!hits.length) return toast({ tone: 'error', title: `没有「${q.trim()}」的会员` });
-    let m = hits[0]!;
-    if (hits.length > 1) {
-      const picked = await kit.askFor({
-        title: '会员',
-        prompt: `找到 ${hits.length} 位，选哪一位？`,
-        options: hits.map((y) => ({
-          label: y.name,
-          sub: `${y.memberNo}${y.phone ? ` · 尾号 ${y.phone.slice(-4)}` : ''}${y.openTagCode ? ` · 已在场 ${y.openTagCode}` : ''}${y.status === 'frozen' ? ' · 已冻结' : ''}`,
-          value: String(y.id),
-        })),
-      });
-      const hit = hits.find((y) => String(y.id) === picked);
-      if (!hit) return;
-      m = hit;
-    }
+    if (m.merged) return toast({ tone: 'error', title: `「${m.name}」已合并到别的会员` });
     if (m.openTagCode) return toast({ tone: 'error', title: `「${m.name}」已经在场，绑在手牌 ${m.openTagCode} 上`, body: '这位按非会员发，或先给那张牌结账' });
     const dup = Object.entries(memberOf).find(([c, v]) => v.id === m.id && c !== code);
     if (dup) return toast({ tone: 'error', title: `「${m.name}」已经记在这一单的 ${dup[0]} 上了`, body: '一位会员只能记在一张牌上' });
@@ -581,7 +572,20 @@ export function IssueDeskPage() {
     setCardId(t.visit.id);
   };
   /** 客人卡上的动作：数字键 1–9（登记异常、备注、改类型、换牌、同行调整……都在 IssueDeskGuests） */
-  const CARD_ACTS = guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg });
+  // 收银台改版 ⑦：客人卡「会员」里挂会员、撤下会员、设消费密码（与收银台同一套，deskMember.tsx）
+  const member = useDeskMember({
+    visitId: cardId,
+    ask: kit.askFor,
+    toast,
+    actorId: session.staff.id,
+    staffName: session.staff.displayName,
+    canCreate: false,
+    onChanged: (ids) => {
+      refresh(ids);
+      void card.refetch();
+    },
+  });
+  const CARD_ACTS = guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, member });
   /** F3 快记客诉 / 特殊关照：牌号（空着回车 = 右边选中的那一组的主牌）→ 哪一种 → 内容 */
   const quickNote = async () => {
     const raw = await askTag('inStore', {
@@ -1277,6 +1281,7 @@ export function IssueDeskPage() {
                 swapOp={swapOp}
                 after={after}
               />
+              <PendingPanel op={member.detachOp} onResolved={(x) => after(x, '撤下会员处理好了')} />
             </div>
           ) : !showOrder ? (
             <div className="hidden rounded-[14px] border border-dashed border-line-strong px-4 py-3 text-[12.5px] text-ink-3 md:block">
@@ -1318,6 +1323,7 @@ export function IssueDeskPage() {
           )}
         </div>
       </footer>
+      {member.node /* 收银台改版 ⑦：消费密码、按手机号挂与撤下会员的授权 */}
       <AuthorizeDialog
         open={!!vipAuth}
         request={{ purpose: 'vip_tag', scope: { tags: vipAuth ?? [] } }}

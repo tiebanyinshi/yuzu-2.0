@@ -29,7 +29,7 @@ import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
 import { runAiSummaries } from './modules/ai';
 import { sweepOvertimeReminders } from './modules/frontdesk/overtime';
-import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
+import { loadTeamLeave, sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
@@ -44,6 +44,7 @@ import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepQueuedClocks } from './modules/room-center-queue';
 import { sweepPrepOverdue } from './modules/clockroom-prep';
 import { sweepRoomWaits } from './modules/room-waits';
+import { sweepAutoDirty } from './modules/room-center-auto';
 
 export interface JobLog {
   info: (msg: string) => void;
@@ -57,6 +58,8 @@ const blobVerifyDue = every(6 * 60 * 60 * 1000);
 const blobGcDue = every(6 * 60 * 60 * 1000);
 /** 人脸 2.0 的保留与删除（FV4、FV5）：每小时一轮 */
 const faceRetentionDue = every(60 * 60 * 1000);
+/** 收银台改版 CX24：负责人先离场的团挂主超过定金 + 预授权，每 5 分钟扫一遍（每个团只通知一次） */
+const teamOverageDue = every(5 * 60 * 1000);
 
 /** 每项任务最近一次的情况（8.1.53 后端评估：运行状态接口 /api/admin/runtime 给店主看哪项在出错；按进程记，重启清零） */
 export interface JobStatus {
@@ -217,16 +220,21 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepRoomWaits({ sql, config }, now);
     if (n > 0) log.info(`排队等房：留了 ${n} 间房`);
   });
-  // 超时提醒（8.1.17 BW-1）：在店到了 12 / 24 / 72 小时的客人，在「异常待办」里记一条（每一级只记一次，经办人「系统」）
+  // CRM 房态 P02 需求 2：下钟后房里客人的钟都做完了，过后台设的分钟数自动按退房收尾、转待清（过夜的不动；经办人「系统」）
+  await step('下钟转待清', '下钟后自动转待清没做完，下一分钟重试', async () => {
+    const n = await sweepAutoDirty({ sql, config }, now);
+    if (n > 0) log.info(`下钟转待清：自动退了 ${n} 间房`);
+  });
+  // 超时提醒（8.1.17 BW-1；收银台改版 CX37 起按浴票）：每到一张新浴票开始（满 24、48……小时）在「异常待办」里记一条（每一张只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {
     const n = await sweepOvertimeReminders({ sql, config }, now);
     if (n > 0) log.info(`超时提醒：记了 ${n} 条`);
   });
   // 高风险提示（8.2.3，docs/V8223_FRONTDESK.md 第 5 条）：在店超过设定小时数、挂账超过设定金额的客人，按设定推给值班经理或店总（每位每样一次）
-  // 锁牌外出（8.2.7）：到时间（最多 4 小时）还锁着的自动解锁，推给值班经理一级
-  await step('锁牌外出到时间', '锁牌外出到时间的自动解锁失败，下一分钟重试', async () => {
+  // 锁牌外出到点（8.2.7；收银台改版 CX34 起不自动解锁）：限时外出到点还锁着的，通知值班经理一次（每把锁只通知一次）
+  await step('锁牌外出到时间', '锁牌外出到点的通知没发完，下一分钟重试', async () => {
     const n = await sweepAwayLocks({ sql, config }, now);
-    if (n > 0) log.info(`锁牌外出到时间：自动解锁 ${n} 张`);
+    if (n > 0) log.info(`锁牌外出到点：通知了 ${n} 张`);
   });
   // 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.45 去掉 8.3.28 的「外出逾期提醒」）
   // 收银申请（8.2.30）：24 小时没人处理的记失效并通知申请人
@@ -237,6 +245,12 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('高风险提示', '高风险提示没推完，下一分钟重试', async () => {
     const n = await sweepRiskAlerts({ sql, config }, now);
     if (n > 0) log.info(`高风险提示：推了 ${n} 条`);
+  });
+  // 团队挂主超额预警（收银台改版 CX24）：负责人先离场的团，挂主超过定金 + 预授权的通知值班经理（每个团一次，只提醒、不拦）
+  await step('团队挂主超额预警', '团队挂主超额预警没推完，下一轮重试', async () => {
+    if (!teamOverageDue(now.getTime())) return;
+    const n = await (await loadTeamLeave()).sweepTeamOverage({ sql, config }, now);
+    if (n > 0) log.info(`团队挂主超额预警：推了 ${n} 个团`);
   });
   // 桌台到点自动恢复（8.1.17 BW-2）：餐饮规则开了「到点自动恢复」的店，维修过了预计恢复时间的桌自动恢复（经办人「系统」）
   await step('桌台到点自动恢复', '桌台到点自动恢复失败，下一分钟重试', async () => {

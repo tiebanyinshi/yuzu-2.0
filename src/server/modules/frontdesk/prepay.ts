@@ -7,7 +7,7 @@ import { previewPayable } from '@shared/checkout-payable';
 import type { PrepayQuote } from '@shared/tag-deposit';
 import type { Tx } from '../../db';
 import type { Deps } from '../../lib/context';
-import { previewCheckout } from './checkout';
+import { previewCheckout } from './checkout-preview';
 
 /**
  * tx：锁牌外出不收钱时在锁住来访的那个事务里重算（不带就自己开一个只读的）。

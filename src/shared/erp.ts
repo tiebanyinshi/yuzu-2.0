@@ -431,6 +431,9 @@ export const ERP_OP_TYPES = [
   'member_refund',
   'member_status',
   'member_merge',
+  // 收银台改版 ⑦（Codex #334 第 1 轮）：设 / 改消费密码（前台，密码不存本机）、取消消费密码（会员管理页）
+  'member_pay_pin',
+  'member_pay_pin_cancel',
   // 次卡（v0.7.28）：售卡、退卡（动的是钱）
   'count_card_sale',
   'count_card_refund',
@@ -594,6 +597,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   member_refund: '退储值',
   member_status: '停用 / 启用会员',
   member_merge: '合并会员',
+  member_pay_pin: '设 / 改消费密码',
+  member_pay_pin_cancel: '取消消费密码',
   count_card_sale: '售次卡',
   count_card_refund: '退次卡',
   platform_redemption: '平台核销补登记',

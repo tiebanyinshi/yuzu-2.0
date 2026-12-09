@@ -139,7 +139,7 @@ describe('不限时外出', () => {
     await checks();
   });
 
-  it('押金可收可不收（店主 2026-12-04 FL2，收18）：有应收也能只锁牌不收钱，锁着照样不能挂账、结账时照常收；限时的照旧到点解锁', async () => {
+  it('押金可收可不收（店主 2026-12-04 FL2，收18）：有应收也能只锁牌不收钱，锁着照样不能挂账、结账时照常收；限时的到点通知（CX34 起不自动解锁）', async () => {
     const owing = await enter();
     expect((await post(owing.id)).status).toBe(200);
     expect((await quote(owing.id)).currentDueCents).toBeGreaterThan(0);
@@ -152,11 +152,13 @@ describe('不限时外出', () => {
     expect((await quote(owing.id)).currentDueCents).toBeGreaterThan(0);
     // 锁着不能挂账
     expect(code(await post(owing.id))).toBe('TAG_AWAY_LOCKED');
-    // 限时的没收预付照旧到点解锁
+    // 限时的没收预付到点照样通知值班经理；收银台改版 CX34 起不自动解锁，牌照旧锁着
     const timed = await enter();
     expect((await post(timed.id)).status).toBe(200);
     expect((await lock(timed.id, { deposit: null, minutes: 60 })).status).toBe(200);
     expect(await sweepAwayLocks(deps(), new Date(Date.now() + 61 * 60_000))).toBe(1);
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${timed.id}`)).body.awayLock).toMatchObject({ deposit: null });
+    expect(code(await post(timed.id))).toBe('TAG_AWAY_LOCKED');
     await checks();
   });
 
@@ -181,7 +183,7 @@ describe('不限时外出', () => {
     expect((await ctx.sql`SELECT count(*)::int AS n FROM visit_incidents WHERE visit_id = ${v.id} AND kind = 'away_overdue'`)[0]!.n).toBe(0);
     expect((await ctx.sql`SELECT count(*)::int AS n FROM oa_notifications WHERE ref_type = 'visit_away_overdue'`)[0]!.n).toBe(0);
     expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.id}`)).body.awayLock).toMatchObject({ lockUntil: null });
-    // 在店时长从入场算：在店超时提醒（8.1.17，12 / 24 / 72 小时）照旧记，外出不另记
+    // 在店时长从入场算：在店超时提醒（8.1.17；收银台改版 CX37 起满 24、48……小时）照旧记，外出不另记
     const kinds = await ctx.sql<{ kind: string }[]>`SELECT DISTINCT kind FROM visit_incidents WHERE visit_id = ${v.id}`;
     expect(kinds.map((k) => k.kind)).toEqual(['overtime']);
     await checks();

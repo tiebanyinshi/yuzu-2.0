@@ -8,7 +8,7 @@
 import { PRICE_TIER_LABELS, type PriceTier } from './catalog';
 import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, type DiningOutlet } from './dining';
 import { formatYuan } from './money';
-import { MAX_SURCHARGE_CENTS, OVERSTAY_TIERS } from './frontdesk-risk';
+import { BATH_TICKET_HOURS, bathTicketHoursOf, MAX_SURCHARGE_CENTS } from './frontdesk-risk';
 import type { Permission } from './permissions';
 
 // ───────────── BW-4 退菜按出品口 ─────────────
@@ -48,17 +48,14 @@ export function overtimeSurchargeOf(stayMinutes: number, hourlyCents: number): {
   return { hours, amount: Math.min(raw, MAX_SURCHARGE_CENTS), capped: raw > MAX_SURCHARGE_CENTS };
 }
 
-/** 超时提醒的三级（12 / 24 / 72 小时，与手牌板的超时分级同一份），从低到高 */
-export const OVERTIME_REMINDER_HOURS: readonly number[] = [...OVERSTAY_TIERS].map((t) => t.hours).sort((a, b) => a - b);
-
-/** 在店这么多分钟，到了哪一级提醒（没到 12 小时为 null）：只记最高的那一级，低的几级算被它盖过 */
-export function overtimeReminderLevel(stayMinutes: number): number | null {
-  const reached = OVERTIME_REMINDER_HOURS.filter((h) => stayMinutes >= h * 60);
-  return reached.length ? reached[reached.length - 1]! : null;
-}
+/**
+ * 在店这么多分钟，到了哪一张浴票的提醒（收银台改版 CX37：满 24、48……小时，与手牌板的标红同一份，取代 8.1.17 的 12 / 24 / 72 小时三档）；
+ * 没满 24 小时为 null。只记此刻这一张，停机后跨了几张的低的几张算被它盖过，不补记
+ */
+export const overtimeReminderLevel = (stayMinutes: number): number | null => bathTicketHoursOf(stayMinutes);
 
 /** 超时提醒的备注（经办记录、异常待办里那一句） */
-export const overtimeReminderNote = (hours: number) => `在店超过 ${hours} 小时，请去看看客人、提醒结账或续时（系统记）`;
+export const overtimeReminderNote = (hours: number) => `在店满 ${hours} 小时，第 ${hours / BATH_TICKET_HOURS + 1} 张浴票开始了，请去看看客人、提醒结账或续时（系统记）`;
 
 // ───────────── BW-2 桌台提醒 ─────────────
 

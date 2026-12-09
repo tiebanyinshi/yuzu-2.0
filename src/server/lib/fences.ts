@@ -76,6 +76,9 @@ export const FENCED_OPS = [
   'member_refund',
   'member_status',
   'member_merge',
+  // 收银台改版 ⑦（迁移 941，Codex #334 第 1 轮）：设 / 改消费密码（前台）、取消消费密码（会员管理页）；编号记在 member_pin_events.client_key
+  'member_pay_pin',
+  'member_pay_pin_cancel',
   // 预约（v0.7.28，迁移 053）：新建、改动（确认、改时间、到店、取消、爽约）
   'booking_create',
   'booking_change',
@@ -201,6 +204,13 @@ export const FENCED_OPS = [
   'team_leave',
   // 1205-06（迁移 857）：团队换主手牌（编号记在 idempotency_keys，ref_id 是新的主手牌来访）
   'group_master',
+  // 收银台改版 ⑦（迁移 941）：撤下会员、设 / 撤代付（编号记在 idempotency_keys，ref_id 是那张手牌的来访）
+  'member_detach',
+  'visit_pay_by',
+  // 收银台改版 CX23（迁移 939）：团队预授权的登记、做单、撤销（编号记在 idempotency_keys，ref_id 是这个团的主手牌来访；登记的编号也记在 team_preauths.client_key）
+  'team_preauth',
+  // 收银台改版 CX37（迁移 937）：取消超时提醒（编号记在 idempotency_keys，ref_id 是那次来访，也记在 visit_overtime_dismissals.client_key）
+  'overtime_dismiss',
   // 1206-05（迁移 872，Codex #291 第 1 轮）：排队等房（编号记在排队上 room_waits.client_key，不进 idempotency_keys）
   'room_wait',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）
@@ -432,12 +442,12 @@ export async function trialOpRef(db: Db, key: string): Promise<number | null> {
   return row ? Number(row.id) : null;
 }
 
-const MEMBER_OPS = ['member_refund', 'member_status', 'member_merge'] as const;
+const MEMBER_OPS = ['member_refund', 'member_status', 'member_merge', 'member_pay_pin', 'member_pay_pin_cancel'] as const;
 type MemberOp = (typeof MEMBER_OPS)[number];
 export const isMemberOp = (op: string): op is MemberOp => (MEMBER_OPS as readonly string[]).includes(op);
 
 /**
- * 会员体系收尾（v0.7.26）的操作编号记在各自的单子上：退储值单、停用 / 启用记录、合并单。
+ * 会员体系收尾（v0.7.26）的操作编号记在各自的单子上：退储值单、停用 / 启用记录、合并单；收银台改版 ⑦ 起还有消费密码的设、改、取消记录。
  * 查到时返回那张单子的编号（停用 / 启用返回那位会员，页面据此刷新会员详情）
  */
 export async function memberOpRef(db: Db, key: string, op: MemberOp): Promise<number | null> {
@@ -447,6 +457,12 @@ export async function memberOpRef(db: Db, key: string, op: MemberOp): Promise<nu
   }
   if (op === 'member_status') {
     const [row] = await db<{ memberId: number }[]>`SELECT member_id FROM member_status_events WHERE client_key = ${key}`;
+    return row ? Number(row.memberId) : null;
+  }
+  // 消费密码（收银台改版 ⑦）：设 / 改、取消的记录（refId 是那位会员，页面据此刷新密码状态）
+  if (op === 'member_pay_pin' || op === 'member_pay_pin_cancel') {
+    const kinds = op === 'member_pay_pin' ? ['set', 'change'] : ['cancel'];
+    const [row] = await db<{ memberId: number }[]>`SELECT member_id FROM member_pin_events WHERE client_key = ${key} AND kind IN ${db(kinds)}`;
     return row ? Number(row.memberId) : null;
   }
   const [row] = await db<{ id: number }[]>`SELECT id FROM member_merges WHERE client_key = ${key}`;

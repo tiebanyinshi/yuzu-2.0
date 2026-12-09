@@ -14,6 +14,12 @@ describe('payRoute：回车进收款还是先问团队离场', () => {
   it('结账结果待确认：直接进收款（那里查回），不弹离场', () => {
     expect(payRoute({ ...base, locked: true })).toBe('pay');
   });
+  it('只有「留下 · 先付」的收预付（CX11）；结果待确认时照样先进收款查回，不再收一笔预付', () => {
+    expect(payRoute({ ...base, stayOnly: true })).toBe('stay');
+    expect(payRoute({ ...base, stayOnly: true, backfill: true })).toBe('stay');
+    expect(payRoute({ ...base, stayOnly: true, locked: true })).toBe('pay');
+    expect(payRoute({ ...base, stayOnly: true, open: false })).toBe('pay');
+  });
   it('已经结过、补录纸质单、加了别组手牌的照常进收款', () => {
     expect(payRoute({ ...base, open: false })).toBe('pay');
     expect(payRoute({ ...base, backfill: true })).toBe('pay');

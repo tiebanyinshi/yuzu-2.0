@@ -34,6 +34,11 @@ interface Draft {
   awaitTechAlertMinutes: string;
   /** CRM 房态 P01 需求 3：按核定人数拦 */
   capacityCheck: boolean;
+  /** CRM 房态 P02 需求 2、9、11：下钟后自动转待清（分钟）、点钟只选当班空闲的、另外归休闲娱乐的房型与业态 */
+  autoDirtyMinutes: string;
+  designatedIdleOnly: boolean;
+  leisureCategoryIds: number[];
+  leisureTypes: string;
 }
 const splitList = (v: string) => [
   ...new Set(
@@ -56,6 +61,10 @@ const toDraft = (r: RoomCenterRules): Draft => ({
   tagCheck: r.tagCheck,
   awaitTechAlertMinutes: String(r.awaitTechAlertMinutes),
   capacityCheck: r.capacityCheck,
+  autoDirtyMinutes: String(r.autoDirtyMinutes),
+  designatedIdleOnly: r.designatedIdleOnly,
+  leisureCategoryIds: r.leisure.categoryIds,
+  leisureTypes: r.leisure.businessTypes.join('、'),
 });
 
 const LIMITS = [
@@ -81,6 +90,8 @@ export function RoomCenterRulesCard() {
   if (q.isPending || !draft) return q.isError ? <LoadFailed title="房态中心规则没取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} /> : <Skeleton className="h-48" />;
   // 能按时间计费的：技师服务的房间那几类房型里的业态
   const types = [...new Set((cats.data?.categories ?? []).filter((c) => c.active && c.source === 'service').flatMap((c) => c.businessTypes))];
+  // 需求 11：能另外归休闲娱乐的房型（客房不分部门；按使用单计时的本来就是休闲娱乐）
+  const deptCats = (cats.data?.categories ?? []).filter((c) => c.active && c.source !== 'hotel' && c.source !== 'party');
   const freeTypes = types.filter((t) => !draft.roomFees.some((f) => f.businessType === t));
   const items = (catalog.data?.items ?? []).filter((i) => i.active);
   const setFee = (i: number, patch: Partial<FeeDraft>) => setDraft({ ...draft, roomFees: draft.roomFees.map((f, k) => (k === i ? { ...f, ...patch } : f)) });
@@ -116,6 +127,9 @@ export function RoomCenterRulesCard() {
         tagCheck: draft.tagCheck,
         awaitTechAlertMinutes: minutes(draft.awaitTechAlertMinutes, '候排提醒'),
         capacityCheck: draft.capacityCheck,
+        autoDirtyMinutes: minutes(draft.autoDirtyMinutes, '下钟后自动转待清'),
+        designatedIdleOnly: draft.designatedIdleOnly,
+        leisure: { categoryIds: draft.leisureCategoryIds, businessTypes: splitList(draft.leisureTypes) },
       };
     } catch (e) {
       return setError((e as Error).message);
@@ -179,6 +193,52 @@ export function RoomCenterRulesCard() {
         <ConfirmCheck checked={draft.capacityCheck} onChange={(v) => setDraft({ ...draft, capacityCheck: v })}>
           按房间核定人数拦：登记、同房加人、换房超过空间台账里这间房的容量时拒绝（「已达房间人数上限」）；没填容量的房间不拦（默认开，待确认）
         </ConfirmCheck>
+        <ConfirmCheck checked={draft.designatedIdleOnly} onChange={(v) => setDraft({ ...draft, designatedIdleOnly: v })}>
+          点钟（指定技师）只能选当班、空闲的技师：在钟上、派了没到、暂离、没上牌的拒绝，请重新选；默认按轮钟排（默认开，待确认）
+        </ConfirmCheck>
+        <Field
+          label="下钟后自动转待清（分钟）"
+          htmlFor="rc-rule-auto-dirty"
+          hint="房里客人的钟都做完了，过这么久自动按退房收尾、转待清；过夜的客人不动；填 0 不自动（照旧前台退房）。改了只影响之后下钟的房间（默认 20，待确认）"
+          className="max-w-md"
+        >
+          <Input
+            id="rc-rule-auto-dirty"
+            inputMode="numeric"
+            className="num"
+            value={draft.autoDirtyMinutes}
+            onChange={(e) => setDraft({ ...draft, autoDirtyMinutes: e.target.value.replace(/[^\d]/g, '') })}
+            data-testid="rc-rule-auto-dirty"
+          />
+        </Field>
+        <div className="space-y-2" data-testid="rc-rule-leisure">
+          <p className="text-[13px] font-bold text-ink">按部门划分：归「休闲娱乐」的房间（房态中心只显示康美部的）</p>
+          <p className="text-[12.5px] text-ink-3">
+            「使用计费」里的业态（派对房、宠物轰趴房、娱乐室……）本来就归休闲娱乐，在「休闲娱乐」开单计时；下面勾的房型、填的业态也归休闲娱乐，房态中心不再显示（待确认）。
+          </p>
+          {deptCats.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {deptCats.map((c) => {
+                const on = draft.leisureCategoryIds.includes(c.id);
+                return (
+                  <label key={c.id} className="flex min-h-11 items-center gap-2 rounded-lg border border-line px-3 text-[13px]">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-pine"
+                      checked={on}
+                      onChange={(e) => setDraft({ ...draft, leisureCategoryIds: e.target.checked ? [...draft.leisureCategoryIds, c.id] : draft.leisureCategoryIds.filter((id) => id !== c.id) })}
+                      data-testid={`rc-rule-leisure-cat-${c.id}`}
+                    />
+                    {c.name}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <Field label="另外归休闲娱乐的业态" htmlFor="rc-rule-leisure-types" hint="空间台账里的业态，多个用顿号分开（默认：电竞房）" className="max-w-md">
+            <Input id="rc-rule-leisure-types" value={draft.leisureTypes} onChange={(e) => setDraft({ ...draft, leisureTypes: e.target.value })} data-testid="rc-rule-leisure-types" />
+          </Field>
+        </div>
       </div>
 
       <div className="space-y-2 border-t border-line pt-4" data-testid="rc-rule-fees">

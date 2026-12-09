@@ -9,6 +9,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { maskPhone } from '@shared/mask';
 import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type FrontdeskOpLookup } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -36,6 +37,7 @@ import {
   type RoomCounts,
   type RoomEventKind,
   type RoomGuestLookup,
+  type RoomGuestProfile,
   type RoomGuestView,
   type RoomHistory,
   type RoomHistoryRow,
@@ -61,7 +63,7 @@ import { memberGradeBadges } from './membership';
 import { queuedClocksOf, queueEventText, registerQueueRoutes } from './room-center-queue';
 import { loadWaitViews, registerRoomWaitRoutes, settleQuietly } from './room-waits';
 import { registerAmendRoutes } from './room-center-amend';
-import { guestName, loadRoomFacts, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
+import { autoDirtyLastEnd, guestName, loadRoomFacts, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
 import {
   assignTechnician,
   checkoutRoom,
@@ -87,8 +89,9 @@ import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
 import { attachOvernightPhoto, backfillRoom, overnightPhotos, registerRoomCenterRulesRoutes, revokeRoom, swapTechnician } from './room-center-futian';
 import { restOnBed } from './room-center-rest';
+import { registerBatch } from './room-center-batch';
 import { loadRoomCenterRules } from './room-center-fees';
-import { isWormholeType } from '@shared/room-center-rules';
+import { autoDirtyDue, isWormholeType, roomDepartmentOf } from '@shared/room-center-rules';
 
 // ───────────────────────── 房型（后台） ─────────────────────────
 
@@ -504,9 +507,12 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     // 只登记休息的客人占着床位，还没有钟单，不能显示为已下钟。
     const phase = all.some((s) => s.status === 'serving') ? 'serving' : all.some((s) => s.status === 'waiting') ? 'waiting' : awaiting.length ? 'await' : all.length ? 'done' : null;
     const techs = [...new Set((all.some((s) => s.status !== 'done') ? all.filter((s) => s.status !== 'done') : all).map((s) => `${s.techNo} 号 ${s.techName}`))];
+    const categoryKey = categoryKeyOf(sp.businessType, sp.roomCategoryId);
+    // CRM 房态 P02 需求 2：钟都做完了的倒计时（还有排队的钟不算：到点要派进来）
+    const lastEnd = st.status === 'in_use' && !guests.some((g) => g.queued.length > 0) ? autoDirtyLastEnd(f, kind === 'service') : null;
     rooms.push({
       key: `s${id}`,
-      categoryKey: categoryKeyOf(sp.businessType, sp.roomCategoryId),
+      categoryKey,
       kind,
       spaceId: id,
       code: sp.code,
@@ -548,6 +554,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       amount: guests.length ? guests.reduce((n, g) => n + g.amount, 0) : null,
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
+      autoDirtyAt: autoDirtyDue(lastEnd, rules.autoDirtyMinutes, { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null }),
+      department: roomDepartmentOf(rules, { businessType: sp.businessType, categoryId: categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1)), party: kind === 'party' }),
       orders: sumOrders([...guests.map((g) => g.visitId), ...(usage ? [usage.visitId] : [])]),
       orderOutlets: switchesOf(sp.businessType, id, sp.roomCategoryId),
     });
@@ -583,6 +591,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       amount: r.stay ? r.stay.chargedAmount : null,
       phase: null,
       plannedEnd: null,
+      autoDirtyAt: null,
+      department: 'kangmei',
       orders: sumOrders(r.stay ? [r.stay.visitId] : []),
       orderOutlets: switchesOf(ROOM_BUSINESS_TYPE, null),
     });
@@ -638,6 +648,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     tagCheck: rules.tagCheck,
     awaitTechAlertMinutes: rules.awaitTechAlertMinutes,
     capacityCheck: rules.capacityCheck,
+    autoDirtyMinutes: rules.autoDirtyMinutes,
+    designatedIdleOnly: rules.designatedIdleOnly,
     tagAlerts: fullRead && !statusOnly ? await openTagAlerts(db) : [],
     // 1206-05 排队等房：只看房态的岗位看得到哪间留给了谁（手牌号），看不到客人称呼
     waits: fullRead ? await loadWaitViews(db, !statusOnly && showGuests) : [],
@@ -907,6 +919,7 @@ export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLo
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id WHERE r.visit_id = ${v.id} AND r.status = 'open'`;
   // 休息大厅的床位上钟都下了的（FT-12）不算还登记着：再登记时那张自动收尾
   const reg = found && !(isLobbyBusinessType(found.businessType) && found.finished) ? found : undefined;
+  const profile = await guestProfile(db, Number(v.id), v.zone, v.memberId === null ? null : Number(v.memberId));
   return {
     visitId: Number(v.id),
     tagCode: tag,
@@ -916,6 +929,40 @@ export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLo
     billAmount: v.billAmount,
     registeredIn: reg ? roomLabel(reg) : null,
     checkedInAt: v.checkedInAt,
+    profile,
+  };
+}
+
+/**
+ * CRM 房态 P03 需求 4（店主 2026-12-08）：刷手牌后的客人信息——只读，只看这次来访（手牌上这一张账单）的单。
+ * 性别按入场的区（男宾、女宾、儿童）；联系方式是会员的手机号（打码，散客没有）；消费分两类：按摩项目（技师的项目）、餐饮娱乐（其余，门票不算），
+ * 各写金额、件数、最近一笔的时刻；备注是前台写的备注（单人的与同组的，撤掉的不算）原样连起来
+ */
+async function guestProfile(db: Db, visitId: number, zone: RoomGuestLookup['zone'], memberId: number | null): Promise<RoomGuestProfile> {
+  const [lines, remarks, member] = await Promise.all([
+    db<{ massage: boolean; amount: number; count: number; lastAt: Date | null }[]>`
+      SELECT (l.source = 'therapist' OR l.session_id IS NOT NULL) AS massage, coalesce(sum(l.amount), 0)::bigint AS amount,
+             coalesce(sum(l.quantity), 0)::int AS count, max(l.posted_at) AS last_at
+      FROM visits v JOIN bill_lines l ON l.bill_id = v.bill_id
+      WHERE v.id = ${visitId} AND l.status = 'active' AND l.ticket_type_id IS NULL
+      GROUP BY 1`,
+    db<{ tag: string; note: string }[]>`
+      SELECT r.tag, r.note FROM visit_remarks r JOIN visits v ON v.id = ${visitId}
+      WHERE ((r.scope = 'single' AND r.visit_id = v.id) OR (r.scope = 'group' AND r.group_id = v.group_id))
+        AND NOT EXISTS (SELECT 1 FROM visit_remark_removals x WHERE x.remark_id = r.id)
+      ORDER BY r.id`,
+    memberId === null ? Promise.resolve([]) : db<{ phone: string | null }[]>`SELECT phone FROM members WHERE id = ${memberId}`,
+  ]);
+  const spend = (massage: boolean) => {
+    const r = lines.find((l) => l.massage === massage);
+    return { amount: r ? Number(r.amount) : 0, count: r ? Number(r.count) : 0, lastAt: r?.lastAt ? new Date(r.lastAt).toISOString() : null };
+  };
+  return {
+    gender: zone === 'child' ? '儿童' : ZONE_LABELS[zone].short,
+    phone: member[0]?.phone ? maskPhone(member[0].phone) : null,
+    dining: spend(false),
+    massage: spend(true),
+    remark: remarks.map((r) => (r.tag ? `【${r.tag}】${r.note}` : r.note)).join('；'),
   };
 }
 
@@ -987,6 +1034,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/api/room-center/rooms/:id/register', { preHandler: post }, async (req) => {
     await registerRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // CRM 房态 P04 需求 12「项目安排」：几位客人一次出单（每一行就是一次登记，同一组岗位；任何一行不过整批不出）
+  app.post('/api/room-center/arrange-batch', { preHandler: post }, async (req) => {
+    await registerBatch(deps, req.body, ctxOf(req));
     return board(req);
   });
   // 8.3.57 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房都能做）

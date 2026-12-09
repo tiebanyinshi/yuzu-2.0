@@ -31,7 +31,7 @@ import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
-import { fitsParty, nextStep, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, seatsLeft, stepNow, type OrderStep } from './roomDeskCrm';
+import { bookingClash, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, seatsLeft, stepNow, type OrderStep } from './roomDeskCrm';
 import {
   askNote,
   askTier,
@@ -200,7 +200,10 @@ export function useArrange(c: ArrangeCtx) {
     const it = items.find((i) => i.id === cur.itemId) ?? null;
     const waits = c.board?.waits;
     const mine = (r: Room) => heldFor(waits, r)?.visitId === cur.guest.visitId;
-    const usable = (r: Room) => canHost(r) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
+    // 需求 6：这一单的时段里有预约的不推荐；需求 11：休闲娱乐的房间不在房态中心排
+    const minutes = it?.durationMinutes ?? c.clock?.rules.defaultMinutes ?? 60;
+    const nowMs = serverNowMs();
+    const usable = (r: Room) => canHost(r) && r.department !== 'leisure' && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
     const party = comingOf(cur);
     const how = { check: capacityCheck, held: mine, prefer: sel?.key ?? null };
     const list = rankRooms(rooms.filter(usable), party, how);
@@ -225,6 +228,12 @@ export function useArrange(c: ArrangeCtx) {
     const typed = rooms.find((r) => r.key === v) ?? rooms.find((r) => r.code.toUpperCase() === v.trim().toUpperCase());
     if (!typed) return no(`没有房间「${v}」`);
     if (!canHost(typed)) return no(`${roomName(typed)}现在是「${ROOM_STATUS_LABELS[typed.status]}」，不能安排`, typed.status === 'dirty' ? '先清洁完成再用' : '换一间空着的技师房或床位');
+    if (typed.booking && bookingClash(typed, nowMs, minutes)) {
+      return no(
+        `${roomName(typed)}这个时段已有预约 ${typed.booking.bookingNo}（${typed.booking.guest}，${formatTime(typed.booking.startsAt)}–${formatTime(typed.booking.endsAt)}）`,
+        '是预约的客人到了，先在「预约」里点到店；不是的请换一间',
+      );
+    }
     if (it && !fitsItem(it, typed)) return no(`「${it.name}」不在${roomName(typed)}做`, '这个项目配了能在哪些房间做（后台「价目与套餐 → 消费项目」）；换一间列出来的');
     const h = heldFor(waits, typed);
     if (h && h.visitId !== cur.guest.visitId) return no(`${roomName(typed)} 留给了排队等房的手牌 ${h.tagCode}`, '先给这位客人安排，或在页面上方「排队等房」里取消');
@@ -255,6 +264,12 @@ export function useArrange(c: ArrangeCtx) {
     if (!order || !t) return;
     const why = cantServe(t, item, rules, dualTier);
     if (why) return no(`${t.techNo} 号${why}`);
+    // CRM 房态 P02 需求 9：点钟只能选当班、空闲的（后台能关）；不是的提示重新选择，再打开选技师
+    const notIdle = idleOnly && (direct || queue[0]?.id !== t.id) ? notIdleText(t) : null;
+    if (notIdle) {
+      c.bad(`${techLabel(t)}现在${notIdle}，不是当班空闲，请重新选择`, '点钟只能选当班、空闲的技师；不指定就按轮钟排');
+      return void pickTech();
+    }
     if (direct || !queue[0] || queue[0].id === t.id || t.busy) {
       // 敲 #工号 是点钟；在钟上的只能点钟（要等钟）
       const call: CallType = queue[0]?.id === t.id && !direct ? 'rotation' : 'designated';
@@ -370,20 +385,32 @@ export function useArrange(c: ArrangeCtx) {
     setOrder((o) => (o ? { ...o, party: n, roomKey: drop ? null : o.roomKey, back: drop ? null : o.back } : o));
     no(n > 1 ? `这间房安排 ${n} 位：派完这一位接着刷下一位的手牌` : '只安排这一位', drop && room ? `${roomName(room)}核定 ${room.capacity} 人放不下，回车重新排房` : '再按 F10 能改');
   };
-  /** F2 选技师：第一项是轮钟，下面列能派的技师和此刻的状态 */
-  const pickTech = async () => {
+  /** 需求 9：点钟只选当班、空闲的（看板上的开关，默认开） */
+  const idleOnly = c.board?.designatedIdleOnly !== false;
+  /** F2 选技师：第一项是轮钟（默认），下面列能派的技师和此刻的状态；选了谁才算「指定技师」（点钟） */
+  async function pickTech(): Promise<void> {
     if (!order) return;
     if (!item) return no('先定项目，再选技师');
     const list = techs.filter((t) => dispatchable(t) && canDo(item, rules, dualTier)(t)).sort(byTechNo);
     if (!list.length) return no(techs.some(dispatchable) ? `在牌上的技师没有会做「${item.name}」的` : '现在没有在牌上的技师', '上牌在钟房；能做的项目、等级在技师名册里改');
     const v = await kit.askFor({
       title: `选技师 · ${item.name}`,
-      prompt: '按数字键选，或直接敲 #工号；「轮钟」是按排位自动定',
+      prompt: '默认按轮钟排（回车）；指定技师按数字键选，或直接敲 #工号',
       options: [
-        { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '当前无可用技师', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
-          label: techLabel(t),
-          sub: t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲',
+          label: `指定 ${techLabel(t)}`,
+          sub: t.busy
+            ? t.busy.status === 'serving'
+              ? idleOnly
+                ? '在钟上，不能点'
+                : '在钟上，点钟要等钟'
+              : idleOnly
+                ? '派了还没到房，不能点'
+                : '派了还没到房，点钟要等钟'
+            : t.state === 'rest'
+              ? '暂离'
+              : '空闲',
           value: String(t.id),
         })),
       ],
@@ -394,7 +421,7 @@ export function useArrange(c: ArrangeCtx) {
     const t = list.find((x) => String(x.id) === v) ?? techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
     if (!t) return no(`没有 ${v.replace(/^[#＃jJ]/, '')} 号技师`);
     await chooseTech(t.id, /^[#＃jJ]/.test(v));
-  };
+  }
 
   /** 派钟（或先开房候排）：项目挂到手牌、房间占住、通知技师到房；技师到房核对手牌以后才开始计时 */
   const dispatch = async () => {
@@ -472,8 +499,8 @@ export function useArrange(c: ArrangeCtx) {
     if (!tech && !order.awaitTech) {
       if (!rules) return no('技师排位还没取到', '稍等一下再按回车');
       const v = await kit.askFor({
-        title: `${item.name}现在没有空闲技师`,
-        prompt: `${roomName(room)}空着：可以先开房候排，有技师了再排（还没挂账、不派钟）；客人点名的话敲 #工号（在钟上的要等钟）`,
+        title: `当前无可用技师 · ${item.name}`,
+        prompt: `${roomName(room)}空着：可以先开房候排，有技师了再排（还没挂账、不派钟）；客人点名的话敲 #工号（${idleOnly ? '只能点当班、空闲的' : '在钟上的要等钟'}）`,
         options: [{ label: '先开房候排', sub: `占住 ${roomName(room)}，有空闲技师时按 F9 排`, value: 'await' }],
       });
       if (v === 'await') setOrder({ ...order, techId: null, call: 'rotation', skipReason: null, awaitTech: true });

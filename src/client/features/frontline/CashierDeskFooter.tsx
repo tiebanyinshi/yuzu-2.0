@@ -7,6 +7,7 @@ import type { ChangeEvent, Dispatch, KeyboardEvent as ReactKeyboardEvent, RefObj
 import { Hash } from 'lucide-react';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
+import type { StayLine } from './cashierDeskStay';
 import { formatYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import type { ServiceItem } from '@shared/types';
@@ -336,6 +337,8 @@ export function CashierDeskCheckout({
   scanCancel,
   walletLeft,
   status,
+  stays,
+  invoice,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -383,7 +386,12 @@ export function CashierDeskCheckout({
   walletLeft: number | null;
   /** 常驻的状态：应收变了、加入本单、锁单中、补录中、结果待确认（CX59 G2） */
   status: DeskStatus[];
+  /** CX12：同组里「留下 · 先付到现在」的几张此刻的全额（和离场的一起收） */
+  stays: StayLine[];
+  /** CX14：结清以后的发票几行 */
+  invoice: string[];
 }) {
+  const staysTotal = stays.reduce((n, l) => n + (l.amount ?? 0), 0);
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
       {!result && <DeskStatusRow items={status} />}
@@ -393,6 +401,13 @@ export function CashierDeskCheckout({
             <span className="text-[12.5px] text-ink-3">已收款{doneChange > 0 ? ` · 找零 ${formatYuan(doneChange)}` : ''}</span>
             <Money cents={result.totalAmount} className="text-[26px] leading-none font-bold" />
           </div>
+          {invoice.length > 0 && (
+            <ul className="mb-2 space-y-0.5 text-[12.5px] text-ink-2" data-testid="pay-invoice">
+              {invoice.map((t) => (
+                <li key={t}>{t}</li>
+              ))}
+            </ul>
+          )}
           <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => nextGuest()}>
             下一位 <Kbd>Enter</Kbd>
           </Button>
@@ -483,6 +498,24 @@ export function CashierDeskCheckout({
                 </span>
               </div>
               {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
+              {/* CX12：留下 · 先付到现在的几张另起一节，要收的 = 离场的应收 + 留下的全额 */}
+              {v && open && stays.length > 0 && (
+                <div className="mb-2 rounded-[10px] border border-lake/40 bg-lake-soft px-3 py-2 text-[13px]" data-testid="stay-lines">
+                  <p className="font-bold text-lake">留下 · 先付到现在</p>
+                  {stays.map((l) => (
+                    <p key={l.visitId} className="flex justify-between gap-3">
+                      <span className="num">{l.tagCode}</span>
+                      <span className="num font-semibold">{l.amount === null ? '算着…' : l.amount > 0 ? formatYuan(l.amount) : '已先付够了'}</span>
+                    </p>
+                  ))}
+                  {dueShown !== null && (
+                    <p className="mt-1 flex justify-between gap-3 border-t border-lake/30 pt-1 font-bold" data-testid="stay-total">
+                      <span>一共要收</span>
+                      <span className="num">{formatYuan(dueShown + staysTotal)}</span>
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pay-methods">
                 {payMs.list.map((m, i) => (
                   <button
@@ -528,6 +561,12 @@ export function CashierDeskCheckout({
                       <dt>应收</dt>
                       <dd className="num font-semibold text-ink">{formatYuan(dueShown ?? 0)}</dd>
                     </div>
+                    {stays.map((l) => (
+                      <div key={l.visitId} className="flex justify-between gap-3 text-lake" data-testid={`settle-stay-${l.tagCode}`}>
+                        <dt>替 {l.tagCode} 先付到现在</dt>
+                        <dd className="num font-semibold">{formatYuan(l.amount ?? 0)}</dd>
+                      </div>
+                    ))}
                     {pay.rows.map((r, i) => (
                       <div key={r.id} className="flex justify-between gap-3">
                         <dt>{rowLabel(r)}</dt>

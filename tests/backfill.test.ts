@@ -189,7 +189,9 @@ describe('补录纸质单：接待、挂账、结账按实际时间', () => {
     const ended = ago(1);
     const guest = await openGuestAt('B075', ago(3));
     await pastVisit('B076', ago(2), ended, m.id);
-    const bind = (id: number) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/member`, { memberId: m.id });
+    // 收银台改版 CX60：挂会员要刷卡（给这位会员发一张卡）
+    await ctx.sql`INSERT INTO member_cards (card_no, member_id, issued_by, client_key, request_hash) VALUES ('BFBIND075', ${m.id}, ${ctx.ownerId}, ${randomUUID()}, 'test')`;
+    const bind = (id: number) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/member`, { via: 'card', cardNo: 'BFBIND075' });
     const blocked = await bind(guest);
     expect(blocked.status).toBe(409);
     expect(blocked.body.error.code).toBe('MEMBER_VISIT_OVERLAP');
@@ -208,7 +210,8 @@ describe('补录纸质单：接待、挂账、结账按实际时间', () => {
     const r = await enter(duty, 'B079', { backfill: slip(ago(4), 'P-BIND-79') });
     expect(r.status).toBe(201);
     const id = r.body.visits[0].id;
-    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/visits/${id}/member`, { memberId: m.id })).status).toBe(200);
+    await ctx.sql`INSERT INTO member_cards (card_no, member_id, issued_by, client_key, request_hash) VALUES ('BFBIND079', ${m.id}, ${ctx.ownerId}, ${randomUUID()}, 'test')`;
+    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/visits/${id}/member`, { via: 'card', cardNo: 'BFBIND079' })).status).toBe(200);
     expect((await preview(duty, [id])).body.error.code).toBe('BACKFILL_TAG_REUSED');
     expect((await preview(duty, [id], laterStart)).status).toBe(200);
   });

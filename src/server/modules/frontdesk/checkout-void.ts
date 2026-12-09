@@ -188,6 +188,18 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     await returnCheckoutCountCards(tx, { checkoutId: c.id, reason: voidText, date, at, staffId: ctx.actor.id });
     // 扣库存（8.0.20）：这张结账单记过的扣料各记一条冲回（重新结账时再记）
     await reverseSaleUsage(tx, c.id);
+    // 收银台改版 CX12：这张结账单的扫码钱还替留下的手牌押着预付（或已在那张手牌结账时抵掉）的不能反结账——解开以后那笔扫码会按
+    // 「没入账」整笔退，那部分就退了两次；要反结账先把那笔预付单独退掉（原路退回付款人）
+    const linked = await tx<{ depositNo: string; status: string }[]>`
+      SELECT deposit_no, status FROM tag_deposits
+      WHERE paid_in_checkout_id = ${c.id} AND pay_tx_id IS NOT NULL AND (status = 'held' OR refund_kind = 'checkout') ORDER BY id`;
+    if (linked.length) {
+      throw conflict(
+        'STAY_PREPAY_LINKED',
+        `这张结账单的扫码钱替留下的手牌先付了预付 ${linked.map((d) => d.depositNo).join('、')}${linked.some((d) => d.status !== 'held') ? '（有的已在那张手牌结账时抵掉）' : ''}，不能反结账；还押着的先单独退掉再反结账`,
+        { depositNos: linked.map((d) => d.depositNo) },
+      );
+    }
     // 扫码收款（8.0.21）：解开这张结账单用过的交易（id 升序），回到「没入账」，由收银员挂到重新结账或原路退回——反结账不自动退钱
     await releasePayTxs(tx, 'checkout', c.id, ctx.actor.id, `反结账：${voidText}`);
     // 8.2.4 返台：核对能不能返台、作废自动记的几行、桌台回到用餐中（不行的整笔回滚）

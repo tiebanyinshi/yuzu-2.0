@@ -45,10 +45,14 @@ import {
   type BillUnlockScope,
   type TicketDowngradeScope,
   type PayTxReuseScope,
+  type PrepayRefundScope,
+  type MemberAttachScope,
+  type MemberDetachScope,
 } from '@shared/grants';
 import { MAX_SURCHARGE_CENTS, riskGrantCovers, type CheckinRiskScope } from '@shared/frontdesk-risk';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyChargeScope } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
+import { detachNeedsGrant, MEMBER_DETACH_SELF_MINUTES } from '@shared/member-pin';
 import { can, type Duty, type Permission, type Role } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
@@ -204,6 +208,9 @@ const PURPOSE_RULES: Record<GrantPurpose, { approver: Permission; approverText: 
   ticket_downgrade: { approver: GRANT_APPROVER_PERMISSION.ticket_downgrade, approverText: '门票降档，请值班经理、店总或店主授权' },
   ticket_line_discount: { approver: GRANT_APPROVER_PERMISSION.ticket_line_discount, approverText: '门票打折超过你的下限，请值班经理、店总或店主授权' },
   pay_tx_reuse: { approver: GRANT_APPROVER_PERMISSION.pay_tx_reuse, approverText: '扫码收款挪到别的手牌，请值班经理、店总或店主授权' },
+  prepay_refund: { approver: GRANT_APPROVER_PERMISSION.prepay_refund, approverText: '手牌还在店时退预付，请值班经理、店总或店主授权' },
+  member_attach: { approver: GRANT_APPROVER_PERMISSION.member_attach, approverText: '按手机号挂会员，请值班经理、店总或店主授权' },
+  member_detach: { approver: GRANT_APPROVER_PERMISSION.member_detach, approverText: '撤下会员，请值班经理、店总或店主授权' },
 };
 
 /** 单项打折各档的下限（前台规则里的 lineDiscountFloors，与 frontdesk/common 的 loadFrontdeskRules 同一份） */
@@ -250,7 +257,10 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       | CompanyChargeScope
       | BillUnlockScope
       | TicketDowngradeScope
-      | PayTxReuseScope;
+      | PayTxReuseScope
+      | PrepayRefundScope
+      | MemberAttachScope
+      | MemberDetachScope;
     const rawScope = (req.body as { scope?: unknown }).scope;
     if (input.purpose === 'vip_tag') {
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
@@ -373,6 +383,54 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.45 起有结账权限的写原因就打，不再签发这项授权
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
       throw conflict('GRANT_NOT_NEEDED', '门票打折不用授权（不按岗位设下限），写原因直接打');
+    } else if (input.purpose === 'prepay_refund') {
+      // 收银台改版 CX09：手牌还在店时退预付；固定押金一键退、值班经理以上退自己收的不用授权
+      if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
+      const v = parse(z.object({ depositId: z.number().int().positive('请说明退哪一笔预付') }), rawScope);
+      const [d] = await sql<{ depositNo: string; kind: string; status: string; amount: number; payerNote: string; staffId: number; visitStatus: string; tagCode: string }[]>`
+        SELECT d.deposit_no, d.kind, d.status, d.amount, d.payer_note, d.staff_id, v.status AS visit_status, h.code AS tag_code
+        FROM tag_deposits d JOIN visits v ON v.id = d.visit_id JOIN hand_tags h ON h.id = v.tag_id
+        WHERE d.id = ${v.depositId} AND d.store_id = ${currentStoreId()}`;
+      if (!d) throw notFound('预付记录不存在');
+      if (d.status !== 'held' || d.visitStatus !== 'open') throw conflict('DEPOSIT_REFUNDED', `预付 ${d.depositNo} 已经退了或客人已结账`);
+      if (d.kind === 'deposit') throw conflict('GRANT_NOT_NEEDED', '固定押金一键退，不用授权');
+      if (Number(d.staffId) === req.actor.id && can(req.actor, GRANT_APPROVER_PERMISSION.prepay_refund)) throw conflict('GRANT_NOT_NEEDED', '这笔是你自己收的，直接退，不用授权');
+      scope = { depositId: v.depositId, depositNo: d.depositNo, tagCode: d.tagCode, amount: Number(d.amount), payerNote: d.payerNote };
+    } else if (input.purpose === 'member_attach') {
+      // 收银台改版 CX62：客人没带会员卡、也没带手机，值班经理核对过以后按手机号挂（挂的时候再核对手机后 4 位）
+      if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
+      const v = parse(z.object({ visitId: z.number().int().positive('请说明哪位客人'), memberId: z.number().int().positive('请选会员') }), rawScope);
+      const [r] = await sql<{ status: string; tagCode: string; memberName: string | null; phone: string | null; mergedInto: number | null }[]>`
+        SELECT v.status, h.code AS tag_code, m.name AS member_name, m.phone, m.merged_into_id AS merged_into
+        FROM visits v JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = ${v.memberId}
+        WHERE v.id = ${v.visitId} AND v.store_id = ${currentStoreId()}`;
+      if (!r) throw notFound('来访记录不存在');
+      if (r.status !== 'open') throw conflict('VISIT_CLOSED', '这位客人已经离店');
+      if (r.memberName === null || r.mergedInto !== null) throw notFound('会员不存在或已合并');
+      scope = { visitId: v.visitId, tagCode: r.tagCode, memberId: v.memberId, memberName: r.memberName, phoneLast4: (r.phone ?? '').slice(-4) };
+    } else if (input.purpose === 'member_detach') {
+      // 收银台改版 CX66：挂上超过 15 分钟、或不是本人挂的，撤下会员要值班经理授权
+      if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
+      const v = parse(
+        z.object({
+          visitId: z.number().int().positive('请说明哪位客人'),
+          reason: z.string('请写撤下的原因').trim().min(2, '请写撤下的原因（至少 2 个字）').max(60, '原因最多 60 个字'),
+        }),
+        rawScope,
+      );
+      const [r] = await sql<{ status: string; tagCode: string; memberId: number | null; memberName: string | null; attachedAt: string; attachedBy: number }[]>`
+        SELECT v.status, h.code AS tag_code, v.member_id, m.name AS member_name,
+               coalesce(v.member_attached_at, v.checked_in_at) AS attached_at, coalesce(v.member_attached_by, v.checked_in_by) AS attached_by
+        FROM visits v JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
+        WHERE v.id = ${v.visitId} AND v.store_id = ${currentStoreId()}`;
+      if (!r) throw notFound('来访记录不存在');
+      if (r.status !== 'open') throw conflict('VISIT_CLOSED', '这位客人已经离店');
+      if (!r.memberId) throw conflict('NO_MEMBER', '这张手牌上没有会员');
+      // 挂上的人 15 分钟内自己撤，不用授权（接待时就记的按开牌的人、开牌时间）
+      if (!detachNeedsGrant({ at: r.attachedAt, byId: Number(r.attachedBy) }, req.actor.id, Date.now())) {
+        throw conflict('GRANT_NOT_NEEDED', `会员是你 ${MEMBER_DETACH_SELF_MINUTES} 分钟内挂的，直接撤下，不用授权`);
+      }
+      scope = { visitId: v.visitId, tagCode: r.tagCode, memberId: Number(r.memberId), memberName: r.memberName ?? '', reason: v.reason };
     } else if (input.purpose === 'member_phone') {
       if (!can(req.actor, 'member.write')) throw forbidden();
       // 自己能改手机号的不用授权
@@ -647,6 +705,39 @@ export async function consumePayTxReuseGrant(
   if (s.txId !== opts.txId || !same(s.visitIds, opts.visitIds) || !same(s.tableSessionIds, opts.tableSessionIds)) {
     throw unprocessable('GRANT_SCOPE', '授权挪用的扫码收款或要结的手牌与这一次不一致，请按当前内容重新授权');
   }
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };
+}
+
+/** 在退预付的事务里核销一次「手牌还在店时退预付」授权（CX09；押金一行锁之后加锁）：授权必须是这一笔 */
+export async function consumePrepayRefundGrant(tx: Tx, opts: { grantId: string; actor: Actor; depositId: number; usedRef: string }): Promise<{ approverId: number; approverName: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'prepay_refund', opts.actor);
+  const s = g.scope as PrepayRefundScope;
+  if (s.depositId !== opts.depositId) throw unprocessable('GRANT_SCOPE', `授权退的是预付 ${s.depositNo}，与这一次不一致，请重新授权`);
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName };
+}
+
+/** 在挂会员的事务里核销一次「按手机号挂会员」授权（CX62；来访锁之后加锁）：授权必须是这位客人、这位会员 */
+export async function consumeMemberAttachGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; visitId: number; memberId: number; usedRef: string },
+): Promise<{ approverId: number; approverName: string; scope: MemberAttachScope }> {
+  const g = await lockGrant(tx, opts.grantId, 'member_attach', opts.actor);
+  const s = g.scope as MemberAttachScope;
+  if (s.visitId !== opts.visitId || s.memberId !== opts.memberId) throw unprocessable('GRANT_SCOPE', `授权的是手牌 ${s.tagCode} 挂会员 ${s.memberName}，与这一次不一致，请重新授权`);
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, scope: s };
+}
+
+/** 在撤下会员的事务里核销一次授权（CX66；来访锁之后加锁）：授权必须是这位客人、挂着的这位会员；返回授权时写的原因 */
+export async function consumeMemberDetachGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; visitId: number; memberId: number; usedRef: string },
+): Promise<{ approverId: number; approverName: string; reason: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'member_detach', opts.actor);
+  const s = g.scope as MemberDetachScope;
+  if (s.visitId !== opts.visitId || s.memberId !== opts.memberId) throw unprocessable('GRANT_SCOPE', `授权撤下的是手牌 ${s.tagCode} 上的 ${s.memberName}，与这一次不一致，请重新授权`);
   await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
   return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };
 }

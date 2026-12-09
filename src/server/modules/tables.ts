@@ -39,6 +39,7 @@ import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
 import { authorizeLineVoid } from './dining-808';
 import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
+import { verifyPayPins, walletPinsOf, withoutPins } from './frontdesk';
 import { couponLines, memberCouponOptions, couponMomentOf } from './coupon-checkout';
 import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
 import { loadPricedItems, priceLine } from './pricing';
@@ -855,7 +856,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
   // 次卡（v0.7.28）只在手牌结账时用（卡是会员的，桌台没有会员手牌）
   if (countCards.length) throw badRequest('桌台结账不能用次卡（次卡只在会员的手牌结账时用）');
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(payload);
+  // 收银台改版 CX61：储值的消费密码不进请求摘要；带了的先核对（事务外），入账时锁住会员以后再核对要不要（同手牌结账）
+  const requestHash = hashRequest({ ...payload, payments: withoutPins(payload.payments) });
+  const pinProofs = await verifyPayPins(deps, walletPinsOf(input.payments), ctx.at ?? new Date());
   // 收款开始处理时经办人所在的班次：入账前这个班次已交班则整笔拒绝（见 shifts.ts lockPaymentShift）
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   for (const w of wallets) await expireMemberBonus(deps, w.memberId, ctx.at ?? new Date());
@@ -940,6 +943,7 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
       companyScope: { visitIds: [], tableSessionIds: ids },
       scanOver: scan.scanOver,
       overScanRefunds,
+      pinProofs,
     });
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」（与手牌结账同一个做法）

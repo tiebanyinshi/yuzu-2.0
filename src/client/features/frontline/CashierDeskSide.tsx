@@ -39,6 +39,7 @@ export function CashierDeskTeam({
   setRiskOnly,
   riskTags,
   payIds,
+  stayIds,
   mates,
   toggleMate,
   select,
@@ -65,6 +66,8 @@ export function CashierDeskTeam({
   setRiskOnly: Dispatch<SetStateAction<boolean>>;
   riskTags: BoardTag[];
   payIds: number[];
+  /** CX10：标成「留下 · 先付到现在」的几张 */
+  stayIds: number[];
   mates: Mate[];
   toggleMate: (id: number) => void;
   toast: ReturnType<typeof useToast>;
@@ -135,8 +138,9 @@ export function CashierDeskTeam({
                 </button>
               </>
             )}
-            <span className="num text-[12px] whitespace-nowrap text-ink-3" data-testid="team-count" data-checked={payIds.length} data-total={mates.length}>
-              勾了 {payIds.length} / {mates.length}
+            <span className="num text-[12px] whitespace-nowrap text-ink-3" data-testid="team-count" data-checked={payIds.length} data-stay={stayIds.length} data-total={mates.length}>
+              离场 {payIds.length}
+              {stayIds.length > 0 ? ` · 留下先付 ${stayIds.length}` : ''} / {mates.length}
             </span>
           </span>
         )}
@@ -146,10 +150,14 @@ export function CashierDeskTeam({
           <ul className="space-y-1.5">
             {mates.map((m) => {
               const on = payIds.includes(m.visitId);
+              const stay = stayIds.includes(m.visitId);
               const current = m.visitId === v.id;
               return (
-                <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && 'opacity-60')}>
-                  <label className="tap relative flex w-11 shrink-0 cursor-pointer items-center justify-center" title={on ? '这次结这张；点一下改成不结' : '这次不结这张；点一下改成结'}>
+                <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && !stay && 'opacity-60')}>
+                  <label
+                    className="tap relative flex w-11 shrink-0 cursor-pointer items-center justify-center"
+                    title={on ? '结账离场；点一下（空格）改成这次不管' : '点一下（空格）改成结账离场；⇧空格：留下 · 先付到现在'}
+                  >
                     <input type="checkbox" className="size-[18px]" checked={on} onChange={() => toggleMate(m.visitId)} aria-label={`${m.tagCode} 这次结账`} data-testid={`team-check-${m.tagCode}`} />
                   </label>
                   <button
@@ -174,9 +182,15 @@ export function CashierDeskTeam({
                       </span>
                     </span>
                     <span className="shrink-0 text-right">
-                      <Money cents={nowAmount(m.visitId) ?? m.amountCents} className={cn('text-[14px] font-semibold', !on && 'line-through')} />
-                      {/* 收银台抢救（店主 2026-12-05）：勾着就是这次结，不再每行写「这次结」；只把例外的「这次不结」写出来 */}
-                      {!on && <span className="block text-[12px] font-semibold text-ink-3">这次不结</span>}
+                      <Money cents={nowAmount(m.visitId) ?? m.amountCents} className={cn('text-[14px] font-semibold', !on && !stay && 'line-through')} />
+                      {/* CX10：每张写它的那一种（结账离场的勾着，不另写） */}
+                      {stay ? (
+                        <span className="block text-[12px] font-semibold text-lake" data-testid={`mate-stay-${m.tagCode}`}>
+                          留下 · 先付到现在
+                        </span>
+                      ) : (
+                        !on && <span className="block text-[12px] font-semibold text-ink-3">这次不管</span>
+                      )}
                     </span>
                   </button>
                 </li>

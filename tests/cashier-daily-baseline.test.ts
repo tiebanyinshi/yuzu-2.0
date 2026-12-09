@@ -1,5 +1,5 @@
 // 重点观察：收银敏感日报的四个基线缺陷不再出现；到期 2027-02-28；来源 Issue #332（基线 P1 第 6–9 项）
-//   · 原路退款没退成、改线下已退的，「收款中原路退回」只列不记金额，钱只记在「线下已退」（cashier-daily-failed-refund-double-count）；
+//   · 原路退款没退成、改线下已退的（没入账整笔退、扫码先付的预付退回付款人），「收款中原路退回」只列不记金额，钱只记在「线下已退」（cashier-daily-failed-refund-double-count）；
 //   · 结账单反结账了，手工登记的电子支付、结账前才挂会员用的储值、优惠照样列出但金额记空（cashier-daily-voided-checkout-amount）；
 //   · 两个同名的收银员按经办人分成两个人（cashier-daily-distinct-same-name-operators-combined）；
 //   · 另一家店的反结账、退款单、撤销消费、前台事件不进本店日结的「异常与提醒」（settlement-report-existing-categories-follow-other-store）。
@@ -83,7 +83,9 @@ describe('收银敏感日报（#332 第 6–8 项）', () => {
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/recharges', rechargeBody(m.id, 100000, 0))).status).toBe(200);
     const v = await enter(ctx.clerk);
     await charge(ctx.clerk, v.id);
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/member`, { memberId: m.id })).status).toBe(200);
+    // 收银台改版 CX60：挂会员要刷卡（给这位会员发一张卡）
+    await ctx.sql`INSERT INTO member_cards (card_no, member_id, issued_by, client_key, request_hash) VALUES ('Q332BIND01', ${m.id}, ${ctx.ownerId}, ${randomUUID()}, 'test')`;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/member`, { via: 'card', cardNo: 'Q332BIND01' })).status).toBe(200);
     const total = (await preview(ctx.clerk, [v.id])).totalAmount;
     const done = await settle(ctx.clerk, [v.id], total, [
       { method: 'wallet', memberId: m.id, amount: 4000, expectedSplit: { principal: 4000, bonus: 0 } },
@@ -124,6 +126,46 @@ describe('收银敏感日报（#332 第 6–8 项）', () => {
     expect(people.map((p) => p.staffId).sort((x, y) => x! - y!)).toEqual(ids);
     expect(people.map((p) => p.name).sort()).toEqual(ids.map((id) => `同名收银（编号 ${id}）`).sort());
     for (const p of people) expect(p.kinds).toEqual([{ kind: 'manual_epay', label: '手工登记的电子支付', count: 1 }]);
+  });
+
+  it('扫码先付的预付原路退回付款人没退成、改线下已退（CX13）：同样只列不记金额，钱只记在「线下已退」', async () => {
+    const a = await enter(duty);
+    const b = await enter(duty);
+    await charge(duty, a.id);
+    const due = (await preview(duty, [a.id])).totalAmount;
+    const stay = (await api(ctx.app, duty, 'GET', `/api/frontdesk/visits/${b.id}/prepay-quote`)).body.currentDueCents as number;
+    // 尾号 3333：到账，但原路退款失败
+    const t = await api(ctx.app, duty, 'POST', '/api/pay/terminal', {
+      clientKey: randomUUID(),
+      provider: 'wechat',
+      purpose: 'checkout',
+      authCode: code('3333'),
+      amountCents: due + stay,
+      visitIds: [a.id],
+    });
+    expect(t.status, JSON.stringify(t.body)).toBe(201);
+    const done = await api(ctx.app, duty, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: [a.id],
+      expectedTotal: due,
+      expectedLineDiscount: 0,
+      payments: [{ method: 'wechat', amount: due + stay, ref: '', payTxId: t.body.id }],
+      stays: [{ visitId: b.id, amount: stay }],
+    });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const [d] = (await api(ctx.app, duty, 'GET', `/api/frontdesk/visits/${b.id}`)).body.deposits as { id: number; depositNo: string }[];
+    // 值班经理退自己收的预付不用授权；原路退回付款人
+    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/deposits/${d!.id}/refund`, { clientKey: randomUUID() })).status).toBe(200);
+    const tx = (await api(ctx.app, duty, 'GET', `/api/pay/terminal/${t.body.id}`)).body as { refunds: { id: number; status: string }[] };
+    expect(tx.refunds.map((r) => r.status)).toEqual(['failed']);
+    const back = () => anomalies().then((rows) => rows.filter((x) => x.kind === 'pay_refund_back' && x.docNo === t.body.outTradeNo));
+    expect(await back()).toEqual([expect.objectContaining({ amount: null, description: expect.stringContaining('原路没退成，还没处理') })]);
+
+    expect((await api(ctx.app, duty, 'POST', `/api/pay/refunds/${tx.refunds[0]!.id}/resolve`, { action: 'offline', note: '商户后台手工退了', method: 'other' })).status).toBe(200);
+    const [row] = await back();
+    expect(row).toEqual(expect.objectContaining({ amount: null, description: expect.stringContaining(d!.depositNo) }));
+    expect(row!.description).toContain('已改线下已退');
+    expect((await anomalies()).filter((x) => x.kind === 'pay_refund_offline' && x.docNo === t.body.outTradeNo).map((x) => x.amount)).toEqual([stay]);
   });
 });
 

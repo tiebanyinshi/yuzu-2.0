@@ -24,6 +24,9 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   ticket_downgrade: { title: '门票降档', who: '请值班经理、店总或店主看过手牌、档数与原因后授权' },
   ticket_line_discount: { title: '门票打折', who: '请岗位够打到这个价的人看过手牌、门票与原因后授权' },
   pay_tx_reuse: { title: '扫码收款挪到别的手牌', who: '请值班经理、店总或店主看过这笔扫码原来是哪张手牌的、原因后授权' },
+  prepay_refund: { title: '退预付（手牌还在店）', who: '请值班经理、店总或店主看过手牌、金额与谁付的后授权' },
+  member_attach: { title: '按手机号挂会员', who: '请值班经理、店总或店主核对客人与会员后授权' },
+  member_detach: { title: '撤下会员', who: '请值班经理、店总或店主看过手牌、会员与原因后授权' },
 };
 
 /**

@@ -2,6 +2,7 @@
  * CRM 房态流程优化 P01（店主 2026-12-08《CRM房态流程优化需求开发文档》，docs/CRM_ROOM_FLOW.md）房态新版用的小工具，不带界面：
  * 需求 3 房里几位 / 核定几位、需求 5 自动排房怎么挑「最合适的一间」、需求 7 这一单的「上一步」走到哪一步。
  */
+import type { BoardTechnician } from '@shared/clockroom';
 import type { RoomCard as Room } from '@shared/room-center';
 
 /** 还能进几位：房里的客人（登记了的、钟房直接派进来的都算，与服务端的核对同一个数）对核定人数；没填核定人数（容量）的为 null，不限 */
@@ -10,6 +11,13 @@ export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity &
 /** 卡片上的「当前人数/核定人数」：在用的写 2/4 人，空着的写 4 人；没填核定人数的不写 */
 export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) =>
   !r.capacity || r.capacity <= 0 ? null : r.status === 'in_use' ? `${r.guests.length}/${r.capacity} 人` : `${r.capacity} 人间`;
+
+/**
+ * 需求 6 重房检查：这间房今天还没到店的预约（看板给的是最早的一张）和这一单 [现在, 现在 + 时长) 重叠——自动排房不推荐，
+ * 敲房号选了也先说；服务端照样核对（预约不止一张时以服务端为准）
+ */
+export const bookingClash = (r: Pick<Room, 'booking' | 'kind'>, now: number, minutes: number) =>
+  r.kind !== 'hall' && !!r.booking && new Date(r.booking.startsAt).getTime() < now + minutes * 60_000 && new Date(r.booking.endsAt).getTime() > now;
 
 /** 一间房放不放得下这几位（按核定人数拦开着、填了核定人数时才算） */
 export const fitsParty = (r: Pick<Room, 'guests' | 'capacity'>, party: number, check: boolean) => {
@@ -63,3 +71,7 @@ export function nextStep(at: OrderStep, filled: (s: OrderStep) => boolean): Orde
   const next = ORDER_STEPS[i + 1];
   return next && filled(next) ? next : null;
 }
+
+/** 需求 9：技师现在为什么不是当班空闲（停牌、没上牌、暂离、在钟上、派了没到）；是当班空闲的为 null（与服务端 assertDesignatedIdle 同一个判断） */
+export const notIdleText = (t: Pick<BoardTechnician, 'suspendedAt' | 'state' | 'busy'>): string | null =>
+  t.suspendedAt ? '停牌中' : t.state !== 'on' ? (t.state === 'rest' ? '暂离' : '还没上牌') : t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了钟还没上') : null;
