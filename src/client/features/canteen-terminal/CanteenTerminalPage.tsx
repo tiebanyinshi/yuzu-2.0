@@ -4,7 +4,7 @@
 //   · 横屏 1920×1080（商米收银机，型号未定先按这个尺寸）：顶上一条写终端名、现在是哪一餐、今天人次、时间、喇叭；
 //     下面整屏是扫码名单——最新的一笔放大在最上面（成功绿、未通过红），往下是这台终端今天扫过的；
 //   · 只认终端自带的扫码窗口（扫码头，scanner-head.ts）：不开相机；同一个码 3 秒内只认一次；
-//   · 柚子播报（scan-voice.ts）：「扫码成功，可以开饭！」「未识别到汤崎身份，不可开饭！」……浏览器要先点过屏幕才肯出声；
+//   · 柚子播报（scan-voice.ts，店主 2026-12-09 改词）：「开饭！」「陌生人，不准吃！」……浏览器要先点过屏幕才肯出声；
 //   · 还没配对（或在后台停用、重新配对了）：输入后台「柚子饭堂 → 门口终端」给的配对码。
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -366,9 +366,10 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     setEntries((xs) => [...xs.filter((x) => x.status === 'pending'), ...me.recent.map(fromRow)]);
   }, [me.today, me.recent]);
 
-  const say = (key: ScanVoiceKey) => {
+  /** 念一句；null 是店主 2026-12-09 删掉的那几种，不出声（屏幕上照旧写） */
+  const say = (key: ScanVoiceKey | null) => {
     const v = voiceRef.current;
-    if (v.on && v.available) v.autoSay(scanVoiceIndex(key));
+    if (key && v.on && v.available) v.autoSay(scanVoiceIndex(key));
   };
   /** 新的一行放最上面；同一个编号的（核对中的那行）换成结果 */
   // 同一笔记录（刷新后名单里已有、又核对回来）也只留一行
@@ -412,7 +413,6 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     const p: PendingScan = { clientKey: uuid(), code, at: Date.now() };
     if (!writePending([...readPending(), p])) {
       put(entryOf({ error: { code: 'STORAGE', message: '这台终端存不了数据，不能核餐：请检查浏览器设置后刷新' } }, p.at));
-      say('error');
       return;
     }
     await send(p);
@@ -429,8 +429,6 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     if (!writeFacePending([...readFacePending(), p])) {
       const message = '这台终端存不了数据，不能刷脸：请扫饭卡码';
       if (!auto) put(entryOf({ error: { code: 'STORAGE', message } }, p.at));
-      // 自动的出错以后歇一阵（errorPauseMs）才再认，所以只念这一次
-      say('faceDown');
       return { kind: 'error', shown: { tone: 'error', text: message } };
     }
     setFaceBusy(true);
@@ -459,7 +457,6 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     } catch (e) {
       if (e instanceof UncertainError) {
         put(facePendingEntry(p));
-        say('faceUncertain');
         return { kind: 'error', shown: { tone: 'error', text: '刷脸没收到回复：请先扫饭卡码' } };
       }
       writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
@@ -469,7 +466,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
       }
       const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
       if (!auto) put({ ...entryOf({ error: err }, p.at), key, sub: '刷脸没登记上' });
-      // 自动的也念（店主 2026-12-07）：出错以后歇一阵才再认，不会一直念
+      // 自动的也念（店主 2026-12-07）：出错以后歇一阵才再认，不会一直念；刷脸暂时用不了的不出声（店主 2026-12-09）
       say(faceErrorVoice(err.code));
       return { kind: 'error', shown: { tone: 'error', text: err.message } };
     } finally {
@@ -565,7 +562,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
           {voice.available && (
             <button
               type="button"
-              onClick={() => voice.toggle(scanVoiceIndex('hello'))}
+              onClick={() => voice.toggle()}
               className="tap relative flex size-14 items-center justify-center rounded-full border border-line"
               aria-label={voice.on ? '关掉播报' : '打开播报'}
               data-testid="terminal-voice"
