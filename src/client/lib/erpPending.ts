@@ -148,13 +148,25 @@ export function useErpRecorded(types: readonly ErpOpType[]): ErpPendingOp[] {
   return useMemo(() => all.filter((p) => key.split(',').includes(p.type)), [all, key]);
 }
 
+/** 提交内容里有不存本机的部分（消费密码）的类型：刷新以后不能原样重提，只能查回或作废后重新填写 */
+export const SECRET_BODY_OPS: ReadonlySet<ErpOpType> = new Set<ErpOpType>(['member_pay_pin']);
+const transients = new Map<string, (body: unknown) => unknown>();
+/** 这一笔还能按原内容重提吗（不存本机的那部分这一页还记着） */
+export const canResendErpOp = (op: Pick<ErpPendingOp, 'key' | 'type'>) => !SECRET_BODY_OPS.has(op.type) || transients.has(op.key);
+
 /**
  * 提交一笔 ERP 登记：先存本机并读回核对（存不了就不发请求），再发请求。
  * 成功、或第一次提交就被明确拒绝（4xx）时删除记录；超时、断网、服务器出错（5xx，可能已经登记、只是读结果时出错）保留
  * （页面上可以查回、重提或作废，不另起一笔）；
  * 曾经结果不明的编号重提被明确拒绝时也保留：之前那次请求可能随后登记，要先查回或作废再下结论。
  */
-export async function sendErpOp<T>(op: Omit<ErpPendingOp, 'createdAt' | 'uncertain'> & { createdAt?: string }): Promise<T> {
+export async function sendErpOp<T>(
+  op: Omit<ErpPendingOp, 'createdAt' | 'uncertain'> & { createdAt?: string },
+  /** 只在发的时候并进请求、不存进本机记录的内容（消费密码，收银台改版 ⑦）；重提时用这一页记着的那份，刷新以后就没有了 */
+  transient?: (body: unknown) => unknown,
+): Promise<T> {
+  if (transient) transients.set(op.key, transient);
+  const extra = transients.get(op.key);
   const record: ErpPendingOp = { ...op, createdAt: op.createdAt ?? new Date().toISOString() };
   // 本机已经有这条记录（页面刷新、关闭前发出的那次可能还在路上，或之前结果不明）：这是重提，不是新的一笔
   const retry = readAll().some((p) => p.key === record.key);
@@ -170,8 +182,10 @@ export async function sendErpOp<T>(op: Omit<ErpPendingOp, 'createdAt' | 'uncerta
   }
   try {
     const reqOpts = { timeoutMs: record.timeoutMs ?? 20_000 };
-    const result = record.method === 'PUT' ? await api.put<T>(record.url, record.body, reqOpts) : await api.post<T>(record.url, record.body, reqOpts);
+    const body = extra ? extra(record.body) : record.body;
+    const result = record.method === 'PUT' ? await api.put<T>(record.url, body, reqOpts) : await api.post<T>(record.url, body, reqOpts);
     removeErpPending(record.key);
+    transients.delete(record.key);
     return result;
   } catch (raw) {
     // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，删记录、调用方照常显示原因（填的内容还在）

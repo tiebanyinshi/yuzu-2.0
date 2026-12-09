@@ -17,6 +17,7 @@ import { BenefitsCard } from '../membership/BenefitsCard';
 import { TrialsCard } from '../membership/TrialsCard';
 import { CountCardsCard } from '../membership/CountCardsCard';
 import { MemberCardsCard } from '../membership/MemberCardsCard';
+import { MemberPayPinCard } from '../membership/MemberPayPinCard';
 import { MemberBlacklistCard } from '../frontdesk/blacklist';
 import { MemberProfileExtras } from '../membership/MemberProfileExtras';
 import { MemberHistoryCard } from '../membership/MemberHistoryCard';
@@ -223,6 +224,9 @@ export function MemberDetail({
 
       {/* 会员实体卡（v0.7.28）：发卡、挂失、补卡；8.1.15 起还有押金与退卡；换会员时整块重来 */}
       <MemberCardsCard key={`member-cards-${member.id}`} member={member} />
+
+      {/* 消费密码（收银台改版 CX65）：设没设、记录；有改资料权限的能「取消密码」（写原因、进日报） */}
+      <MemberPayPinCard key={`pay-pin-${member.id}`} member={member} />
 
       {/* 其他信息（8.0.21 自定义字段）：后台建了字段才显示；单独保存，不动会员档案 */}
       <CustomFieldsCard key={`custom-${member.id}`} entity="member" entityId={member.id} />

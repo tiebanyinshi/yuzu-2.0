@@ -99,6 +99,9 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   member_refund: ['member.refund'],
   member_status: ['member.status'],
   member_merge: ['member.merge'],
+  // 收银台改版 ⑦：设 / 改消费密码在收银台、发卡台（与那个接口同一项），取消在会员管理页（改资料）
+  member_pay_pin: ['frontdesk.operate', 'frontdesk.checkout'],
+  member_pay_pin_cancel: ['member.write'],
   // 次卡（v0.7.28）
   count_card_sale: ['countcard.sell'],
   count_card_refund: ['countcard.refund'],
@@ -236,6 +239,8 @@ const READ: Record<ErpOpType, Permission[]> = {
   member_refund: ['member.refund'],
   member_status: ['member.status'],
   member_merge: ['member.merge'],
+  member_pay_pin: ['frontdesk.read', 'frontdesk.operate', 'frontdesk.checkout'],
+  member_pay_pin_cancel: ['member.read'],
   count_card_sale: ['countcard.sell', 'member.read'],
   count_card_refund: ['countcard.refund'],
   platform_redemption: ['platform.redeem', 'platform.settle'],

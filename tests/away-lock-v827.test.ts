@@ -1,7 +1,7 @@
 // 8.2.7 收银台「锁牌外出」（docs/V8227_AWAY_LOCK.md）：
 //   · 锁之前先收预售（一张手牌押金「锁牌外出预收」），没收到不锁；最多 4 小时；
 //   · 锁着期间不能挂账，预售不能单独退；客人回来解锁（取消外出）；结账时自动解锁、预售照押金抵扣；
-//   · 到时间自动解锁、推给值班经理；锁、解锁带操作编号（重提只锁一次、确认作废）。
+//   · 到时间推给值班经理（收银台改版 CX34 起不再自动解锁，只通知一次）；锁、解锁带操作编号（重提只锁一次、确认作废）。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -165,7 +165,7 @@ describe('锁牌外出', () => {
     await checks();
   });
 
-  it('到时间自动解锁（经办人「系统」）、推给值班经理；外出标记留着', async () => {
+  it('到时间推给值班经理（经办人「系统」）；收银台改版 CX34 起不自动解锁，牌照旧锁着、外出标记留着', async () => {
     const v = await enter();
     const r = await lock(v.id, { minutes: 30 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -173,15 +173,20 @@ describe('锁牌外出', () => {
     expect(await sweepAwayLocks({ sql: ctx.sql, config: ctx.config }, new Date(Date.now() + 10 * 60_000))).toBe(0);
     expect(await sweepAwayLocks({ sql: ctx.sql, config: ctx.config }, new Date(Date.now() + 31 * 60_000))).toBe(1);
     const after = (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.id}`)).body;
-    expect(after.awayLock).toBeNull();
+    expect(after.awayLock).not.toBeNull();
     expect(after.awaySince).not.toBeNull();
-    const [row] = await ctx.sql<{ releaseKind: string }[]>`SELECT release_kind FROM visit_tag_locks WHERE visit_id = ${v.id}`;
-    expect(row!.releaseKind).toBe('expired');
+    const [row] = await ctx.sql<{ releaseKind: string | null; dueNotifiedAt: Date | null }[]>`SELECT release_kind, due_notified_at FROM visit_tag_locks WHERE visit_id = ${v.id}`;
+    expect(row!.releaseKind).toBeNull();
+    expect(row!.dueNotifiedAt).not.toBeNull();
+    const [audit] = await ctx.sql<{ name: string }[]>`
+      SELECT s.display_name AS name FROM audit_logs a JOIN staff s ON s.id = a.staff_id WHERE a.action = 'tag_away_due' AND a.target_id = ${String(v.id)}`;
+    expect(audit!.name).toBe('系统');
     const notes = await ctx.sql<{ title: string }[]>`SELECT title FROM oa_notifications WHERE ref_type = 'visit_tag_lock'`;
     expect(notes.length).toBeGreaterThan(0);
     expect(notes[0]!.title).toContain(v.tagCode);
     // 再扫一次不重复
     expect(await sweepAwayLocks({ sql: ctx.sql, config: ctx.config }, new Date(Date.now() + 40 * 60_000))).toBe(0);
+    expect((await ctx.sql<{ title: string }[]>`SELECT title FROM oa_notifications WHERE ref_type = 'visit_tag_lock'`).length).toBe(notes.length);
     // 锁牌记录只追加
     await expect(ctx.sql`UPDATE visit_tag_locks SET reason = '改' WHERE visit_id = ${v.id}`).rejects.toThrow();
     // 一笔锁最长 4 小时（数据库也兜底）

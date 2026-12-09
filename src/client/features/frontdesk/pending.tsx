@@ -85,6 +85,13 @@ export type FrontdeskOpType =
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
   | 'team_leave'
   | 'group_master'
+  /** 收银台改版 ⑦：撤下会员（CX66，收银台、发卡台）、设 / 撤代付（CX49，收银台）；对象是那张手牌的来访 */
+  | 'member_detach'
+  | 'visit_pay_by'
+  /** 团队负责人先离场的预授权登记、做单、撤销（收银台改版 CX23，对象是这个团的主手牌来访，在收银台） */
+  | 'team_preauth'
+  /** 取消一张浴票的超时提醒（收银台改版 CX37，对象是那位客人的来访，在收银台；值班经理） */
+  | 'overtime_dismiss'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
   | 'room_wait';
 
@@ -151,6 +158,10 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'group_buy_hold_remove',
   'team_leave',
   'group_master',
+  'member_detach',
+  'visit_pay_by',
+  'team_preauth',
+  'overtime_dismiss',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -201,6 +212,10 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
   group_master: '团队换主手牌',
+  member_detach: '撤下会员',
+  visit_pay_by: '设 / 撤代付',
+  team_preauth: '团队预授权',
+  overtime_dismiss: '取消超时提醒',
   room_wait: '排队等房',
 };
 
@@ -256,6 +271,11 @@ function requestOf(op: FrontdeskPendingOp): { url: string; body: unknown } | nul
 export const isTrustedPending = (p: FrontdeskPendingOp) => !!p && typeof p === 'object' && (p.type !== 'room_wait' || roomWaitRequest(p) !== null);
 
 const STORAGE_KEY = 'yuzu.frontdeskPending.v1';
+/**
+ * 只在这一页、这一次用的请求内容（收银台改版 CX61：储值的消费密码）：发的时候并进请求，不存进本机的待确认记录。
+ * 这一页里原样重提还带着；换了页面、刷新以后重提不带，服务端查编号已生效就返回原结果，没生效的拒绝（要客人重输密码）
+ */
+const transients = new Map<string, (body: unknown) => unknown>();
 const listeners = new Set<() => void>();
 const inFlight = new Set<string>();
 /** 正由打开的对话框处理的编号：顶部提醒不显示、不抢先自动查回，避免对话框里的内容被悄悄解锁 */
@@ -322,6 +342,7 @@ function patchPending(key: string, patch: Partial<FrontdeskPendingOp>) {
 }
 
 function removeFrontdeskPending(key: string) {
+  transients.delete(key);
   const list = readAll();
   if (!list.some((p) => p.key === key)) return;
   if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
@@ -591,7 +612,8 @@ export function useFrontdeskOp<T>(opts: {
       setState({ phase: 'busy' });
       setInFlight(op.key, true);
       try {
-        const result = await api.post<T>(req.url, req.body);
+        const extra = transients.get(op.key);
+        const result = await api.post<T>(req.url, extra ? extra(req.body) : req.body);
         removeFrontdeskPending(op.key);
         setState({ phase: 'idle' });
         return result;
@@ -648,11 +670,14 @@ export function useFrontdeskOp<T>(opts: {
         spaceIds?: number[];
         /** 一笔动到几位技师（整班点到、撤销调位，技师 12.02）：哪位技师上都认这一笔；不给就是 technicianId 那一位 */
         technicianIds?: number[];
+        /** 只在发的时候并进请求、不存进本机记录的内容（消费密码，CX61） */
+        transient?: (body: unknown) => unknown;
       },
     ) => {
       if (pending) return null;
       const key = uuid();
-      const b = build(key);
+      const { transient, ...b } = build(key);
+      if (transient) transients.set(key, transient);
       const table = {
         ...(opts.tableId != null ? { tableId: opts.tableId } : {}),
         ...(opts.sessionId != null ? { sessionIds: [opts.sessionId] } : {}),

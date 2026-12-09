@@ -114,11 +114,11 @@ describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () =>
   });
 });
 
-describe('dropPayees：设代付时被代付的那张从「这次不结」里拿掉（排查 2026-12-05）', () => {
-  it('A（id 1）先勾掉、再设由 B（id 2）代付：A 不再在「这次不结」里，撤销代付后照旧勾着；别的没勾的不动', () => {
-    const skip = { key: 'g', ids: [1, 3] };
-    expect(dropPayees(skip, { 1: 2 })).toEqual({ key: 'g', ids: [3] });
-    expect(dropPayees(skip, {})).toBe(skip);
+describe('dropPayees：设代付时被代付的那张手选的去掉（排查 2026-12-05；CX10 起每张三种）', () => {
+  it('A（id 1）先标「这次不管」、再设由 B（id 2）代付：A 手选的去掉、跟着 B 走；别的手选的不动', () => {
+    const picks = { key: 'g', map: { 1: 'skip', 3: 'stay' } as const };
+    expect(dropPayees(picks, { 1: 2 })).toEqual({ key: 'g', map: { 3: 'stay' } });
+    expect(dropPayees(picks, {})).toBe(picks);
   });
 });
 

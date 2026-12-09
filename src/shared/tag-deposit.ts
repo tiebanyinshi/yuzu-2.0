@@ -72,6 +72,9 @@ export interface TagDeposit {
   kind?: TagDepositKind;
   /** 谁付的（例如「由 A8075 代付当前消费」） */
   payerNote?: string;
+  /** 收银台改版 CX12：在别的手牌结账时替这张先付的（发票由付款人开，CX14）；扫码付的多出、单独退都原路退回付款人（CX13）。8.4.50 以前的服务端不带 */
+  paidByOther?: boolean;
+  byScan?: boolean;
   staffName: string;
   createdAt: string;
   status: 'held' | 'refunded';

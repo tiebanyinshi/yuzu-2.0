@@ -59,7 +59,12 @@ import { registerGuestRoutes } from './guest';
 import { registerRemarkRoutes } from './remarks';
 import { registerGroupRoutes } from './group-reception';
 import { registerTeamLeaveRoutes } from './team-leave';
-import { bindVisitMember, lookupCashierMembers, MemberLookupQuery } from './cashier-member';
+import { bindVisitMember, lookupCashierMembers, memberByProof, MemberLookupQuery } from './cashier-member';
+import { detachVisitMember } from './member-detach';
+import { setPayBy } from './pay-by';
+import { registerPayPinRoutes } from './pay-pin';
+import { registerAwayRoutes } from './away-batch';
+import { registerOvertimeRoutes } from './overtime';
 import { memberLockerGrades } from './vip';
 import {
   abandonFrontdeskOp,
@@ -229,9 +234,17 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   // 8.1.44：买单时查会员（余额、充没充过值）、把会员记到手牌上（现场建档走 POST /api/members）
   app.get('/api/frontdesk/member-lookup', { preHandler: guard('member.read') }, async (req) => lookupCashierMembers(sql, parse(MemberLookupQuery, req.query).q));
+  // 收银台改版 CX60：发卡台接待时刷卡、扫码认出会员
+  app.get('/api/frontdesk/member-proof', { preHandler: guard('member.read') }, async (req) => memberByProof(deps, req.query));
   app.post('/api/frontdesk/visits/:id/member', { preHandler: guardAny('frontdesk.operate', 'frontdesk.checkout') }, async (req) =>
     bindVisitMember(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
   );
+  // 收银台改版 ⑦：撤下会员（CX66，两个台同一个接口）、代付存到服务端（CX49）、消费密码（CX61、CX63、CX65）
+  app.post('/api/frontdesk/visits/:id/member/detach', { preHandler: guardAny('frontdesk.operate', 'frontdesk.checkout') }, async (req) =>
+    detachVisitMember(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
+  );
+  app.post('/api/frontdesk/visits/:id/pay-by', { preHandler: guard('frontdesk.checkout') }, async (req) => setPayBy(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  registerPayPinRoutes(app, deps);
 
   app.post('/api/frontdesk/visits/:id/cancel', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
@@ -564,6 +577,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   registerGroupRoutes(app, deps);
   // 团队成员先离场（8.3.39 I09）：分账、离场、收银台「团队待结」
   registerTeamLeaveRoutes(app, deps);
+  // 收银台改版 ⑤b：外出清单、几个人一起外出（CX31、CX32），取消本次超时提醒（CX37）
+  registerAwayRoutes(app, deps);
+  registerOvertimeRoutes(app, deps);
   // 8.2.3：客人类别与偏好、全店刷手牌看的那一条、客诉台账、高风险提示、补单的出单员
   registerGuestRoutes(app, deps);
 }

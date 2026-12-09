@@ -2,10 +2,14 @@
 // 和日结「异常与提醒」里原来那几类一样，按营业日一笔一行列出来，带上经办人（CX71 按收银员分一节）。
 //   · 只读、不锁行，在日结的只读快照里跟着 computeSettlement 一起算；都按当前门店。
 //   · 作废了的（团购券作废、挂账作废、自动抹零在反结账时撤下……）照样列出、写「已作废」，金额记空（不算进合计）。
-//   · 还没做出来的几类（撤下会员、预授权、经理授权按手机号挂会员、没入账的钱挪作他用）随各自那一批加；新建协议单位是 CX75（③b）。
+//   · 新建协议单位是 CX75（③b）；没入账的钱挪作他用是 CX54（④b）；
+//     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）；
+//     预授权是 CX23（⑥，团队负责人先离场）：登记、做单、撤销各一行，登记那一行记金额。
+//   · ⑤b 加「取消超时提醒」（CX37，值班经理取消一张浴票的提醒，写了原因）：默认列进日报，待确认（PENDING_DECISIONS「开发时补的默认值」）。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
+import { BATH_TICKET_HOURS } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { SettlementAnomaly } from '@shared/types';
 import type { Db } from '../db';
@@ -225,6 +229,23 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
     );
   }
 
+  // 取消超时提醒（CX37）：值班经理取消的那一张浴票、原因（这一天取消的）
+  const dismissals = await db<{ at: string; visitNo: string; tagCode: string; hours: number; reason: string; staffName: string }[]>`
+    SELECT d.created_at AS at, v.visit_no, t.code AS tag_code, d.hours, d.reason, s.display_name AS staff_name
+    FROM visit_overtime_dismissals d JOIN visits v ON v.id = d.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN staff s ON s.id = d.created_by
+    WHERE d.business_date = ${date} AND d.store_id = ${sid()} ORDER BY d.created_at, d.id`;
+  for (const d of dismissals) {
+    out.push({
+      kind: 'overtime_dismiss',
+      at: d.at,
+      docNo: d.visitNo,
+      memberName: null,
+      amount: null,
+      staffName: d.staffName,
+      description: `手牌 ${d.tagCode} 第 ${Number(d.hours) / BATH_TICKET_HOURS + 1} 张浴票（满 ${d.hours} 小时）的超时提醒取消了 · ${d.reason} · ${d.staffName}`,
+    });
+  }
+
   // 扫码收款的退款：收款中没入账就整笔原路退回的；结账多扫自动退回的（CX52）；原路退失败、改成线下已退的
   const payRefunds = await db<
     {
@@ -238,15 +259,17 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       checkoutNo: string | null;
       fromScope: string | null;
       approverName: string | null;
+      depositNo: string | null;
     }[]
   >`
     SELECT a.created_at AS at, a.detail->>'op' AS op, a.detail->>'method' AS method, a.detail->>'checkoutNo' AS checkout_no, a.detail->>'from' AS from_scope, a.detail->>'approverName' AS approver_name,
+           a.detail->>'depositNo' AS deposit_no,
            coalesce(a.detail->>'outTradeNo', t.out_trade_no) AS out_trade_no,
            coalesce((a.detail->>'amountCents')::bigint, r.amount_cents) AS amount,
            coalesce(a.detail->>'reason', a.detail->>'note', '') AS reason, s.display_name AS staff_name
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
     LEFT JOIN pay_refunds r ON a.target_type = 'pay_refund' AND r.id::text = a.target_id LEFT JOIN pay_transactions t ON t.id = r.tx_id
-    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan', 'reuse')
+    WHERE a.action = 'pay_terminal' AND a.business_date = ${date} AND a.store_id = ${sid()} AND a.detail->>'op' IN ('refund_unconsumed', 'offline', 'refund_overscan', 'reuse', 'refund_stay_prepay')
     ORDER BY a.id`;
   for (const p of payRefunds) {
     const offline = p.op === 'offline';
@@ -272,10 +295,117 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       staffName: p.staffName,
       // CX56：线下已退写实际怎么退的（8.4 以前的没有）
       description:
-        p.op === 'refund_overscan'
-          ? // CX52：结账时多扫的部分，结账后自动原路退回
-            `结账多扫${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`}，自动原路退回（结账单 ${p.checkoutNo ?? ''}） · ${p.staffName ?? ''}`
-          : `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
+        p.op === 'refund_stay_prepay'
+          ? // CX13：扫码替别的手牌先付的预付，多出来的或单独退的，原路退回付款人
+            `扫码先付的预付 ${p.depositNo ?? ''}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} 原路退回付款人 · ${p.reason} · ${p.staffName ?? ''}`
+          : p.op === 'refund_overscan'
+            ? // CX52：结账时多扫的部分，结账后自动原路退回
+              `结账多扫${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`}，自动原路退回（结账单 ${p.checkoutNo ?? ''}） · ${p.staffName ?? ''}`
+            : `${offline ? `原路退款没退成，改成线下已退${p.method ? `（${PAYMENT_METHOD_LABELS[p.method] ?? p.method}退）` : ''}` : '扫码收款没入账，整笔原路退回'}${p.amount === null ? '' : ` ${formatYuan(Number(p.amount))}`} · ${p.reason} · ${p.staffName ?? ''}`,
+    });
+  }
+
+  // 收银台改版 ⑦（docs/CASHIER_REVAMP.md 第 13 节）：经理授权按手机号挂会员（CX62）、撤下会员（CX66）、会员管理页取消消费密码（CX65）
+  const memberOps = await db<
+    {
+      at: string;
+      action: string;
+      visitNo: string | null;
+      tagCode: string | null;
+      memberName: string | null;
+      memberNo: string | null;
+      reason: string;
+      approverName: string | null;
+      phoneLast4: string | null;
+      attachedByName: string | null;
+      staffName: string | null;
+    }[]
+  >`
+    SELECT a.created_at AS at, a.action, a.detail->>'visitNo' AS visit_no, a.detail->>'tagCode' AS tag_code, a.detail->>'memberName' AS member_name,
+           a.detail->>'memberNo' AS member_no, coalesce(a.detail->>'reason', '') AS reason, a.detail->>'approverName' AS approver_name,
+           a.detail->>'phoneLast4' AS phone_last4, a.detail->>'attachedByName' AS attached_by_name, s.display_name AS staff_name
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.business_date = ${date} AND a.store_id = ${sid()}
+      AND (a.action IN ('frontdesk_detach_member', 'member_pay_pin_cancel') OR (a.action = 'frontdesk_bind_member' AND a.detail->>'via' = 'phone_grant'))
+    ORDER BY a.id`;
+  for (const m of memberOps) {
+    const staff = m.staffName ?? '';
+    if (m.action === 'frontdesk_bind_member') {
+      out.push({
+        kind: 'member_phone_attach',
+        at: m.at,
+        docNo: m.visitNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `手牌 ${m.tagCode ?? ''} 按手机号挂会员「${m.memberName ?? ''}」（核对手机后 4 位 ${m.phoneLast4 ?? ''}） · 授权 ${m.approverName ?? ''} · ${staff}`,
+      });
+    } else if (m.action === 'frontdesk_detach_member') {
+      out.push({
+        kind: 'member_detach',
+        at: m.at,
+        docNo: m.visitNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `手牌 ${m.tagCode ?? ''} 撤下会员「${m.memberName ?? ''}」 · ${m.reason} · 挂的人 ${m.attachedByName ?? ''}${m.approverName ? ` · 授权 ${m.approverName}` : ''} · ${staff}`,
+      });
+    } else {
+      out.push({
+        kind: 'member_pin_cancel',
+        at: m.at,
+        docNo: m.memberNo,
+        memberName: m.memberName,
+        amount: null,
+        staffName: m.staffName,
+        description: `会员「${m.memberName ?? ''}」的消费密码取消了（储值付款不用密码，直到重新设） · ${m.reason} · ${staff}`,
+      });
+    }
+  }
+
+  // 预授权（CX23）：团队负责人先离场时登记的银行卡预授权——这一天登记的、做单的、撤销的各一行（登记那一行记金额，做单、撤销的不重复算）
+  const preauths = await db<
+    {
+      at: string;
+      ev: 'register' | 'complete' | 'void';
+      preauthNo: string;
+      teamName: string;
+      bookingNo: string;
+      amount: number;
+      posRef: string;
+      validHours: number;
+      guarantor: string;
+      completedRef: string | null;
+      completedAmount: number | null;
+      voidReason: string | null;
+      staffName: string;
+    }[]
+  >`
+    SELECT x.at, x.ev, p.preauth_no, b.team_name, b.booking_no, p.amount_cents AS amount, p.pos_ref, p.guarantor,
+           round(extract(epoch FROM p.expires_at - p.registered_at) / 3600)::int AS valid_hours,
+           p.completed_ref, p.completed_amount_cents AS completed_amount, p.void_reason, s.display_name AS staff_name
+    FROM team_preauths p JOIN group_bookings b ON b.id = p.group_booking_id
+    CROSS JOIN LATERAL (VALUES ('register', p.registered_at, p.registered_by, p.business_date),
+                               ('complete', p.completed_at, p.completed_by, p.completed_business_date),
+                               ('void', p.voided_at, p.voided_by, p.voided_business_date)) AS x(ev, at, staff_id, day)
+    JOIN staff s ON s.id = x.staff_id
+    WHERE x.day = ${date} AND p.store_id = ${sid()}
+    ORDER BY x.at, p.id`;
+  for (const p of preauths) {
+    const head = `团队「${p.teamName}」（${p.bookingNo}）预授权 ${formatYuan(Number(p.amount))}`;
+    out.push({
+      kind: 'preauth',
+      at: p.at,
+      docNo: p.preauthNo,
+      memberName: null,
+      amount: p.ev === 'register' ? Number(p.amount) : null,
+      staffName: p.staffName,
+      description:
+        p.ev === 'register'
+          ? `${head} 登记 · POS 参考号 ${p.posRef} · 有效期 ${p.validHours} 小时 · 担保人 ${p.guarantor} · ${p.staffName}`
+          : p.ev === 'complete'
+            ? `${head} 做单 ${formatYuan(Number(p.completedAmount ?? 0))} · 完成参考号 ${p.completedRef ?? ''} · ${p.staffName}`
+            : `${head} 撤销 · ${p.voidReason ?? ''} · ${p.staffName}`,
     });
   }
   return out;

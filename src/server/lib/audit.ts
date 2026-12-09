@@ -138,6 +138,12 @@ export type AuditAction =
   | 'frontdesk_group'
   // 8.1.44：买单时把会员记到手牌上（现场建档或查到的老会员）
   | 'frontdesk_bind_member'
+  // 收银台改版 ⑦：撤下会员（CX66）、设 / 撤代付（CX49）、消费密码的设、改、取消（CX61、CX63、CX65）
+  | 'frontdesk_detach_member'
+  | 'frontdesk_pay_by'
+  | 'member_pay_pin_set'
+  | 'member_pay_pin_change'
+  | 'member_pay_pin_cancel'
   | 'frontdesk_cancel'
   | 'frontdesk_post'
   | 'frontdesk_void'
@@ -156,6 +162,9 @@ export type AuditAction =
   | 'tag_deposit_received'
   | 'tag_away_locked'
   | 'tag_away_unlocked'
+  // 收银台改版 CX34：限时外出到点（不解锁，通知值班经理一次）；CX37：值班经理取消一张浴票的超时提醒
+  | 'tag_away_due'
+  | 'overtime_reminder_dismissed'
   // 8.3.27 结账锁单、解锁（每张手牌一条，操作记录按来访读）
   | 'frontdesk_bill_locked'
   | 'frontdesk_bill_unlocked'
@@ -180,6 +189,8 @@ export type AuditAction =
   | 'group_master_changed'
   // 8.3.39 团队成员先离场（挂主走 / 自付部分收了预付 / 主手牌收了全团预付）
   | 'frontdesk_team_leave'
+  // 收银台改版 CX23：团队负责人先离场的预授权（登记、做单、撤销，detail.op 写哪一样）；CX25 负责人回来另发的普通牌记在接待发牌的审计里
+  | 'team_preauth'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'

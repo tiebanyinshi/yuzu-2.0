@@ -27,6 +27,7 @@ import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
 import { checkoutServiceFee } from '@shared/frontdesk-billing';
 import { formatYuan } from '@shared/money';
+import { PREPAY_REASON } from '@shared/tag-deposit';
 import { consumeDiscountGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -46,7 +47,7 @@ import { releaseAwayLocksAtCheckout } from './away-lock';
 import { assertAfterVisits, assertNotReused, backfillDetail, recordBackfill, resolveBackfill } from './backfill';
 import { markAdjustmentApplied, takeAdjustment } from './bill-adjustments';
 import { CheckoutInput, type CheckoutInputData } from './checkout-input';
-import { absorbOverScan, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
+import { absorbOverScan, isDepositOffset, peelStays, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
 import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFeePlan, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
@@ -54,7 +55,10 @@ import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
-import { settleDepositsAtCheckout } from './tag-deposits';
+import { prepayQuote } from './prepay';
+import { derivedKey, insertDeposit, settleDepositsAtCheckout } from './tag-deposits';
+import { assertPayByTogether } from './pay-by';
+import { verifyPayPins, walletPinsOf, withoutPins } from './pay-pin';
 import { applyTicketDiscount, ticketDiscountsAtCheckout } from './ticket-line-discount';
 import { applyVisitTicket, assertTicketWindow, resolveTicketType } from './tickets';
 
@@ -66,6 +70,9 @@ export { getCheckout, listCheckouts } from './checkout-read';
 export { voidCheckout, type VoidCheckoutHooks } from './checkout-void';
 
 // ───────────────────────── 结账 ─────────────────────────
+
+/** CX13：别人付的预付多出来、当面退现金时写的「退给谁」记在结账单备注后面（备注最多 200 字） */
+const checkoutNote = (note: string, returnNote: string | undefined) => (returnNote ? `${note}${note ? '；' : ''}多出的预付退给：${returnNote}`.slice(0, 200) : note);
 
 /**
  * 团里有人先离场的团只能整团一起结账：这次结账里有这样的团，团里在店的手牌都要勾上（调用方已锁同行组与这几位的来访）。
@@ -111,14 +118,23 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   if (ids.length !== input.visitIds.length) throw badRequest('同一张手牌不能重复结账');
   const { wallets, discounts, storeCoupons, memberDiscounts, countCards } = splitPayments(input.payments, ctx.actor);
   for (const t of input.tickets) if (!ids.includes(t.visitId)) throw badRequest('补选票种的客人不在本次结账里');
+  // 收银台改版 CX12：留下 · 先付到现在的几张（不在这次结账里、各写一次）
+  const stays = input.stays ?? [];
+  const stayIds = stays.map((x) => x.visitId);
+  if (new Set(stayIds).size !== stayIds.length) throw badRequest('同一张手牌只能先付一次');
+  if (stayIds.some((id) => ids.includes(id))) throw badRequest('结账离场的手牌不能同时「留下 · 先付到现在」');
   // 补录纸质单：按纸质单上的实际离店时间结账；储值流水按发生顺序连续记账，不能插到过去，补录的结账不能用储值
   const backfill = resolveBackfill(input.backfill, ctx.actor);
+  if (backfill && stays.length) throw badRequest('补录的结账不能替留下的手牌先付');
   if (backfill && wallets.length) {
     throw unprocessable('BACKFILL_NO_WALLET', '补录的结账不能用会员储值（储值流水不能补记到过去）；请按纸质单上的实际收款方式登记，储值支付的单请联系店主处理');
   }
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(payload);
+  // 收银台改版 CX61：储值的消费密码不进请求摘要（同一笔原样重提，页面不存密码）
+  const requestHash = hashRequest({ ...payload, payments: withoutPins(payload.payments) });
+  // CX61：带了密码的先核对（事务外：scrypt 要几十毫秒；错了在自己的短事务里记次数），入账时锁住会员以后再核对要不要
+  const pinProofs = await verifyPayPins(deps, walletPinsOf(input.payments), ctx.at ?? new Date());
   // 收款开始处理时经办人所在的班次：入账前这个班次已交班则整笔拒绝（见 shifts.ts lockPaymentShift）
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   // 会员到期的赠金先单独作废并提交（与会员消费一致），入账时核对的余额不含到期赠金
@@ -132,18 +148,35 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const at = backfill?.at ?? ctx.at ?? new Date();
     const rules = await loadFrontdeskRules(tx);
     // ② 同行组 → ③ 来访 → 账单；加锁后核对同行组没有被其他终端改过
-    const peek = await tx<{ id: number; groupId: number | null }[]>`SELECT id, group_id FROM visits WHERE id IN ${tx(ids)}`;
-    if (peek.length !== ids.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
+    // CX12：留下的几张与离场的一起锁（同行组、来访都按 id 升序）
+    const allIds = [...ids, ...stayIds];
+    const peek = await tx<{ id: number; groupId: number | null }[]>`SELECT id, group_id FROM visits WHERE id IN ${tx(allIds)}`;
+    if (peek.length !== allIds.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
     await lockGroups(
       tx,
       peek.map((p) => p.groupId),
     );
-    const locked = await lockVisits(tx, ids);
+    const lockedAll = await lockVisits(tx, allIds);
     for (const p of peek) {
-      const v = locked.get(p.id)!;
+      const v = lockedAll.get(p.id)!;
       assertOpen(v);
       if (v.groupId !== p.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
     }
+    const locked = new Map(ids.map((id) => [id, lockedAll.get(id)!]));
+    // 收银台改版 CX49：代付的两张一起离场（被代付的只能和付钱的那张一起结）
+    await assertPayByTogether(tx, ids, stayIds);
+    // CX12：留下的每张按此刻的全额先付（与结账同一套算法；页面看到的对不上就是过时了）
+    for (const st of stays) {
+      const q = await prepayQuote(deps, st.visitId, ctx.at ?? new Date(), tx);
+      if (q.currentDueCents !== st.amount) {
+        throw conflict('STAY_AMOUNT_CHANGED', `手牌 ${q.tagCode} 现在要先付 ${formatYuan(q.currentDueCents)}（刚才是 ${formatYuan(st.amount)}），请核对后重新确认`, {
+          visitId: st.visitId,
+          amount: q.currentDueCents,
+        });
+      }
+    }
+    // 留下的那部分从收款里取出来（现金、银行卡、微信、支付宝从后往前），剩下的按离场的应收核对
+    const peeled = peelStays(input.payments, stays);
     // 团队先离场（8.3.39，Codex 安全审查 0fc9eca）：团里有人先离场了，这个团的手牌只能整团一起结（同行组已锁）——
     // 离场时收的预付是放行用的，单独结掉会把多的退出去，团里剩下的账就没了着落
     await assertTeamSettlesTogether(
@@ -265,9 +298,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
     // 门店需求 1205-18 自动抹零：收款只要收 应收 − 单项打折 − 抹零（抹零在会员折扣、券都记好以后记成那一行的自动折扣）
-    const round = await checkoutRoundOffOf(tx, rules.roundOff, { visitIds: ids, billIds, priced, ticketDiscounts, serviceFees, due: total - lineDiscountTotal, payments: input.payments });
+    const round = await checkoutRoundOffOf(tx, rules.roundOff, { visitIds: ids, billIds, priced, ticketDiscounts, serviceFees, due: total - lineDiscountTotal, payments: peeled.payments });
     // CX52：多扫的部分从扫码那几笔里扣掉、结账时原路退回（页面带的多扫金额要对得上）
-    const scan = absorbOverScan(input.payments, total - lineDiscountTotal - round.amount, input.scanRefund);
+    const scan = absorbOverScan(peeled.payments, total - lineDiscountTotal - round.amount, input.scanRefund);
     const payments = scan.payments;
     const paid = assertRoundedSettled(payments, total - lineDiscountTotal, round.amount) + lineDiscountTotal + round.amount;
     // 团购券收款前登记（8.3.34 I19）：按结账这一刻算每张抵多少（与核对同一个算法），收款里要一张不落、金额一致
@@ -310,7 +343,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`
       INSERT INTO checkouts (checkout_no, client_key, total_amount, paid_amount, note, business_date, operator_id, created_at, shift_id)
-      VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${input.note}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
+      VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${checkoutNote(input.note, input.depositReturnNote)}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
       RETURNING id`;
     const checkoutId = c!.id;
     if (adjustment) await markAdjustmentApplied(tx, adjustment.adjustmentId, checkoutId);
@@ -365,7 +398,19 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       date,
     });
     // 手牌押金（8.2.1）：会员一行已在上面锁住，押着的押金按 id 升序锁、一起退掉（储值扣的先退回原卡，下面的储值支付按退回以后的余额扣）
-    const deposits = await settleDepositsAtCheckout(tx, deps, { visitIds: ids, checkoutId, shiftId, date, at, ctx });
+    // CX13：抵扣行带押金编号，按它算每笔用掉多少；扫码先付的多出的原路退回付款人（提交以后去退），别人付的现金多出的要写退给谁
+    const settled = await settleDepositsAtCheckout(tx, deps, {
+      visitIds: ids,
+      checkoutId,
+      shiftId,
+      date,
+      at,
+      ctx,
+      offsets: payments.flatMap((p) => (isDepositOffset(p) ? [{ depositNo: p.depositNo, method: p.method, amount: p.amount }] : [])),
+      returnNote: input.depositReturnNote,
+    });
+    const deposits = settled.deposits;
+    overScanRefunds.push(...settled.payRefunds);
     // 锁牌外出（8.2.7）：结了账的客人不再锁着（预售已经作为押金在上面一起抵扣）
     await releaseAwayLocksAtCheckout(tx, ids, ctx.actor.id, at);
     // 房费挂到账单上（在会员折扣之后：房费不打会员折扣，与预览一致），记哪张登记单收过、房间事件
@@ -389,7 +434,32 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       skipScanGate: !!backfill || !!options.history,
       scanOver: scan.scanOver,
       overScanRefunds,
+      stayScan: peeled.scanExtra,
+      stayVisitIds: stayIds,
+      pinProofs,
     });
+    // CX12：留下的每张各记一笔「预付当前消费」，写付款人；扫码的那几笔记下是哪笔扫码的钱、在这张结账单里收的（CX13 退钱原路退回付款人）
+    const stayRecords: { tagCode: string; amount: number; depositIds: number[] }[] = [];
+    const payer = `由 ${tagCodes.join('、')} 结账时先付`.slice(0, 64);
+    for (const st of stays) {
+      const v = lockedAll.get(st.visitId)!;
+      const depositIds: number[] = [];
+      for (const [j, part] of (peeled.parts.get(st.visitId) ?? []).entries()) {
+        depositIds.push(
+          await insertDeposit(tx, deps, {
+            visit: v,
+            input: { clientKey: key, amount: part.amount, method: part.method, reason: PREPAY_REASON, ref: part.ref.slice(0, 64), kind: 'current_bill_prepay', payerNote: payer },
+            key: derivedKey(key, `stay:${st.visitId}:${j}`),
+            shiftId,
+            at,
+            ctx,
+            link: { checkoutId, payTxId: part.payTxId },
+          }),
+        );
+      }
+      const [h] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${v.tagId}`;
+      stayRecords.push({ tagCode: h!.code, amount: st.amount, depositIds });
+    }
     // 自动抹零记在那一行上（会员折扣、券、次卡、团购券都已记好），随单项打折记进同一笔「单项折扣」
     const roundLine = await applyAutoRoundOff(tx, round, { ticketLineOf, feeLineOf, staffId: ctx.actor.id, opKey: key, date, at });
     if (lineDiscountTotal + round.amount > 0) {
@@ -443,6 +513,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, base: fee.base, lines: [...feeLineOf.values()], amount: fee.amount } } : {}),
         ...(round.amount ? { roundOff: { mode: rules.roundOff, amount: round.amount, lineId: roundLine } } : {}),
         ...(deposits.length ? { depositsRefunded: deposits } : {}),
+        ...(stayRecords.length ? { stays: stayRecords } : {}),
+        ...(settled.returned.length ? { depositReturned: { items: settled.returned, ...(input.depositReturnNote ? { note: input.depositReturnNote } : {}) } } : {}),
         ...backfillDetail(backfill),
       },
       ip: ctx.ip,

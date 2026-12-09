@@ -51,7 +51,10 @@ export interface FlowCtx {
   submitState: (tableId: number, url: string, body: Record<string, unknown>, summary: string) => Promise<unknown>;
   submitOpen: (tableId: number, body: Record<string, unknown>, summary: string) => Promise<TableSessionDetail | null>;
   /** 桌台结账（带操作编号）：tagCodes 是一起结的几桌「桌 A01」 */
-  submitCheckout: (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[]) => Promise<CheckoutDetail | null>;
+  /** transient：只在发的时候并进请求的（消费密码，收银台改版 CX61），不存进待确认记录 */
+  submitCheckout: (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[], transient?: (body: unknown) => unknown) => Promise<CheckoutDetail | null>;
+  /** 收银台改版 CX61：用储值之前问消费密码（没设的回 undefined，不输、锁着的回 null；deskMember.tsx 的 usePinPrompt） */
+  askPin?: (memberId: number) => Promise<string | null | undefined>;
   /** 返台补低消（带操作编号，8.3.25）：那次开台、原来那张桌 */
   submitReturn: (sessionId: number, tableName: string, reason: string) => Promise<TableSessionDetail | null>;
   /** 请经理当场授权（柚子的 AuthorizeDialog，这一页唯一的对话框）：授权了给授权编号，取消为 null */

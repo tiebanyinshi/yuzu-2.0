@@ -420,7 +420,15 @@ export interface SettlementAnomaly {
     | 'pay_refund_offline'
     | 'pay_tx_reuse'
     // CX75：新建的协议单位（收银台、ERP 建的都算）
-    | 'ar_unit_new';
+    | 'ar_unit_new'
+    // 收银台改版 ⑦：经理授权按手机号挂会员（CX62）、撤下会员（CX66）、会员管理页取消消费密码（CX65）
+    | 'member_phone_attach'
+    | 'member_detach'
+    | 'member_pin_cancel'
+    // CX23：团队负责人先离场的预授权（登记、做单、撤销）
+    | 'preauth'
+    // CX37：值班经理取消了一张浴票的超时提醒（写了原因）
+    | 'overtime_dismiss';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

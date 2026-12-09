@@ -231,6 +231,11 @@ export function usePayRows(opts: {
    * total 是不含服务费的应收 − 单项打折；还差 = total + 服务费 − 抹零 − 已收
    */
   serviceFee?: ServiceFeePlan | null;
+  /**
+   * 收银台改版 CX12（买单不离场按手牌）：同一次收款里替留下的几张先付的全额，加进要收的（不算服务费、不抹零）；
+   * 服务端从现金、银行卡、微信、支付宝那几笔里取出来，各记一笔预付
+   */
+  extra?: number;
 }) {
   const session = useSession();
   const cashRules = useCashRules();
@@ -254,8 +259,9 @@ export function usePayRows(opts: {
     ...rows.map((r, i) => ({ method: r.method, amount: rowCents[i] ?? 0 })),
   ];
   const serviceFee = checkoutServiceFee(opts.serviceFee, benefitPays);
-  const due = opts.total === null ? null : opts.total + serviceFee.amount;
-  const roundOff = due === null ? 0 : checkoutRoundOff(due, benefitPays, withServiceFees(opts.roundOff, serviceFee.byVisit)).amount;
+  const billDue = opts.total === null ? null : opts.total + serviceFee.amount;
+  const roundOff = billDue === null ? 0 : checkoutRoundOff(billDue, benefitPays, withServiceFees(opts.roundOff, serviceFee.byVisit)).amount;
+  const due = billDue === null ? null : billDue + (opts.extra ?? 0);
   const remaining = due === null ? null : due - roundOff - paid;
   // 收银台改版 CX52：多收的不超过扫码到账的那几笔时，是「多扫」：照样能结，多出的结账时自动原路退回（服务端核对同一个数）
   const scanPaid = rows.reduce((n, r, i) => (r.payTx ? n + Math.max(0, rowCents[i] ?? 0) : n), 0);
@@ -408,7 +414,8 @@ export function usePayRows(opts: {
       const method = r.method as Exclude<CheckoutMethod, 'wallet' | 'coupon' | 'discount' | 'store_coupon' | 'member_discount' | 'count_card' | 'on_account' | 'company'>;
       if (r.payTx) return { method, amount, ref: r.payTx.providerTradeNo ?? '', payTxId: r.payTx.id, ...(r.reuseGrantId ? { reuseGrantId: r.reuseGrantId } : {}) };
       if (r.method === 'cash' && r.hkd && cashRules.hkdRatePpm !== null) return { method, amount, ref: r.ref.trim(), hkd: { tendered: parseYuan(r.tendered)!, ratePpm: cashRules.hkdRatePpm } };
-      return { method, amount, ref: r.ref.trim() };
+      // CX13：押金 / 预付的抵扣行带押金编号（服务端按它算每笔用掉多少、多出的退给谁）
+      return { method, amount, ref: r.ref.trim(), ...(r.deposit ? { depositNo: r.deposit } : {}) };
     }),
   ];
 

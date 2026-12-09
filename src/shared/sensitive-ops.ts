@@ -37,13 +37,22 @@ export const SENSITIVE_OP_KINDS = [
   'pay_tx_reuse',
   // CX75：新建的协议单位
   'ar_unit_new',
+  // 收银台改版 ⑦：经理授权按手机号挂会员（CX62）、撤下会员（CX66）、取消消费密码（CX65）
+  'member_phone_attach',
+  'member_detach',
+  'member_pin_cancel',
+  // CX23：团队负责人先离场的预授权（登记、做单、撤销）
+  'preauth',
+  // CX37：取消超时提醒（PENDING_DECISIONS「开发时补的默认值」：默认列进日报，待确认）
+  'overtime_dismiss',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
 /**
  * 类别名；金额：降档、打折、优惠是少收的，反结账是那张结账单的金额，退项是作废的明细金额，退款单是退出去的；
  * CX70 的几类：团购是券抵的、手工电子支付与挂账是记的那一笔、押金退款与原路退回 / 线下已退是退出去的、补录是那一步的金额、
- * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）
+ * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）；
+ * 预授权（CX23）是登记的金额，做单、撤销那一行不算金额（写做了多少、为什么撤）
  */
 export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   ticket_downgrade: '门票降档',
@@ -71,6 +80,11 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   pay_refund_offline: '线下已退',
   pay_tx_reuse: '扫码收款挪到别的手牌',
   ar_unit_new: '新建协议单位',
+  member_phone_attach: '经理授权按手机号挂会员',
+  member_detach: '撤下会员',
+  member_pin_cancel: '取消消费密码',
+  preauth: '预授权',
+  overtime_dismiss: '取消超时提醒',
 };
 
 export interface SensitiveOpItem {
@@ -146,8 +160,19 @@ function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
 }
 
-/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付）：只数笔数 */
-export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set(['ticket_override', 'visit_cancel', 'bill_unlock', 'away_overdue', 'away_no_prepay', 'ar_unit_new']);
+/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒……）：只数笔数 */
+export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set([
+  'ticket_override',
+  'visit_cancel',
+  'bill_unlock',
+  'away_overdue',
+  'away_no_prepay',
+  'ar_unit_new',
+  'member_phone_attach',
+  'member_detach',
+  'member_pin_cancel',
+  'overtime_dismiss',
+]);
 
 /** 一类一句（企业微信、日结页的小结共用）：「门票降档 3 笔，金额 ¥120.00」 */
 export const sensitiveGroupText = (g: Pick<SensitiveOpGroup, 'label' | 'count' | 'amount' | 'kind'>) =>

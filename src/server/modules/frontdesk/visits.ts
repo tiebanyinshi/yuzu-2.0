@@ -75,6 +75,8 @@ import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockA
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
 import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
+import { visitMemberExtras } from './member-attach-read';
+import { linkLeaderReturn, lockLeaderReturn } from './team-return';
 
 /** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
 async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
@@ -121,6 +123,11 @@ export const CheckinInput = z.object({
    * 第一批的第一位是主手牌。不带时不进入请求摘要
    */
   groupBookingId: z.number().int().positive().nullable().default(null),
+  /**
+   * 收银台改版 CX25：团队负责人先离场以后又回来了，在这张预订下按普通客人另发一张牌（不进团、不是主手牌、不能挂主；team-return.ts）。
+   * 不带时不进入请求摘要
+   */
+  leaderReturnBookingId: z.number().int().positive().nullable().default(null),
 });
 export type CheckinInputData = z.input<typeof CheckinInput>;
 
@@ -159,16 +166,22 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
   if (new Set(memberIds).size !== memberIds.length) throw badRequest('同一位会员只能持一张手牌');
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId']));
+  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId', 'leaderReturnBookingId']));
   // 补录纸质单：按纸质单上的实际时间办理（门票从实际时间起计，营业日按实际时间归属）
   if (input.groupBookingId !== null && input.backfill) throw badRequest('团队按预订发牌不能补录纸质单；补录请在发卡台按散客补');
   const backfill = resolveBackfill(input.backfill, ctx.actor);
   if (input.groupBookingId !== null && input.joinVisitId !== null) throw badRequest('按团队预订发牌会自动并进这个团，不用再选同行');
+  // CX25：负责人回来另发的是一张普通牌：只发一张，不并进团、不选同行、不补录
+  if (input.leaderReturnBookingId !== null && (input.guests.length !== 1 || input.groupBookingId !== null || input.joinVisitId !== null || input.backfill)) {
+    throw badRequest('负责人回来另发牌：只发一张普通牌，不选同行、不按预订续发、不补录');
+  }
   const body = async (tx: Tx) => {
     const at = backfill?.at ?? ctx.at ?? new Date();
     // ⓪' 团队预订（8.3.38 I09）：最先锁预订一行，同一个团的几批发牌排队，按来访现数核对不超人数；续发并进这个团在店的人
     const team = input.groupBookingId !== null ? await lockGroupBooking(tx, input.groupBookingId) : null;
     if (team) await assertGroupIssuable(tx, team, input.guests.length, await businessDate(tx, deps, at));
+    // CX25：负责人回来另发牌，同一个位置先锁原预订一行、核对负责人办过先离场
+    const leaderReturn = input.leaderReturnBookingId !== null ? await lockLeaderReturn(tx, input.leaderReturnBookingId) : null;
     const joinVisitId = team ? await groupJoinTarget(tx, team) : input.joinVisitId;
     // 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md 第 3 节）：开着、不是补录纸质单、有会员时才核对——
     // 页面预先看到的不算数，这里在同一个事务里再核对一遍。补录的客人早已按纸质单进过店，不再拦
@@ -391,6 +404,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     }
     // 团队（8.3.38）：来访记上预订；新组记上预订、主手牌（这一批的第一位）、买单方式；预订改成接待中
     if (team) await linkGroupIssue(tx, team, { groupId: groupId!, visitIds: created, at, staffId: ctx.actor.id });
+    if (leaderReturn) await linkLeaderReturn(tx, leaderReturn, { visitId: created[0]!, staffId: ctx.actor.id, at });
     // 实时位置（v0.7.17）：发手牌后客人在接待区（后台没选接待区、补录的不记）
     await locateCheckin(tx, created, { at, staffId: ctx.actor.id, backfill: !!backfill });
     // 预约带出并核销：开头锁住的预约标「已到店」、挂上这位会员刚发的牌（同一个事务，发牌不成这里也不生效）
@@ -407,6 +421,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
         joinVisitId,
         groupId,
         ...(team ? { groupBooking: { id: team.id, bookingNo: team.bookingNo, teamName: team.teamName } } : {}),
+        ...(leaderReturn ? { leaderReturn: { bookingId: leaderReturn.bookingId, bookingNo: leaderReturn.bookingNo, masterVisitId: leaderReturn.masterVisitId } } : {}),
         ...(override ? { vipOverride: { tags: [...overrideCodes], approverId: override.approverId, approverName: override.approverName, grantId: input.vipGrantId } } : {}),
         ...(ticketApproval
           ? {
@@ -775,6 +790,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       awayLockUntil: Date | null;
       awayLocked: boolean | null;
       openTodos: number | null;
+      overtimeDismissedHours: number | null;
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
@@ -797,6 +813,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            EXISTS (SELECT 1 FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
+           -- 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张浴票不再标红）
+           (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) AS overtime_dismissed_hours,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
            v.guest_category
@@ -845,6 +863,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           awayLockUntil: r.awayLockUntil ? new Date(r.awayLockUntil).toISOString() : null,
           awayLocked: !!r.awayLocked,
           openTodos: r.openTodos ?? 0,
+          overtimeDismissedHours: r.overtimeDismissedHours ?? 0,
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
           guestCategory: categoryOf(r.guestCategory ?? '', guestRules),
@@ -968,6 +987,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const backfill = normalizeMark(v.backfill);
   const deposits = await depositsOf(db, [v.id]);
   const awayLock = v.status === 'open' ? await awayLockOf(db, v.id) : null;
+  // 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张不再标红）
+  const [dismissed] = await db<{ hours: number | null }[]>`SELECT max(hours) AS hours FROM visit_overtime_dismissals WHERE visit_id = ${v.id}`;
 
   let group: VisitDetail['group'] = null;
   if (v.groupId) {
@@ -975,7 +996,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       SELECT id, group_no, status FROM visit_groups WHERE id = ${v.groupId}`;
     const mates = await db<NonNullable<VisitDetail['group']>['mates']>`
       SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, m.name AS member_name, v.guest_label,
-             b.amount_cents, b.line_count, v.checked_in_at
+             b.amount_cents, b.line_count, v.checked_in_at,
+             (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id
       FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
       WHERE v.group_id = ${v.groupId} ORDER BY v.id`;
     group = {
@@ -1140,6 +1162,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
   const today = businessDateOf(new Date(now!.now), timezone, (await loadSettings(db)).businessDayStartHour);
   const lastCheckout = checkouts.at(-1);
+  // 收银台改版 ⑦：谁挂的会员、消费密码状态、代付（member-attach-read.ts）
+  const { payPin, ...memberExtras } = await visitMemberExtras(db, timezone, v);
   return {
     id: v.id,
     visitNo: v.visitNo,
@@ -1165,7 +1189,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       serviceStatus: v.tagServiceStatus,
       serviceNote: v.tagServiceNote,
     },
-    member: member ?? null,
+    member: member ? { ...member, ...(payPin ? { payPin } : {}) } : null,
     memberGrade,
     vipOverrideByName: v.vipOverrideByName,
     backfill,
@@ -1181,8 +1205,10 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     lines,
     deposits,
     awayLock,
+    overtimeDismissedHours: Number(dismissed?.hours ?? 0),
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
+    ...memberExtras,
     history,
     serverTime: now!.now,
   };
@@ -1226,6 +1252,13 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'group_buy_hold_remove',
     'team_leave',
     'group_master',
+    // 收银台改版 ⑦：撤下会员、设 / 撤代付（编号记在那张手牌的来访上）
+    'member_detach',
+    'visit_pay_by',
+    // 收银台改版 CX23：团队预授权（编号记在这个团的主手牌来访上）
+    'team_preauth',
+    // 收银台改版 CX37：取消超时提醒，编号记在那次来访上
+    'overtime_dismiss',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

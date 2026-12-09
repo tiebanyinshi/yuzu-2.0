@@ -18,9 +18,11 @@ import { Button, Kbd, Skeleton } from '../../components/ui';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
 import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
+import type { useDeskMember } from './deskMember';
 import { VisitStatusChips } from '../frontdesk/parts';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
+import { awayDeskLink, issueDeskAwayAct } from './cashierDeskAway';
 import { stayMinutes, stayText, useGuestRules, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
 
 /** 右上：在店已登记（一组一行，主牌打头） */
@@ -218,10 +220,12 @@ type GuestCardActsCtx = {
   after: (x: { id: number }, title: string, body?: string) => void;
   fail: (e: unknown, title: string) => void;
   setSwapDlg: (open: boolean) => void;
+  /** 收银台改版 ⑦：挂会员、撤下会员、设消费密码（与收银台同一套，deskMember.tsx） */
+  member: Pick<ReturnType<typeof useDeskMember>, 'attach' | 'detach' | 'setPin'>;
 };
 
 /** 客人卡上的动作：数字键 1–9 */
-export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg }: GuestCardActsCtx): GuestCardAct[] {
+export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, member }: GuestCardActsCtx): GuestCardAct[] {
   /** 登记一条异常（提醒、加收、上报、外出、返回、未结离店），接口同柚子发卡台的异常处置 */
   const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null) => {
     const done = await incidentOp.submit((key) => ({ url: `/api/frontdesk/visits/${x.id}/incidents`, body: { clientKey: key, kind, ...body }, tagCodes: [x.tag.code], summary, amount }));
@@ -361,16 +365,38 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
     if (owed <= 0) return toast({ tone: 'info', title: '这张牌现在没有应收的钱', body: '没有欠账，不用记未结离店' });
     return incident(x, 'unsettled', { amount: owed, note: note.trim(), assigneeId: null }, `未结离店 ${formatYuan(owed)}（${note.trim()}）`, owed);
   };
+  /** 会员（收银台改版 ⑦，原来的「充卡」并进来）：挂会员只认刷卡、扫码（CX60）；撤下会员（CX66）、设消费密码（CX63）同收银台 */
+  const cardMember = async (x: VisitDetail) => {
+    const m = x.member;
+    const recharge = { label: '充卡', sub: '到会员工作台充值', value: 'recharge' };
+    const r = await kit.askFor({
+      title: '会员',
+      prompt: m ? `手牌 ${x.tag.code} 上是会员「${m.name}」` : `手牌 ${x.tag.code} 上没有会员`,
+      options: m
+        ? [
+            { label: m.payPin?.set ? '改消费密码' : '设消费密码', sub: '客人自己输两次；储值付款、储值押金都要输', value: 'pin' },
+            { label: '撤下会员', sub: '写原因；不是你挂的或挂上超过 15 分钟要值班经理授权', value: 'detach' },
+            recharge,
+          ]
+        : [{ label: '挂会员', sub: '刷会员卡或扫小程序会员码；都没带的敲手机号（要值班经理授权）', value: 'attach' }, recharge],
+    });
+    if (r === 'attach') return member.attach(x);
+    if (r === 'detach') return member.detach(x);
+    if (r === 'pin' && m) return member.setPin(m);
+    if (r === 'recharge') navigate(m ? `/crm?m=${m.id}&resume=recharge` : '/crm');
+  };
   return [
     { name: '备注', run: (x) => void cardNote(x) },
     { name: '改类型', run: (x) => void cardCategory(x) },
     { name: '换牌', run: (x) => void cardSwap(x) },
     { name: '同行调整', run: (x) => void cardGroup(x) },
-    { name: '外出 / 返回', run: (x) => void incident(x, x.awaySince ? 'return' : 'away', { note: '' }, x.awaySince ? '外出返回' : '临时外出') },
+    // 收银台改版 CX30：外出、返回都去收银台（锁牌外出 / 解锁），打开那张手牌就进那一问；发卡台不再只标外出、不锁牌。
+    // 只有升级前只标了外出、没锁牌的那几位还在这里点返回（清掉外出标记）
+    { name: '外出 / 返回', run: (x) => (issueDeskAwayAct(x) === 'legacy_return' ? void incident(x, 'return', { note: '' }, '外出返回') : navigate(awayDeskLink(x.id))) },
     { name: '异常处置', run: (x) => void cardIncident(x) },
     { name: '带到收银台', run: (x) => navigate(`${FRONTLINE_PATHS.cashier}?v=${x.id}`) },
     { name: '打单', run: (x) => (openPrebill(x) ? undefined : toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' })) },
-    { name: '充卡', run: (x) => navigate(x.member ? `/crm?m=${x.member.id}&resume=recharge` : '/crm') },
+    { name: '会员', run: (x) => void cardMember(x) },
   ];
 }
 
