@@ -20,6 +20,7 @@ import { lockPlatformCode, redemptionOfCode } from '../platform-redemptions';
 import { assertNotVerified, lockVerificationForUse, markVerificationUsed } from '../platform-verify';
 import { chargeOnAccount } from '../receivables';
 import { consumeForCheckout } from '../wallet';
+import { assertPinInTx, type PinProofs } from './pay-pin';
 import { Payment } from './checkout-input';
 import { loadFrontdeskRules } from './common';
 import { assertNotHeld } from './group-buy-holds';
@@ -213,6 +214,8 @@ export async function recordCheckoutPayments(
     /** CX12：每笔扫码替留下的手牌先付了多少（peelStays 算的；入账核对的金额要加上）与留下的那几张（扫码的手牌范围算上它们，CX54） */
     stayScan?: ReadonlyMap<number, number>;
     stayVisitIds?: readonly number[];
+    /** 收银台改版 CX61：事务外验过的消费密码（会员 → 那一版密码）；设了密码的会员用储值必须有 */
+    pinProofs?: PinProofs;
   },
 ) {
   // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开；通道故障时自动放开）。在结账的事务里、操作编号核对之后：
@@ -240,6 +243,8 @@ export async function recordCheckoutPayments(
       ctx: a.ctx,
       at: a.at,
     });
+    // CX61：钱包已锁住这位会员，再核对消费密码（设了密码就要验过、验过以后没改过）
+    await assertPinInTx(tx, w.memberId, a.pinProofs);
     await tx`
       INSERT INTO checkout_payments (checkout_id, method, amount, member_id, consumption_id)
       VALUES (${a.checkoutId}, 'wallet', ${w.amount}, ${w.memberId}, ${r.consumptionId})`;

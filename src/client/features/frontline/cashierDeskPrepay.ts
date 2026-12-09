@@ -23,6 +23,8 @@ interface PrepayAnswer {
   expectedSplit?: { principal: number; bonus: number };
   /** CX58：几张一起付的按张拆开（只有一张分到钱时只有它一项） */
   split?: { visitId: number; code: string; amount: number }[];
+  /** CX61：储值收的、会员设了消费密码时客人输的（只随这一次请求发出，不存进待确认记录） */
+  pin?: string;
 }
 
 /**
@@ -77,6 +79,8 @@ export async function askPrepay(o: {
   askPayer?: boolean;
   /** 买单不离场（店主 2026-12-05 定简化版）：要收此刻应收的全额，少收不行；此刻没有要收的就不问 */
   full?: boolean;
+  /** 收银台改版 CX61：储值收之前问消费密码（没设的回 undefined；不输、锁着的回 null） */
+  askPin?: (memberId: number) => Promise<string | null | undefined>;
 }): Promise<PrepayAnswer | 'none' | null> {
   const { x, title, askFor, toast } = o;
   const also = o.also ?? [];
@@ -163,7 +167,9 @@ export async function askPrepay(o: {
       toast({ tone: 'error', title: '储值余额不够预付这么多', body: '换一种方式收' });
       return null;
     }
-    return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus } };
+    const pin = o.askPin ? await o.askPin(x.member.id) : undefined;
+    if (pin === null) return null;
+    return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus }, ...(pin ? { pin } : {}) };
   }
   return { amount, method, payerNote };
 }

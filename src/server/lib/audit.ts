@@ -138,6 +138,12 @@ export type AuditAction =
   | 'frontdesk_group'
   // 8.1.44：买单时把会员记到手牌上（现场建档或查到的老会员）
   | 'frontdesk_bind_member'
+  // 收银台改版 ⑦：撤下会员（CX66）、设 / 撤代付（CX49）、消费密码的设、改、取消（CX61、CX63、CX65）
+  | 'frontdesk_detach_member'
+  | 'frontdesk_pay_by'
+  | 'member_pay_pin_set'
+  | 'member_pay_pin_change'
+  | 'member_pay_pin_cancel'
   | 'frontdesk_cancel'
   | 'frontdesk_post'
   | 'frontdesk_void'

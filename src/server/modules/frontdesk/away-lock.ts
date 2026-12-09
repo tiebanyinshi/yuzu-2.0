@@ -26,7 +26,7 @@ import { notify } from '../oa/index';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { systemAutoStaffId } from '../system-staff';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockTagsByCode, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
-import { CollectDepositInput, insertDeposit } from './tag-deposits';
+import { CollectDepositInput, depositPinProofs, insertDeposit } from './tag-deposits';
 
 const MAX_MINUTES = AWAY_LOCK_MAX_HOURS * 60;
 /** 只锁牌不收钱时锁牌记录的原因（8.3.28 I05 起；店主 2026-12-04 FL2 起有应收也能不收） */
@@ -48,6 +48,8 @@ export const AwayLockInput = z.object({
       expectedSplit: z.unknown().optional(),
       kind: z.unknown().optional(),
       payerNote: z.unknown().optional(),
+      /** 收银台改版 CX61：储值扣的消费密码（不进摘要） */
+      pin: z.unknown().optional(),
     })
     .nullable(),
 });
@@ -127,6 +129,8 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
     ...(deposit && deposit.kind !== 'deposit' ? { kind: deposit.kind } : {}),
     ...(deposit?.payerNote ? { payerNote: deposit.payerNote } : {}),
   });
+  // CX61：储值扣的预售先核对消费密码（事务外，同收押金）
+  const pinProofs = deposit?.method === 'wallet' ? await depositPinProofs(deps, visitId, deposit.pin, ctx) : undefined;
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key: input.clientKey, opType: 'tag_away_lock', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -145,7 +149,7 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
     // 押金可收可不收、和锁牌不绑在一起（店主 2026-12-04「按需求方」，PENDING_DECISIONS FL2，收18）：不收钱也能只锁牌，
     // 不再按此刻应收拦（8.3.28 起应收不为 ¥0 时回 PREPAY_REQUIRED）。收押金不等于结清或离场，离场照旧走完结账收款。
     // 收了的：收不到（储值不够、方式不对……）整笔不锁
-    const depositId = deposit ? await insertDeposit(tx, deps, { visit, input: deposit, key: input.clientKey, shiftId, at, ctx }) : null;
+    const depositId = deposit ? await insertDeposit(tx, deps, { visit, input: deposit, key: input.clientKey, shiftId, at, ctx, pinProofs }) : null;
     const until = input.minutes === null ? null : new Date(at.getTime() + input.minutes * 60_000);
     const [lock] = await tx<{ id: number }[]>`
       INSERT INTO visit_tag_locks (visit_id, tag_id, locked_at, lock_until, reason, tag_deposit_id, client_key, locked_by)

@@ -476,6 +476,8 @@ export interface VisitMember {
   /** 仅供前台查看；S2 挂账不会扣减 */
   principalBalance: number;
   bonusBalance: number;
+  /** 收银台改版 CX61：消费密码设没设、今天锁没锁、还能错几次（储值付款、储值押金要输）；升级前的服务端没有这一项 */
+  payPin?: { set: boolean; locked: boolean; remaining: number };
 }
 
 export interface GroupMate {
@@ -489,6 +491,8 @@ export interface GroupMate {
   amountCents: number;
   lineCount: number;
   checkedInAt: string;
+  /** 收银台改版 CX49：由哪张来访代付（只认在店的）；没有为 null，升级前的服务端没有这一项 */
+  payByVisitId?: number | null;
 }
 
 export interface VisitHistoryEvent {
@@ -616,6 +620,12 @@ export interface VisitDetail {
   billLock?: BillLock | null;
   lines: BillLine[];
   group: { id: number; groupNo: string; status: 'open' | 'closed'; mates: GroupMate[]; openAmountCents: number } | null;
+  /** 收银台改版 CX66：会员是谁、什么时候、怎么挂上的（撤下会员 15 分钟的规矩按它）；没有会员为 null，升级前的服务端没有这一项 */
+  memberAttach?: import('./member-pin').VisitMemberAttach | null;
+  /** 收银台改版 CX49：这张由哪张手牌代付（两张都在店才有）；自己付为 null，升级前的服务端没有这一项 */
+  payBy?: { visitId: number; tagCode: string } | null;
+  /** 收银台改版 CX49：这张替哪几张代付（在店的） */
+  paysFor?: { visitId: number; tagCode: string }[];
   history: VisitHistoryEvent[];
   serverTime: string;
 }
@@ -648,7 +658,9 @@ export type FrontdeskOpLookup =
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
         | 'team_leave'
-        | 'group_master';
+        | 'group_master'
+        | 'member_detach'
+        | 'visit_pay_by';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

@@ -16,9 +16,11 @@ import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { chargeLines, couponChoices, pickTables } from './tableDeskBills';
 import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './tableDeskFlows';
+import { withPins } from './deskMember';
 import { PARK_WHY, payModeOf, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
-type Paid = { payments: Record<string, unknown>[]; how: string };
+/** pins：储值那几笔客人输的消费密码（CX61），只随这一次请求发出 */
+type Paid = { payments: Record<string, unknown>[]; how: string; pins?: Map<number, string> };
 
 const isParked = (c: FlowCtx, sid: number) => c.parked.some((p) => p.id === sid);
 const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error');
@@ -48,7 +50,14 @@ async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly
   if (m.spendQuota && amount > m.spendQuota.remaining) {
     return (c.say(`超过 ${m.name} 今天的储值额度`, `剩余 ${formatYuan(m.spendQuota.remaining)}：其余请用别的方式付（组合收款）`, t.id, 'error'), null);
   }
-  return { payments: [{ method: 'wallet', memberId: m.id, amount, expectedSplit: { principal: split.principal, bonus: split.bonus } }], how: `会员储值（${m.name}）` };
+  // 收银台改版 CX61：设了消费密码的会员请客人输密码（掩码）
+  const pin = c.askPin ? await c.askPin(m.id) : undefined;
+  if (pin === null) return null;
+  return {
+    payments: [{ method: 'wallet', memberId: m.id, amount, expectedSplit: { principal: split.principal, bonus: split.bonus } }],
+    how: `会员储值（${m.name}）`,
+    ...(pin ? { pins: new Map([[m.id, pin]]) } : {}),
+  };
 }
 
 /** 用券：这几桌登记的会员的券（数字键选），或敲券码回车核对（同柚子收款区的「输入券码核对」）；不能用的写原因再问 */
@@ -208,7 +217,7 @@ export async function checkoutFlow(c: FlowCtx, t: Tile, extra: readonly number[]
         if (v === 'panel') return c.openPanel(s.id);
         const r = await payBy(c, v, rest, members, t);
         if (!r) return;
-        paid = { payments: [coupon, ...r.payments], how: `${couponHow} + ${r.how} ${formatYuan(rest)}` };
+        paid = { payments: [coupon, ...r.payments], how: `${couponHow} + ${r.how} ${formatYuan(rest)}`, ...(r.pins ? { pins: r.pins } : {}) };
       }
     } else {
       const r = await payBy(c, pick, total, members, t);
@@ -223,6 +232,7 @@ export async function checkoutFlow(c: FlowCtx, t: Tile, extra: readonly number[]
     `桌台结账 ${names}（${how}）`,
     total,
     pv.sessions.map((x) => `桌 ${x.tableName}`),
+    paid.pins ? withPins(paid.pins) : undefined,
   );
   if (!d) return;
   c.paid(

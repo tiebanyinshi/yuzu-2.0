@@ -25,6 +25,8 @@ export type MateStream = {
   recharge?: (memberId: number) => void;
   /** 解开这次勾了结的几张的锁单（8.3.27 I04，要写原因） */
   unlock?: () => void;
+  /** 收银台改版 ⑦：抬头会员那一行的「设 / 改消费密码」「撤下会员」（cashierDeskMember.tsx） */
+  memberActs?: import('./cashierDeskMember').MemberActs;
 };
 
 /** 会员条（I14 / I15）：可用储值、当天额度，与够不够这一单（「可一次扣清」/「储值不足，还差 ¥x」） */

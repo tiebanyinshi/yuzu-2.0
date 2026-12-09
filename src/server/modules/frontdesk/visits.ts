@@ -75,6 +75,7 @@ import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockA
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
 import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
+import { visitMemberExtras } from './member-attach-read';
 
 /** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
 async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
@@ -975,7 +976,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       SELECT id, group_no, status FROM visit_groups WHERE id = ${v.groupId}`;
     const mates = await db<NonNullable<VisitDetail['group']>['mates']>`
       SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, m.name AS member_name, v.guest_label,
-             b.amount_cents, b.line_count, v.checked_in_at
+             b.amount_cents, b.line_count, v.checked_in_at,
+             (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id
       FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
       WHERE v.group_id = ${v.groupId} ORDER BY v.id`;
     group = {
@@ -1140,6 +1142,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
   const today = businessDateOf(new Date(now!.now), timezone, (await loadSettings(db)).businessDayStartHour);
   const lastCheckout = checkouts.at(-1);
+  // 收银台改版 ⑦：谁挂的会员、消费密码状态、代付（member-attach-read.ts）
+  const { payPin, ...memberExtras } = await visitMemberExtras(db, timezone, v);
   return {
     id: v.id,
     visitNo: v.visitNo,
@@ -1165,7 +1169,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       serviceStatus: v.tagServiceStatus,
       serviceNote: v.tagServiceNote,
     },
-    member: member ?? null,
+    member: member ? { ...member, ...(payPin ? { payPin } : {}) } : null,
     memberGrade,
     vipOverrideByName: v.vipOverrideByName,
     backfill,
@@ -1183,6 +1187,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     awayLock,
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
+    ...memberExtras,
     history,
     serverTime: now!.now,
   };
@@ -1226,6 +1231,9 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'group_buy_hold_remove',
     'team_leave',
     'group_master',
+    // 收银台改版 ⑦：撤下会员、设 / 撤代付（编号记在那张手牌的来访上）
+    'member_detach',
+    'visit_pay_by',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

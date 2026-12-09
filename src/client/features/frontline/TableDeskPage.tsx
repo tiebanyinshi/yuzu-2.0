@@ -53,6 +53,7 @@ import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
+import { usePinPrompt } from './deskMember';
 import { billTile, matchesHint, pendingOnPage, PARKED_KEY, resumeHintOf, resumeTarget, sameTableBills, sessionTableName, type BillPick, type ParkedBill, type ResumeHint } from './tableDeskBills';
 import { BillChips, ParkedBox, ReceiptBox } from './tableDeskExtra';
 import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
@@ -293,6 +294,7 @@ export function TableDeskPage() {
     refresh();
     return d;
   };
+  const pinPrompt = usePinPrompt(toast); // 储值付款问消费密码（收银台改版 CX61，deskMember.tsx）
   const submitState = async (tableId: number, url: string, body: Record<string, unknown>, summary: string) => {
     await focusOn(tableId, null);
     const d = await live.current.stateOp.submit((key) => ({ url, body: { clientKey: key, ...body }, tagCodes: tag(tableId), summary, amount: null }));
@@ -305,11 +307,12 @@ export function TableDeskPage() {
     refresh();
     return d;
   };
-  const submitCheckout = async (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[]) => {
+  const submitCheckout = async (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[], transient?: (body: unknown) => unknown) => {
     await focusOn(null, sessionId);
     const d = await live.current.payOp.submit((key) => ({
       url: '/api/dining/tables/checkout',
       body: { clientKey: key, ...body },
+      transient,
       tagCodes: tagCodes.length ? tagCodes : tagOfSession(sessionId),
       summary,
       amount,
@@ -416,6 +419,7 @@ export function TableDeskPage() {
     submitOpen,
     submitCheckout,
     submitReturn,
+    askPin: pinPrompt.askPin,
     askAuth: (request, authLines) => new Promise((resolve) => setAuth({ request, lines: authLines, resolve })),
     openPanel: (sid) => setPanelFor(sid),
     parked,
@@ -1365,6 +1369,7 @@ export function TableDeskPage() {
       </footer>
 
       {/* 柚子的当场授权（这一页唯一自己弹的对话框）：经理输自己的账号密码，只管这一条和这个金额 */}
+      {pinPrompt.node /* 储值付款问消费密码（收银台改版 CX61） */}
       <AuthorizeDialog<LineVoidGrantRequest>
         open={!!auth}
         request={auth?.request ?? { purpose: 'line_void', scope: { lineId: 0, amount: 0, name: '', reason: '' } }}
