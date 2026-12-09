@@ -2,16 +2,19 @@
  * CRM 房态流程优化 P04 需求 12「项目安排」（店主 2026-12-08，docs/CRM_ROOM_FLOW.md 第 10 节）不带界面的部分：
  * 一行一位客人，提交前逐行核对（与房态中心登记同一套口径：核定人数、重房与预约、点钟只派空闲的），没问题再按「点钟的先、轮钟的后」
  * 排出轮钟派给谁（服务端照同样的先后派），给人在确认框里核对。服务端还会整批再核一遍，任何一行不过整批不出。
+ * 第二份文档 P03（店主 2026-12-09，第 15 节）：一列一位客人（第几列就是原来的第几行）；选房、选项目都能敲字搜或按分类点，
+ * 用不了的房间（有人用、预约撞上、维修、待清、这一批满了）列出来但点不了、写原因；项目可以选档（双价的专业 / 资深）；每列另有过夜。
  */
-import type { PriceTier } from '@shared/catalog';
+import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestLookup } from '@shared/room-center';
 import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { bookingClash, notIdleText } from './roomDeskCrm';
-import { canHost, cantServe, fitsItem, isDual, isServiceRoom, priceFor, roomItemsFor, roomName, rotationQueue, techLabel } from './roomDeskModel';
+import { canHost, cantServe, fitsItem, isDual, isServiceRoom, priceFor, roomItemsFor, roomName, rotationQueue, techLabel, tierAsked } from './roomDeskModel';
+import { formatTime } from '../../lib/utils';
 
-/** 表格的一行：手牌查到的客人、项目、技师（null 是轮钟）、房间（看板卡片的 key） */
+/** 一位客人（第二份文档起是一列，原来是表格的一行）：手牌查到的客人、项目、技师（null 是轮钟）、房间（看板卡片的 key） */
 export interface ArrangeRow {
   id: string;
   tag: string;
@@ -19,15 +22,19 @@ export interface ArrangeRow {
   /** 手牌查不到、查的时候出错 */
   lookupError: string | null;
   itemId: number | null;
+  /** 选的档（双价项目的专业 / 资深，或别的分档项目）；没选为 null：双价按技师等级或专业价，别的照默认 */
+  tier: PriceTier | null;
   techId: number | null;
   roomKey: string | null;
+  /** 第二份文档需求 8：过夜，默认不过夜 */
+  overnight: boolean;
 }
 
-export const blankRow = (id: string): ArrangeRow => ({ id, tag: '', guest: null, lookupError: null, itemId: null, techId: null, roomKey: null });
+export const blankRow = (id: string): ArrangeRow => ({ id, tag: '', guest: null, lookupError: null, itemId: null, tier: null, techId: null, roomKey: null, overnight: false });
 
 /** 核对通过以后的一行：提交给服务端的就是这些 */
 export interface PlannedRow {
-  /** 第几行（从 1 起） */
+  /** 第几位（第几列，从 1 起；与服务端 details.row 同一个数） */
   row: number;
   tagCode: string;
   visitId: number;
@@ -39,6 +46,7 @@ export interface PlannedRow {
   /** 提交时带的档次；价格跟技师等级时不带 */
   sendTier: PriceTier | undefined;
   unit: number;
+  overnight: boolean;
 }
 
 export interface ArrangeEnv {
@@ -57,14 +65,10 @@ export interface ArrangeEnv {
 
 export type RowProblem = { row: number; text: string };
 
-/** 房间下拉里能选的：康美部的技师房、床位，空着的或这一批前面几行已经选了的（同房的第二位） */
-export function roomChoices(env: Pick<ArrangeEnv, 'rooms'>, item: ServiceItem | null, earlier: readonly string[]): RoomCard[] {
-  return env.rooms.filter((r) => isServiceRoom(r) && r.department === 'kangmei' && fitsItem(item, r) && (canHost(r) || earlier.includes(r.key)));
-}
-
-/** 双价项目按哪一档派：点了技师按他的等级，轮钟按专业价（与房态中心登记的默认一样） */
-function dualTierFor(item: ServiceItem, tech: BoardTechnician | null): PriceTier | null {
+/** 双价项目按哪一档派：选了档按选的；没选的点了技师按他的等级，轮钟按专业价（与房态中心登记的默认一样） */
+function dualTierFor(item: ServiceItem, tech: BoardTechnician | null, picked: PriceTier | null = null): PriceTier | null {
   if (!isDual(item)) return null;
+  if (picked && item.prices.some((p) => p.tier === picked)) return picked;
   return (
     (tech &&
       gradeTier(
@@ -75,12 +79,106 @@ function dualTierFor(item: ServiceItem, tech: BoardTechnician | null): PriceTier
   );
 }
 
+// ───────────── 第二份文档需求 1、5：选房、选项目（敲字搜 + 按分类点） ─────────────
+
+/** 选房列表的一间：能不能选、不能的写原因（置灰）；mates 是这一批别的列也排在这间的位数 */
+export interface RoomPick {
+  room: RoomCard;
+  ok: boolean;
+  why: string | null;
+  mates: number;
+}
+
+/**
+ * 选房列表：康美养生的技师房、床位都列出来（看得到房态），能选的是空着的、或这一批别的列排了还有位置的（同房）；
+ * 不能选的写原因——有人用着的写「该房间已被手牌 … 占用」，预约撞上这一单时段的写几点的预约，维修、待清、这一批已满、项目不在这间做。
+ * 与「一次性出单」时的核对、服务端的核对同一个口径（选的时候先拦，出单时再核一遍）
+ */
+export function roomPicks(env: Pick<ArrangeEnv, 'rooms' | 'now' | 'capacityCheck' | 'defaultMinutes'>, item: ServiceItem | null, others: readonly (string | null)[]): RoomPick[] {
+  return env.rooms
+    .filter((r) => isServiceRoom(r) && r.department === 'kangmei')
+    .map((room) => {
+      const mates = others.filter((k) => k === room.key).length;
+      const why = roomBlock(room, item, mates, env);
+      return { room, ok: why === null, why, mates };
+    });
+}
+
+function roomBlock(r: RoomCard, item: ServiceItem | null, mates: number, env: Pick<ArrangeEnv, 'now' | 'capacityCheck' | 'defaultMinutes'>): string | null {
+  if (item && !fitsItem(item, r)) return `「${item.name}」不在这间做`;
+  if (r.status === 'maintenance') return `维修中${r.maintenance?.reason ? `：${r.maintenance.reason}` : ''}`;
+  if (r.status === 'dirty') return '待清：打扫完成后才能用';
+  if (r.status === 'in_use') {
+    const tags = r.guests.map((g) => g.tagCode);
+    return tags.length ? `该房间已被手牌 ${tags.join('、')} 占用` : '有人在用';
+  }
+  if (!canHost(r)) return '现在不能安排';
+  if (mates > 0 && isLobbyBusinessType(r.businessType)) return '休息大厅的床位一位客人，这一批已经排了';
+  if (env.capacityCheck && r.capacity && r.capacity > 0 && mates + 1 > r.capacity) return `已满：核定 ${r.capacity} 人，这一批已经排了 ${mates} 位`;
+  if (r.booking && bookingClash(r, env.now, item?.durationMinutes ?? env.defaultMinutes)) return `已预订 ${formatTime(r.booking.startsAt)}（${r.booking.bookingNo}），和这一单的时段重叠`;
+  return null;
+}
+
+/** 选房的两种分类：房型（房态页签的 key）、区域（楼层）；null 是不限 */
+export interface RoomFilter {
+  type: string | null;
+  floor: string | null;
+}
+export const NO_ROOM_FILTER: RoomFilter = { type: null, floor: null };
+
+const squash = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+
+/** 选房的筛选：敲的房号、房间名（包含就算，房号完全一样的排最前）与分类；敲了字就不看分类（照点单的搜法） */
+export function filterRoomPicks(list: readonly RoomPick[], q: string, f: RoomFilter): RoomPick[] {
+  const k = squash(q);
+  if (!k) return list.filter((p) => (f.type === null || p.room.categoryKey === f.type) && (f.floor === null || p.room.floor === f.floor));
+  const out = list.filter((p) => squash(p.room.code).includes(k) || squash(p.room.name).includes(k));
+  return [...out].sort((a, b) => Number(squash(b.room.code) === k) - Number(squash(a.room.code) === k));
+}
+
+/** 在选房框里敲房号回车：房号完全一样的那一间（能选选它，不能选说原因）；没有完全一样的取列表里第一间能选的 */
+export function roomByText(list: readonly RoomPick[], q: string, f: RoomFilter): { pick: RoomPick | null; why: string | null } {
+  const k = squash(q);
+  const exact = k ? list.find((p) => squash(p.room.code) === k) : undefined;
+  if (exact) return exact.ok ? { pick: exact, why: null } : { pick: null, why: `${roomName(exact.room)}：${exact.why}` };
+  const first = filterRoomPicks(list, q, f).find((p) => p.ok);
+  return first ? { pick: first, why: null } : { pick: null, why: k ? `没有对得上「${q.trim()}」又能用的房间` : '这一类没有能用的房间' };
+}
+
+/** 选房的分类按钮：房型照房态的先后（只列有房间的），区域照楼层（两层以上才列）；每一格写能选几间 / 共几间 */
+export function roomFacets(list: readonly RoomPick[], categories: readonly { key: string; name: string }[]) {
+  const count = (pick: (p: RoomPick) => boolean) => {
+    const all = list.filter(pick);
+    return { ok: all.filter((p) => p.ok).length, total: all.length };
+  };
+  const types = categories.flatMap((c) => {
+    const n = count((p) => p.room.categoryKey === c.key);
+    return n.total > 0 ? [{ key: c.key, name: c.name, ...n }] : [];
+  });
+  const names = [...new Set(list.map((p) => p.room.floor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  const floors = names.length > 1 ? names.map((f) => ({ key: f, name: f, ...count((p) => p.room.floor === f) })) : [];
+  return { types, floors };
+}
+
+/** 选项目：敲的名称、编号（照前台加项目的搜法，敲了字就不看分类）或按分类；按价目表的分类分组，先后照价目表 */
+export function itemGroups(items: readonly ServiceItem[], q: string, category: string | null): { key: string; name: string; items: ServiceItem[] }[] {
+  const shown = q.trim() ? items.filter((i) => matchesItemSearch(i, q)) : category === null ? items : items.filter((i) => itemCategoryKey(i) === category);
+  return itemCategoryTabs(shown).map((t) => ({ key: t.key, name: t.label, items: shown.filter((i) => itemCategoryKey(i) === t.key) }));
+}
+
+/** 在选项目框里敲字回车：名称或编号完全一样的那一个，没有就取列表里第一个 */
+export function itemByText(items: readonly ServiceItem[], q: string, category: string | null): ServiceItem | null {
+  const k = squash(q);
+  const exact = k ? items.find((i) => squash(i.name) === k || (!!i.catalogCode && squash(i.catalogCode) === k)) : undefined;
+  return exact ?? itemGroups(items, q, category)[0]?.items[0] ?? null;
+}
+
 /** 一行一行核对；都没问题再排轮钟、算价。返回要提交的行，或出问题的行（第几行、为什么） */
 export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { plan: PlannedRow[]; problems: RowProblem[] } {
   const problems: RowProblem[] = [];
   const say = (row: number, text: string) => problems.push({ row, text });
   const filled = rows.filter((r) => r.tag.trim() || r.itemId !== null || r.techId !== null || r.roomKey !== null);
-  if (filled.length === 0) return { plan: [], problems: [{ row: 1, text: '至少填一行：刷手牌、选项目与房间' }] };
+  if (filled.length === 0) return { plan: [], problems: [{ row: 1, text: '至少填一位：刷手牌、选房间与项目' }] };
   type Draft = { row: number; r: ArrangeRow; guest: RoomGuestLookup; item: ServiceItem; room: RoomCard; named: BoardTechnician | null };
   const drafts: Draft[] = [];
   rows.forEach((r, i) => {
@@ -91,7 +189,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     if (!g) return say(row, r.lookupError ?? (r.tag.trim() ? '手牌还没查到客人：在手牌框里按回车查' : '请刷手牌'));
     if (g.registeredIn) return say(row, `手牌 ${g.tagCode} 的客人还登记在 ${g.registeredIn}：先在康美养生退房，或用「换房」`);
     const same = before.findIndex((x) => x.guest?.visitId === g.visitId);
-    if (same >= 0) return say(row, `手牌 ${g.tagCode} 和第 ${same + 1} 行是同一位客人：一位客人一行`);
+    if (same >= 0) return say(row, `手牌 ${g.tagCode} 和第 ${same + 1} 位是同一位客人：一位客人一列`);
     if (env.pendingVisit(g.visitId)) return say(row, `手牌 ${g.tagCode} 上一笔挂账结果待确认：先到康美养生查回或作废，再安排`);
     const item = roomItemsFor(env.items, g.zone).find((x) => x.id === r.itemId);
     if (!item) return say(row, r.itemId === null ? '请选项目' : '这个项目在房间里做不了（或不合这位客人），请换一个');
@@ -112,12 +210,12 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     if (r.techId !== null) {
       named = env.techs.find((t) => t.id === r.techId) ?? null;
       if (!named) return say(row, '点的技师不在名册里了，请重新选');
-      const why = cantServe(named, item, env.rules, dualTierFor(item, named));
+      const why = cantServe(named, item, env.rules, dualTierFor(item, named, r.tier));
       if (why) return say(row, `${techLabel(named)}${why}，请换一位`);
       const busy = notIdleText(named);
       if (busy && env.designatedIdleOnly) return say(row, `${techLabel(named)}现在${busy}：点钟只能选当班、空闲的技师，请改选或按轮钟`);
       const twice = drafts.find((d) => d.named?.id === named!.id);
-      if (twice) return say(row, `${techLabel(named)}已经在第 ${twice.row} 行点了：一位技师同一时间只接一位`);
+      if (twice) return say(row, `${techLabel(named)}已经在第 ${twice.row} 位点了：一位技师同一时间只接一位`);
     }
     drafts.push({ row, r, guest: g, item, room, named });
   });
@@ -128,15 +226,16 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
   for (const d of drafts) {
     let tech = d.named;
     if (!tech) {
-      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null)).find((t) => !used.has(t.id)) ?? null;
+      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier)).find((t) => !used.has(t.id)) ?? null;
       if (!tech) {
         say(d.row, `当前无可用技师（轮钟）：「${d.item.name}」这时没有当班、空闲、做得了的技师，可以点一位、等技师下钟，或少排几位`);
         continue;
       }
       used.add(tech.id);
     }
-    const dual = dualTierFor(d.item, d.named ? tech : null);
-    const price = priceFor(d.item, tech, env.rules, dual);
+    const dual = dualTierFor(d.item, d.named ? tech : null, d.r.tier);
+    const picked = d.r.tier && tierAsked(d.item, env.rules) && d.item.prices.some((x) => x.tier === d.r.tier) ? d.r.tier : null;
+    const price = priceFor(d.item, tech, env.rules, dual ?? picked);
     const unit = price.unit;
     if (unit === null || unit <= 0) {
       say(d.row, `「${d.item.name}」没有这一档的价格，请换一位技师或换项目`);
@@ -153,6 +252,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       room: d.room,
       sendTier: price.sendTier,
       unit,
+      overnight: d.r.overnight && !isLobbyBusinessType(d.room.businessType),
     });
   }
   return problems.length > 0 ? { plan: [], problems } : { plan, problems };

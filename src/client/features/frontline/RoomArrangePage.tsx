@@ -3,28 +3,30 @@
  * （手牌 → 姓名带出来、项目、技师、房间），点「一次性出单」先核对（轮钟派给谁写出来，不对可以改成点钟），确认后一次出几单。
  * 每一行就是房态中心的一次登记；提交前逐行核对，服务端整批再核一遍，任何一行不过整批不出，提示第几行。
  * 超时、断网照「结果待确认」：按原编号查回、原样重提或确认作废（挂账一类，记着这几位客人）。
+ * 第二份文档 P03（店主 2026-12-09，第 15 节）：改成一列一位客人的看板（RoomArrangeColumn），选房、选项目用弹窗（roomArrangePickers），
+ * 敲字或按分类都能选，用不了的房间置灰写原因；出单前核对不过的列描红并滚到眼前；Ctrl + Enter 出单、「复制」同项目同房间再加一位。
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
-import { ROOM_BATCH_MAX, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
+import { asksOvernight, ROOM_BATCH_MAX, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
-import { DataTable } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { Button, Field, IconButton, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Input, Kbd, Notice, Segmented, Skeleton } from '../../components/ui';
 import { api, errorMessage } from '../../lib/api';
 import { composing } from '../../lib/keymap';
 import { useCatalog } from '../../lib/queries';
 import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { blankRow, planArrange, roomChoices, type ArrangeRow, type PlannedRow, type RowProblem } from './roomArrangeModel';
+import { ArrangeColumn } from './RoomArrangeColumn';
+import { blankRow, planArrange, roomPicks, type ArrangeRow, type PlannedRow, type RowProblem } from './roomArrangeModel';
+import { ItemPickerDialog, RoomPickerDialog } from './roomArrangePickers';
 import { OpErrorNotice } from './roomDeskConflicts';
-import { canDo, dispatchable, byTechNo, roomItemsFor, roomName, techLabel } from './roomDeskModel';
-import { notIdleText } from './roomDeskCrm';
+import { canDo, dispatchable, byTechNo, fitsItem, roomItemsFor, roomName, techLabel } from './roomDeskModel';
 import { foundPosted, useClockroom, useRefreshRoomCenter, useRoomCenter } from './roomQueries';
 
 const BATCH_URL = '/api/room-center/arrange-batch';
@@ -47,6 +49,8 @@ export function RoomArrangePage() {
   const [problems, setProblems] = useState<RowProblem[]>([]);
   const [confirm, setConfirm] = useState<PlannedRow[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** 正在给哪一位选房间 / 项目（弹窗） */
+  const [picking, setPicking] = useState<{ id: string; what: 'room' | 'item' } | null>(null);
   /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行 */
   const sent = useRef<{ id: string; tag: string }[]>([]);
   const allPending = useFrontdeskPending();
@@ -55,6 +59,12 @@ export function RoomArrangePage() {
   const startNow = start === 'now' && !tagCheck;
   /** 服务端拒绝时写的第几行（details.row） */
   const badRow = op.state.phase === 'error' && typeof op.state.details?.row === 'number' ? op.state.details.row : null;
+  // 核对不过（本机的或服务端写的第几位）：把第一位要改的那一列滚到眼前
+  const firstBad = problems[0]?.row ?? badRow;
+  useEffect(() => {
+    if (firstBad === null) return;
+    document.querySelector(`[data-testid="arrange-col-${firstBad}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [firstBad, problems]);
 
   const patch = (id: string, p: Partial<ArrangeRow>) => {
     setRows((list) => list.map((r) => (r.id === id ? { ...r, ...p } : r)));
@@ -107,6 +117,7 @@ export function RoomArrangePage() {
           ...(p.sendTier ? { tier: p.sendTier } : {}),
           technicianId: p.tech.id,
           callType: p.callType,
+          overnight: p.overnight,
           expectedTotal: p.unit,
         })),
       },
@@ -157,15 +168,29 @@ export function RoomArrangePage() {
     );
   }
 
-  const problemOf = (i: number) => problems.find((p) => p.row === i + 1)?.text ?? null;
-  const itemsOf = (r: ArrangeRow) => roomItemsFor(catalog.data.items, r.guest?.zone ?? null);
-  const itemOf = (r: ArrangeRow) => itemsOf(r).find((x) => x.id === r.itemId) ?? null;
+  const items = catalog.data.items;
+  const problemOf = (i: number) =>
+    problems.find((p) => p.row === i + 1)?.text ?? (badRow === i + 1 && op.state.phase === 'error' ? op.state.message.replace(/^第 \d+ [位行]：/, '') : null) ?? rows[i]!.lookupError;
+  const itemOf = (r: ArrangeRow) => items.find((x) => x.id === r.itemId) ?? null;
+  const roomOf = (r: ArrangeRow) => board.rooms.find((x) => x.key === r.roomKey) ?? null;
+  const active = picking ? rows.find((r) => r.id === picking.id) : undefined;
+  const activeN = active ? rows.indexOf(active) + 1 : 0;
+  const activeRoom = active ? roomOf(active) : null;
   return (
-    <div className="flex min-h-0 flex-col gap-3 p-4" data-testid="room-arrange">
+    <div
+      className="flex min-h-0 flex-col gap-3 p-4"
+      data-testid="room-arrange"
+      onKeyDown={(e) => {
+        // Ctrl + Enter 一次性出单（选房、选项目、核对的弹窗开着时不接）
+        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || composing(e) || picking || confirm) return;
+        e.preventDefault();
+        review();
+      }}
+    >
       <div className="flex flex-wrap items-end gap-3">
         <div className="mr-auto min-w-0">
           <h1 className="text-[18px] font-semibold text-ink">项目安排</h1>
-          <p className="text-[12.5px] text-ink-3">几位客人一起来：一行一位，刷手牌、选项目、技师、房间，填完一次出单。技师不点名就按轮钟派。</p>
+          <p className="text-[12.5px] text-ink-3">几位客人一起来：一列一位，刷手牌、选房间、项目、技师，填完一次出单。技师不点名就按轮钟派。</p>
         </div>
         <Field label="出单员工号" htmlFor="arrange-seller" className="w-40">
           <Input id="arrange-seller" value={seller} onChange={(e) => setSeller(e.target.value)} maxLength={32} data-testid="arrange-seller" />
@@ -187,153 +212,73 @@ export function RoomArrangePage() {
         </Field>
       </div>
 
-      <DataTable<ArrangeRow>
-        testId="arrange-table"
-        rows={rows}
-        rowKey={(r) => r.id}
-        rowTestId={(r) => `arrange-row-${rows.indexOf(r) + 1}`}
-        rowClassName={(r) => {
-          const i = rows.indexOf(r);
-          return problemOf(i) || r.lookupError || badRow === i + 1 ? 'bg-clay/5' : undefined;
-        }}
-        tableClassName="w-full min-w-[920px]"
-        columns={[
-          { key: 'no', header: '行', className: 'w-10', cell: (_, i) => <span className="num font-semibold text-ink-3">{i + 1}</span> },
-          {
-            key: 'tag',
-            header: '手牌',
-            className: 'w-36',
-            cell: (r, i) => (
-              <Input
-                aria-label={`第 ${i + 1} 行手牌`}
-                value={r.tag}
-                invalid={!!r.lookupError}
-                placeholder="刷或敲手牌"
-                enterKeyHint="done"
-                onChange={(e) => patch(r.id, { tag: e.target.value, guest: null, lookupError: null })}
-                onBlur={() => r.tag.trim() && !r.guest && void lookup(r)}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter' || composing(e)) return;
-                  e.preventDefault();
-                  void lookup(r);
-                }}
-                data-testid={`arrange-tag-${i + 1}`}
-              />
-            ),
-          },
-          {
-            key: 'guest',
-            header: '姓名',
-            cellTestId: (r) => `arrange-guest-${rows.indexOf(r) + 1}`,
-            cell: (r) =>
-              r.guest ? (
-                <span className="font-semibold text-ink">
-                  {r.guest.guest}
-                  <span className="ml-1.5 text-[12px] font-normal text-ink-3">{r.guest.profile.gender}</span>
-                </span>
-              ) : (
-                <span className="text-ink-4">刷手牌带出</span>
-              ),
-          },
-          {
-            key: 'item',
-            header: '项目',
-            cell: (r, i) => (
-              <Select
-                aria-label={`第 ${i + 1} 行项目`}
-                value={r.itemId ?? ''}
-                onChange={(e) => patch(r.id, { itemId: e.target.value ? Number(e.target.value) : null })}
-                data-testid={`arrange-item-${i + 1}`}
-              >
-                <option value="">选项目</option>
-                {itemsOf(r).map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                    {x.durationMinutes ? ` · ${x.durationMinutes} 分钟` : ''}
-                  </option>
-                ))}
-              </Select>
-            ),
-          },
-          {
-            key: 'tech',
-            header: '技师',
-            cell: (r, i) => (
-              <Select
-                aria-label={`第 ${i + 1} 行技师`}
-                value={r.techId ?? ''}
-                onChange={(e) => patch(r.id, { techId: e.target.value ? Number(e.target.value) : null })}
-                data-testid={`arrange-tech-${i + 1}`}
-              >
-                <option value="">轮钟（自动派）</option>
-                {techs.filter(canDo(itemOf(r), clock.techRules, null)).map((t) => {
-                  const busy = notIdleText(t);
-                  return (
-                    <option key={t.id} value={t.id} disabled={!!busy && board.designatedIdleOnly}>
-                      点钟 · {techLabel(t)}
-                      {busy ? `（${busy}）` : ''}
-                    </option>
-                  );
-                })}
-              </Select>
-            ),
-          },
-          {
-            key: 'room',
-            header: '房间',
-            cell: (r, i) => {
-              const earlier = rows.slice(0, i).flatMap((x) => (x.roomKey ? [x.roomKey] : []));
-              const why = problemOf(i) ?? r.lookupError;
-              return (
-                <>
-                  <Select aria-label={`第 ${i + 1} 行房间`} value={r.roomKey ?? ''} onChange={(e) => patch(r.id, { roomKey: e.target.value || null })} data-testid={`arrange-room-${i + 1}`}>
-                    <option value="">选房间</option>
-                    {roomChoices(board, itemOf(r), earlier).map((x) => (
-                      <option key={x.key} value={x.key}>
-                        {roomName(x)}
-                        {x.capacity ? ` · ${x.capacity} 人间` : ''}
-                        {earlier.includes(x.key) ? '（同房）' : ''}
-                      </option>
-                    ))}
-                  </Select>
-                  {why && (
-                    <p className="mt-1 text-[12.5px] font-medium text-clay" role="alert" data-testid={`arrange-problem-${i + 1}`}>
-                      {why}
-                    </p>
-                  )}
-                </>
-              );
-            },
-          },
-          {
-            key: 'del',
-            header: <span className="sr-only">删除</span>,
-            className: 'w-12',
-            cell: (r, i) => (
-              <IconButton label={`删除第 ${i + 1} 行`} onClick={() => setRows((list) => (list.length > 1 ? list.filter((x) => x.id !== r.id) : [nextRow()]))} data-testid={`arrange-del-${i + 1}`}>
-                <Trash2 className="size-4" aria-hidden />
-              </IconButton>
-            ),
-          },
-        ]}
-      />
+      <p className="hidden flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3 sm:flex" data-testid="arrange-hints">
+        <span>
+          <Kbd>Enter</Kbd> 查手牌；选房、选项目的框里敲房号 / 名称回车直接选
+        </span>
+        <span>
+          <Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd> 一次性出单
+        </span>
+        <span>复制：同项目、同房间再加一位（几位客人做一样的）</span>
+        <span>一次最多 {ROOM_BATCH_MAX} 位，没填的空列不算</span>
+      </p>
+
+      <div className="scroll-thin -mx-4 flex items-start gap-3 overflow-x-auto px-4 pb-2" data-testid="arrange-columns">
+        {rows.map((r, i) => (
+          <ArrangeColumn
+            key={r.id}
+            n={i + 1}
+            row={r}
+            item={itemOf(r)}
+            room={roomOf(r)}
+            party={r.roomKey ? rows.filter((x) => x.roomKey === r.roomKey).length : 1}
+            techs={techs}
+            rules={clock.techRules}
+            designatedIdleOnly={board.designatedIdleOnly}
+            problem={problemOf(i)}
+            canCopy={rows.length < ROOM_BATCH_MAX}
+            onTag={(tag) => patch(r.id, { tag, guest: null, lookupError: null })}
+            onLookup={() => void lookup(r)}
+            onRoom={() => setPicking({ id: r.id, what: 'room' })}
+            onClearRoom={() => patch(r.id, { roomKey: null })}
+            onItem={() => setPicking({ id: r.id, what: 'item' })}
+            onClearItem={() => patch(r.id, { itemId: null, tier: null })}
+            onTier={(tier) => patch(r.id, { tier })}
+            onTech={(techId) => patch(r.id, { techId })}
+            onNight={(overnight) => patch(r.id, { overnight })}
+            onCopy={() =>
+              setRows((list) =>
+                list.length >= ROOM_BATCH_MAX ? list : list.flatMap((x) => (x.id === r.id ? [x, { ...nextRow(), itemId: x.itemId, tier: x.tier, roomKey: x.roomKey, overnight: x.overnight }] : [x])),
+              )
+            }
+            onDelete={() => setRows((list) => (list.length > 1 ? list.filter((x) => x.id !== r.id) : [nextRow()]))}
+          />
+        ))}
+        <button
+          type="button"
+          onClick={() => setRows((list) => [...list, nextRow()])}
+          disabled={rows.length >= ROOM_BATCH_MAX}
+          className="tap relative flex min-h-40 w-[120px] shrink-0 flex-col items-center justify-center gap-1 self-stretch rounded-xl border border-dashed border-line-strong text-[13px] font-semibold text-ink-3 transition-colors hover:border-pine hover:text-ink disabled:opacity-50"
+          data-testid="arrange-add"
+        >
+          <Plus className="size-5" aria-hidden />
+          加一位
+        </button>
+      </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button icon={<Plus className="size-4" aria-hidden />} onClick={() => setRows((list) => [...list, nextRow()])} disabled={rows.length >= ROOM_BATCH_MAX} data-testid="arrange-add">
-          加一行
-        </Button>
-        <span className="text-[12.5px] text-ink-3">一次最多 {ROOM_BATCH_MAX} 位；没填的空行不算</span>
-        <Button variant="primary" size="lg" className="ml-auto" loading={op.busy} onClick={review} disabled={op.locked} data-testid="arrange-submit">
+        <span className="text-[12.5px] text-ink-3">{rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length} 位已填</span>
+        <Button variant="primary" size="lg" className="ml-auto" loading={op.busy} onClick={review} disabled={op.locked} kbd="Ctrl+Enter" data-testid="arrange-submit">
           一次性出单
         </Button>
       </div>
 
       {problems.length > 0 && (
-        <Notice tone="error" title={`有 ${problems.length} 行要改，改好了再出单（一单都还没出）`} data-testid="arrange-problems">
+        <Notice tone="error" title={`有 ${problems.length} 位要改（标红的那几列），改好了再出单（一单都还没出）`} data-testid="arrange-problems">
           <ul className="mt-1 space-y-0.5 text-[13px]">
             {problems.map((p) => (
               <li key={p.row}>
-                第 {p.row} 行：{p.text}
+                第 {p.row} 位：{p.text}
               </li>
             ))}
           </ul>
@@ -347,7 +292,7 @@ export function RoomArrangePage() {
         open={confirm !== null}
         onClose={() => !op.busy && setConfirm(null)}
         title={`核对 ${confirm?.length ?? 0} 单`}
-        description="轮钟的技师按此刻的排位派；要换成点钟，返回改那一行的技师"
+        description="轮钟的技师按此刻的排位派；要换成点钟，返回改那一位的技师"
         width="max-w-2xl"
         footer={
           <>
@@ -364,7 +309,7 @@ export function RoomArrangePage() {
           <ul className="divide-y divide-line text-[13px]" data-testid="arrange-review">
             {confirm.map((p) => (
               <li key={p.row} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2" data-testid={`arrange-review-${p.row}`}>
-                <span className="num w-10 text-ink-3">第 {p.row} 行</span>
+                <span className="num w-10 text-ink-3">第 {p.row} 位</span>
                 <span className="font-semibold">手牌 {p.tagCode}</span>
                 <span>{p.guest}</span>
                 <span>{p.item.name}</span>
@@ -372,6 +317,7 @@ export function RoomArrangePage() {
                   {techLabel(p.tech)}（{CALL_TYPE_LABELS[p.callType]}）
                 </span>
                 <span>{roomName(p.room)}</span>
+                {p.overnight && <Badge tone="lake">过夜</Badge>}
                 <span className="num ml-auto font-semibold">{formatYuan(p.unit)}</span>
               </li>
             ))}
@@ -382,6 +328,49 @@ export function RoomArrangePage() {
           </ul>
         )}
       </Dialog>
+
+      <RoomPickerDialog
+        open={picking?.what === 'room' && !!active}
+        title={`第 ${activeN} 位 · 选房间`}
+        picks={
+          active
+            ? roomPicks(
+                env(),
+                itemOf(active),
+                rows.filter((x) => x.id !== active.id).map((x) => x.roomKey),
+              )
+            : []
+        }
+        categories={board.categories}
+        value={active?.roomKey ?? null}
+        onPick={(key) => {
+          const room = board.rooms.find((x) => x.key === key);
+          if (active) patch(active.id, { roomKey: key, ...(room && !asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}) });
+          setPicking(null);
+        }}
+        onClose={() => setPicking(null)}
+      />
+      <ItemPickerDialog
+        open={picking?.what === 'item' && !!active}
+        title={`第 ${activeN} 位 · 选项目`}
+        items={roomItemsFor(items, active?.guest?.zone ?? null)}
+        rules={clock.techRules}
+        value={active && itemOf(active) ? { item: itemOf(active)!, tier: active.tier } : null}
+        roomWhy={(i) => (activeRoom && !fitsItem(i, activeRoom) ? `不在 ${roomName(activeRoom)} 做` : null)}
+        onPick={(item, tier) => {
+          if (active)
+            patch(active.id, {
+              itemId: item.id,
+              tier,
+              ...(active.itemId !== item.id && active.techId !== null && !canDo(item, clock.techRules, null)(techs.find((t) => t.id === active.techId)!) ? { techId: null } : {}),
+            });
+          setPicking(null);
+        }}
+        onClear={() => {
+          if (active) patch(active.id, { itemId: null, tier: null });
+        }}
+        onClose={() => setPicking(null)}
+      />
     </div>
   );
 }

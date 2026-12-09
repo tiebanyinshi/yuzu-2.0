@@ -57,6 +57,8 @@ export function useRoomFilters(c: {
   no: (title: string, body?: string) => void;
   /** 这一页是哪个部门（板块）：康美养生（/crm/room-center）或休闲娱乐的房间（/crm/leisure/rooms），各是侧栏上的一个入口，页面里不切 */
   dept: RoomDepartment;
+  /** 这一页正要跳到另一个部门的页（旧链接上的页签是那边的）：不认地址、不往地址里写，免得跳之前把地址改回这一页 */
+  leaving?: boolean;
 }) {
   const { board, rooms: all, params, setParams, no, dept } = c;
   const rooms = useMemo(() => all.filter((r) => r.department === dept), [all, dept]);
@@ -85,22 +87,22 @@ export function useRoomFilters(c: {
   /** 房型页签、大厅区域要看板才认得：看板第一次取到时照地址摆好；摆好以前不往地址里写（免得把地址上的筛选先抹掉） */
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    if (ready || !board) return;
+    if (ready || !board || c.leaving) return;
     const f = filtersFromUrl(
       params,
       board.categories,
       board.hallZones.map((z) => z.id),
     );
-    // 地址上的房型页签在这个部门没有房间的（另一个部门的）不认，看全部
-    setTab(f.tab !== ALL_TABS && !board.rooms.some((r) => r.categoryKey === f.tab && r.department === dept) ? ALL_TABS : f.tab);
+    // 地址上的房型页签不在这一页的页签里（另一个部门的；全在那边的页面已经跳过去了）不认，看全部；空的房型在康美养生照样认
+    setTab(f.tab !== ALL_TABS && !cats.some((x) => x.key === f.tab) ? ALL_TABS : f.tab);
     setZone(f.zone);
     setReady(true);
-  }, [ready, board, params, dept]);
+  }, [ready, board, params, cats, c.leaving]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || c.leaving) return;
     const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone, view });
     if (next.toString() !== params.toString()) setParams(next, { replace: true });
-  }, [ready, params, setParams, tab, status, extra, zone, view]);
+  }, [ready, params, setParams, tab, status, extra, zone, view, c.leaving]);
 
   const inTab = useMemo(() => rooms.filter((r) => tab === ALL_TABS || r.categoryKey === tab), [rooms, tab]);
   const { gridNow } = c;

@@ -19,7 +19,7 @@ import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
 import { bookingFits, type ResumeAt } from './roomDeskMerge';
-import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey } from './roomDeskModel';
+import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 
@@ -88,6 +88,22 @@ export function OrderBox({
 }
 
 /** 选中这间房的详情：房名、状态、一句说明、房里每一个钟、一排动作按钮（写着键，用不了的是灰的） */
+/** 一单下面的小按钮（换房、换技师、换项目）：用不了的照样列出来、置灰，鼠标移上去写原因 */
+function OrderAct({ label, title, off = false, onClick, testId }: { label: string; title: string; off?: boolean; onClick: () => void; testId: string }) {
+  return (
+    <button
+      type="button"
+      disabled={off}
+      title={title}
+      onClick={onClick}
+      className="tap relative h-7 rounded-md border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:border-pine hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+      data-testid={testId}
+    >
+      {label}
+    </button>
+  );
+}
+
 export function RoomDetailBox({
   room,
   now,
@@ -97,6 +113,7 @@ export function RoomDetailBox({
   canBook,
   onOvernight,
   overnightBusy = false,
+  orderActs,
   children,
 }: {
   room: Room;
@@ -105,6 +122,11 @@ export function RoomDetailBox({
   /** 第二份文档需求 8：在详情里直接切换这位客人过夜 / 不过夜（登记了的、技师房的客人；没有权限的不给） */
   onOvernight?: (g: RoomGuestView) => void;
   overnightBusy?: boolean;
+  /**
+   * 第二份文档需求 6（店主 2026-12-09）：每一单（还没做完的钟）下面直接有「换房、换技师、换项目」，不用先记 F7、F4、回车菜单；
+   * 走的还是原来那三个动作（换房查重房与预约、换技师有时限、换项目重算价格与时长，都留操作记录）。没有派钟权限的不给
+   */
+  orderActs?: { move: (x: GuestSession) => void; swap: (x: GuestSession) => void; change: (x: GuestSession) => void; swapLeft: (x: GuestSession) => number };
   acts: { key: string; name: string; on: boolean; why?: string; run?: () => void }[];
   showMoney: boolean;
   /** 能不能去预约看板（「预约派对房、客房」权限 booking.manage，照旧版房间详情） */
@@ -216,6 +238,24 @@ export function RoomDetailBox({
                 ) : null}
                 {g.sellerNo ? ` · 出单 ${g.sellerNo}` : ''}
               </span>
+              {orderActs && room.status === 'in_use' && s.status !== 'done' && (
+                <span className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label={`手牌 ${g.tagCode} ${s.itemName}的操作`}>
+                  <OrderAct
+                    label="换房"
+                    title={room.guests.length > 1 ? '只换这一位，钟和计时不变' : '整间一起换，钟和计时不变'}
+                    onClick={() => orderActs.move({ g, s })}
+                    testId={`room-detail-move-${s.id}`}
+                  />
+                  <OrderAct
+                    label="换技师"
+                    title={orderActs.swapLeft({ g, s }) > 0 ? '轮钟或点一位；金额不变，回到「已派」' : '超过换技师的时限了：先退这个项目再重新安排'}
+                    off={orderActs.swapLeft({ g, s }) <= 0}
+                    onClick={() => orderActs.swap({ g, s })}
+                    testId={`room-detail-swap-${s.id}`}
+                  />
+                  <OrderAct label="换项目" title="换成别的项目，按新项目重算价格与时长" onClick={() => orderActs.change({ g, s })} testId={`room-detail-change-${s.id}`} />
+                </span>
+              )}
             </li>
           );
         })}

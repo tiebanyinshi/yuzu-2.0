@@ -3,7 +3,7 @@
  * 需求 3 房里几位 / 核定几位、需求 5 自动排房怎么挑「最合适的一间」、需求 7 这一单的「上一步」走到哪一步。
  */
 import type { BoardTechnician } from '@shared/clockroom';
-import type { RoomCard as Room } from '@shared/room-center';
+import type { RoomCard as Room, RoomSessionView } from '@shared/room-center';
 
 /** 还能进几位：房里的客人（登记了的、钟房直接派进来的都算，与服务端的核对同一个数）对核定人数；没填核定人数（容量）的为 null，不限 */
 export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity && r.capacity > 0 ? Math.max(0, r.capacity - r.guests.length) : null);
@@ -61,6 +61,16 @@ export const doneTechNos = (r: Pick<Room, 'guests'>) => [...new Set(r.guests.fla
  */
 export const bookingClash = (r: Pick<Room, 'booking' | 'kind'>, now: number, minutes: number) =>
   r.kind !== 'hall' && !!r.booking && new Date(r.booking.startsAt).getTime() < now + minutes * 60_000 && new Date(r.booking.endsAt).getTime() > now;
+
+/**
+ * 第二份文档需求 6 换房的重房检查：这几张钟从现在起还要占房多久（分钟），与服务端 remainingMinutes 同一个算法——
+ * 在钟上的按计划下钟，还没上的按钟长（没写的照钟房规则的默认分钟），一张都没有的按默认分钟
+ */
+export function leftMinutes(sessions: readonly Pick<RoomSessionView, 'status' | 'plannedEnd' | 'minutes'>[], now: number, fallback: number): number {
+  const live = sessions.filter((s) => s.status !== 'done');
+  if (live.length === 0) return fallback;
+  return Math.max(1, ...live.map((s) => (s.plannedEnd ? Math.ceil((new Date(s.plannedEnd).getTime() - now) / 60_000) : s.minutes || fallback)));
+}
 
 /** 一间房放不放得下这几位（按核定人数拦开着、填了核定人数时才算） */
 export const fitsParty = (r: Pick<Room, 'guests' | 'capacity'>, party: number, check: boolean) => {
