@@ -221,8 +221,8 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       const rows = await entriesOf(page, visits);
       expect(rows.filter((e) => !e.voided)).toHaveLength(2);
       await expect(page.getByTestId(`mealgate-row-${rows[0]!.id}`)).toContainText('刚刚');
-      // 一位一行写怎么收：含餐的写还剩几餐（演示票种含几餐不固定，只核写法）
-      for (const r of rows) await expect(page.getByTestId('mealgate-recent-lines')).toContainText(r.kind === 'included' ? `${r.tagCode} 含餐折 0（还剩` : `${r.tagCode} 照价 ¥`);
+      // 一位一行写怎么收：含餐的写折 0（2026-12-10 含餐自助：晚餐再写还剩几顿，早午夜宵不限顿数不写；演示票种、餐段不固定，只核开头）
+      for (const r of rows) await expect(page.getByTestId('mealgate-recent-lines')).toContainText(r.kind === 'included' ? `${r.tagCode} 含餐折 0` : `${r.tagCode} 照价 ¥`);
       // 今天共几条、作废几条：照接口数（别的用例今天也可能登记、作废过，每次现取再比）
       const totalMatches = async () => {
         const { entries } = await getJson<{ entries: MealEntryRow[] }>(page, '/api/dining/meal-entries');

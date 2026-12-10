@@ -38,17 +38,58 @@ export function mealPeriodAt(periods: readonly MealPeriod[], minute: number): Me
   return periods.find((p) => p.price > 0 && inPeriod(p, minute)) ?? null;
 }
 
-/** 这次来访能用几餐：在店不到 12 小时按 12 小时档，满了按 24 小时档（门票的档数 segments） */
+/**
+ * 这次来访这一档票种「含几餐」：在店不到 12 小时按 12 小时档，满了按 24 小时档（门票的档数 segments）。
+ * 2026-12-10 起只看是不是 0（含餐自助 ZS1、ZS4：0 = 不含餐；不是 0 的早餐、午餐、夜宵不限顿数，晚餐每张票一顿）
+ */
 export function mealAllowance(ticket: { meals12h: number; meals24h: number } | null, segments: number): number {
   if (!ticket) return 0;
   return segments >= 2 ? ticket.meals24h : ticket.meals12h;
 }
+
+/**
+ * 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS1–ZS5）：票含的早餐、午餐、夜宵吃几顿都含；
+ * 只有这几段吃一顿记一顿——票种含它的每张票含一顿（写死晚餐，不看餐段的「单独卖」，ZS5）
+ */
+export const ONCE_PER_TICKET: readonly MealPeriodKey[] = ['dinner'];
+export const oncePerTicket = (p: MealPeriodKey) => ONCE_PER_TICKET.includes(p);
+
+/**
+ * 算几张票（含晚餐的票每张含一顿，ZS2）：12 小时票每 12 小时一张（超过 12 小时、按两张收的是两张），别的每 24 小时一张，不满的也算一张。
+ * segments 是 12 小时一档的档数（结账定票种的一张是 1 或 2；餐厅入口是这次来访此刻的档数，夜间票成立时 1）
+ */
+export const ticketsOf = (hours: number | null | undefined, segments: number) => Math.max(1, hours === 12 ? segments : Math.ceil(segments / 2));
 
 /** 票种里跟餐有关的那几样（1205-00）：含的餐限哪几段、这张票吃哪一段收多少 */
 export interface TicketMealRule {
   name: string;
   mealPeriods: readonly MealPeriodKey[];
   mealPrices: Partial<Record<MealPeriodKey, number>>;
+}
+
+/** 这次来访此刻能含多少（餐厅入口不参与按实际定票种的客人）：allowance 含几餐（只看是不是 0）、tickets 算几张票（ticketsOf）、onceUsed 已经含了几顿晚餐 */
+export interface MealQuota {
+  allowance: number;
+  tickets: number;
+  onceUsed: number;
+}
+
+/** 这一餐含不含（入口那一句照它写）：covers 票含这一段；cap 这次能含几顿（晚餐；早餐、午餐、夜宵为 null = 不限）；capUsed 已经含了几顿 */
+export interface MealCover {
+  covers: boolean;
+  cap: number | null;
+  capUsed: number;
+}
+
+/** 票含不含这一段：含几餐不是 0，「含哪几餐」勾了它或都没勾 */
+export const ticketCovers = (ticket: Pick<TicketMealRule, 'mealPeriods'> | null, allowance: number, key: MealPeriodKey) =>
+  !!ticket && allowance > 0 && (ticket.mealPeriods.length === 0 || ticket.mealPeriods.includes(key));
+
+export function mealCover(key: MealPeriodKey, ticket: Pick<TicketMealRule, 'mealPeriods'> | null, q: MealQuota): MealCover {
+  const covers = ticketCovers(ticket, q.allowance, key);
+  if (!oncePerTicket(key)) return { covers, cap: null, capUsed: 0 };
+  // 含几餐只看是不是 0（ZS4）：晚餐能含几顿就是几张票，不拿这一档的含几餐去截（Antigravity #391 第 1 轮 P1：含 1 餐的 24 小时票过了 24 小时，第二张的晚餐被截成照价）
+  return { covers, cap: covers ? q.tickets : 0, capUsed: q.onceUsed };
 }
 
 /**
@@ -59,13 +100,14 @@ export type MealCharge = { kind: 'included' | 'paid' | 'ticket'; price: number }
 
 /**
  * 不参与按实际定票种的客人，入口登记这一餐怎么收（1205-00，店主 2026-12-05 新规则；服务端登记、预览与测试共用）：
- *   · 票含这一段（没限餐段的哪一段都算）、含的还没吃满 → 含餐，记这一段的原价、自动折成 0；
+ *   · 票含这一段（没限餐段的哪一段都算）→ 含餐，记这一段的原价、自动折成 0。2026-12-10 含餐自助：早餐、午餐、夜宵吃几顿都含（ZS1），
+ *     晚餐这次来访已经含了的顿数少于此刻的票数才含（每张票一顿，ZS2）；
  *   · 不然照价：票种单写了这一段的价照它（含餐门票晚餐 299、非餐门票晚餐 399），没写的照这一段的价
  *     （1206-07 起这一段不单独卖的也照这一段的价收，不再拦）
  */
-export function mealCharge(period: MealPeriod, ticket: TicketMealRule | null, allowance: number, used: number): MealCharge {
-  const covers = !!ticket && (ticket.mealPeriods.length === 0 || ticket.mealPeriods.includes(period.key));
-  if (covers && used < allowance) return { kind: 'included', price: period.price };
+export function mealCharge(period: MealPeriod, ticket: TicketMealRule | null, q: MealQuota): MealCharge {
+  const c = mealCover(period.key, ticket, q);
+  if (c.covers && (c.cap === null || c.capUsed < c.cap)) return { kind: 'included', price: period.price };
   const own = ticket?.mealPrices[period.key];
   if (own !== undefined && own > 0) return { kind: 'paid', price: own };
   return { kind: 'paid', price: period.price };
@@ -87,9 +129,16 @@ export interface MealEntryPreview {
   ticketName: string | null;
   /** 此刻的餐段；price 是这位客人这一餐记在手牌上的价（含餐的是原价、登记时折成 0；照价的按票种单写的价或这一段的价，1205-00） */
   period: { key: MealPeriodKey; label: string; range: string; price: number } | null;
-  /** 这次来访能用几餐、已经用了几餐（含餐的） */
+  /** 这一档票种含几餐（2026-12-10 起只看是不是 0）、这次来访已经含了几餐（含餐的，四段一起数） */
   allowance: number;
   used: number;
+  /**
+   * 含餐自助（2026-12-10，ZS1、ZS2）：此刻这一餐票里含不含；cap 这次能含几顿（晚餐每张票一顿；早餐、午餐、夜宵为 null = 吃几顿都含）、
+   * capUsed 已经含了几顿。不在供餐时间的 covers 为 false、cap 为 null
+   */
+  covers: boolean;
+  cap: number | null;
+  capUsed: number;
   /** 这一餐已经登记过了 */
   entered: boolean;
   /** 登记会怎么收：含餐抵扣（0 元）、裸票照价，或随门票结（1206-07，0 元、结账时按实际定票种）；不在供餐时间为 null。1206-07 起入口不再拦人 */

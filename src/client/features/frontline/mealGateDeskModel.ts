@@ -36,25 +36,42 @@ export function closedText(periods: readonly MealPeriod[], minute: number): stri
 /** 票里不含餐：说清是哪个票种、要含餐去后台「项目与价格 → 门票票种」设含几餐 */
 export const noMealText = (ticketName: string | null) => (ticketName ? `票种「${ticketName}」没设含餐：后台「门票票种」里设 12 / 24 小时档含几餐` : '票里不含餐');
 
-/** 这一位这一餐怎么收（预览给的）：随门票结（1206-07）、含餐第几餐折 0，或照价多少 */
+type ChargeOf = Pick<MealEntryPreview, 'allowance' | 'ticketName' | 'covers' | 'cap' | 'capUsed'> & { period: NonNullable<MealEntryPreview['period']> };
+
+/** 含餐的为什么含（含餐自助 2026-12-10，ZS1、ZS2）：早餐、午餐、夜宵「票含午餐，吃几顿都含」；晚餐「这次能含 1 顿晚餐，这是第 1 顿」 */
+export const includedReason = (p: ChargeOf) => (p.cap === null ? `票含${p.period.label}，吃几顿都含` : `这次能含 ${p.cap} 顿${p.period.label}，这是第 ${p.capUsed + 1} 顿`);
+
+/**
+ * 照价的为什么照价：票种没设含餐的写明是哪个票种、去哪设（2026-12-04 收银需求 11：「全日自助餐」升级时没填含几餐，被当成不含餐）；
+ * 票不含这一餐；含的晚餐已经吃过了（每张票一顿）
+ */
+export const paidReason = (p: ChargeOf) => (p.allowance <= 0 ? noMealText(p.ticketName) : !p.covers ? `票不含${p.period.label}` : `含的 ${p.cap ?? 0} 顿${p.period.label}已用完`);
+
+/** 这一位这一餐怎么收（预览给的）：随门票结（1206-07）、含餐折 0（为什么含），或照价多少（为什么照价） */
 export function chargeText(p: MealEntryPreview): string {
   if (!p.period) return '现在不是供餐时间';
   if (p.kind === 'ticket') return '随门票结：先折 0，结账时按吃了哪几餐定票种';
-  if (p.kind === 'included') return `含餐（含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐），折 0`;
-  // 2026-12-04 收银需求 11：票种没设含餐的写明是哪个票种、去哪设（「全日自助餐」升级时没填含几餐，被当成不含餐）
-  return `照价 ${formatYuan(p.period.price)}（${p.allowance > 0 ? `含的 ${p.allowance} 餐已用完` : noMealText(p.ticketName)}）`;
+  const c = { ...p, period: p.period };
+  if (p.kind === 'included') return `含餐（${includedReason(c)}），折 0`;
+  return `照价 ${formatYuan(p.period.price)}（${paidReason(c)}）`;
 }
 
-/** 登记以后还剩几餐含餐（登记接口回的是登记以后的预览：used 已经算上刚登的这一餐；同旧版，不到 0） */
-export const mealsLeft = (after: Pick<MealEntryPreview, 'allowance' | 'used'>) => Math.max(0, after.allowance - after.used);
+/**
+ * 登记以后这一餐还能含几顿（登记接口回的是登记以后的预览：capUsed 已经算上刚登的这一顿；不到 0）。
+ * 含餐自助（2026-12-10）：只有晚餐有数，早餐、午餐、夜宵吃几顿都含，为 null
+ */
+export const mealsLeft = (after: Pick<MealEntryPreview, 'cap' | 'capUsed'>) => (after.cap === null ? null : Math.max(0, after.cap - after.capUsed));
 
 /**
- * 登上的这一位在「刚刚」里那一句：含餐的「A8061 含餐折 0（还剩 1 餐）」、照价的「A8061 照价 ¥299.00」、随门票结的「A8061 随门票结」。
- * 含餐 / 照价看登记前的预览（服务端按它核对 expected.kind）；还剩几餐看登记接口回的（没拿到就不写）
+ * 登上的这一位在「刚刚」里那一句：含餐的「A8061 含餐折 0」（晚餐「A8061 含餐折 0（晚餐还剩 0 顿）」）、照价的「A8061 照价 ¥299.00」、
+ * 随门票结的「A8061 随门票结」。含餐 / 照价看登记前的预览（服务端按它核对 expected.kind）；还剩几顿看登记接口回的（没拿到、不限顿数的不写）
  */
 export function mealDoneText(code: string, before: MealEntryPreview, after: MealEntryPreview | null): string {
   if (before.kind === 'ticket') return `${code} 随门票结`;
-  if (before.kind === 'included') return `${code} 含餐折 0${after ? `（还剩 ${mealsLeft(after)} 餐）` : ''}`;
+  if (before.kind === 'included') {
+    const left = after ? mealsLeft(after) : null;
+    return `${code} 含餐折 0${left !== null ? `（${before.period?.label ?? ''}还剩 ${left} 顿）` : ''}`;
+  }
   return `${code} 照价 ${formatYuan(before.period?.price ?? 0)}`;
 }
 
