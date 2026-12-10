@@ -432,7 +432,7 @@ export async function finishRegister(tx: Tx, deps: Deps, plan: RegisterPlan, a: 
  * 只写登记单（记下候排的项目、档次、钟数），不挂账、不派钟——补排技师时（assignTechnician）再挂账派钟；客人在房里点单、消费、结账照常。
  * 操作编号照登记记成挂账一类（bill_post，指向这次来访），原样重提得到同一个结果
  */
-async function registerAwaiting(
+export async function registerAwaiting(
   tx: Tx,
   a: {
     input: z.infer<typeof RegisterInput>;
