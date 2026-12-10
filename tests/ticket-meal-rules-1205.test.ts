@@ -221,12 +221,13 @@ describe('餐厅入口：含哪几段、含餐自助、票种单定的价、不�
     ]);
   });
 
-  it('含餐自助（ZS2）：含晚餐的票一张只含一顿——同一张票里第二顿晚餐照价；在店过了 24 小时 + 宽限另起一张，又含一顿', async () => {
+  it('含餐自助（ZS2）：含晚餐的票一张只含一顿——同一张票里第二顿晚餐照价；在店过了 24 小时 + 宽限另起一张，又含一顿（含几餐 1 也一样）', async () => {
     const periods = DEFAULT_MEAL_PERIODS.map((p) => (p.key === 'dinner' ? { ...p, start: 17 * 60, end: 21 * 60, price: 39900, sellAlone: true } : p));
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, mealPeriods: periods, firstCupFree: false })).status).toBe(200);
-    await saveType({ name: '测试含四餐', price12h: 99800, price24h: 119800, meals12h: 4, meals24h: 4 });
+    // 含几餐只看是不是 0（ZS4）：填 1 的票过了 24 小时另起一张，第二张的晚餐照样含（Antigravity #391 第 1 轮 P1：以前被这一档的含几餐截成照价）
+    await saveType({ name: '测试含一餐', price12h: 99800, price24h: 119800, meals12h: 1, meals24h: 1 });
     const d1 = businessDateOf(new Date(Date.now() - 4 * 86_400_000), tz, 0);
-    const g = await checkinAt(clock(d1, 17, 10), ticket['测试含四餐']!);
+    const g = await checkinAt(clock(d1, 17, 10), ticket['测试含一餐']!);
     const dinner = (at: Date, kind: 'included' | 'paid') =>
       createMealEntry(deps, { clientKey: randomUUID(), tagCode: g.tagCode, visitId: g.id, expected: { period: 'dinner', kind, price: 39900 } }, { actor: owner, at });
     const at1 = clock(d1, 17, 20);

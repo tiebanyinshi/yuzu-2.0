@@ -178,13 +178,13 @@ interface Scored {
 
 /**
  * 一种票算一张：这一档含几餐（24 小时档按 meals24h）不是 0 的，只含它限的那几段。
- * 含餐自助（2026-12-10，ZS1、ZS2）：含的早餐、午餐、夜宵吃几顿都含；含的晚餐每张票一顿（12 小时票按两张收的两顿，不超过含几餐），
+ * 含餐自助（2026-12-10，ZS1、ZS2）：含的早餐、午餐、夜宵吃几顿都含；含的晚餐每张票一顿（12 小时票按两张收的两顿；含几餐只看是不是 0，不拿它截），
  * 含哪几顿由另收价高的先含（就低收），同价先吃的先含。
  * 不单独卖的餐段、这张票不含（不在它限的餐段里，或这一档一餐都不含）又没单写价的，记 notCovered，挑票时先避开
  */
 export function cardOf(t: PickTicketType, segments: 1 | 2, night: boolean, meals: readonly PickMeal[], periods: PickPeriods): Scored {
   const allowance = Math.max(0, segments === 2 && !night ? t.meals24h : t.meals12h);
-  const once = Math.min(allowance, ticketsOf(night ? null : t.hours, night ? 1 : segments));
+  const once = ticketsOf(night ? null : t.hours, night ? 1 : segments);
   const rows = meals.map((m, i) => ({ period: m.period, i, extra: mealExtra(t, m.period, periods), covered: allowance > 0 && covers(t, m.period) }));
   const take = new Set([
     ...rows.filter((r) => r.covered && !oncePerTicket(r.period)).map((r) => r.i),

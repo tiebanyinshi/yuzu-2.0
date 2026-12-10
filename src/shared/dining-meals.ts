@@ -88,7 +88,8 @@ export const ticketCovers = (ticket: Pick<TicketMealRule, 'mealPeriods'> | null,
 export function mealCover(key: MealPeriodKey, ticket: Pick<TicketMealRule, 'mealPeriods'> | null, q: MealQuota): MealCover {
   const covers = ticketCovers(ticket, q.allowance, key);
   if (!oncePerTicket(key)) return { covers, cap: null, capUsed: 0 };
-  return { covers, cap: covers ? Math.min(q.tickets, q.allowance) : 0, capUsed: q.onceUsed };
+  // 含几餐只看是不是 0（ZS4）：晚餐能含几顿就是几张票，不拿这一档的含几餐去截（Antigravity #391 第 1 轮 P1：含 1 餐的 24 小时票过了 24 小时，第二张的晚餐被截成照价）
+  return { covers, cap: covers ? q.tickets : 0, capUsed: q.onceUsed };
 }
 
 /**

@@ -92,6 +92,11 @@ describe('餐厅入口这一餐怎么收（mealCharge）', () => {
     expect(mealCover('dinner', meal4, q(4, 1))).toEqual({ covers: true, cap: 1, capUsed: 1 });
     expect(mealCharge(dinner, meal4, q(4, 1, 2))).toEqual({ kind: 'included', price: 39900 });
     expect(mealCharge(dinner, meal4, q(4, 2, 2))).toEqual({ kind: 'paid', price: 39900 });
+    // 含几餐只看是不是 0（Antigravity #391 第 1 轮 P1）：含 1 餐的 24 小时票过了 24 小时算两张，第二张的晚餐照样含；12 小时票 3 档算三张
+    expect(mealCharge(dinner, meal4, q(1, 1, 2))).toEqual({ kind: 'included', price: 39900 });
+    expect(mealCover('dinner', meal4, q(1, 1, 2))).toEqual({ covers: true, cap: 2, capUsed: 1 });
+    expect(mealCharge(dinner, meal4, q(2, 2, ticketsOf(12, 3)))).toEqual({ kind: 'included', price: 39900 });
+    expect(mealCharge(dinner, meal4, q(1, 2, 2))).toEqual({ kind: 'paid', price: 39900 });
     // 不含晚餐的票：cap 0、照票种的价
     expect(mealCover('dinner', meal3, q(3))).toEqual({ covers: false, cap: 0, capUsed: 0 });
     // 几张票：12 小时票每 12 小时一张，别的每 24 小时一张，不满的算一张

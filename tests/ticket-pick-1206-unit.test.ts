@@ -223,6 +223,19 @@ describe('含餐自助（店主 2026-12-10，ZS1、ZS2）：早餐、午餐、�
     expect(r).toMatchObject({ amount: 119800 + 99800, mealAmount: 0 });
   });
 
+  it('含几餐只看是不是 0：含 1 餐的 24 小时票在店超过 24 小时，两张各含一顿晚餐，早午夜宵照样全含', () => {
+    const m1: PickTicketType = { ...MEAL4, id: 10, name: '24 含一餐门票', hours: 24, ...ticketTiers(24, 119800, 1) };
+    const r = pick({
+      checkedInAt: sh('2026-12-06T10:00:00'),
+      end: sh('2026-12-07T20:00:00'),
+      booked: m1,
+      candidates: [m1],
+      meals: meals(['lunch', '2026-12-06T12:00:00'], ['dinner', '2026-12-06T18:00:00'], ['supper', '2026-12-06T23:40:00'], ['lunch', '2026-12-07T12:00:00'], ['dinner', '2026-12-07T18:00:00']),
+    });
+    expect(r.cards).toHaveLength(2);
+    expect(r).toMatchObject({ amount: 119800 * 2, mealAmount: 0 });
+  });
+
   it('12 小时票按两张收（超过 12 小时、没有 24 小时票可换）：含两顿晚餐', () => {
     const m12: PickTicketType = { ...MEAL4, id: 9, name: '12 含四餐门票', hours: 12, ...ticketTiers(12, 99800, 4) };
     const r = pick({
