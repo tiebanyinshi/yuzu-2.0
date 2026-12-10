@@ -431,4 +431,86 @@ describe('按模板导入', () => {
     expect(suspended.status).toBe(422);
     expect(suspended.body.error.code).toBe('SUPPLIER_SUSPENDED');
   });
+
+  it('营业执照两列（店主 2026-12-10）：新建的直接登记、能直接批量准入；已有的号码或有效期不一样要选更新、另登记一张；看不懂的有效期、只写有效期报问题；过期的照样登记并提醒', async () => {
+    const head = [...MAIN_HEAD, '营业执照号码', '营业执照有效期至'];
+    const row = (o: Partial<Record<string, Cell>>) => head.map((h) => o[h] ?? '');
+    const base = { 主体类型: '境内企业', 供货品类: '布草', 联系人: '周', 联系电话: '13800000000', 适用门店: '宝安店' };
+    const [c1, c2] = [credit('91440300MA5000011'), credit('91440300MA5000012')];
+    const licenses = async (name: string) =>
+      ctx.sql<{ licenseNo: string; validUntil: string | null }[]>`
+        SELECT l.license_no, l.valid_until::text AS valid_until FROM supplier_licenses l JOIN suppliers s ON s.id = l.supplier_id
+        WHERE s.name = ${name} AND l.kind = 'business' AND l.removed_at IS NULL ORDER BY l.id`;
+
+    // 有问题的整份不写：有效期看不懂、只写了有效期
+    const badBook = book([
+      {
+        name: '供应商主档',
+        rows: [
+          head,
+          row({ ...base, 供应商全称: '执照甲布草行', 统一社会信用代码: c1, 营业执照号码: c1, 营业执照有效期至: '明年' }),
+          row({ ...base, 供应商全称: '执照乙布草行', 统一社会信用代码: c2, 营业执照有效期至: '2030-01-01' }),
+        ],
+      },
+    ]);
+    const bad = await preview(buyer, file('执照-错.xlsx', badBook));
+    expect(bad.status).toBe(200);
+    expect(bad.body.issues.map((i: { row: number; message: string }) => `${i.row}:${i.message}`)).toEqual([
+      expect.stringMatching(/^2:营业执照有效期至「明年」看不懂/),
+      '3:写了营业执照有效期，没写营业执照号码',
+    ]);
+
+    // 新建：一家长期、一家写成 2099年12月31日；直接登记，导入后能直接批量准入
+    const okBook = book([
+      {
+        name: '供应商主档',
+        rows: [
+          head,
+          row({ ...base, 供应商全称: '执照甲布草行', 统一社会信用代码: c1, 营业执照号码: c1, 营业执照有效期至: '长期' }),
+          row({ ...base, 供应商全称: '执照乙布草行', 统一社会信用代码: c2, 营业执照号码: c2, 营业执照有效期至: '2099年12月31日' }),
+        ],
+      },
+    ]);
+    const pv = await preview(buyer, file('执照.xlsx', okBook));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.issues).toEqual([]);
+    expect(pv.body.lines.map((l: { license: boolean }) => l.license)).toEqual([true, true]);
+    const done = await apply(buyer, file('执照.xlsx', okBook));
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(done.body.import.licensed.map((l: { name: string }) => l.name)).toEqual(['执照甲布草行', '执照乙布草行']);
+    expect(await licenses('执照甲布草行')).toEqual([{ licenseNo: c1, validUntil: null }]);
+    expect(await licenses('执照乙布草行')).toEqual([{ licenseNo: c2, validUntil: '2099-12-31' }]);
+    const audit = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'supplier_license' AND detail ->> 'op' = 'import'`;
+    expect(Number(audit[0]!.n)).toBe(2);
+    const [a, b] = [(await supplier('执照甲布草行'))!.id, (await supplier('执照乙布草行'))!.id];
+    const admitted = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [a, b] });
+    expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
+    expect(admitted.body.approved).toHaveLength(2);
+
+    // 已有的：号码、有效期一样的不算改动；有效期不一样（这里已经过期）的要选，选了更新另登记一张、原来的不撤，并提醒过期
+    const again = book([
+      {
+        name: '供应商主档',
+        rows: [
+          head,
+          row({ ...base, 供应商全称: '执照甲布草行', 统一社会信用代码: c1, 营业执照号码: c1, 营业执照有效期至: '' }),
+          row({ ...base, 供应商全称: '执照乙布草行', 统一社会信用代码: c2, 营业执照号码: c2, 营业执照有效期至: '2020/1/31' }),
+        ],
+      },
+    ]);
+    const pv2 = await preview(buyer, file('执照-换证.xlsx', again));
+    expect(pv2.status, JSON.stringify(pv2.body)).toBe(200);
+    expect(pv2.body.existing.map((e: { name: string }) => e.name)).toEqual(['执照乙布草行']);
+    expect(pv2.body.existing[0].changes).toEqual([{ label: '营业执照', before: `${c2}，有效期至 2099-12-31`, after: `${c2}，有效期至 2020-01-31（另登记一张，原来的不撤）` }]);
+    expect(pv2.body.notices.join('\n')).toContain('第 3 行的营业执照已经过期');
+    const choices = pv2.body.existing.map((e: { supplierId: number; version: string }) => ({ supplierId: e.supplierId, version: e.version, update: true }));
+    const done2 = await apply(buyer, { ...file('执照-换证.xlsx', again), choices });
+    expect(done2.status, JSON.stringify(done2.body)).toBe(201);
+    expect(done2.body.import.licensed.map((l: { name: string }) => l.name)).toEqual(['执照乙布草行']);
+    expect(await licenses('执照乙布草行')).toEqual([
+      { licenseNo: c2, validUntil: '2099-12-31' },
+      { licenseNo: c2, validUntil: '2020-01-31' },
+    ]);
+    expect(await licenses('执照甲布草行')).toHaveLength(1);
+  });
 });

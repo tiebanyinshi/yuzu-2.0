@@ -326,7 +326,7 @@ test.describe('补货方式（迁移 161）', () => {
 
     // 物料档案里直接定：选「按需采购」，两个提醒不能填
     await page.goto('/inventory/master');
-    await page.getByLabel('搜索物料档案').fill(mat.code);
+    await page.getByLabel('搜索物品资料').fill(mat.code);
     await page.getByRole('cell', { name: mat.code, exact: true }).click();
     const dialog = page.getByRole('dialog', { name: new RegExp(`编辑物料 · ${mat.name}`) });
     const modes = dialog.getByRole('radiogroup', { name: '补货方式' });

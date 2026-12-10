@@ -57,6 +57,8 @@ import { hashRequest } from '../../lib/idempotency';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
+import { todayIn } from '../../lib/dates';
+import { normalizeDate } from '@shared/opening-import';
 import { erpOpAbandoned } from '../erp-ops';
 import { setTxTimeouts } from './common';
 
@@ -106,6 +108,26 @@ const isSettleHeader = (cells: string[]) => {
 /** 说明里提到、模版表头没有的几列：有就记进备注（ES16） */
 const MAIN_EXTRA = ['供应商简称', '境外注册号', '供应商角色'] as const;
 
+/** 店主 2026-12-10 同意在模板最后加的两列：填了号码就直接登记营业执照（与档案里「补登 / 换证」同一张表），批量准入不用再补登 */
+const LICENSE_NO = '营业执照号码';
+const LICENSE_UNTIL = '营业执照有效期至';
+const LICENSE_NO_MAX = 64;
+const LONG_TERM = ['长期', '长期有效', '永久', '无固定期限'];
+const isLicenseUntil = (header: string[]) => header.filter((h) => headName(h) === LICENSE_UNTIL);
+
+/** 有效期至：2028-12-31、2028/12/31、2028.12.31、2028年12月31日；空着或写「长期」是长期（null）；看不懂的是 undefined */
+function licenseUntil(text: string): string | null | undefined {
+  const t = text.replace(/\s+/g, '');
+  if (t === '' || LONG_TERM.includes(t)) return null;
+  return normalizeDate(t.replace(/[年月]/g, '-').replace(/日$/, '')) ?? undefined;
+}
+
+interface License {
+  no: string;
+  validUntil: string | null;
+}
+const licenseText = (l: License | null) => (l ? `${l.no}，有效期至 ${l.validUntil ?? '长期'}` : '（没有）');
+
 interface Book {
   sha256: string;
   main: Sheet | null;
@@ -115,7 +137,7 @@ interface Book {
 /** 两张表：Excel 按工作表名读（没有这个名字的按表头找）；CSV 只有一张，按表头认是主档还是结算资料 */
 function readBook(f: { csv?: string; xlsxBase64?: string }): Book {
   if (f.csv !== undefined) {
-    const sheet = readSheet(f, { findHeader: (c) => isMainHeader(c) || isSettleHeader(c) });
+    const sheet = readSheet(f, { findHeader: (c) => isMainHeader(c) || isSettleHeader(c), dateColumnsFor: isLicenseUntil });
     const main = isMainHeader(sheet.header);
     if (!main && !isSettleHeader(sheet.header)) throw unprocessable('IMPORT_COLUMNS', '认不出表头：第一行要有「供应商全称」「主体类型」（主档）或「供应商全称」「结算方式」（结算资料）');
     return { sha256: sheet.sha256, main: main ? sheet : null, settle: main ? null : sheet };
@@ -130,7 +152,7 @@ function readBook(f: { csv?: string; xlsxBase64?: string }): Book {
       throw error;
     }
   };
-  const first = tryRead({ sheetName: MAIN, findHeader: isMainHeader, anySheet: true, onWorkbook: (book) => (names = book.sheets.map((s) => s.name.trim())) });
+  const first = tryRead({ sheetName: MAIN, findHeader: isMainHeader, anySheet: true, dateColumnsFor: isLicenseUntil, onWorkbook: (book) => (names = book.sheets.map((s) => s.name.trim())) });
   if (names.includes(MAIN) && first && !isMainHeader(first.header)) throw unprocessable('IMPORT_COLUMNS', `「${MAIN}」认不出表头：第 1 行要有「供应商全称」「主体类型」（照模板，不要改列名）`);
   const named = names.includes(SETTLE) ? tryRead({ sheetName: SETTLE, findHeader: isSettleHeader }) : null;
   if (named && !isSettleHeader(named.header)) throw unprocessable('IMPORT_COLUMNS', `「${SETTLE}」认不出表头：第 1 行要有「供应商全称」「结算方式」（照模板，不要改列名）`);
@@ -239,6 +261,8 @@ interface Create {
   address: string;
   buyer: string;
   attachmentUrl: string;
+  /** 表里填了营业执照号码的：新建时一起登记 */
+  license: License | null;
   settle: Settle | null;
 }
 
@@ -343,9 +367,11 @@ interface Touch {
   main: Patch<MainField>;
   settle: Patch<SettleField>;
   bank: Bank | null;
+  /** 表里的营业执照档案里还没有（号码、有效期都一样的才算有）：选了更新就登记；now 是档案里最近登记的一张 */
+  license: { add: License; now: License | null } | null;
 }
 
-const hasChanges = (t: Touch) => Object.keys(t.main).length > 0 || Object.keys(t.settle).length > 0 || t.bank !== null;
+const hasChanges = (t: Touch) => Object.keys(t.main).length > 0 || Object.keys(t.settle).length > 0 || t.bank !== null || t.license !== null;
 
 function changesOf(t: Touch): SupplierProfileImportChange[] {
   const ex = t.existing;
@@ -353,6 +379,7 @@ function changesOf(t: Touch): SupplierProfileImportChange[] {
   for (const k of MAIN_FIELDS) if (k in t.main) out.push({ label: FIELD_LABELS[k], before: shown(k, ex[k]), after: shown(k, t.main[k]) });
   for (const k of SETTLE_FIELDS) if (k in t.settle) out.push({ label: FIELD_LABELS[k], before: shown(k, ex[k]), after: shown(k, t.settle[k]) });
   if (t.bank) out.push({ label: '收款账户', before: bankText(ex.bankPayee, ex.bankName, ex.bankAccount), after: bankText(t.bank.payee, t.bank.bankName, t.bank.account) });
+  if (t.license) out.push({ label: '营业执照', before: licenseText(t.license.now), after: `${licenseText(t.license.add)}（另登记一张，原来的不撤）` });
   return out;
 }
 
@@ -369,7 +396,7 @@ interface Plan {
   touched: Touch[];
 }
 
-async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
+async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<Plan> {
   const book = readBook(f);
   const issues: Plan['issues'] = [];
   const notices: string[] = [];
@@ -381,12 +408,21 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
   const byCredit = new Map(existing.filter((s) => s.creditCode !== '').map((s) => [s.creditCode, s]));
   const byName = new Map<string, Existing>();
   for (const s of existing) if (!byName.has(s.name)) byName.set(s.name, s);
+  // 档案里登记着（没撤下）的营业执照，按登记先后
+  const licensesOf = new Map<number, License[]>();
+  const licenseRows = await db<{ supplierId: number; licenseNo: string; validUntil: string | null }[]>`
+    SELECT supplier_id, license_no, valid_until::text AS valid_until FROM supplier_licenses WHERE kind = 'business' AND removed_at IS NULL ORDER BY id`;
+  for (const l of licenseRows) {
+    const id = Number(l.supplierId);
+    licensesOf.set(id, [...(licensesOf.get(id) ?? []), { no: l.licenseNo, validUntil: l.validUntil }]);
+  }
   const touched = new Map<number, Touch>();
 
   // ── 主档 ──
   const creates: Create[] = [];
   const lines: SupplierProfileImportLine[] = [];
   const startedPending: number[] = [];
+  const expiredLicense: number[] = [];
   let mainCount = 0;
   if (book.main) {
     const sheet = book.main;
@@ -452,6 +488,18 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
       if (status && !(SUPPLIER_TEMPLATE_STATUSES as readonly string[]).includes(status)) problems.push(`供应商状态「${status}」不在下拉里（待审核、启用、停用）`);
       const code = g('供应商编码');
       if (code.length > 16) problems.push(tooLong('供应商编码', 16));
+      const licenseNo = g(LICENSE_NO);
+      const untilText = g(LICENSE_UNTIL);
+      let license: License | null = null;
+      if (licenseNo) {
+        const validUntil = licenseUntil(untilText);
+        if (licenseNo.length > LICENSE_NO_MAX) problems.push(tooLong(LICENSE_NO, LICENSE_NO_MAX));
+        else if (validUntil === undefined) problems.push(`营业执照有效期至「${untilText}」看不懂：写成 2028-12-31 这样的日期，长期的写「长期」或空着`);
+        else {
+          license = { no: licenseNo, validUntil };
+          if (validUntil !== null && validUntil < today) expiredLicense.push(r.row);
+        }
+      } else if (untilText) problems.push('写了营业执照有效期，没写营业执照号码');
       const extras = MAIN_EXTRA.map((c) => [c, g(c)] as const).filter(([c, v]) => v !== '' && !(c === '供应商简称' && v === name));
       const note = [g('备注'), ...extras.map(([c, v]) => `${c.replace('供应商', '')}：${v}`)].filter(Boolean).join('；');
       if (note.length > NOTE_MAX) problems.push(`备注${extras.length ? '（连同简称、境外注册号、角色）' : ''}最多 ${NOTE_MAX} 个字`);
@@ -484,7 +532,7 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
         else match = { existing: named, matchedBy: '全称' };
       }
 
-      const base = { row: r.row, name, code, entityType: entityType ?? ('' as const), creditCode, contact, phone, settlement: false };
+      const base = { row: r.row, name, code, entityType: entityType ?? ('' as const), creditCode, contact, phone, license: license !== null, settlement: false };
       if (match) {
         const ex = match.existing;
         const prior = touched.get(ex.id);
@@ -512,7 +560,18 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
           if (other && other.id !== ex.id) problems.push(`全称改成「${main.name}」会与档案里的 ${other.code} 同名`);
         }
         if ((main.entityType ?? ex.entityType) === 'person' && (main.creditCode ?? ex.creditCode)) problems.push(`档案里 ${ex.code} 登记了统一社会信用代码，改成个人要先在档案里清掉`);
-        touched.set(ex.id, { existing: ex, matchedBy: match.matchedBy, mainRow: r.row, settleRow: prior?.settleRow ?? null, main, settle: prior?.settle ?? {}, bank: prior?.bank ?? null });
+        const known = licensesOf.get(ex.id) ?? [];
+        const addLicense = license && !known.some((l) => l.no === license.no && l.validUntil === license.validUntil) ? license : null;
+        touched.set(ex.id, {
+          existing: ex,
+          matchedBy: match.matchedBy,
+          mainRow: r.row,
+          settleRow: prior?.settleRow ?? null,
+          main,
+          settle: prior?.settle ?? {},
+          bank: prior?.bank ?? null,
+          license: addLicense ? { add: addLicense, now: known.at(-1) ?? null } : null,
+        });
         lines.push({ ...base, outcome: { kind: 'existing', supplierId: ex.id, existingCode: ex.code, existingName: ex.name, matchedBy: match.matchedBy, changed: false } });
         for (const message of problems) bad(r.row, message);
         continue;
@@ -539,10 +598,12 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
         address,
         buyer,
         attachmentUrl,
+        license,
         settle: null,
       });
     }
-    if (startedPending.length) notices.push(`第 ${startedPending.join('、')} 行写了「启用」：新建的供应商先「待审核」，在供应商档案里补登营业执照、负责人看过再准入`);
+    if (startedPending.length) notices.push(`第 ${startedPending.join('、')} 行写了「启用」：新建的供应商先「待审核」，负责人看过营业执照再准入`);
+    if (expiredLicense.length) notices.push(`第 ${expiredLicense.join('、')} 行的营业执照已经过期：照样登记，但负责人准入不了，要先换新证`);
   }
 
   // ── 结算资料 ──
@@ -650,6 +711,7 @@ async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
           main: prior?.main ?? {},
           settle: diff(ex, SETTLE_FIELDS, { payTerms, paymentDays, currency, invoiceTypes, settlementNote }),
           bank: bank && !sameBank ? bank : null,
+          license: prior?.license ?? null,
         });
       }
     }
@@ -700,7 +762,7 @@ function assertMainPermission(actor: Actor, p: Plan) {
 
 export async function previewSupplierProfileImport(deps: Deps, raw: unknown, actor: Actor): Promise<SupplierProfileImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, actor);
+  const p = await plan(deps.sql, f, actor, todayIn(deps.config.timezone));
   assertMainPermission(actor, p);
   return {
     fileName: f.fileName,
@@ -725,6 +787,8 @@ interface StoredResult {
   updated?: SupplierProfileImportResult['updated'];
   skipped: SupplierProfileImportResult['skipped'];
   settled: SupplierProfileImportResult['settled'];
+  /** 2026-12-10 模板加营业执照两列以后才有 */
+  licensed?: SupplierProfileImportResult['licensed'];
 }
 
 export async function getSupplierProfileImport(db: Db, importId: number): Promise<SupplierProfileImportResult> {
@@ -740,6 +804,7 @@ export async function getSupplierProfileImport(db: Db, importId: number): Promis
     updated: row.result.updated ?? [],
     skipped: row.result.skipped,
     settled: row.result.settled,
+    licensed: row.result.licensed ?? [],
     createdByName: row.createdByName,
     createdAt: row.createdAt,
   };
@@ -802,7 +867,7 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
     if (updateIds.length) await tx`SELECT id FROM suppliers WHERE id = ANY(${updateIds}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
     // 挡住这期间别人新建、改供应商（与旧的供应商导入同一把）：锁住以后再算一遍，查重、自动编号与版本核对都在锁里
     await tx`LOCK TABLE suppliers IN SHARE ROW EXCLUSIVE MODE`;
-    const p = await plan(tx, f, actor);
+    const p = await plan(tx, f, actor, todayIn(deps.config.timezone));
     assertMainPermission(actor, p);
     if (p.issues.length) throw unprocessable('IMPORT_INVALID', `有 ${p.issues.length} 处问题，整份没有写入：请按预览改好表再导`, { issues: p.issues.slice(0, 200) });
     const d = decide(p, f.choices);
@@ -815,6 +880,7 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
     const created: SupplierProfileImportResult['created'] = [];
     const createdIds: number[] = [];
     const settled: SupplierProfileImportResult['settled'] = [];
+    const licensed: SupplierProfileImportResult['licensed'] = [];
     for (const c of p.creates) {
       const code = c.code || `${SUPPLIER_AUTO_CODE_PREFIX}${String(next++).padStart(3, '0')}`;
       const s = c.settle;
@@ -834,6 +900,10 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
       createdIds.push(Number(row!.id));
       if (s) settled.push({ row: s.row, code, name: c.name, bank: !!bank });
       if (bank) await bankAudit(tx, actor, row!.id, bank, '', owner, ip);
+      if (c.license) {
+        await registerLicense(tx, actor, Number(row!.id), c.name, c.license, ip);
+        licensed.push({ row: c.row, code, name: c.name });
+      }
     }
 
     // 选了更新的已有供应商：表里填了、与档案不一样的几项按表改（空着的不改）；收款账户照 CW28 记成导入的人改的、待另一人复核
@@ -858,16 +928,20 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
         action: 'inventory_master_saved',
         targetType: 'supplier',
         targetId: ex.id,
-        detail: { via: 'supplier_import', changes: changes.filter((c) => c.label !== '收款账户') },
+        detail: { via: 'supplier_import', changes: changes.filter((c) => c.label !== '收款账户' && c.label !== '营业执照') },
         ip,
       });
       if (bank) await bankAudit(tx, actor, ex.id, bank, ex.bankAccount, owner, ip);
+      if (t.license) {
+        await registerLicense(tx, actor, ex.id, t.main.name ?? ex.name, t.license.add, ip);
+        licensed.push({ row: t.mainRow ?? 0, code: ex.code, name: t.main.name ?? ex.name });
+      }
     }
     const skipped: SupplierProfileImportResult['skipped'] = [
       ...d.same.map((t) => ({ row: t.mainRow ?? t.settleRow ?? 0, code: t.existing.code, name: t.existing.name, reason: '资料与档案一样' })),
       ...d.keep.map((t) => ({ row: t.mainRow ?? t.settleRow ?? 0, code: t.existing.code, name: t.existing.name, reason: '选了不更新' })),
     ].sort((x, y) => x.row - y.row);
-    const result: StoredResult = { template: 'supplier_profile', created, updated, skipped, settled: settled.sort((x, y) => x.row - y.row) };
+    const result: StoredResult = { template: 'supplier_profile', created, updated, skipped, settled: settled.sort((x, y) => x.row - y.row), licensed: licensed.sort((x, y) => x.row - y.row) };
     const [rec] = await tx<{ id: number }[]>`
       INSERT INTO erp_imports (kind, file_name, file_sha256, row_count, total_cents, created_by, result)
       VALUES (${KIND}, ${f.fileName}, ${sha256}, ${p.mainCount + p.settleCount}, 0, ${actor.id}, ${tx.json(result as never)})
@@ -890,6 +964,7 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
         skipped: skipped.length,
         settled: settled.map((s) => s.code),
         bankChanged: settled.filter((s) => s.bank).length,
+        licensed: licensed.map((l) => l.code),
         sha256,
       },
       ip,
@@ -897,6 +972,22 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
     return { id: importId, replayed: false };
   });
   return { import: await getSupplierProfileImport(deps.sql, r.id), replayed: r.replayed };
+}
+
+/** 登记营业执照：与档案里「补登 / 换证」同一张表、同一种审计（op 记成 import）；供应商一行已锁（选了更新的）或是这次新建的 */
+async function registerLicense(tx: Db, actor: Actor, supplierId: number, supplierName: string, l: License, ip?: string) {
+  const [row] = await tx<{ id: number }[]>`
+    INSERT INTO supplier_licenses (supplier_id, kind, name, license_no, valid_until, added_by)
+    VALUES (${supplierId}, 'business', '', ${l.no}, ${l.validUntil}, ${actor.id})
+    RETURNING id`;
+  await writeAudit(tx, {
+    staffId: actor.id,
+    action: 'supplier_license',
+    targetType: 'supplier',
+    targetId: supplierId,
+    detail: { op: 'import', supplier: supplierName, licenseId: row!.id, kind: 'business', licenseNo: l.no, validUntil: l.validUntil },
+    ip,
+  });
 }
 
 /** 收款账户改了：与「收款账户」接口同一种审计（只记后四位） */
@@ -919,7 +1010,7 @@ export function supplierProfileTemplate(): Buffer {
   const last = SUPPLIER_IMPORT_MAX_ROWS + 1;
   const main: WbSheet = {
     name: MAIN,
-    widths: [28, 14, 23, 21, 12, 18, 16, 16, 26, 23, 27, 17, 25, 16, 16, 27],
+    widths: [28, 14, 23, 21, 12, 18, 16, 16, 26, 23, 27, 17, 25, 16, 16, 27, 23, 18],
     freezeRows: 1,
     active: true,
     rows: [head(SUPPLIER_TEMPLATE_MAIN_COLUMNS, [...SUPPLIER_TEMPLATE_MAIN_REQUIRED, '统一社会信用代码'])],
@@ -929,8 +1020,10 @@ export function supplierProfileTemplate(): Buffer {
       { sqref: `D2:D${last}`, promptTitle: '供货品类', prompt: '多个品类用顿号分隔' },
       { sqref: `G2:G${last}`, promptTitle: '适用门店', prompt: '如「宝安店」，多个门店用顿号分隔' },
       { sqref: `H2:H${last}`, list: Object.values(SUPPLY_MODE_LABELS), error: '请从下拉里选供货方式' },
-      { sqref: `N2:N${last}`, list: [...SUPPLIER_TEMPLATE_STATUSES], promptTitle: '供应商状态', prompt: '导入后一律先「待审核」，补登营业执照、负责人准入后启用', error: '请从下拉里选状态' },
+      { sqref: `N2:N${last}`, list: [...SUPPLIER_TEMPLATE_STATUSES], promptTitle: '供应商状态', prompt: '导入后一律先「待审核」，负责人看过营业执照、准入后启用', error: '请从下拉里选状态' },
       { sqref: `O2:O${last}`, promptTitle: '供应商编码', prompt: '已有编码的沿用；新供应商空着，导入时按 S + 流水号编' },
+      { sqref: `Q2:Q${last}`, promptTitle: '营业执照号码', prompt: '一般就是统一社会信用代码；填了导入时直接登记营业执照，负责人可以直接准入' },
+      { sqref: `R2:R${last}`, promptTitle: '营业执照有效期至', prompt: '如 2028-12-31；长期的写「长期」或空着' },
     ],
   };
   const settle: WbSheet = {
@@ -958,10 +1051,17 @@ export function supplierProfileTemplate(): Buffer {
     [MAIN, '联系邮箱', '选填', '业务邮箱。'],
     [MAIN, '所在地及地址', '选填', '国家或地区、省市和地址。'],
     [MAIN, '我方采购负责人', '选填', '我方对接采购或供应链 BP。'],
-    [MAIN, '资质附件链接', '选填', '以 http:// 或 https:// 开头的内部附件链接。营业执照还要在供应商档案的「补登 / 换证」里登记，负责人才能准入。'],
+    [MAIN, '资质附件链接', '选填', '以 http:// 或 https:// 开头的内部附件链接。'],
     [MAIN, '供应商状态', '选填', '导入后一律先「待审核」；写「停用」的建成停用。'],
     [MAIN, '供应商编码', '已有的沿用', '新供应商空着，导入时按 S + 流水号编。'],
     [MAIN, '备注', '选填', '最多 200 个字。表里加了「供应商简称」「境外注册号」「供应商角色」列的，一起记进备注。'],
+    [
+      MAIN,
+      '营业执照号码',
+      '选填（准入要有）',
+      '一般就是统一社会信用代码。填了导入时直接登记营业执照，负责人可以直接批量准入；没填的要在供应商档案的「补登 / 换证」里登记。照片、扫描件还在档案里上传。',
+    ],
+    [MAIN, '营业执照有效期至', '填了号码时填写', '如 2028-12-31；长期的写「长期」或空着。已经过期的照样登记，但准入不了。档案里已有的，号码或有效期不一样的另登记一张（原来的不撤）。'],
     [SETTLE, '供应商全称', '必填', '与主档一字不差；档案里已有的供应商也可以只交这张表（预览时选要不要按表更新）。'],
     [SETTLE, '供应商编码', '已分配时填写', '填了按编码对；没填按全称对。'],
     [SETTLE, '结算方式', '按合同填写', '选下拉项。预付、货到付款记成现付，月结、其他记成挂账。'],

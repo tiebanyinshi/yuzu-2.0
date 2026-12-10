@@ -4,13 +4,17 @@
 //   · 物资编码总表 / SKU 编码清单（标题在上、第一列空着，表头「SCM物品编号、物品名称、单位、采购状态、物资大类、物资子类、使用对象……」）。
 // 表头按别名认（全角半角括号、斜杠、空格不计较），在每张工作表的前 12 行里找「编码 + 名称」都有的那一行；
 // 有「物资大类 / 物资子类」的按 SCM 格式读：分类 = 大类/子类，备注拼上使用对象、采购状态、区域、用途，编码是 10 位数字（Excel 吃掉了前面的 0 就补回来）。
+// 店主 2026-12-10（docs/ERP_SUPPLY_1209.md 第 14 节）：SKU 维护与物料档案合一，编码列的表头可能是 SCM 编码、商品编码、货号……都认；
+// 表里有两列以上像编码的，列出来让导入的人定哪一列当 SKU 编码（就是物料编码）、哪一列记原编码或条形码、哪一列不导。
 // 只做纯函数，不碰数据库。
+
+import type { MaterialCodeChoice, MaterialCodeColumn, MaterialCodeRole } from '@shared/inventory';
 
 /** 规范名 → 表头里可能的写法 */
 const ALIASES: Record<string, string[]> = {
-  编码: ['编码', '新物品编号', 'SCM物品编号', '物品编号', '物料编码', 'SCM编码'],
-  原编码: ['原物品编号', '原编码', '原物料编码'],
-  名称: ['名称', '物品名称', '物料名称', '商品名称'],
+  编码: ['编码', '新物品编号', 'SCM物品编号', 'SCM编码', 'SCM编号', '物品编号', '物品编码', '物料编码', '物料编号', 'SKU编码', 'SKU编号', '商品编码', '商品编号', '存货编码', '存货编号', '货号'],
+  原编码: ['原物品编号', '原编码', '原物料编码', '旧编码', '旧物品编号'],
+  名称: ['名称', '物品名称', '物料名称', '商品名称', 'SKU名称', '存货名称', '品名'],
   库存单位: ['库存单位', '单位'],
   '参考价（元）': ['参考价（元）', '参考价', '年采购单价', '采购单价', '单价'],
   大类: ['物资大类', '大类'],
@@ -27,7 +31,7 @@ const ALIASES: Record<string, string[]> = {
   换算: ['换算'],
   默认供应商编码: ['默认供应商编码'],
   低库存提醒: ['低库存提醒'],
-  条形码: ['条形码'],
+  条形码: ['条形码', '条码', '商品条码', '条码号'],
   库位: ['库位'],
   管效期: ['管效期'],
   保质期天数: ['保质期天数'],
@@ -60,8 +64,49 @@ export interface MaterialSheetFormat {
   has: (name: string) => boolean;
 }
 
-/** 认表头：每个规范名取别名表里最靠前、文件里有的那一列（「新物品编号」比「原物品编号」先认作编码） */
-export function materialFormat(header: string[]): MaterialSheetFormat {
+/** 编码列的三种用途对应的规范名 */
+const ROLE_NAME: Record<MaterialCodeRole, string> = { code: '编码', oldCode: '原编码', barcode: '条形码' };
+
+/** 表头里像编码的列：按名字猜用途（SKU 编码、原编码、条形码），按列的先后排 */
+export function codeColumns(header: string[], rows: { cells: string[] }[] = []): MaterialCodeColumn[] {
+  const out: MaterialCodeColumn[] = [];
+  header.forEach((h, index) => {
+    const n = normHeader(h);
+    const suggested = (Object.keys(ROLE_NAME) as MaterialCodeRole[]).find((role) => NORM_ALIASES[ROLE_NAME[role]]!.includes(n));
+    if (!suggested) return;
+    const samples = rows
+      .map((r) => (r.cells[index] ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    out.push({ index, header: h.trim(), samples, suggested });
+  });
+  return out;
+}
+
+/** 两列以上都像 SKU 编码：要导入的人选（「新物品编号 + 原物品编号」这种按名字分得清的不算） */
+export const codeChoiceNeeded = (cols: MaterialCodeColumn[]) => cols.filter((c) => c.suggested === 'code').length > 1;
+
+/** 按名字猜的用途：SKU 编码取第一列像编码的，原编码、条形码各取第一列 */
+export function suggestedChoice(cols: MaterialCodeColumn[]): MaterialCodeChoice | null {
+  const first = (role: MaterialCodeRole) => cols.find((c) => c.suggested === role)?.index ?? null;
+  const code = first('code');
+  return code === null ? null : { code, oldCode: first('oldCode'), barcode: first('barcode') };
+}
+
+/** 导入的人选的用途核一遍：都要是表里像编码的列、一列只能一种用途；不对返回原因 */
+export function choiceProblem(cols: MaterialCodeColumn[], choice: MaterialCodeChoice): string | null {
+  const ok = new Set(cols.map((c) => c.index));
+  const picked = [choice.code, choice.oldCode, choice.barcode].filter((i): i is number => i !== null);
+  if (picked.some((i) => !ok.has(i))) return '选的列不是表里的编码列，请重新预览';
+  if (new Set(picked).size !== picked.length) return '同一列只能选一种用途';
+  return null;
+}
+
+/**
+ * 认表头：每个规范名取别名表里最靠前、文件里有的那一列（「新物品编号」比「原物品编号」先认作编码）；
+ * 给了 choice（导入的人选的编码列用途）的，编码、原编码、条形码三列照它，没选的那两种不导
+ */
+export function materialFormat(header: string[], choice?: MaterialCodeChoice | null): MaterialSheetFormat {
   const normed = header.map(normHeader);
   const col = new Map<string, number>();
   for (const [name, aliases] of Object.entries(NORM_ALIASES)) {
@@ -71,6 +116,13 @@ export function materialFormat(header: string[]): MaterialSheetFormat {
         col.set(name, i);
         break;
       }
+    }
+  }
+  if (choice) {
+    for (const role of Object.keys(ROLE_NAME) as MaterialCodeRole[]) {
+      const i = choice[role];
+      if (i === null) col.delete(ROLE_NAME[role]);
+      else col.set(ROLE_NAME[role], i);
     }
   }
   const kind = col.has('大类') || col.has('子类') ? 'scm' : 'plain';

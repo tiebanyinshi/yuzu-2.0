@@ -56,7 +56,11 @@ function coreOf(f: Form): ShopSkuCore | string {
   return { priceCents, taxRateBp: Number(f.taxRateBp), moqMilli, freightCents, validUntil: f.validUntil, storeIds: f.storeIds };
 }
 
-export function SkuAdmin({ catalog }: { catalog: ShopCatalog }) {
+/**
+ * material：只看这一样东西的报价（店主 2026-12-10 SKU 维护与物料档案合一：从「物品资料」点某一样的报价过来，docs/ERP_SUPPLY_1209.md 第 14 节）；
+ * 新建时预先选好这样物料
+ */
+export function SkuAdmin({ catalog, material, onClearMaterial }: { catalog: ShopCatalog; material?: { id: number; name: string } | null; onClearMaterial?: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: key, queryFn: () => api.get<ShopSku[]>('/api/erp/shop/skus') });
@@ -79,6 +83,7 @@ export function SkuAdmin({ catalog }: { catalog: ShopCatalog }) {
   };
   if (q.isPending) return <Skeleton className="h-64" />;
   if (q.error) return <LoadFailed title="SKU 没有取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} />;
+  const rows = material ? q.data.filter((s) => s.material.id === material.id) : q.data;
   return (
     <div className="space-y-3" data-testid="shop-skus">
       {catalog.me.canManageSku && <ErpPendingPanel types={['mall_sku_import']} className="space-y-2" onFound={() => void qc.invalidateQueries({ queryKey: ['shop'] })} />}
@@ -91,13 +96,24 @@ export function SkuAdmin({ catalog }: { catalog: ShopCatalog }) {
             <SkuImportButton />
           </>
         )}
-        <span className="text-[12.5px] text-ink-3">一个 SKU 只挂一个物料；同一物料可以挂几家供应商。上架要另一位有「采购规则」权限的同事审核。</span>
+        <span className="text-[12.5px] text-ink-3">一样东西可以挂几家供应商的报价，每条报价一个报价编码。上架要另一位有「采购规则」权限的同事审核。</span>
       </div>
-      {q.data.length === 0 ? (
-        <Card className="p-8 text-center text-[13.5px] text-ink-3">还没有 SKU：新建一条，审核上架以后部门就能在商城里选到。</Card>
+      {material && (
+        <Notice tone="info" title={`只看「${material.name}」的报价（${rows.length} 条）`}>
+          {onClearMaterial && (
+            <Button size="sm" variant="ghost" onClick={onClearMaterial} data-testid="shop-sku-material-clear">
+              看全部报价
+            </Button>
+          )}
+        </Notice>
+      )}
+      {rows.length === 0 ? (
+        <Card className="p-8 text-center text-[13.5px] text-ink-3">
+          {material ? '这样东西还没有报价：新建一条，审核上架以后部门就能在商城里选到。' : '还没有 SKU：新建一条，审核上架以后部门就能在商城里选到。'}
+        </Card>
       ) : (
         <Card className="divide-y divide-line">
-          {q.data.map((s) => (
+          {rows.map((s) => (
             <div key={s.id} className="space-y-2 p-4" data-testid={`shop-sku-${s.id}`}>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-bold text-ink">{s.material.name}</span>
@@ -195,7 +211,7 @@ export function SkuAdmin({ catalog }: { catalog: ShopCatalog }) {
           ))}
         </Card>
       )}
-      {editing && <SkuDialog catalog={catalog} sku={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && <SkuDialog catalog={catalog} sku={editing === 'new' ? null : editing} materialId={material?.id ?? null} onClose={() => setEditing(null)} />}
       {changing && <ChangeDialog catalog={catalog} sku={changing} onClose={() => setChanging(null)} />}
     </div>
   );
@@ -244,10 +260,10 @@ function CoreFields({ f, set }: { f: Form; set: (f: Form) => void }) {
   );
 }
 
-function SkuDialog({ catalog, sku, onClose }: { catalog: ShopCatalog; sku: ShopSku | null; onClose: () => void }) {
+function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog; sku: ShopSku | null; materialId: number | null; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [f, setF] = useState<Form>(sku ? fromSku(sku) : blank);
+  const [f, setF] = useState<Form>(sku ? fromSku(sku) : { ...blank, materialId: materialId ? String(materialId) : '' });
   const [busy, setBusy] = useState(false);
   // 选物料、供应商用商城自己的接口（只有「采购管理」的人也能取，Codex 审查）；取不回来显示原因与重试，不当成空的
   const master = useQuery({

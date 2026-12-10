@@ -1,5 +1,5 @@
 // 库存预警记录（8.3.16 ERP V1.1 FR-09）：总仓结存低于物料的「低库存提醒线」时记一条，回到提醒线以上自动解除。
-// 每样物料的提醒线与提醒时间（实时 / 每天固定时间）在「信息管理 → 物料档案」里设。只读。
+// 每样物料的提醒线与提醒时间（实时 / 每天固定时间）在「信息管理 → SKU 维护」里设。只读。
 
 import { useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -37,7 +37,7 @@ export function AlertsTab() {
     <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 md:px-7" data-testid="alerts-tab">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-[15px] font-bold">库存预警</h2>
-        <span className="text-[12.5px] text-ink-3">总仓结存低于物料的提醒线时记一条，回到提醒线以上自动解除；提醒线与提醒时间在「信息管理 → 物料档案」里设</span>
+        <span className="text-[12.5px] text-ink-3">总仓结存低于物料的提醒线时记一条，回到提醒线以上自动解除；提醒线与提醒时间在「信息管理 → SKU 维护」里设</span>
         <Segmented<Status>
           size="sm"
           className="ml-auto"

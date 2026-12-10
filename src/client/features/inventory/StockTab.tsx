@@ -326,7 +326,7 @@ export function StockTab() {
             <EmptyState
               art="leaf"
               title="还没有受管物料"
-              description={can('inventory.master') ? '先在「信息管理 → 物料档案」里建立物料，再录入期初库存。' : '请采购经办或店主先建立物料档案。'}
+              description={can('inventory.master') ? '先在「信息管理 → SKU 维护」里建立物料，再录入期初库存。' : '请采购经办或店主先建立物料档案。'}
               action={
                 can('inventory.master') && (
                   <Button variant="primary" onClick={() => navigate(MATERIAL_ARCHIVE_PATH)}>

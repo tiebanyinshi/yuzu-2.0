@@ -111,9 +111,9 @@ test.describe('采购商城', () => {
     await page.getByTestId('shop-custom-submit').click();
     await expect(page.getByTestId('shop-request-detail')).toContainText(`E2E 定制物品 ${stamp}`, { timeout: 20_000 });
 
-    // SKU 维护：店主 2026-12-10 起在「信息管理」（商城的页签里没有了）；店主看得到
+    // SKU 维护：店主 2026-12-10 起在「信息管理」（商城的页签里没有了），报价是「SKU 维护」里的「供应商报价」；店主看得到
     await page.goto('/erp/info');
-    await page.getByTestId('info-tab-skus').click();
+    await page.getByRole('radiogroup', { name: 'SKU 维护的视图' }).getByRole('radio', { name: '供应商报价' }).click();
     await expect(page.getByTestId(`shop-sku-${skuIds[0]}`)).toContainText('已上架');
     // 用完停掉，免得重复执行时清单里报价越来越多
     for (const id of skuIds) await page.request.post(`/api/erp/shop/skus/${id}/disable`, { data: {} });
@@ -155,9 +155,9 @@ test.describe('采购商城', () => {
     await page.request.put(`/api/erp/shop/materials/${id}/images`, { data: { imageIds: [], expectedImageIds: item!.material.imageIds, clientKey: crypto.randomUUID() } });
     // 旧地址跳到物料档案
     await page.goto('/erp/shop/materials');
-    // 物料档案 2026-12-09 挪进「信息管理」（需求 4），是那里的第一个页签
+    // 物料档案 2026-12-09 挪进「信息管理」（需求 4），2026-12-10 并进第一个页签「SKU 维护」的物品资料
     await expect(page).toHaveURL(/\/erp\/info$/);
-    await page.getByLabel('搜索物料档案').fill(item!.material.code);
+    await page.getByLabel('搜索物品资料').fill(item!.material.code);
     await page.getByText(item!.material.name, { exact: true }).first().click();
     const box = page.getByTestId('shop-mat-images');
     await expect(box).toContainText('商品图');
