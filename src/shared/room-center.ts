@@ -90,6 +90,11 @@ export const DEFAULT_ROOM_CATEGORIES: { name: string; source: RoomSource; busine
   { name: '客房', source: 'hotel', businessTypes: ['客房'], sortOrder: 70 },
 ];
 
+/** 按默认建房型时：已经设成台位的业态不进房型（一种业态只能是房间或台位，店主 2026-12-10），一种都不剩的房型不建 */
+export function defaultCategoriesWithout(tableTypes: readonly string[]): typeof DEFAULT_ROOM_CATEGORIES {
+  return DEFAULT_ROOM_CATEGORIES.map((d) => ({ ...d, businessTypes: d.businessTypes.filter((t) => !tableTypes.includes(t)) })).filter((d) => d.businessTypes.length > 0);
+}
+
 /**
  * 没归到任何房型的空间：卡片的 categoryKey 写这个。店主 2026-12-10 起不再出「其他」页签（只在「全部」里），
  * 后台房型那里列出这些业态、就地归到一个房型

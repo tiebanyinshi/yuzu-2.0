@@ -15,7 +15,7 @@ import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import {
   categoryProblem,
-  DEFAULT_ROOM_CATEGORIES,
+  defaultCategoriesWithout,
   EMPTY_ROOM_COUNTS,
   MAX_CATEGORY_GROUP,
   MAX_CATEGORY_NAME,
@@ -323,7 +323,9 @@ async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<Room
     await lockCategories(tx);
     if ((await loadCategories(tx)).length > 0) throw conflict('CATEGORY_EXISTS', '已经有房型了，不用再按默认的建；要改直接改现有的');
     const at = ctx.at ?? new Date();
-    for (const d of DEFAULT_ROOM_CATEGORIES) {
+    // 一种业态只能是房间或台位（店主 2026-12-10）：已经设成台位的业态不进默认房型
+    const defaults = defaultCategoriesWithout((await loadUsageRules(tx)).leisureTypes ?? []);
+    for (const d of defaults) {
       await tx`
         INSERT INTO room_categories (name, source, business_types, sort_order, created_by, created_at, updated_by, updated_at)
         VALUES (${d.name}, ${d.source}, ${d.businessTypes}, ${d.sortOrder}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})`;
@@ -332,7 +334,7 @@ async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<Room
       staffId: ctx.actor.id,
       action: 'room_category',
       targetType: 'room_category',
-      detail: { change: 'defaults', names: DEFAULT_ROOM_CATEGORIES.map((d) => d.name) },
+      detail: { change: 'defaults', names: defaults.map((d) => d.name) },
       ip: ctx.ip,
     });
   });

@@ -2,7 +2,7 @@
 // 板块 → 大类（两个以上房型才有）→ 房型 → 房间；休闲娱乐下「台位 → 业态 → 台位」；没归到房型的、停用的房型；搜索、方向键的顺序、台位能不能设。
 
 import { describe, expect, it } from 'vitest';
-import type { RoomCategoriesAdmin, RoomCategory } from '../src/shared/room-center';
+import { DEFAULT_ROOM_CATEGORIES, defaultCategoriesWithout, type RoomCategoriesAdmin, type RoomCategory } from '../src/shared/room-center';
 import { buildRoomTree, categoriesFor, filterRoomTree, roomTreePath, tableTypeChoices, tableTypeProblem, visibleRoomTree, type RoomTreeNode, type TreeSpace } from '../src/shared/room-tree';
 
 const cat = (id: number, name: string, patch: Partial<RoomCategory> = {}): RoomCategory => ({
@@ -179,5 +179,16 @@ describe('台位能不能设、房间能归到哪些房型', () => {
   it('在用、不是客房那一类、来源与业态对得上的房型', () => {
     expect(categoriesFor(admin, admin.spaces[0]!).map((c) => c.name)).toEqual(['按摩中式房', '按摩泰式房', '足浴房']);
     expect(categoriesFor(admin, admin.spaces.find((s) => s.code === 'G301')!).map((c) => c.name)).toEqual(['派对房', 'VIP 房']);
+  });
+});
+
+describe('按默认建房型', () => {
+  it('已经设成台位的业态不进默认房型，一种都不剩的房型不建；没有台位时与默认一样', () => {
+    expect(defaultCategoriesWithout([])).toEqual(DEFAULT_ROOM_CATEGORIES);
+    const d = defaultCategoriesWithout(['派对房', '娱乐室', '台球']);
+    expect(d.map((c) => c.name)).not.toContain('派对房');
+    expect(d.map((c) => c.name)).not.toContain('娱乐室');
+    expect(d.flatMap((c) => c.businessTypes)).not.toContain('派对房');
+    expect(defaultCategoriesWithout(['踩背']).find((c) => c.name === '按摩房')!.businessTypes).toEqual(['按摩', '头疗']);
   });
 });
