@@ -13,6 +13,7 @@ import { categoriesFor, tableTypeChoices, tableTypeProblem, type RoomTreeNode, t
 import { MAX_BUSINESS_TYPE, MAX_SPACE_CODE, SPACE_ALIAS_LABELS, SPACE_CODE_RE, type Space, type SpaceLedger } from '@shared/spaces';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { composing } from '../../lib/keymap';
+import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -428,6 +429,8 @@ function CategoryPanel({ d, node, open, onSelect, onSaved }: PanelProps & { node
 
 function TablesPanel({ d, node, onSelect, onSaved }: PanelProps & { node: NodeOf<'tables'> }) {
   const { busy, error, run } = useRun();
+  // 哪些业态算台位改的是「开单即占用」规则：与「客房规则」那张卡一样只给能改经营规则的岗位（接口同一条权限）
+  const editable = useCan()('settings.manage');
   const [picked, setPicked] = useState<string[]>(d.tableTypes);
   const [extra, setExtra] = useState('');
   const choices = tableTypeChoices(d);
@@ -454,7 +457,7 @@ function TablesPanel({ d, node, onSelect, onSaved }: PanelProps & { node: NodeOf
               <button
                 type="button"
                 aria-pressed={on}
-                disabled={busy !== null || (!on && c.blocked !== null)}
+                disabled={!editable || busy !== null || (!on && c.blocked !== null)}
                 onClick={() => setPicked(on ? picked.filter((t) => t !== c.type) : [...picked, c.type])}
                 className={cn(
                   'tap relative flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-[14px] disabled:opacity-60',
@@ -470,41 +473,47 @@ function TablesPanel({ d, node, onSelect, onSaved }: PanelProps & { node: NodeOf
           );
         })}
       </ul>
-      <Field label="加一种（空间台账里还没有的）" htmlFor="room-tree-tables-extra" hint={typedProblem ?? `最多 ${MAX_BUSINESS_TYPE} 个字；加上以后在它下面「批量建台位」`}>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            id="room-tree-tables-extra"
-            fullWidth={false}
-            className="w-48"
-            value={extra}
-            maxLength={MAX_BUSINESS_TYPE}
-            onChange={(e) => setExtra(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !composing(e)) add();
-            }}
-            data-testid="room-tree-tables-extra"
-          />
-          <Button variant="ghost" disabled={!typed || !!typedProblem} onClick={add} data-testid="room-tree-tables-add">
-            加上
-          </Button>
-        </div>
-      </Field>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="secondary"
-          loading={busy === 'tables'}
-          disabled={!changed}
-          onClick={() => void run('tables', async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: picked }), 'tables'), '台位的业态已保存')}
-          data-testid="room-tree-tables-save"
-        >
-          保存
-        </Button>
-        {changed && (
-          <Button variant="ghost" disabled={busy !== null} onClick={() => setPicked(d.tableTypes)}>
-            不改了
-          </Button>
-        )}
-      </div>
+      {editable ? (
+        <>
+          <Field label="加一种（空间台账里还没有的）" htmlFor="room-tree-tables-extra" hint={typedProblem ?? `最多 ${MAX_BUSINESS_TYPE} 个字；加上以后在它下面「批量建台位」`}>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="room-tree-tables-extra"
+                fullWidth={false}
+                className="w-48"
+                value={extra}
+                maxLength={MAX_BUSINESS_TYPE}
+                onChange={(e) => setExtra(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !composing(e)) add();
+                }}
+                data-testid="room-tree-tables-extra"
+              />
+              <Button variant="ghost" disabled={!typed || !!typedProblem} onClick={add} data-testid="room-tree-tables-add">
+                加上
+              </Button>
+            </div>
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              loading={busy === 'tables'}
+              disabled={!changed}
+              onClick={() => void run('tables', async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: picked }), 'tables'), '台位的业态已保存')}
+              data-testid="room-tree-tables-save"
+            >
+              保存
+            </Button>
+            {changed && (
+              <Button variant="ghost" disabled={busy !== null} onClick={() => setPicked(d.tableTypes)}>
+                不改了
+              </Button>
+            )}
+          </div>
+        </>
+      ) : (
+        <p className="text-[13px] text-ink-3">哪些业态算台位改的是经营规则，只有能改经营规则的岗位能改；批量建台位、改显示名可以在下面每种业态里做。</p>
+      )}
       <ChildList title="业态" nodes={node.children} onSelect={onSelect} empty="还没有业态算台位：在上面点选，保存。" />
     </Panel>
   );
@@ -512,6 +521,7 @@ function TablesPanel({ d, node, onSelect, onSaved }: PanelProps & { node: NodeOf
 
 function TableTypePanel({ d, node, open, onSelect, onSaved }: PanelProps & { node: NodeOf<'tableType'> }) {
   const { busy, error, run } = useRun();
+  const editable = useCan()('settings.manage');
   const [removing, setRemoving] = useState(false);
   const spaceIds = node.children.flatMap((n) => (n.kind === 'space' ? [n.space.spaceId] : []));
   const remove = async () => {
@@ -540,9 +550,11 @@ function TableTypePanel({ d, node, open, onSelect, onSaved }: PanelProps & { nod
           <Button variant="ghost" disabled={spaceIds.length === 0} onClick={() => open({ kind: 'names', name: node.type, spaceIds })}>
             台位显示名
           </Button>
-          <Button variant="ghost" disabled={busy !== null} onClick={() => setRemoving(true)} data-testid={`room-tree-table-remove-${node.type}`}>
-            不再算台位
-          </Button>
+          {editable && (
+            <Button variant="ghost" disabled={busy !== null} onClick={() => setRemoving(true)} data-testid={`room-tree-table-remove-${node.type}`}>
+              不再算台位
+            </Button>
+          )}
         </>
       }
     >
