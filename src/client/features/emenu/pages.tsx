@@ -10,7 +10,7 @@ import { COVER_RING_PATH, COVER_RING_VIEWBOX } from './coverRing';
 import { PlusDot } from './icons';
 import { designPoint, FadeImg } from './motion';
 import { BIG, box, useBig, ZoomAt } from './stage';
-import { EMENU_PLUS_GAP, partOf, type EmenuPlusKind, type ResolvedPart } from '@shared/studio';
+import { EMENU_PLUS_GAP, partOf, slotScale, type EmenuPlusKind, type ResolvedPart } from '@shared/studio';
 import { EmenuPageKey, inkCss, shadeCss, useDishState, useSlotPos, useSlots, type ResolvedSlot } from './templates';
 import { Part, textStyle } from './parts';
 import { imageCrop } from '../../studio-render/StudioNodes';
@@ -489,7 +489,8 @@ function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: numb
   const en = useLang() === 'en' && !!titleEn;
   // 放大的一档：整块绕中文第一个字的左上角放大（x、y 由各版面另给）
   const large = useBig();
-  const k = large ? BIG.row : 1;
+  // 工作台里整块拉大拉小过（8.4.x）：再乘上放大的倍数
+  const k = (large ? BIG.row : 1) * (cfg ? slotScale(cfg, large ? 'big' : 'design') : 1);
   const pp = partsOf(slot, cfg, large);
   const zh = pp.ov('zh');
   const enOv = pp.ov('en');
@@ -585,48 +586,56 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   // 封面标题：设计稿里中文在 (37.4, 218.5)；英文为主的两行跟着一起挪
   const t = slot('title');
   const tp = pos(t);
-  const dx = tp.x - t.def.x;
-  const dy = tp.y - t.def.y;
   // 大标题、副标题的字（8.4.x）：字号、字重、字距、颜色在工作台里改；位置跟着整块
   const large = useBig();
   const pp = partsOf('title', t, large);
   const main = pp.ov('main');
   const sub = pp.ov('sub');
   const z = t.zIndex !== undefined ? { zIndex: t.zIndex } : {};
+  // 工作台里整块拉大拉小过（8.4.x）：两行绕标题框的左上角一起放大；没改过时 k 是 1，与原来逐像素一样
+  const k = slotScale(t, large ? 'big' : 'design');
   return (
     <>
-      {t.hidden ? null : title.mainEn ? (
-        <>
-          <div
-            className="em-en"
-            style={textStyle({ ...box(38.6 + dx, 222.5 + dy), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em', ...z }, main)}
-            data-testid="emenu-cover-title"
-            data-studio-slot="title"
-            data-studio-part="title/main"
-          >
-            <span style={{ position: 'relative' }}>
-              {title.main}
-              <CoverDot en />
-            </span>
-          </div>
-          {!sub?.hidden && (
-            <div style={textStyle({ ...box(40 + dx, 274 + dy), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap', ...z }, sub)} data-studio-slot="title" data-studio-part="title/sub">
-              {title.sub}
+      {t.hidden ? null : (
+        <ZoomAt x={tp.x} y={tp.y} k={k} style={z}>
+          {title.mainEn ? (
+            <>
+              <div
+                className="em-en"
+                style={textStyle({ ...box(38.6 - t.def.x, 222.5 - t.def.y), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em', ...z }, main)}
+                data-testid="emenu-cover-title"
+                data-studio-slot="title"
+                data-studio-part="title/main"
+              >
+                <span style={{ position: 'relative' }}>
+                  {title.main}
+                  <CoverDot en />
+                </span>
+              </div>
+              {!sub?.hidden && (
+                <div
+                  style={textStyle({ ...box(40 - t.def.x, 274 - t.def.y), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap', ...z }, sub)}
+                  data-studio-slot="title"
+                  data-studio-part="title/sub"
+                >
+                  {title.sub}
+                </div>
+              )}
+            </>
+          ) : (
+            <div
+              style={textStyle({ ...box(0, 0), fontSize: 48, lineHeight: '48px', whiteSpace: 'nowrap', ...z }, main)}
+              data-testid="emenu-cover-title"
+              data-studio-slot="title"
+              data-studio-part="title/main"
+            >
+              <span style={{ position: 'relative' }}>
+                {title.main}
+                <CoverDot en={false} />
+              </span>
             </div>
           )}
-        </>
-      ) : (
-        <div
-          style={textStyle({ ...box(37.4 + dx, 218.5 + dy), fontSize: 48, lineHeight: '48px', whiteSpace: 'nowrap', ...z }, main)}
-          data-testid="emenu-cover-title"
-          data-studio-slot="title"
-          data-studio-part="title/main"
-        >
-          <span style={{ position: 'relative' }}>
-            {title.main}
-            <CoverDot en={false} />
-          </span>
-        </div>
+        </ZoomAt>
       )}
       {/* 放大的一档：文字的下沿贴在特写图上面 24（往上长） */}
       {d && <SlotText s={slot('text')} dish={d} ctx={ctx} noteByPrice={noteIfNoImage(d, d.imageUrl)} />}
@@ -839,7 +848,8 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
   const open = clickable ? (e: { currentTarget: Element }) => ctx.onOpen!(dish, designPoint(e.currentTarget)) : undefined;
   // 放大的一档：这一行整块放大（x、y 由 ListText 另给）
   const large = useBig();
-  const k = large ? BIG.row : 1;
+  // 工作台里整块拉大拉小过（8.4.x）：再乘上放大的倍数
+  const k = (large ? BIG.row : 1) * (cfg ? slotScale(cfg, large ? 'big' : 'design') : 1);
   const pp = partsOf(slot, cfg, large);
   const plus = (
     <>

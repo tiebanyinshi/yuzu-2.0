@@ -4,10 +4,11 @@
 //     黄的（warn）提醒一下：英文没填、字和底色对比不够、能点的块缩得太小、图片太大、整块在画布外面。
 
 import { isFlow, STUDIO_LIMITS, walkNodes, type StudioAction, type StudioBlockNode, type StudioColor, type StudioDoc, type StudioNode } from './format';
-import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotSpot, type EmenuSlotDef } from './emenu-templates';
+import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
 import { findPartDef } from './emenu-edit';
 import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
+import { deviceStage, imageUpscale, type EmenuDevice } from './devices';
 import { STUDIO_SURFACE_DEFS, themeColor, type StudioBlockDef, type StudioPropDef, type StudioSurfaceDef } from './surfaces';
 
 export interface StudioIssue {
@@ -36,6 +37,18 @@ function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templa
     if (p.bottom !== undefined && (mode === 'design' || slot.big?.bottom === undefined)) err(`「${slot.label}」${mode === 'design' ? '原样一档' : ''}没有「下沿」这一项`);
     if (p.bottom !== undefined && p.y !== undefined) err(`「${slot.label}」的上沿、下沿只能定一个`);
     if (p.gap !== undefined && slot.kind !== 'cats') err(`「${slot.label}」没有「间距」这一项`);
+  }
+  // 整块等比缩放的块（8.4.x：文字陈列的一行、竖排小标题、封面大标题）：宽高按登记的比例，最小缩到一半、最大放到两倍半
+  if (slotScalable(slot) && [o.design, o.big].some((p) => p?.w !== undefined || p?.h !== undefined)) {
+    const s = resolveSlot(slot, o);
+    for (const mode of ['design', 'big'] as const) {
+      const p = slotSpot(s, mode);
+      const base = slotSpot(resolveSlot(slot, undefined), mode);
+      const name = `「${slot.label}」${mode === 'big' ? '（放大一档）' : ''}`;
+      if (p.h > 0 && Math.abs(p.w / p.h / (slot.w / slot.h) - 1) > 0.02) err(`${name}只能等比缩放`);
+      const k = p.w / base.w;
+      if (k < 0.5 - 1e-6 || k > 2.5 + 1e-6) err(`${name}最小缩到一半、最大放到两倍半`);
+    }
   }
   for (const [key, part] of Object.entries(o.parts ?? {})) {
     const pd = findPartDef(slot, key);
@@ -246,7 +259,13 @@ export interface StudioCheckContext {
   langSwitch?: boolean;
   /** 单独改过的页叫什么（页的编号 → 「热菜 第 2 页」，8.4.x）；不给时写「分类 3 · 第 2 页」 */
   pageNames?: Readonly<Record<string, string>>;
+  /** 素材的像素大小（编号 → 宽高，8.4.x）与目标设备：平板菜单里查图片在这台平板上会不会发糊；不给就不查 */
+  assetDims?: ReadonlyMap<string, { w: number; h: number }>;
+  device?: EmenuDevice;
 }
+
+/** 图片在目标平板上被拉大超过这么多倍就提醒（拉大 1.5 倍以内肉眼看不太出来） */
+export const IMAGE_UPSCALE_WARN = 1.5;
 
 const MB = 1024 * 1024;
 
@@ -285,6 +304,20 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
         const size = ctx.assets.get(n.asset);
         if (size === undefined) add('error', `「${n.name || n.id}」用的图片不在素材库里`, screenDef.key, n.id);
         else if (size > MB) add('warn', `「${n.name || n.id}」的图片大于 1 MB，平板打开会慢一些`, screenDef.key, n.id);
+      }
+      if (n.type === 'image' && def.kind === 'tablet' && ctx.device && ctx.assetDims) {
+        const dim = ctx.assetDims.get(n.asset);
+        const zoom = n.zoom ?? 1;
+        const up = dim ? imageUpscale(ctx.device, dim, n, n.fit, zoom) : 0;
+        if (dim && up > IMAGE_UPSCALE_WARN) {
+          const k = deviceStage(ctx.device).devicePerDesign * zoom;
+          add(
+            'warn',
+            `「${n.name || n.id}」的图片只有 ${dim.w} × ${dim.h}，在${ctx.device.label}（${ctx.device.px.w} × ${ctx.device.px.h}）上要拉大 ${up.toFixed(1)} 倍，会发糊：这么大的框建议换一张至少 ${Math.ceil(n.w * k)} × ${Math.ceil(n.h * k)} 的图`,
+            screenDef.key,
+            n.id,
+          );
+        }
       }
       if (n.type === 'text') {
         if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim()) add('warn', `「${n.name || n.text.zh.slice(0, 10)}」没填英文：切到 EN 时显示中文`, screenDef.key, n.id);

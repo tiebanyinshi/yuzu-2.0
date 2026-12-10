@@ -23,6 +23,7 @@ import {
   validateStudioDoc,
   type StudioAssetView,
   type StudioDoc,
+  type StudioEmenuCatalog,
   type StudioOverview,
   type StudioPreviewCode,
   type StudioState,
@@ -40,7 +41,7 @@ import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
-import { EMENU_PERIODS } from '@shared/emenu';
+import { EMENU_PERIODS, minuteOfDay, periodAt } from '@shared/emenu';
 import { emenuMenu, loadEmenuRules } from '../emenu/core';
 import { assetHeaders, parseStudioAsset } from './assets';
 import { registerStudioCollab } from './collab';
@@ -473,6 +474,36 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     const { period } = parse(z.object({ period: z.enum([...EMENU_PERIODS, 'all'], '时段不对').optional() }), req.query);
     return readSnapshot(sql, (tx) => emenuMenu(tx, deps, period));
   });
+
+  // 后台排了什么（8.4.x，docs/STUDIO_DEVICE.md）：每个启用的分类、各页的版式与几道菜，不分时段。只读
+  app.get(
+    '/api/studio/emenu/catalog',
+    { preHandler: edit },
+    async (): Promise<StudioEmenuCatalog> =>
+      readSnapshot(sql, async (tx) => {
+        const rules = await loadEmenuRules(tx);
+        const now = new Date();
+        const cats = await tx<{ id: number; name: string; nameEn: string; periods: string[] }[]>`
+        SELECT id, name, name_en, periods FROM emenu_categories WHERE active ORDER BY sort_order, id`;
+        const pages = await tx<{ categoryId: number; layout: string; title: string; dishes: number }[]>`
+        SELECT p.category_id, p.layout, p.title, (SELECT count(*)::int FROM emenu_page_dishes d WHERE d.page_id = p.id) AS dishes
+        FROM emenu_pages p JOIN emenu_categories c ON c.id = p.category_id AND c.active
+        ORDER BY p.category_id, p.sort_no`;
+        const nowPeriod = periodAt(rules.periods, minuteOfDay(now, deps.config.timezone));
+        return {
+          at: now.toISOString(),
+          nowPeriod: { key: nowPeriod.key, name: nowPeriod.name },
+          offHours: rules.offHours,
+          categories: cats.map((c) => ({
+            id: Number(c.id),
+            name: c.name,
+            nameEn: c.nameEn,
+            periods: [...(c.periods ?? [])],
+            pages: pages.filter((p) => Number(p.categoryId) === Number(c.id)).map((p, pageNo) => ({ pageNo, layout: p.layout, title: p.title, dishes: Number(p.dishes) })),
+          })),
+        };
+      }),
+  );
 
   // ── 素材 ──
   app.get('/api/studio/assets', { preHandler: edit }, async (): Promise<StudioAssetView[]> => {

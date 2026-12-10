@@ -28,6 +28,9 @@ import {
   EMENU_HEADER_MID,
   findPartDef,
   headerSlotRatio,
+  scalableSize,
+  slotRatio,
+  slotScalable,
   partEdit,
   partMove,
   resolveSlot,
@@ -118,6 +121,7 @@ export function TemplateCanvas({
   langOn = true,
   onBoxes,
   onParts,
+  bleed,
 }: {
   doc: StudioDoc;
   surface: StudioSurfaceDef;
@@ -151,6 +155,8 @@ export function TemplateCanvas({
   onBoxes?: (boxes: ReadonlyMap<string, Box>) => void;
   /** 选中的那一块里各元素量到的框与字的样子（右边属性栏用） */
   onParts?: (parts: ReadonlyMap<string, PartInfo>) => void;
+  /** 目标设备的出血（8.4.x，docs/STUDIO_DEVICE.md）：设计稿两边多画这一圈，与那台平板上看到的一样 */
+  bleed?: { x: number; y: number };
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -437,6 +443,19 @@ export function TemplateCanvas({
     const can = resizable(s);
     const h = d.handle!;
     const put = (next: Partial<EmenuSlotSpot>) => live.push(editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync)));
+    // 菜单页的行、竖排小标题、封面大标题（8.4.x，需求 3(6)）：拉角整块等比缩放，对角在画布上不动。按画布上看到的框算
+    // （放大一档里行与小标题又放大了 1.35 倍，封面标题的框是字的宽），放大了几倍就把存的宽高乘几倍、左上角跟着换算
+    // 存的宽高按高从登记的比例算、夹在一半到两倍半（scalableSize），实际放大的倍数再回头定左上角
+    if (slotScalable(s.def) && d.spot.h > 0 && d.box.h > 0) {
+      const base = slotSpot(resolveSlot(s.def, undefined), mode);
+      const n = ratioResize(d.box, d.box.h * (base.h / d.spot.h), d.box.w / d.box.h, h, dx, dy);
+      const size = scalableSize(s.def, mode, d.spot.h * (n.h / d.box.h));
+      const f = size.h / d.spot.h;
+      const vx = h.includes('w') ? d.box.x + d.box.w * (1 - f) : d.box.x;
+      const vy = h.includes('n') ? d.box.y + d.box.h * (1 - f) : d.box.y;
+      put({ x: round1(vx - (d.box.x - d.spot.x) * f), y: round1(vy - (d.box.y - d.spot.y) * f), ...size });
+      return;
+    }
     // 顶栏的字标、图标、手牌：拉角等比缩放（对角不动）；字标还能拉上下边（对边不动），宽跟着按比例。最小一半、最大两倍半
     const ratio = headerSlotRatio(s.def);
     if (ratio !== null) {
@@ -500,7 +519,7 @@ export function TemplateCanvas({
   const handles: Handle[] =
     !sel || sel.hidden || sel.locked || !can || selPart
       ? []
-      : headerSlotRatio(sel.def) !== null
+      : slotRatio(sel.def) !== null
         ? sel.def.kind === 'logo'
           ? LOGO_HANDLES
           : CORNERS
@@ -520,19 +539,21 @@ export function TemplateCanvas({
   /** 正拖着（或拉着大小）：画的时候每一帧都会走到这里（改动一推版面就重画） */
   const dragging = !!drag.current?.moved;
   const background = colorValue(menuScreen.background, surface.cssVar);
+  const framed = !!bleed && (bleed.x > 0 || bleed.y > 0);
   const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components };
 
   return (
     <div
-      style={{ position: 'relative', width: W * scale, height: H * scale }}
-      className="shadow-[0_8px_30px_rgb(0_0_0/0.18)]"
+      style={{ position: 'relative', width: W * scale, height: H * scale, margin: framed ? `${(bleed?.y ?? 0) * scale}px ${(bleed?.x ?? 0) * scale}px` : undefined, flexShrink: 0 }}
+      className={framed ? undefined : 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]'}
       data-testid="studio-template-canvas"
       data-mode={mode}
       data-scope={scope.page ? 'page' : 'layout'}
     >
-      <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars}>
+      <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars} bleed={bleed} className={framed ? 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]' : undefined}>
         <LangProvider value={lang}>
-          <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, background, overflow: 'hidden' }}>
+          {framed && <div aria-hidden style={{ position: 'absolute', left: -bleed!.x, top: -bleed!.y, right: -bleed!.x, bottom: -bleed!.y, background }} />}
+          <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, background, overflow: framed ? 'visible' : 'hidden' }}>
             <StudioNodes nodes={menuScreen.nodes} ctx={ctx} />
           </div>
         </LangProvider>
