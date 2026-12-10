@@ -1,13 +1,15 @@
 // CRM 房态第二份文档（店主 2026-12-09《房态优化需求开发文档》，docs/CRM_ROOM_FLOW.md 第 13–16 节）页面的纯逻辑，不要数据库：
-// 需求 4 卡片上的技师状态（待上钟 → 已上钟 N 分钟）、需求 8 人数只写几位、需求 1 / 5「项目安排」的选房、选项目（P03）。
+// 需求 4 卡片上的技师状态（待上钟 → 已上钟 N 分钟）、需求 8 人数只写几位、需求 1 / 5「项目安排」的选房、选项目（P03）；
+// 店主 2026-12-10 房型按大类合页签、板块（docs/CRM_ROOM_FLOW.md 第 18 节）。
 import { describe, expect, it } from 'vitest';
 import type { BoardTechnician } from '../src/shared/clockroom';
-import type { RoomCard as Room, RoomGuestLookup, RoomSessionView } from '../src/shared/room-center';
+import { categoryProblem, type RoomCard as Room, type RoomGuestLookup, type RoomSessionView } from '../src/shared/room-center';
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
 import { blankRow, filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, planArrange, roomByText, roomFacets, roomPicks, type ArrangeEnv } from '../src/client/features/frontline/roomArrangeModel';
 import { doneTechNos, occupancyText, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
-import { tabElsewhere } from '../src/client/features/frontline/roomDeskMerge';
+import { ALL_TABS, filtersFromUrl, groupTabs, resolveTab, tabElsewhere, tabKeys } from '../src/client/features/frontline/roomDeskMerge';
+import { categoryDepartmentOf, DEFAULT_ROOM_CENTER_RULES, departmentOfModule, roomDepartmentOf } from '../src/shared/room-center-rules';
 
 const T0 = Date.parse('2026-12-09T10:00:00Z');
 const MIN = 60_000;
@@ -224,5 +226,82 @@ describe('需求 3 旧链接上的房型页签跟着房间去那一页', () => {
     expect(tabElsewhere(q('tab=mixed'), board, 'kangmei')).toBeNull();
     expect(tabElsewhere(q('status=free'), board, 'kangmei')).toBeNull();
     expect(tabElsewhere(q('tab=nope'), board, 'kangmei')).toBeNull();
+  });
+});
+
+describe('店主 2026-12-10 房型按大类合页签', () => {
+  const c = (key: string, name: string, group: string, total: number) => ({ key, name, group, source: 'service' as const, counts: { total } });
+  const cats = [c('c1', '按摩房', '按摩房', 1), c('c2', '足浴房', '足浴房', 19), c('c3', '按摩中式房', '按摩房', 22), c('c4', '按摩泰式房', '按摩房', 8), c('c5', '情侣足浴房', '足浴房', 0)];
+  it('同一个大类合成一个页签（照第一个房型的先后），数量加起来；只有一个房型的大类就是那个房型', () => {
+    const tabs = groupTabs(cats);
+    expect(tabs.map((t) => [t.key, t.name, t.n, t.members.map((m) => m.key)])).toEqual([
+      ['g:按摩房', '按摩房', 31, ['c1', 'c3', 'c4']],
+      ['g:足浴房', '足浴房', 19, ['c2', 'c5']],
+    ]);
+    expect(groupTabs([c('c9', 'SPA 房', 'SPA 房', 6)])).toEqual([{ key: 'c9', name: 'SPA 房', n: 6, members: [] }]);
+  });
+  it('页签管的房型：全部为 null，大类是里面的房型，房型是它自己；认不得的回到全部，只剩一个房型的大类换成那个房型', () => {
+    expect(tabKeys(ALL_TABS, cats)).toBeNull();
+    expect(tabKeys('g:按摩房', cats)).toEqual(['c1', 'c3', 'c4']);
+    expect(tabKeys('c3', cats)).toEqual(['c3']);
+    expect(resolveTab('g:按摩房', cats)).toBe('g:按摩房');
+    expect(resolveTab('g:没有', cats)).toBe(ALL_TABS);
+    expect(resolveTab('c99', cats)).toBe(ALL_TABS);
+    expect(resolveTab('g:SPA 房', [c('c9', 'SPA 房', 'SPA 房', 6)])).toBe('c9');
+    expect(filtersFromUrl(new URLSearchParams('tab=g%3A%E6%8C%89%E6%91%A9%E6%88%BF'), cats, []).tab).toBe('g:按摩房');
+  });
+  it('旧链接上的大类页签：大类的房间全在另一个部门就跳过去', () => {
+    const board = {
+      categories: [
+        { key: 'c1', source: 'party' as const, group: '轰趴' },
+        { key: 'c2', source: 'party' as const, group: '轰趴' },
+      ],
+      rooms: [
+        { categoryKey: 'c1', department: 'leisure' as const },
+        { categoryKey: 'c2', department: 'leisure' as const },
+      ],
+    };
+    expect(tabElsewhere(new URLSearchParams('tab=g:轰趴'), board, 'kangmei')).toBe('leisure');
+    expect(tabElsewhere(new URLSearchParams('tab=g:轰趴'), board, 'leisure')).toBeNull();
+    // 一间房都没有的房型：看房型的板块
+    const empty = { categories: [{ key: 'c3', source: 'party' as const, department: 'leisure' as const }], rooms: [] };
+    expect(tabElsewhere(new URLSearchParams('tab=c3'), empty, 'kangmei')).toBe('leisure');
+    expect(tabElsewhere(new URLSearchParams('tab=c3'), empty, 'leisure')).toBeNull();
+  });
+});
+
+describe('店主 2026-12-10 房型的板块', () => {
+  const rules = DEFAULT_ROOM_CENTER_RULES;
+  it('「CRM模块」写两个板块名之一的才算单独设；空着、旧默认「房态中心」、别的字都按业态', () => {
+    expect([departmentOfModule('康美养生'), departmentOfModule(' 休闲娱乐 '), departmentOfModule(''), departmentOfModule('房态中心'), departmentOfModule('客房部')]).toEqual([
+      'kangmei',
+      'leisure',
+      null,
+      null,
+      null,
+    ]);
+  });
+  it('房间：房型单独设的板块压过业态与勾的房型；没设照旧', () => {
+    expect(roomDepartmentOf(rules, { businessType: '派对房', categoryId: 1, categoryDepartment: 'kangmei' })).toBe('kangmei');
+    expect(roomDepartmentOf(rules, { businessType: 'SPA', categoryId: 1, categoryDepartment: 'leisure' })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '派对房', categoryId: 1, categoryDepartment: null })).toBe('leisure');
+    expect(roomDepartmentOf(rules, { businessType: '娱乐室', categoryId: 1 })).toBe('kangmei');
+  });
+  it('房型（空房型的页签放哪一页）：设了的照设的；勾过的、管的业态里有休闲娱乐清单里的归休闲娱乐（旧默认派对房管派对房、娱乐室）；没有的、没业态的归康美养生', () => {
+    expect(categoryDepartmentOf(rules, { id: 1, businessTypes: ['宠物轰趴房'], department: null })).toBe('leisure');
+    expect(categoryDepartmentOf(rules, { id: 1, businessTypes: ['派对房', '娱乐室'], department: null })).toBe('leisure');
+    expect(categoryDepartmentOf(rules, { id: 1, businessTypes: ['娱乐室', '茶室'], department: null })).toBe('kangmei');
+    expect(categoryDepartmentOf(rules, { id: 1, businessTypes: [], department: null })).toBe('kangmei');
+    expect(categoryDepartmentOf(rules, { id: 1, businessTypes: ['宠物轰趴房'], department: 'kangmei' })).toBe('kangmei');
+    expect(categoryDepartmentOf({ leisure: { ...rules.leisure, categoryIds: [7] } }, { id: 7, businessTypes: ['SPA'], department: null })).toBe('leisure');
+  });
+});
+
+describe('店主 2026-12-10 后台改细分房型', () => {
+  it('按房号直接管房间的房型（房型台账导入的）可以不选业态，别的照旧要选；选了业态照旧核对是哪一类', () => {
+    expect(categoryProblem('service', [], true)).toBeNull();
+    expect(categoryProblem('service', [])).toBe('请至少选一种业态');
+    expect(categoryProblem('service', [], false)).toBe('请至少选一种业态');
+    expect(categoryProblem('service', ['茶室'], true)).toContain('茶室');
   });
 });

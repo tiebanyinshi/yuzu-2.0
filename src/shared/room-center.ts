@@ -59,8 +59,9 @@ export function roomKindOf(businessType: string, usageTypes: readonly string[]):
 }
 
 /** 房型上选的来源与它管的业态对不对得上：对不上返回原因（保存时用，页面上也先提示） */
-export function categoryProblem(source: RoomSource, businessTypes: readonly string[]): string | null {
-  if (businessTypes.length === 0) return '请至少选一种业态';
+export function categoryProblem(source: RoomSource, businessTypes: readonly string[], directRooms = false): string | null {
+  // 房型台账导入建的房型按房号直接管房间（迁移 910）：有直接指定的房间时可以一种业态都不管（服务端同一条，店主 2026-12-10 后台改细分房型的大类、板块）
+  if (businessTypes.length === 0) return directRooms ? null : '请至少选一种业态';
   if (source === 'hotel') return businessTypes.length === 1 && businessTypes[0] === ROOM_BUSINESS_TYPE ? null : `「客房」这一类只管空间台账里的「${ROOM_BUSINESS_TYPE}」业态`;
   if (businessTypes.includes(ROOM_BUSINESS_TYPE)) return `「${ROOM_BUSINESS_TYPE}」业态按入住单算占用，只能放在来源是「客房」的房型里`;
   const tech = businessTypes.filter(isTechnicianBusinessType);
@@ -72,6 +73,8 @@ export function categoryProblem(source: RoomSource, businessTypes: readonly stri
 }
 
 export const MAX_CATEGORY_NAME = 12;
+/** 大类最多几个字（迁移 981 的 CHECK） */
+export const MAX_CATEGORY_GROUP = 12;
 export const MAX_CATEGORY_TYPES = 20;
 
 /** 默认的房型（迁移 190 给每家店建了一份；一家店一条都没有时后台可以按这份重建） */
@@ -87,9 +90,11 @@ export const DEFAULT_ROOM_CATEGORIES: { name: string; source: RoomSource; busine
   { name: '客房', source: 'hotel', businessTypes: ['客房'], sortOrder: 70 },
 ];
 
-/** 没归到任何房型的空间放在这一个页签里（不会因为房型没配到就看不到） */
+/**
+ * 没归到任何房型的空间：卡片的 categoryKey 写这个。店主 2026-12-10 起不再出「其他」页签（只在「全部」里），
+ * 后台房型那里列出这些业态、就地归到一个房型
+ */
 export const OTHER_CATEGORY_KEY = 'other';
-export const OTHER_CATEGORY_NAME = '其他';
 
 export interface RoomCategory {
   id: number;
@@ -104,18 +109,27 @@ export interface RoomCategory {
   orderOutlets: OrderSwitch[] | null;
   /** 房间编号开头字母（8.3.11）：后台「批量建房间」默认的编码前缀；null = 按业态的默认 */
   codePrefix: string | null;
+  /** 大类（店主 2026-12-10，迁移 981）：同一个大类的房型在房态页上合成一个页签；空 = 自己就是一个大类 */
+  groupName: string;
+  /** 板块（存在房型台账「CRM模块」那一列）：单独设了的；null = 没设，按「按部门划分」的业态分 */
+  department: RoomDepartment | null;
 }
 
 export interface RoomCategoriesAdmin {
   categories: RoomCategory[];
-  /** 单间的点单开关（8.2.37）：空间台账里在用的空间（客房不在这里），orderOutlets 为 null 跟房型 */
-  spaces: { spaceId: number; code: string; name: string; businessType: string; orderOutlets: OrderSwitch[] | null }[];
+  /** 单间的点单开关（8.2.37）：空间台账里在用的空间（客房不在这里），orderOutlets 为 null 跟房型；
+   *  categoryId 是这间房在房态页上归的房型（按房号直接指定的优先，其次按业态；都没有为 null），后台「房间」「点单开关」按它列 */
+  spaces: { spaceId: number; code: string; name: string; businessType: string; categoryId: number | null; orderOutlets: OrderSwitch[] | null }[];
   /** 空间台账里用到的业态与每种有几间在用的空间 */
   businessTypes: { type: string; spaces: number }[];
   /** 后台设成「开单即占用」的业态（派对房一类） */
   usageTypes: string[];
-  /** 有空间、却没归到任何在用房型的业态（房态中心里放在「其他」） */
+  /** 有空间、却没归到任何在用房型的业态（房态页上只在「全部」里，没有页签） */
   unmapped: string[];
+  /** 每个房型现在有几间房、在哪个板块（split = 没单独设板块、房间按业态分在了两边）；home 是这个房型本身算哪个板块（后台列在哪一栏） */
+  placement: { id: number; rooms: number; department: RoomDepartment | 'split'; home: RoomDepartment }[];
+  /** 「按部门划分」里归休闲娱乐的业态（新建房型时板块的默认按它猜） */
+  leisureTypes: string[];
 }
 
 export interface RoomCounts {
@@ -131,11 +145,15 @@ export const EMPTY_ROOM_COUNTS: RoomCounts = { total: 0, free: 0, inUse: 0, dirt
 export const ROOM_COUNT_KEY: Record<RoomStatus, keyof RoomCounts> = { free: 'free', in_use: 'inUse', dirty: 'dirty', maintenance: 'maintenance', booked: 'booked' };
 
 export interface RoomCategoryView {
-  /** 页签的键：房型是 c<编号>，没归类的是 other */
+  /** 页签的键：房型是 c<编号> */
   key: string;
   id: number | null;
   name: string;
   source: RoomSource;
+  /** 大类的名字（没设的就是房型自己的名字）：房态页上同名的合成一个页签 */
+  group: string;
+  /** 这个房型在哪个板块（一间房都没有时页签放哪一页看它；有房间的照房间各自的） */
+  department: RoomDepartment;
   counts: RoomCounts;
   /** 页签顶上的一句说明（客房功能没开、今天几张客房预约还没到店……）；没有为空 */
   hint: string | null;

@@ -627,6 +627,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '972_tech_prep_clock_kind.sql',
   '973_tech_prep_clock_kind_validate.sql',
   '980_room_auto_dirty.sql',
+  '981_room_category_group.sql',
+  '982_room_category_group_validate.sql',
   '990_room_terminal.sql',
   '991_room_terminal_validate.sql',
 ];

@@ -91,7 +91,6 @@ export function RoomCenterRulesCard() {
   // 能按时间计费的：技师服务的房间那几类房型里的业态
   const types = [...new Set((cats.data?.categories ?? []).filter((c) => c.active && c.source === 'service').flatMap((c) => c.businessTypes))];
   // 需求 11：能另外归休闲娱乐的房型（客房不分部门；按使用单计时的本来就是休闲娱乐）
-  const deptCats = (cats.data?.categories ?? []).filter((c) => c.active && c.source !== 'hotel' && c.source !== 'party');
   const freeTypes = types.filter((t) => !draft.roomFees.some((f) => f.businessType === t));
   const items = (catalog.data?.items ?? []).filter((i) => i.active);
   const setFee = (i: number, patch: Partial<FeeDraft>) => setDraft({ ...draft, roomFees: draft.roomFees.map((f, k) => (k === i ? { ...f, ...patch } : f)) });
@@ -212,29 +211,11 @@ export function RoomCenterRulesCard() {
           />
         </Field>
         <div className="space-y-2" data-testid="rc-rule-leisure">
-          <p className="text-[13px] font-bold text-ink">按部门划分：归「休闲娱乐」的房间（「康美养生」只显示康美的）</p>
+          <p className="text-[13px] font-bold text-ink">按部门划分：没单独设板块的房型，房间按业态分到「康美养生」或「休闲娱乐」</p>
           <p className="text-[12.5px] text-ink-3">
-            康美养生：休息大厅、按摩房、足浴房、娱乐室（棋牌房）、SPA 房、客房；下面勾的房型、填的业态归「休闲娱乐」（侧栏「休闲娱乐」→ 房间），康美养生里不再显示，房间与历史单据都不动（待确认）。
+            每个房型的板块在上面「房态房型」里设（店主 2026-12-10）；没设的，下面这几种业态的房间归「休闲娱乐」（侧栏「休闲娱乐」→
+            房间），其余归「康美养生」。只是房间在哪一页列，房间与历史单据都不动（待确认）。
           </p>
-          {deptCats.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {deptCats.map((c) => {
-                const on = draft.leisureCategoryIds.includes(c.id);
-                return (
-                  <label key={c.id} className="flex min-h-11 items-center gap-2 rounded-lg border border-line px-3 text-[13px]">
-                    <input
-                      type="checkbox"
-                      className="size-4 accent-pine"
-                      checked={on}
-                      onChange={(e) => setDraft({ ...draft, leisureCategoryIds: e.target.checked ? [...draft.leisureCategoryIds, c.id] : draft.leisureCategoryIds.filter((id) => id !== c.id) })}
-                      data-testid={`rc-rule-leisure-cat-${c.id}`}
-                    />
-                    {c.name}
-                  </label>
-                );
-              })}
-            </div>
-          )}
           <Field label="归休闲娱乐的业态" htmlFor="rc-rule-leisure-types" hint="空间台账里的业态，多个用顿号分开（默认：派对房、宠物轰趴房、电竞房）" className="max-w-md">
             <Input id="rc-rule-leisure-types" value={draft.leisureTypes} onChange={(e) => setDraft({ ...draft, leisureTypes: e.target.value })} data-testid="rc-rule-leisure-types" />
           </Field>
