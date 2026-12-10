@@ -92,12 +92,6 @@
   letter-spacing: 0.2px;
   line-height: 1.25;
 }
-.cc-app .brand-sub {
-  font-size: 12px;
-  color: var(--ink-3);
-  letter-spacing: 0.3px;
-  margin-top: 2px;
-}
 .cc-app .dept-scope {
   display: flex;
   align-items: center;
@@ -218,9 +212,6 @@
   background: #f1f5f4;
   color: var(--ink);
 }
-.cc-app .user-wrap {
-  position: relative;
-}
 .cc-app .exit-btn {
   height: 34px;
   color: #8c4034;
@@ -231,125 +222,6 @@
   color: #a63b2e;
   border-color: #e8c4bd;
   background: #fdedea;
-}
-.cc-app .user-chip {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 5px 10px 5px 5px;
-  border-radius: 999px;
-  background: #fff;
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-1);
-  transition: 0.15s;
-}
-.cc-app .user-chip:hover {
-  border-color: #cfdbd8;
-  background: #fcfdfd;
-}
-.cc-app .avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 700;
-  flex: 0 0 auto;
-  background: linear-gradient(150deg, #13907e, #0a5f53);
-}
-.cc-app .uc-tx {
-  text-align: left;
-  line-height: 1.15;
-}
-.cc-app .uc-tx b {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 700;
-}
-.cc-app .uc-tx i {
-  font-style: normal;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.cc-app .user-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 8px);
-  width: 260px;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: 0 24px 50px -22px rgba(10, 30, 26, 0.4);
-  padding: 6px;
-  display: none;
-  z-index: 60;
-  animation: cc-pop 0.18s ease both;
-}
-.cc-app .user-menu.on {
-  display: block;
-}
-.cc-app .um-head {
-  padding: 9px 11px 8px;
-  border-bottom: 1px solid var(--line-2);
-  margin-bottom: 4px;
-}
-.cc-app .um-head b {
-  font-size: 13px;
-}
-.cc-app .um-head i {
-  display: block;
-  font-style: normal;
-  font-size: 12px;
-  color: var(--ink-3);
-  margin-top: 2px;
-}
-.cc-app .um-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 9px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  transition: 0.13s;
-  text-align: left;
-}
-.cc-app .um-item:hover {
-  background: #f4f8f7;
-  color: var(--ink);
-}
-.cc-app .um-item.on {
-  background: var(--accent-soft);
-  color: var(--accent-deep);
-  font-weight: 700;
-}
-.cc-app .um-item svg {
-  width: 15px;
-  height: 15px;
-  opacity: 0.8;
-  flex: 0 0 auto;
-}
-.cc-app .um-item .dotmark {
-  margin-left: auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.cc-app .um-sep {
-  height: 1px;
-  background: var(--line-2);
-  margin: 4px 6px;
-}
-.cc-app .um-label {
-  font-size: 12px;
-  color: var(--ink-3);
-  padding: 7px 11px 4px;
-  letter-spacing: 0.4px;
-  font-weight: 700;
 }
 /* ---------- tabs ---------- */
 .cc-app .tabs-wrap {
@@ -380,12 +252,6 @@
   width: 16px;
   height: 16px;
   opacity: 0.75;
-}
-.cc-app .tab .t-sub {
-  font-weight: 500;
-  color: var(--ink-3);
-  font-size: 12px;
-  letter-spacing: 0.2px;
 }
 .cc-app .tab:hover {
   color: var(--ink);
@@ -604,11 +470,6 @@
   font-size: 12px;
   color: var(--ink-3);
 }
-.cc-app .lock-dept .tip {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--ink-3);
-}
 /* ---------- workspace ---------- */
 .cc-app .workspace {
   display: grid;
@@ -645,10 +506,6 @@
   background: var(--accent-soft);
   padding: 2px 8px;
   border-radius: 999px;
-}
-.cc-app .panel-sub {
-  font-size: 12px;
-  color: var(--ink-3);
 }
 .cc-app .search {
   position: relative;
@@ -782,25 +639,6 @@
 .cc-app .item-tile.on .qty-badge {
   display: grid;
 }
-.cc-app .shelf-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--line-2);
-  background: #fdfefc;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.cc-app .shelf-foot a {
-  color: var(--accent-deep);
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-}
-.cc-app .shelf-foot a:hover {
-  text-decoration: underline;
-}
 /* ---------- sheet ---------- */
 .cc-app .sheet-panel {
   position: sticky;
@@ -893,13 +731,6 @@
 .cc-app .op-line b {
   color: var(--ink-2);
   font-weight: 700;
-}
-.cc-app .op-line .auto {
-  margin-left: auto;
-  font-size: 12px;
-  background: #f3f7f6;
-  padding: 2px 7px;
-  border-radius: 6px;
 }
 .cc-app .sheet-body {
   flex: 1;
@@ -1457,14 +1288,6 @@
   gap: 7px;
   flex-wrap: wrap;
 }
-.cc-app .cc-name .sent {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--accent-deep);
-  background: var(--accent-soft);
-  padding: 2px 7px;
-  border-radius: 999px;
-}
 .cc-app .cc-cost {
   display: flex;
   align-items: baseline;
@@ -1548,10 +1371,6 @@
 .cc-app .cc-actions button:hover {
   background: var(--accent-soft);
   color: var(--accent-deep);
-}
-.cc-app .cc-actions button.mail:hover {
-  background: var(--accent);
-  color: #fff;
 }
 /* ---------- price ---------- */
 .cc-app .banner {
@@ -2625,9 +2444,6 @@
   padding: 11px 18px;
   font-size: 14.5px;
 }
-.cc-app.biz-mode .tab .t-sub {
-  display: none;
-}
 .cc-app.biz-mode .page-title {
   font-size: 23px;
 }
@@ -2803,7 +2619,6 @@
     gap: 8px;
     flex-wrap: wrap;
   }
-  .cc-app .brand-sub,
   .cc-app .dept-scope {
     display: none;
   }
@@ -2822,20 +2637,6 @@
     height: 32px;
     padding: 0 11px;
     font-size: 12.5px;
-  }
-  .cc-app .user-chip {
-    padding: 4px 8px 4px 4px;
-  }
-  .cc-app .avatar {
-    width: 26px;
-    height: 26px;
-    font-size: 12px;
-  }
-  .cc-app .uc-tx b {
-    font-size: 12px;
-  }
-  .cc-app .uc-tx i {
-    font-size: 12px;
   }
   .cc-app main {
     padding: 12px 12px calc(74px + env(safe-area-inset-bottom));
@@ -2888,9 +2689,6 @@
   .cc-app .tab svg {
     width: 14px;
     height: 14px;
-  }
-  .cc-app .tab .t-sub {
-    display: none;
   }
   .cc-app.biz-mode .tab {
     padding: 10px 14px;
@@ -2974,10 +2772,6 @@
   .cc-app .lock-dept {
     flex-wrap: wrap;
     gap: 8px;
-  }
-  .cc-app .lock-dept .tip {
-    margin-left: 0;
-    width: 100%;
   }
   /* 当日汇总 */
   .cc-app .sum-hero {
@@ -3155,9 +2949,6 @@
   --dc-soft: #e8eeec;
   --av: linear-gradient(150deg, #34433f, #24332f);
 }
-.cc-app .avatar[class*='bc-'] {
-  background: var(--av);
-}
 
 /* ---------- 柚子：样稿写在元素 style 上的几处 ---------- */
 .cc-app .cc-ink3,
@@ -3252,27 +3043,10 @@
   color: var(--ink-3);
   font-weight: 600;
 }
-.cc-app .cc-chev {
-  width: 14px;
-  height: 14px;
-  color: #8a9a97;
-}
 .cc-app .cc-confirm-text {
   font-size: 13px;
   color: #4c5f5c;
   line-height: 1.75;
-}
-.cc-app .cc-send-lead {
-  font-size: 12px;
-  color: #8a9a97;
-  line-height: 1.7;
-  margin-bottom: 14px;
-}
-.cc-app .send-row.cc-first {
-  margin-top: 0;
-}
-.cc-app .send-row.cc-first + .send-actions {
-  margin-top: 12px;
 }
 .cc-app .success-actions.cc-gap {
   margin-top: 18px;
@@ -3329,7 +3103,7 @@
 }
 
 /* ---------- 柚子：样稿里没有的几样 ---------- */
-/* 实例标识与「版本 + SHA」常显（AGENTS.md 环境隔离）：电脑上紧挨右边的按钮；手机上另起一行，样稿的那一行（品牌、退出、账号）不变 */
+/* 实例标识与「版本 + SHA」常显（AGENTS.md 环境隔离）：电脑上紧挨右边的「退出」；手机上另起一行，样稿的那一行（品牌、退出）不变 */
 .cc-app .cc-inst {
   display: inline-flex;
   align-items: center;
@@ -3378,4 +3152,170 @@
 .cc-app .cc-loadfail {
   max-width: 520px;
   margin: 24px auto;
+}
+/* ---------- 柚子：第三次开发（店主 2026-12-10，docs/COST_CARDS.md 第 11 节） ---------- */
+/* 快捷成本卡：建单页上方一排，点一下带出全部原料；「管理」时每张带移除 */
+.cc-app .cc-quick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
+}
+.cc-app .cc-quick-lb {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.cc-app .cc-quick-lb svg {
+  width: 16px;
+  height: 16px;
+  color: var(--gold);
+}
+.cc-app .cc-quick-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  padding: 2px 0;
+}
+.cc-app .cc-quick-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--accent-soft-2);
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: 0.15s;
+}
+.cc-app .cc-quick-chip:hover,
+.cc-app .cc-quick-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.cc-app .cc-quick-chip:active {
+  transform: scale(0.97);
+}
+.cc-app .cc-quick-chip .n {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.cc-app .cc-quick-chip.rm {
+  background: #fff;
+  border-style: dashed;
+}
+.cc-app .cc-quick-chip.rm svg {
+  width: 14px;
+  height: 14px;
+  color: var(--up);
+}
+.cc-app .cc-quick-empty {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.cc-app .cc-quick .btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+/* 建单页底部「设为快捷成本卡」 */
+.cc-app .cc-quick-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: #fff;
+  text-align: left;
+  touch-action: manipulation;
+}
+.cc-app .cc-quick-opt:hover {
+  border-color: var(--accent);
+}
+.cc-app .cc-quick-opt .chk {
+  flex: 0 0 auto;
+}
+.cc-app .cc-quick-opt b {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.cc-app .cc-quick-opt i {
+  display: block;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 1px;
+}
+/* 修改一张卡时建单页上方的提示条 */
+.cc-app .cc-editing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 14px;
+  border: 1px solid #f0dcb4;
+  background: #fdf7ea;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.cc-app .cc-editing svg {
+  width: 17px;
+  height: 17px;
+  color: var(--gold);
+  flex: 0 0 auto;
+}
+.cc-app .cc-editing b {
+  color: var(--ink);
+}
+.cc-app .cc-editing .btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+/* 历史记录里修改过的卡 */
+.cc-app .cc-revised {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gold);
+  background: #fbf0d9;
+}
+@media (max-width: 760px) {
+  .cc-app .cc-quick,
+  .cc-app .cc-editing {
+    flex-wrap: wrap;
+  }
+  .cc-app .cc-quick-list {
+    order: 3;
+    flex-basis: 100%;
+  }
 }

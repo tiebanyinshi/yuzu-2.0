@@ -1,46 +1,26 @@
-// 成本卡系统的几个弹窗（照样稿）：成本卡已生成（带转交）、卡片明细、转交成本卡、当日出单完成（带转交、导出、打印）。
-// 转交：系统不直接发邮件、发微信（PENDING_DECISIONS CC20）——发到邮箱是打开邮件、内容填好，转发到微信是复制内容；做完记一条转交。
+// 成本卡系统的几个弹窗（照样稿）：成本卡已生成 / 已修改、卡片明细、当日出单完成（把出单发给财务、导出、打印）。
+// 「转交成本卡」第三次开发去掉了（店主 2026-12-10）；出单表发给财务照旧：系统不直接发邮件、发微信（PENDING_DECISIONS CC20）——
+// 发到邮箱是打开邮件、内容填好，转发到微信是复制内容；做完记一条转交。
 
 import { useState } from 'react';
 import { COST_BOARD_LABELS, yuanText, type CostCard, type CostCardIssue } from '@shared/cost-cards';
 import { uuid } from '../../lib/utils';
 import { failText, unsettledText, useCc, useUnsettled, writeOp, type CcCtx } from './cc-context';
-import {
-  CardPrint,
-  CHANNEL_LABELS,
-  cardText,
-  deliver,
-  DetailBox,
-  downloadCsv,
-  exportCardCsv,
-  Ic,
-  LinesTable,
-  Modal,
-  SendBlock,
-  SendButtons,
-  SendSuccess,
-  useHost,
-  yuan,
-  type SendChannel,
-} from './cc-kit';
+import { CardPrint, CHANNEL_LABELS, deliver, DetailBox, downloadCsv, exportCardCsv, Ic, LinesTable, Modal, SendBlock, SendSuccess, useHost, yuan, type SendChannel } from './cc-kit';
 
 type Host = ReturnType<typeof useHost>;
-type SendTarget = { cardId: number } | { issueId: number };
 
-/** 这一张卡（这一次出单）还有没结论的转交记录 */
-function useSendPending(cc: CcCtx, target: SendTarget): boolean {
-  return useUnsettled(cc, 'cost_card_send', (op) => {
-    const b = op.body as Partial<Record<'cardId' | 'issueId', number>> | null;
-    return 'cardId' in target ? b?.cardId === target.cardId : b?.issueId === target.issueId;
-  });
+/** 这一次出单还有没结论的转交记录 */
+function useSendPending(cc: CcCtx, issueId: number): boolean {
+  return useUnsettled(cc, 'cost_card_send', (op) => (op.body as { issueId?: number } | null)?.issueId === issueId);
 }
 
 /**
  * 发出去（打开邮件 / 复制）并记一条转交；没填收件人、复制不了、上一次转交还没结论时返回 false。
  * 转交记录和别的写入一样带操作编号、先存本机再发（lib/erpPending）：没收到结果时在页面上方「结果待确认」里查回、原样重提或确认作废，
- * 有结论以前这张卡（这一次出单）不再记新的转交
+ * 有结论以前这一次出单不再记新的转交
  */
-async function sendOut(cc: CcCtx, host: Host, pending: boolean, target: SendTarget, channel: SendChannel, to: string, text: { subject: string; body: string }): Promise<boolean> {
+async function sendOut(cc: CcCtx, host: Host, pending: boolean, issueId: number, channel: SendChannel, to: string, text: { subject: string; body: string }): Promise<boolean> {
   if (!to) {
     host.toast('请填写收件人', 'info');
     return false;
@@ -53,13 +33,12 @@ async function sendOut(cc: CcCtx, host: Host, pending: boolean, target: SendTarg
     host.toast('这台设备没能复制，请用「导出」存成表格再发', 'info');
     return false;
   }
-  const what = 'cardId' in target ? '成本卡' : '出单表';
   try {
     await writeOp(cc, {
       type: 'cost_card_send',
       url: '/api/erp/cost-cards/sends',
-      body: { clientKey: uuid(), ...target, channel, recipient: to },
-      summary: `转交${what} · ${CHANNEL_LABELS[channel]} · ${to}`,
+      body: { clientKey: uuid(), issueId, channel, recipient: to },
+      summary: `转交出单表 · ${CHANNEL_LABELS[channel]} · ${to}`,
     });
   } catch (e) {
     // 邮件已经打开、内容已经复制，照样算发出去了；只是转交记录没记上或还不确定
@@ -69,82 +48,45 @@ async function sendOut(cc: CcCtx, host: Host, pending: boolean, target: SendTarg
   return true;
 }
 
-/** 一键生成成本以后（样稿的 openGenerated） */
-export function GeneratedModal({ card }: { card: CostCard }) {
+/** 一键生成成本以后（样稿的 openGenerated）；修改好了也是它（revisedFrom 是原卡的单号） */
+export function GeneratedModal({ card, revisedFrom, quick }: { card: CostCard; revisedFrom?: string; quick?: boolean }) {
   const cc = useCc();
   const host = useHost();
-  const [busy, setBusy] = useState<SendChannel | null>(null);
-  const [sent, setSent] = useState<{ channel: SendChannel; to: string; at: string } | null>(null);
-  const sendPending = useSendPending(cc, { cardId: card.id });
-  const send = async (channel: SendChannel, to: string) => {
-    setBusy(channel);
-    const ok = await sendOut(cc, host, sendPending, { cardId: card.id }, channel, to, cardText(card, cc.fmt));
-    setBusy(null);
-    if (ok) setSent({ channel, to, at: new Date().toISOString() });
-  };
   return (
-    <Modal badge="check" title="成本卡已生成" sub={`${card.name} · ${COST_BOARD_LABELS[card.board]} · ${card.lines.length} 项原料 · 经办人 ${card.createdBy}`} testId="cc-generated">
-      {sent ? (
-        <SendSuccess
-          channel={sent.channel}
-          to={sent.to}
-          lead={
-            <>
-              成本卡「{card.name}」的明细已{sent.channel === 'mail' ? '填进邮件' : '复制'}。
-              <br />
-              {sent.channel === 'mail' ? '在邮件里点发送即可。' : '到微信里粘贴发给对方。'}
-            </>
-          }
-          meta={[
-            { k: '成本合计', v: yuan(card.totalCents) },
-            { k: '发送方式', v: CHANNEL_LABELS[sent.channel] },
-            { k: '发送时间', v: cc.fmt.time(sent.at) },
-          ]}
-        >
-          <button
-            type="button"
-            className="btn ghost"
-            onClick={() => {
-              host.close();
-              cc.go('today');
-            }}
-          >
-            去当日汇总
-          </button>
-          <button type="button" className="btn primary" onClick={host.close}>
-            完成
-          </button>
-        </SendSuccess>
-      ) : (
-        <>
-          <div className="result-total">
-            <span className="lb">成本合计</span>
-            <i>每份</i>
-            <b data-testid="cc-generated-total">{yuan(card.totalCents)}</b>
-          </div>
-          <DetailBox title="成本明细" count={`${card.lines.length} 项`} asDetails>
-            <LinesTable lines={card.lines} />
-          </DetailBox>
-          <SendBlock title="转交成本卡" hint="成本卡明细会填进邮件，或复制后到微信粘贴给收件人" initial={card.sentTo ?? ''} busy={busy} onSend={(c, to) => void send(c, to)} />
-          <div className="or-sep">或</div>
-          <div className="export-actions">
-            <button type="button" className="btn ghost" onClick={() => exportCardCsv(card, cc.fmt)}>
-              <Ic n="download" />
-              导出成本表
-            </button>
-            <button type="button" className="btn ghost" onClick={() => host.print(<CardPrint card={card} fmt={cc.fmt} />)}>
-              <Ic n="print" />
-              打印 / 存为 PDF
-            </button>
-          </div>
-          <p className="foot-note">这张卡已计入「当日汇总」，下班前可以合并一键出单</p>
-        </>
-      )}
+    <Modal
+      badge="check"
+      title={revisedFrom ? '成本卡已修改' : '成本卡已生成'}
+      sub={`${card.name} · ${COST_BOARD_LABELS[card.board]} · ${card.lines.length} 项原料 · 经办人 ${card.createdBy}`}
+      testId="cc-generated"
+    >
+      <div className="result-total">
+        <span className="lb">成本合计</span>
+        <i>每份</i>
+        <b data-testid="cc-generated-total">{yuan(card.totalCents)}</b>
+      </div>
+      <DetailBox title="成本明细" count={`${card.lines.length} 项`} asDetails>
+        <LinesTable lines={card.lines} />
+      </DetailBox>
+      <div className="export-actions cc-mt16">
+        <button type="button" className="btn ghost" onClick={() => exportCardCsv(card, cc.fmt)}>
+          <Ic n="download" />
+          导出成本表
+        </button>
+        <button type="button" className="btn ghost" onClick={() => host.print(<CardPrint card={card} fmt={cc.fmt} />)}>
+          <Ic n="print" />
+          打印 / 存为 PDF
+        </button>
+      </div>
+      {revisedFrom || quick ? (
+        <p className="foot-note" data-testid="cc-generated-note">
+          {[revisedFrom ? `原卡 ${revisedFrom} 已作废，由这张接替` : '', quick ? `已设为快捷成本卡，下次建单点「${card.name}」带出全部原料` : ''].filter(Boolean).join('；')}
+        </p>
+      ) : null}
     </Modal>
   );
 }
 
-/** 卡片明细（样稿的 openCardDetail）：现价合计、比建单时涨跌、明细、导出、转交 */
+/** 卡片明细（样稿的 openCardDetail）：现价合计、比建单时涨跌、明细、导出 */
 export function CardDetailModal({ card }: { card: CostCard }) {
   const cc = useCc();
   const host = useHost();
@@ -154,7 +96,9 @@ export function CardDetailModal({ card }: { card: CostCard }) {
       size="wide"
       badge="card"
       title={card.name}
-      sub={`${COST_BOARD_LABELS[card.board]} · ${card.lines.length} 项原料 · 经办人 ${card.createdBy} · ${cc.fmt.full(card.createdAt)}`}
+      sub={`${COST_BOARD_LABELS[card.board]} · ${card.lines.length} 项原料 · 经办人 ${card.createdBy} · ${cc.fmt.full(card.createdAt)}${
+        card.revisedBy && card.revisedAt ? ` · ${card.revisedBy} 修改于 ${cc.fmt.full(card.revisedAt)}` : ''
+      }`}
       testId="cc-detail"
     >
       <div className="result-total">
@@ -179,34 +123,11 @@ export function CardDetailModal({ card }: { card: CostCard }) {
           <Ic n="download" />
           导出成本卡
         </button>
-        <button type="button" className="btn primary" onClick={() => host.open(<SendCardModal card={card} />)}>
-          <Ic n="send" />
-          {card.sentTo ? `发送给 ${card.sentTo}` : '发送'}
+        <button type="button" className="btn ghost" onClick={() => host.print(<CardPrint card={card} fmt={cc.fmt} />)}>
+          <Ic n="print" />
+          打印 / 存为 PDF
         </button>
       </div>
-    </Modal>
-  );
-}
-
-/** 转交成本卡（样稿的 sendCardQuick） */
-export function SendCardModal({ card }: { card: CostCard }) {
-  const cc = useCc();
-  const host = useHost();
-  const [to, setTo] = useState(card.sentTo ?? '');
-  const [busy, setBusy] = useState<SendChannel | null>(null);
-  const sendPending = useSendPending(cc, { cardId: card.id });
-  const send = async (channel: SendChannel, recipient: string) => {
-    setBusy(channel);
-    const ok = await sendOut(cc, host, sendPending, { cardId: card.id }, channel, recipient, cardText(card, cc.fmt));
-    setBusy(null);
-    if (!ok) return;
-    host.close();
-    host.toast(channel === 'mail' ? `已打开邮件，发给 ${recipient}` : `已复制，到微信里发给 ${recipient}`, 'ok');
-  };
-  return (
-    <Modal badge="send" title="转交成本卡" sub={`${card.name} · ${yuan(card.totalCents)}`} testId="cc-send-card">
-      <p className="cc-send-lead">发到邮箱会打开邮件、内容已填好；转发到微信会复制内容，粘贴给收件人即可。</p>
-      <SendButtons to={to} setTo={setTo} busy={busy} onSend={(c, r) => void send(c, r)} first />
     </Modal>
   );
 }
@@ -217,7 +138,7 @@ export function BillModal({ issue, cards }: { issue: CostCardIssue; cards: reado
   const host = useHost();
   const [busy, setBusy] = useState<SendChannel | null>(null);
   const [sent, setSent] = useState<{ channel: SendChannel; to: string } | null>(null);
-  const sendPending = useSendPending(cc, { issueId: issue.id });
+  const sendPending = useSendPending(cc, issue.id);
   const centsOf = new Map(issue.cards.map((c) => [c.cardId, c]));
   const rows = cards.filter((c) => centsOf.has(c.id)).map((c) => ({ card: c, cents: centsOf.get(c.id)!.cents, lines: centsOf.get(c.id)!.lineCount }));
   const text = () => ({
@@ -231,7 +152,7 @@ export function BillModal({ issue, cards }: { issue: CostCardIssue; cards: reado
   });
   const send = async (channel: SendChannel, to: string) => {
     setBusy(channel);
-    const ok = await sendOut(cc, host, sendPending, { issueId: issue.id }, channel, to, text());
+    const ok = await sendOut(cc, host, sendPending, issue.id, channel, to, text());
     setBusy(null);
     if (ok) setSent({ channel, to });
   };
