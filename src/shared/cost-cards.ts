@@ -2,6 +2,8 @@
 // 四个板块（餐饮 / 娱乐 / 康美 / 每日用品）各自点原料、填用量出成本卡；当日勾选「一键出单」；按日期回溯，改价后按原料现价自动重算。
 // 原料与采购价是成本卡自己的（cost_items，外联部「填单换价」维护），不再用 ERP 物料；每行成本 = 用量 × 采购价 ÷ 每采购单位含量。
 // 权限按板块分（costcard.dining / ent / kangmei / daily），外联部「填单换价」（costcard.price），管理者「全部」（costcard.all）。
+// 第三次开发（店主 2026-12-10，docs/COST_CARDS.md 第 11 节）：只管板块的人只看本部门建的卡；历史记录里能修改卡（原卡作废、改好的接替）；
+// 建单时可以「设为快捷成本卡」，下次直接点它带出全部原料；「转交成本卡」去掉了。
 
 import type { Permission } from './permissions';
 
@@ -33,6 +35,11 @@ export const MAX_PC_LABEL = 4;
 export const MAX_RECIPIENT = 40;
 export const MAX_CARD_LINES = 100;
 export const MAX_ISSUE_CARDS = 200;
+/**
+ * 一张卡的成本上限 100 亿元（分）：建单、修改、出单时超过的拒绝（验收 P1 cost-card-unsafe-integer-stored-cents）。
+ * 用量、采购价、含量都在上限内时一行最多约 1e16 分，超过 JS 的安全整数；卡不超过它，一次出单 200 张也在安全整数以内，存下的金额与数据库现算的分毫不差
+ */
+export const MAX_CARD_CENTS = 1_000_000_000_000;
 /** 用量上限 100000（克 / 毫升 / 件），千分之一 */
 export const MAX_QTY_MILLI = 100_000_000;
 /** 采购价上限 100 万元 */
@@ -65,11 +72,31 @@ export interface CostPriceChange {
   by: string;
 }
 
+/** 快捷成本卡：点一下带出那张卡的全部原料与用量 */
+export interface CostQuick {
+  id: number;
+  board: CostBoard;
+  /** 部门（照那张卡）；空 = 建卡人没有岗位 */
+  dept: string | null;
+  deptName: string;
+  name: string;
+  cardId: number;
+  /** 原料与用量（原料删了的照样列着，页面上带不进来） */
+  lines: { itemId: number; qtyMilli: number }[];
+  /** 最近一次设的人与时刻 */
+  updatedBy: string;
+  updatedAt: string;
+}
+
 export interface CostCardOptions {
   /** 今天的营业日（当日汇总按它） */
   today: string;
   /** 看得到的原料：建单的人是自己的板块，填单换价与管理者是四个板块 */
   items: CostItem[];
+  /** 看得到的快捷成本卡（能建单的板块里、本部门的；「全部」看所有部门的） */
+  quicks: CostQuick[];
+  /** 只看哪个部门的卡（只管板块的人）；空 = 不限部门（「成本卡：全部」、没有岗位的账号） */
+  dept: { key: string; name: string } | null;
 }
 
 /** 成本卡上的一行（服务端按原料现在的采购价算好） */
@@ -99,16 +126,20 @@ export interface CostCard {
   createdById: number;
   createdBy: string;
   createdAt: string;
+  /** 建卡人的部门（照建卡时）；空 = 没有岗位 */
+  dept: string | null;
+  deptName: string;
+  /** 修改过：这张卡接替了原卡，谁改的、什么时候；没改过为空 */
+  revisedBy: string | null;
+  revisedAt: string | null;
   /** 建单时的成本合计（分） */
   baseTotalCents: number;
   /** 按原料现价重算的成本合计（分）；旧卡（按 ERP 物料建的）不重算，与建单时一样 */
   totalCents: number;
   legacy: boolean;
   lines: CostCardLine[];
-  /** 最近一次出单的时刻；没出过单为空 */
+  /** 最近一次出单的时刻（修改过的连原卡一起算）；没出过单为空 */
   billedAt: string | null;
-  /** 最近一次转交的收件人；没转交过为空 */
-  sentTo: string | null;
 }
 
 /** 历史记录的日期栏：每天自己建的、别人建的各几张、合计（现价） */
@@ -138,11 +169,16 @@ export interface CostPriceResult {
 
 // ───────────────────────── 计算与显示（照样稿的口径，整数算） ─────────────────────────
 
-/** 一行的成本（分）= 用量 × 采购价 ÷ 每采购单位含量，四舍五入到分（用量、含量都是千分之一，约掉） */
-export function itemLineCents(qtyMilli: number, priceCents: number, sizeMilli: number): number {
+/** 一行的成本（分，精确的大整数）= 用量 × 采购价 ÷ 每采购单位含量，四舍五入到分（用量、含量都是千分之一，约掉） */
+export function itemLineCentsExact(qtyMilli: number, priceCents: number, sizeMilli: number): bigint {
   const q = BigInt(qtyMilli);
   const s = BigInt(Math.max(1, sizeMilli));
-  return Number((q * BigInt(priceCents) * 2n + s) / (2n * s));
+  return (q * BigInt(priceCents) * 2n + s) / (2n * s);
+}
+
+/** 一行的成本（分）；超过 MAX_CARD_CENTS 的卡建不了、出不了单，存下的金额都在安全整数以内（页面上的预估只作参考） */
+export function itemLineCents(qtyMilli: number, priceCents: number, sizeMilli: number): number {
+  return Number(itemLineCentsExact(qtyMilli, priceCents, sizeMilli));
 }
 
 /** 折算单价（分）：按件的是每件，按克 / 毫升的是每 100 克 / 100 毫升，四舍五入到分 */

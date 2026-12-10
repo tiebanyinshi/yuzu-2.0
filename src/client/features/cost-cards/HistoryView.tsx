@@ -1,5 +1,6 @@
 // 「历史记录」（照样稿）：左边按日期回溯（每天几张、合计），右边那一天的成本卡（按原料现价重算，标出比建单时涨跌）；
 // 每日成本涨幅（近 14 天的曲线），导出表格（最近一年内有卡的日子）。
+// 第三次开发（店主 2026-12-10）：卡上加「修改」（自己建的、或「成本卡：全部」）：带进「我要建单」改，保存后原卡作废、改好的接替；「发送」（转交成本卡）去掉了。
 
 import { useQuery } from '@tanstack/react-query';
 import { COST_BOARD_LABELS, yuanText, type CostCard, type CostCardDay } from '@shared/cost-cards';
@@ -10,7 +11,7 @@ import { cn, uuid } from '../../lib/utils';
 import { byOwner, ccKey, failText, OWNER_LABELS, useCc, writeOp, type Owner } from './cc-context';
 import { deltaText, LineChart } from './cc-chart';
 import { BoardPill, boardCls, ConfirmModal, dayLabel, dayText, DetailBox, downloadCsv, exportCardCsv, Ic, Modal, useHost } from './cc-kit';
-import { CardDetailModal, SendCardModal } from './CardModals';
+import { CardDetailModal } from './CardModals';
 
 /** 我建立的 / 部门他人 / 全部 */
 export function OwnerSeg({ owner, setOwner }: { owner: Owner; setOwner: (o: Owner) => void }) {
@@ -66,6 +67,19 @@ export function HistoryView({
   });
   const shown = byOwner(cards.data ?? [], owner, cc.me.id);
 
+  /** 修改：单子里正在填的会被换掉，先确认；删掉了的原料带不进来 */
+  const edit = (card: CostCard) => {
+    if (!cc.all && card.createdById !== cc.me.id) return host.toast('只能修改自己建的成本卡', 'info');
+    if (card.legacy) return host.toast('这是上一版按 ERP 物料建的卡，不能修改', 'info');
+    const go = () => {
+      const dropped = cc.edit(card);
+      if (dropped) host.toast(`${dropped} 样原料已经删除，没有带进来`, 'info');
+    };
+    if (cc.drafting !== null && cc.drafting !== card.id) {
+      host.open(<ConfirmModal title="修改这张成本卡？" text="「我要建单」里正在填的单子会被换成这张卡的内容。" okText="去修改" onOk={go} />);
+    } else go();
+  };
+
   const remove = (card: CostCard) => {
     if (!cc.all && card.createdById !== cc.me.id) return host.toast('只能删除自己建的成本卡', 'info');
     host.open(
@@ -116,9 +130,7 @@ export function HistoryView({
   return (
     <section className="view on" data-testid="cc-view-history">
       <div className="page-head">
-        <h1 className="page-title">
-          历史记录 <span className="sep" /> <span className="lite">以前建过的成本卡全部保留，随时回溯</span>
-        </h1>
+        <h1 className="page-title">历史记录</h1>
         <div className="head-acts">
           <OwnerSeg
             owner={owner}
@@ -179,7 +191,7 @@ export function HistoryView({
             {cur && cards.isError && !cards.data ? (
               <LoadFailed title="这一天的成本卡没读出来" onRetry={() => void cards.refetch()} retrying={cards.isFetching} className="cc-loadfail" />
             ) : (
-              shown.map((c) => <HistCard key={c.id} card={c} onDelete={() => remove(c)} />)
+              shown.map((c) => <HistCard key={c.id} card={c} onEdit={() => edit(c)} onDelete={() => remove(c)} />)
             )}
           </div>
         </div>
@@ -188,10 +200,11 @@ export function HistoryView({
   );
 }
 
-function HistCard({ card, onDelete }: { card: CostCard; onDelete: () => void }) {
+function HistCard({ card, onEdit, onDelete }: { card: CostCard; onEdit: () => void; onDelete: () => void }) {
   const cc = useCc();
   const host = useHost();
   const delta = card.totalCents - card.baseTotalCents;
+  const canEdit = !card.legacy && (cc.all || card.createdById === cc.me.id);
   return (
     <article className={cn('cost-card', delta && 'updated')} data-testid="cc-hist-card">
       <div className="cc-top">
@@ -203,7 +216,11 @@ function HistCard({ card, onDelete }: { card: CostCard; onDelete: () => void }) 
       </div>
       <div className="cc-name">
         {card.name}
-        {card.sentTo ? <span className="sent">已发送</span> : null}
+        {card.revisedAt ? (
+          <span className="cc-revised" title={`${card.revisedBy ?? ''} 修改于 ${cc.fmt.full(card.revisedAt)}`}>
+            已修改
+          </span>
+        ) : null}
       </div>
       <div className="cc-cost">
         <span className="cur">¥</span>
@@ -237,9 +254,11 @@ function HistCard({ card, onDelete }: { card: CostCard; onDelete: () => void }) 
         <button type="button" onClick={() => exportCardCsv(card, cc.fmt)}>
           导出
         </button>
-        <button type="button" className="mail" onClick={() => host.open(<SendCardModal card={card} />)}>
-          发送
-        </button>
+        {canEdit ? (
+          <button type="button" onClick={onEdit} aria-label={`修改${card.name}`} data-testid="cc-hist-edit">
+            修改
+          </button>
+        ) : null}
       </div>
     </article>
   );

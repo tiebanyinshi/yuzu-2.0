@@ -116,9 +116,7 @@ export function PriceView({ prices, defaultBoard }: { prices: PricesQuery; defau
   return (
     <section className="view on" data-testid="cc-view-price">
       <div className="page-head">
-        <h1 className="page-title">
-          填单换价 <span className="sep" /> <span className="lite">供应链只做两件事：新增原料、改价格</span>
-        </h1>
+        <h1 className="page-title">填单换价</h1>
         <div className="head-acts">
           <div className="filter-chips">
             {(['all', ...COST_BOARDS] as const).map((b) => (
@@ -401,9 +399,7 @@ export function PriceHistView({ prices }: { prices: PricesQuery }) {
   return (
     <section className="view on" data-testid="cc-view-hist">
       <div className="page-head">
-        <h1 className="page-title">
-          原料价格浮动 <span className="sep" /> <span className="lite">点左侧任一原料，看它的价格曲线和每次变更日期</span>
-        </h1>
+        <h1 className="page-title">原料价格浮动</h1>
       </div>
       <div className="hist-wrap">
         <div className="hist-list">
