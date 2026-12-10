@@ -4,7 +4,7 @@
 //   · 加钟：就是房态中心的续钟（extendRoom，操作编号类型 bill_post）：原项目再加一钟，价格照挂账，记到客人手牌上；
 //     「5 秒内可撤销」在终端上做：确认后 5 秒才发请求，撤销什么都不发；
 //   · 暂停 / 恢复计时（BT2）：暂停的时间顺延下钟、不算提成（clockroom-pause.ts）；钟房能替终端恢复；
-//   · 换技师 / 换项目 / 换房 / 退钟 / 加项目：只提交申请，钟房在房态里办好后标已处理或驳回（BT1）；
+//   · 换技师 / 换项目 / 换房：只提交申请，钟房在房态里办好后标已处理或驳回（BT1）；退钟、加项目由钟房直接办，终端不能提交（BT11）；
 //   · 呼叫服务：前台 / 水吧 / 保洁 / 服务台，前台、钟房、房务在后台「包房终端」里接单、完成；
 //   · 只读账单：这间房里客人的有效挂账，手牌号只露后两位；终端上不显示提成（BT3），不收款、不改价。
 //
@@ -19,6 +19,7 @@ import {
   SERVICE_CALL_TARGETS,
   TERMINAL_OFFLINE_SECONDS,
   TERMINAL_REQUEST_KINDS,
+  isTerminalSubmitKind,
   TERMINAL_REQUEST_LABELS,
   SERVICE_CALL_TARGET_LABELS,
   type ServiceCall,
@@ -397,6 +398,10 @@ export async function createRequest(deps: Deps, raw: unknown, ctx: OpContext): P
           throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一条申请，请刷新后重试');
         }
         return Number(same.id);
+      }
+      // 先认原样重提（2026-12-10 以前提交的退钟、加项目，结果待确认时重提照旧拿回原来那一条），再拦新提交的
+      if (!isTerminalSubmitKind(input.kind)) {
+        throw unprocessable('REQUEST_KIND_CLOSED', `「${TERMINAL_REQUEST_LABELS[input.kind]}」由钟房直接办，终端不能提交，请找钟房`, { field: 'kind' });
       }
       // 只锁这一张钟单读状态（不拿技师队列锁：申请不改钟单）
       const s = await lockRoomSession(tx, input.sessionId, t.spaceId);
