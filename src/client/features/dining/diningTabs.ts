@@ -2,11 +2,10 @@
 // 店主 2026-12-03（QM9、QM10）：旧版不留了，换上去的页签旧版直接删；8.3.25 桌台换完，五个会换新的页签都是新版，
 // 「<页签>-old」那一套（oldKey、resumeOnNew、oldDeleted）收掉了：-old 地址由 App.tsx 的一条规则跳回原地址（查询参数照带）。
 // 纯 TS，不画东西、不引新版页面，地址登记（frontlinePaths.ts）、横幅也能引。
-import { DISH_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
 
-export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'overview' | 'limits' | 'ledger' | 'dishes';
-/** 这个页签画的是哪一种：new 是前端线的新版整页（frontline/*DeskPage），old 是餐饮页自己的页签（取餐叫号、台账、菜品管理，不换） */
+export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'overview' | 'limits' | 'ledger';
+/** 这个页签画的是哪一种：new 是前端线的新版整页（frontline/*DeskPage），old 是餐饮页自己的页签（取餐叫号、后厨总览、台账，不换） */
 export type DiningImpl = 'old' | 'new';
 
 export interface DiningTab {
@@ -87,7 +86,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '按营业日、分类、状态列出每道菜（手牌、桌台、小程序扫码点餐），合计只算有效的，可导出',
     impl: 'old',
   },
-  { key: 'dishes', label: '菜品管理', perms: DISH_PERMISSIONS, subtitle: '全部菜品在一张表里：新增、编辑、上下架、做法、加料、套餐、改价（留改价记录），Excel 导出与导入', impl: 'old' },
+  // 菜品管理（8.1.15）菜单配置第 1 批（店主 2026-12-10 MC23）起挪到「后台 → 餐饮 → 菜品管理」：/crm/dining/dishes、/crm/dishes 跳过去（DiningPage、DishesPage）
 ];
 
 /** 页签的地址（页签行、「结果待确认」横幅去的都是它：换了的就是新版） */

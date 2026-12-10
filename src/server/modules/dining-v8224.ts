@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { DEFAULT_DINING_RULES, diningOutletsOf, diningSlotOf, parseSlotKey, slotKey, slotLabel, type DiningRules, type DiningSlot } from '@shared/dining';
 import type { GroupStationMismatch, GroupStationsAdmin } from '@shared/dining-v8224';
 import type { Db } from '../db';
-import { guard, guardAny } from '../auth/guard';
+import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf } from '../lib/context';
 import { badRequest, notFound, unprocessable } from '../lib/errors';
@@ -123,10 +123,10 @@ const PinInput = z.object({
 
 export function registerDiningV8224Routes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  app.get('/api/admin/dining/group-stations', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => groupStationsAdmin(sql));
+  app.get('/api/admin/dining/group-stations', { preHandler: guardAny('settings.manage', 'catalog.manage', 'dining.settings') }, async () => groupStationsAdmin(sql));
 
   // 分组默认档口：能管理价目的岗位（与菜品挂档口一样）；存在餐饮规则里，走规则的咨询锁
-  app.put('/api/admin/dining/group-stations', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/group-stations', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const input = parse(GroupStationsInput, req.body);
     await saveRuleSetting(
       sql,
@@ -155,7 +155,7 @@ export function registerDiningV8224Routes(app: FastifyInstance, deps: Deps) {
   });
 
   // 菜品「单独设档口」：true 照菜自己的档口出，false 跟分组的默认档口（按项目 id 升序锁菜品行）
-  app.put('/api/admin/dining/items/pinned', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/items/pinned', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const { items } = parse(PinInput, req.body);
     const ids = [...new Set(items.map((i) => i.id))].sort((a, b) => a - b);
     if (ids.length !== items.length) throw unprocessable('DUPLICATE_ITEM', '同一道菜提交了两次');

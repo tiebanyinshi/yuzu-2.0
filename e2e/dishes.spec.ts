@@ -8,7 +8,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-import { navItem } from './nav';
 import type { DiningAdmin, DiningMenu, KitchenBoard } from '../src/shared/dining';
 import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes';
 import { expectFits } from './fits';
@@ -87,9 +86,9 @@ test.describe('8.1.15 菜品管理', () => {
       await make({ name: EGG, slot: 'restaurant:餐饮', stationId: hot, prices: { standard: 300 } });
       await make({ name: TEA, slot: 'water:手作饮料', stationId: bar, prices: { standard: 1500 } });
 
-      // ② 餐饮 → 菜品管理（有菜品权限的才有这个页签）
-      await page.goto('/crm/dining');
-      await page.getByTestId('dining-tab-dishes').click();
+      // ② 后台「餐饮 → 菜品管理」（菜单配置第 1 批，店主 2026-12-10：从前台餐饮的页签搬到后台；有菜品权限的才有这个页签）
+      await page.goto('/admin/dining');
+      await page.getByTestId('subnav-dishes').click();
       await expect(page.getByTestId('dishes')).toBeVisible();
       await expect(page.getByTestId('dishes-summary')).toContainText('你能维护餐厅、水吧、果吧的菜');
       await expect(row(page, EGG)).toBeVisible();
@@ -213,6 +212,8 @@ test.describe('8.1.15 菜品管理', () => {
       visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
       const menu = await getJson<DiningMenu>(page, '/api/dining/menu');
       const idOf = (name: string) => menu.dishes.find((d) => d.name === name)!.id;
+      // 菜品管理搬到后台以后，点单要回前台餐饮
+      await page.goto('/crm/dining');
       await page.getByTestId('dining-tab-order').click();
       await expect(page.getByTestId('order-desk')).toBeVisible();
       await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
@@ -255,7 +256,7 @@ test.describe('8.1.15 菜品管理', () => {
     expect((await dishOf(page, NOODLE)).active).toBe(false);
   });
 
-  test('维护权限按出品口：只有水吧权限的看得到全部、餐厅的改不了；只有菜品权限、进不了餐饮的岗位从主导航的「菜品」进来', async ({ page }) => {
+  test('维护权限按出品口：只有水吧权限的看得到全部、餐厅的改不了；只有菜品权限、进不了餐饮的岗位从「CRM 设置」进后台的菜品管理', async ({ page }) => {
     const HOT_DISH = `权限面 ${RUN}`;
     const BAR_DISH = `权限茶 ${RUN}`;
     await login(page, 'linlan');
@@ -278,10 +279,9 @@ test.describe('8.1.15 菜品管理', () => {
         roles: { duty_manager: [...restore.duty_manager, 'dish.water'], backoffice: [...restore.backoffice.filter((p) => p !== 'dining.kitchen'), 'dish.fruit'] },
       });
 
-      // ① 值班经理：餐饮里有「菜品管理」；看得到全部，水吧的能改、能上下架，餐厅的按钮是灰的；不能新增、不能改价
+      // ① 值班经理：后台「餐饮 → 菜品管理」（12-10 起）；看得到全部，水吧的能改、能上下架，餐厅的按钮是灰的；不能新增、不能改价
       await relogin(page, 'zhangjl');
-      await page.goto('/crm/dining');
-      await page.getByTestId('dining-tab-dishes').click();
+      await page.goto('/admin/dining/dishes');
       await expect(page.getByTestId('dishes-summary')).toContainText('你能维护水吧的菜；餐厅、果吧的看得到、改不了');
       await expect(page.getByTestId('dishes-summary')).toContainText('没有「定价与改价」的权限');
       await expect(page.getByTestId('dishes-new')).toHaveCount(0);
@@ -302,20 +302,33 @@ test.describe('8.1.15 菜品管理', () => {
       expect(denied.status()).toBe(403);
       expect(((await denied.json()) as { error: { message: string } }).error.message).toContain('没有餐厅的菜品维护权限');
       await expectFits(page);
-      // 进得了餐饮的人打开单独的入口，直接到餐饮里的那个页签（不留两个一样的页面）
-      await page.goto('/crm/dishes');
-      await expect(page).toHaveURL(/\/dining\/dishes$/);
-      await expect(page.getByTestId('dishes')).toBeVisible();
+      // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：菜品管理搬到后台「餐饮 → 菜品管理」，前台两个旧入口都转过去（不留两个一样的页面）
+      for (const old of ['/crm/dishes', '/crm/dining/dishes']) {
+        await page.goto(old);
+        await expect(page).toHaveURL(/\/admin\/dining\/dishes$/);
+        await expect(page.getByTestId('dishes')).toBeVisible();
+      }
 
-      // ② 后勤（只剩菜品权限）：主导航有「菜品」，打开就是菜品表；餐饮进不去
+      // ② 后勤（只剩菜品权限，另管库存）：登录进 ERP；顶栏「返回门店」回门店，主导航「设置 → CRM 设置」进后台，后台里只看得到「餐饮」一个分区、只有菜品表（12-10 起）
       await relogin(page, 'lixiao');
+      await page.goto('/crm');
+      await page.getByRole('link', { name: '返回门店' }).click();
+      const mainNav = page.getByRole('navigation', { name: '主导航' });
+      await mainNav.getByRole('button', { name: '设置', exact: true }).click();
+      await mainNav.getByRole('link', { name: 'CRM 设置' }).click();
+      await expect(page.getByTestId('admin-nav-dining')).toBeVisible();
+      await expect(page.getByTestId('admin-nav-emenu')).toHaveCount(0);
+      await page.getByTestId('admin-nav-dining').click();
+      await expect(page.getByTestId('dishes')).toBeVisible();
+      await expect(page.getByTestId('subnav-settings')).toHaveCount(0);
       await page.goto('/crm/dishes');
-      await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '菜品' })).toBeVisible();
-      await expect(navItem(page, '餐饮')).toHaveCount(0);
-      await expect(page.getByRole('heading', { name: '菜品管理' })).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/dining\/dishes$/);
+      await expect(page.getByTestId('dining-rules-card')).toHaveCount(0);
+      await expect(page.getByTestId('dishes')).toBeVisible();
       await expect(page.getByTestId('dishes-summary')).toContainText('你能维护果吧的菜；餐厅、水吧的看得到、改不了');
       await page.getByTestId('dishes-search').fill(RUN);
       await expect(row(page, HOT_DISH)).toHaveAttribute('data-editable', 'false');
+      // 前台的餐饮进不去：旧的餐饮页签地址照旧回门店首页
       await page.goto('/crm/dining/dishes');
       await expect(page).not.toHaveURL(/\/dining/);
     } finally {
@@ -356,7 +369,7 @@ test.describe('8.1.15 菜品管理', () => {
         prices: { standard: 1800 },
         active: false,
       });
-      await page.goto('/crm/dining/dishes');
+      await page.goto('/admin/dining/dishes');
       await page.getByTestId('dishes-search').fill(DISH);
       await expect(row(page, DISH)).toHaveAttribute('data-active', 'false');
 

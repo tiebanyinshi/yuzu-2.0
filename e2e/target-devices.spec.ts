@@ -1215,8 +1215,10 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expectFits(page);
   },
   'admin-dining': async (page) => {
-    await page.goto('/admin/dining/stations');
-    await expect(page.getByTestId('dining-items')).toBeVisible();
+    // 菜单配置第 1 批（店主 2026-12-10）：规则、档口与出品、平板点餐合在「餐饮设置」一页（逐道菜改档口的卡去掉了）
+    await page.goto('/admin/dining/settings');
+    await expect(page.getByTestId('dining-stations')).toBeVisible();
+    await expect(page.getByTestId('dining-tablet-card')).toBeVisible();
     await expectFits(page);
     await page.goto('/admin/dining/tables');
     await expect(page.getByTestId('dining-tables')).toBeVisible();
@@ -1224,7 +1226,8 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
   },
   // 8.1.15 菜品管理：菜品表（宽屏一张表、窄屏一道一张卡片），新增 / 编辑、改价（带改价记录）、导入三个弹窗
   'dining-dishes': async (page) => {
-    await page.goto('/crm/dining/dishes');
+    // 菜品管理 12-10 搬到后台「餐饮 → 菜品管理」（前台旧地址转过去）
+    await page.goto('/admin/dining/dishes');
     await expect(page.getByTestId('dishes-list')).toBeVisible();
     await expect(page.getByTestId(`dish-row-${COMBO_DISH.name}`)).toContainText('套餐');
     await expectFits(page);

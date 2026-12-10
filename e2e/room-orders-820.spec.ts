@@ -17,9 +17,9 @@ async function login(page: Page) {
 test.describe('回测整改 房态点单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑');
 
-  test('后台：餐饮 → 档口与出品里能配房态点单的分类', async ({ page }) => {
+  test('后台：餐饮 → 餐饮设置里能配房态点单的分类', async ({ page }) => {
     await login(page);
-    await page.goto('/admin/dining/stations');
+    await page.goto('/admin/dining/settings');
     const card = page.getByTestId('room-order-config');
     await expect(card).toBeVisible();
     await expect(card.getByTestId('room-order-config-water')).toContainText('水吧');

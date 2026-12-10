@@ -20,7 +20,7 @@ export function BuffetTraysCard() {
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | 'new' | null>(null);
-  const editable = can('catalog.manage');
+  const editable = can('catalog.manage') || can('dining.settings');
   if (!q.data) return <Skeleton className="h-32" />;
 
   const save = async (target: 'new' | BuffetTray, body: { name: string; sortOrder: number; active: boolean }) => {

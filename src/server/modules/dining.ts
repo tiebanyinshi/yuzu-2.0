@@ -11,6 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   DEFAULT_DINING_RULES,
+  OWNER_ONLY_DINING_RULES,
   KITCHEN_STATUSES,
   MAX_STATION_NAME,
   MAX_VOID_FREE_CENTS,
@@ -50,7 +51,7 @@ import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
-import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, loadFrontdeskRules, nextDocNo, setTxTimeouts } from './frontdesk/common';
 import { pricesColumn } from './pricing';
@@ -790,6 +791,16 @@ export async function diningAdmin(db: Db): Promise<DiningAdmin> {
   };
 }
 
+/** 和钱有关的几项的叫法（拒绝时的提示用） */
+const OWNER_ONLY_RULE_LABELS: Record<(typeof OWNER_ONLY_DINING_RULES)[number], string> = {
+  enabled: '餐饮功能开关',
+  voidFreeCents: '小额退菜上限',
+  serviceFeeBp: '服务费',
+  serviceFeeScope: '服务费用在哪些桌',
+  returnWindowMinutes: '返台时限',
+  firstCupFree: '水吧首杯免费',
+  mealPeriods: '餐段与餐费',
+};
 const RulesInput = z.object({
   enabled: z.boolean(),
   trackServed: z.boolean(),
@@ -871,16 +882,23 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   // 8.2.4：菜单分组的默认档口、菜品「单独设档口」
   registerDiningV8224Routes(app, deps);
 
-  // 后台「餐饮」：规则（只有店主）、出品档口与菜品的档口（能管理价目的岗位）
-  app.get('/api/admin/dining', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => diningAdmin(sql));
+  // 后台「餐饮 → 餐饮设置」：规则（店主；菜单配置第 1 批起「餐饮设置」也能改不碰钱的那些项）、出品档口与菜品的档口（管理价目或餐饮设置）
+  app.get('/api/admin/dining', { preHandler: guardAny('settings.manage', 'catalog.manage', 'dining.settings') }, async () => diningAdmin(sql));
 
-  app.put('/api/admin/dining/rules', { preHandler: guard('settings.manage') }, async (req) => {
+  app.put('/api/admin/dining/rules', { preHandler: guardAny('settings.manage', 'dining.settings') }, async (req) => {
+    const ownerOnly = !can(req.actor, 'settings.manage');
     await saveRuleSetting(
       sql,
       'dining_rules',
       loadDiningRules,
       async (before, tx) => {
         const parsed = parse(RulesInput, { ...before, ...parse(RulesInput.partial(), req.body) });
+        // 菜单配置第 1 批（MC24）：只有「餐饮设置」的人改到和钱有关的项一律拒绝（照存进来的值比，没改的照常带着）
+        if (ownerOnly) {
+          const was = parse(RulesInput, before);
+          const touched = OWNER_ONLY_DINING_RULES.filter((k) => JSON.stringify(parsed[k]) !== JSON.stringify(was[k]));
+          if (touched.length) throw forbidden(`${touched.map((k) => OWNER_ONLY_RULE_LABELS[k]).join('、')}只有能「修改经营规则设置」的人能改`);
+        }
         // 8.1.39（R4）：删掉、改名的小分类还有菜在用的不让存
         await assertGroupsUnused(tx, before, parsed);
         // 8.2.4：分组默认档口在「档口与出品」里单独改，保存餐饮规则不动它
@@ -891,7 +909,7 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     return diningAdmin(sql);
   });
 
-  app.post('/api/admin/dining/stations', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.post('/api/admin/dining/stations', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const s = parse(StationInput, req.body);
     await sql.begin(async (tx) => {
       const [dup] = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE lower(btrim(name)) = lower(${s.name})`;
@@ -908,7 +926,7 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     return diningAdmin(sql);
   });
 
-  app.put('/api/admin/dining/stations/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/stations/:id', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const s = parse(StationInput, req.body);
     await sql.begin(async (tx) => {
@@ -953,7 +971,7 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // 餐厅第 2 批：这家店的传菜方案（不出 / 传菜口 / 区域）与各自配的打印机，整份换掉（与档口的出单打印机同一个权限）
-  app.put('/api/admin/dining/pass', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/pass', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     await sql.begin(async (tx) => saveKitchenPass(tx, req.body, ctxOf(req)));
     return diningAdmin(sql);
   });
