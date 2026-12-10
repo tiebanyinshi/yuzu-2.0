@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { pausedMsAt, plannedEndIso, plannedEndMs } from '../src/shared/clockroom';
-import { maskTag } from '../src/shared/room-terminal';
+import { isTerminalSubmitKind, maskTag, TERMINAL_REQUEST_LABELS, TERMINAL_REQUEST_REASONS, TERMINAL_SUBMIT_KINDS } from '../src/shared/room-terminal';
 import { extendBlocked, extendOp, terminalOpLabel } from '../src/client/features/room-terminal/terminalOps';
 import { homeIsRoomTerminal } from '../src/client/lib/landing';
 import { type Permission, permissionsOf, ROLES } from '../src/shared/permissions';
@@ -58,6 +58,16 @@ describe('终端本机记录只认这几种请求', () => {
     expect(ok('/api/room-terminal/calls', { target: 'manager', note: '' })).toBeNull();
     expect(terminalOpLabel({ key: KEY, method: 'POST', url: '/api/room-terminal/calls', body: { clientKey: 'x', target: 'bar', note: '' } })).toBeNull();
     expect(terminalOpLabel({ key: KEY, method: 'PUT', url: '/api/room-terminal/calls', body: { clientKey: KEY, target: 'bar', note: '' } })).toBeNull();
+  });
+});
+
+describe('终端能提交给钟房的申请（BT1、BT11）', () => {
+  it('只有换技师、换项目、换房；退钟、加项目由钟房直接办，旧申请的名字照旧认得', () => {
+    expect([...TERMINAL_SUBMIT_KINDS]).toEqual(['transfer', 'change_item', 'move_room']);
+    expect(isTerminalSubmitKind('void')).toBe(false);
+    expect(isTerminalSubmitKind('add_item')).toBe(false);
+    expect(Object.keys(TERMINAL_REQUEST_REASONS).sort()).toEqual([...TERMINAL_SUBMIT_KINDS].sort());
+    expect(TERMINAL_REQUEST_LABELS.void).toBe('退钟');
   });
 });
 

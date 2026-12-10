@@ -16,6 +16,7 @@ import {
   ConciergeBell,
   Gamepad2,
   HandHeart,
+  Headset,
   Hourglass,
   IdCard,
   LayoutGrid,
@@ -23,6 +24,7 @@ import {
   MapPinned,
   Megaphone,
   MessageSquareWarning,
+  MessagesSquare,
   MonitorPlay,
   TabletSmartphone,
   Printer,
@@ -54,7 +56,15 @@ export interface StoreNavItem {
    * 只用 ERP 的后勤照旧没有「返回门店」（v0.7.3 验收 E2）
    */
   guestFacing?: boolean;
+  /**
+   * 全店员工都能看的公示页（差评公示，店主 2026-12-09 KF3）：和导览一样不算门店的工作页面——
+   * 只用 ERP 的后勤不会因为它多出「返回门店」，门户也不会把 CRM 落到它上面
+   */
+  noticeBoard?: boolean;
 }
+
+/** 门店的工作页面（对客导览、全店公示不算）：ERP「返回门店」、门户的 CRM 落地页按它判断 */
+export const isStoreWorkPage = (n: StoreNavItem) => !n.guestFacing && !n.noticeBoard;
 
 export type StoreNavDomainKey = 'frontdesk' | 'dining' | 'rooms' | 'technicians' | 'members' | 'finance' | 'settings';
 
@@ -184,6 +194,11 @@ const STORE_NAV: StoreNavDomain[] = [
       { to: '/crm/customer', label: '客户部', icon: BriefcaseBusiness, perm: 'customer.read' },
       // 管家部（8.0.12）：管家的日常工作页面（管家会员、人工余额、协调预约与接待、拍单、交班）；后台是给店主、店总做设置与监管的，管家不进后台
       { to: '/crm/concierge', label: '管家', icon: HandHeart, perm: 'concierge.read' },
+      // 客服 · 差评评查（店主 2026-12-09，docs/CS_REVIEWS.md）：客服部登记、评查各部门的差评并转发抄送；差评公示全店员工都能看，
+      // 部门负责人在那里看抄送给自己的差评、回复整改。放在「会员」组末尾、不另开组：多一组小屏电脑的主导航就要滚动（e2e/viewports.spec.ts）
+      { to: '/crm/cs-reviews', label: '差评评查', icon: Headset, perm: 'csReview.manage' },
+      // 全店员工都有：所有员工岗位都带「看对客导览」，平板、他店账号、设计师没有（服务端另按员工核对）
+      { to: '/crm/cs-board', label: '差评公示', icon: MessagesSquare, perm: 'guide.view', noticeBoard: true },
     ],
   },
   {
@@ -294,6 +309,8 @@ const LEGACY_ORDER = [
   '/crm/settlement',
   '/crm/shift',
   '/crm/lookup',
+  '/crm/cs-reviews',
+  '/crm/cs-board',
   '/crm/guide',
   '/crm/devices',
   '/crm/dishes',

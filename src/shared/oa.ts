@@ -267,6 +267,7 @@ export const NOTIFICATION_KINDS = [
   'announcement',
   'system',
   'daily_sensitive',
+  'cs_review',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
@@ -282,6 +283,8 @@ export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
   system: '系统',
   // 8.3.51（店主 2026-12-04 CQ8）：每天给总裁、总经办、店主发上一个营业日的敏感操作汇总（modules/daily-sensitive-notice.ts）
   daily_sensitive: '敏感操作日报',
+  // 差评评查（店主 2026-12-09 KF2、KF8）：客服部登记、转发、评查更新时强制抄送部门负责人；部门回复整改时告诉登记的人
+  cs_review: '差评抄送',
 };
 
 export interface OaNotification {
