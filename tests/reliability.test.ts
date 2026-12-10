@@ -185,6 +185,10 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R36', 'src/client/features/frontline/cashierDeskPrepay.ts', '  const payable = total - prepaidCents;', true],
     ['R36', 'src/client/features/dining/DiningPage.tsx', '  const payable = total - prepaidCents;', false],
     ['R37', 'src/client/features/frontline/orderDeskCart.ts', '    setDraft(empty);', true],
+    // 挂账时折成 0、结账时再定收不收：新的自动折扣、读规则与明细的入口
+    ['R39', 'src/server/modules/dining-meals.ts', "    await insertAutoDiscount(tx, { lineId, billId, amount, rule: 'buffet' });", true],
+    ['R39', 'src/server/modules/frontdesk/checkout.ts', '    const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);', true],
+    ['R39', 'src/server/modules/dining-meals.ts', '  const rules = await loadDiningRules(db);', false],
     // 每分钟的任务：新写的按店跑、新的扫描函数
     ['R38', 'src/server/modules/frontdesk/overtime.ts', '  await forEachStore(deps.sql, async () => {', true],
     ['R38', 'src/server/modules/bonus.ts', 'export async function sweepExpiredBonus(deps: Deps, at: Date = new Date()): Promise<number> {', true],
