@@ -14,7 +14,7 @@ import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryE
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
 import { ticketDiscountTag } from '@shared/ticket-discount';
-import { mealExtraLine, mealExtraOf, pickedTicketName, pickNote } from '@shared/ticket-pick';
+import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
@@ -631,19 +631,20 @@ export function CashierDeskBill({
                 </span>
               </button>
             )}
-            {mealExtraLine(v.ticket) && (
-              // 随票餐费（1206-07）：定出来的票不含的那几餐，结账时随门票另记一行；不能单独改，跟着门票走
-              <div className="flex w-full items-center gap-3 border-b border-line px-5 py-2.5" data-testid="line-meal-extra">
+            {ticketExtraLines(v.ticket).map((x) => (
+              // 随票餐费（1206-07）、随票娱乐费（2026-12-10，WQ5）：定出来的票不含的那几餐、没有畅玩券又不到券价的娱乐，结账时随门票另记一行；
+              // 不能单独改，跟着门票走
+              <div key={x.kind} className="flex w-full items-center gap-3 border-b border-line px-5 py-2.5" data-testid={`line-${x.kind}-extra`}>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-semibold">{mealExtraLine(v.ticket)!.name}</span>
-                  <span className="block truncate text-[12px] text-ink-3">票里没含的餐，结账时随门票另收</span>
+                  <span className="block truncate text-[14px] font-semibold">{x.name}</span>
+                  <span className="block truncate text-[12px] text-ink-3">{x.kind === 'meal' ? '票里没含的餐，结账时随门票另收' : '这张票没有畅玩券，娱乐费不到券价，结账时随门票照实收'}</span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
                 <span className="flex w-[104px] shrink-0 flex-col items-end">
-                  <Money cents={mealExtraLine(v.ticket)!.amount} className="text-[14px] font-semibold" />
+                  <Money cents={x.amount} className="text-[14px] font-semibold" />
                 </span>
               </div>
-            )}
+            ))}
             {v.lines.map((l) => {
               const voided = l.status === 'voided';
               const cur = canEdit && !voided && l.id === curLine?.id;
@@ -832,7 +833,7 @@ export function CashierDeskBill({
               <span>
                 小计{' '}
                 <Money
-                  cents={v.bill.amountCents + (v.ticket?.amount ?? 0) + mealExtraOf(v.ticket) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)}
+                  cents={v.bill.amountCents + (v.ticket?.amount ?? 0) + ticketExtraOf(v.ticket) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)}
                   className="text-[15px] font-bold text-ink"
                 />
               </span>

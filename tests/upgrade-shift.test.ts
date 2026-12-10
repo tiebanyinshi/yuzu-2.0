@@ -110,6 +110,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_extension_minutes smallint NOT NULL DEFAULT 0, ADD COLUMN ticket_extension_benefit_id bigint`;
   // 现版本结账时按用料记扣料事件（128 才有那张表）：写入期间把这个开关关上，迁移前删掉
   await sql`INSERT INTO settings (key, value) VALUES ('stock_usage_rules', '{"enabled": false}'::jsonb)`;
+  // 现版本结账时按畅玩券规则认价目表的畅玩卷（2026-12-10，价目表分类那一列 240 才有）：写入期间把这个开关关上，迁移前删掉
+  await sql`INSERT INTO settings (key, value) VALUES ('play_pass_rules', '{"enabled": false}'::jsonb)`;
   // 现版本按门店找手牌、来访、班次与结账单（154 才有）：写入期间临时加列（都是本店），迁移前删掉
   for (const t of ['hand_tags', 'visits', 'shifts', 'checkouts']) await sql.unsafe(`ALTER TABLE ${t} ADD COLUMN store_id bigint NOT NULL DEFAULT 1`);
   // 现版本发牌时在来访上记风控放行的授权人、时间、原因（187 才有这三列），发完读回这次顺带标成到店的预约（预约表 053 才有）：
@@ -205,6 +207,7 @@ beforeAll(async () => {
   await sql`ALTER TABLE recharges DROP COLUMN channel`;
   await sql`ALTER TABLE checkout_bills DROP COLUMN ticket_extension_minutes, DROP COLUMN ticket_extension_benefit_id`;
   await sql`DELETE FROM settings WHERE key = 'stock_usage_rules'`;
+  await sql`DELETE FROM settings WHERE key = 'play_pass_rules'`;
   for (const t of ['hand_tags', 'visits', 'shifts', 'checkouts']) await sql.unsafe(`ALTER TABLE ${t} DROP COLUMN store_id`);
   await sql`ALTER TABLE visits DROP COLUMN risk_approved_by, DROP COLUMN risk_approved_at, DROP COLUMN risk_reason`;
   await sql`ALTER TABLE visits DROP COLUMN guest_category`;

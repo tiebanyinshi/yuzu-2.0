@@ -22,7 +22,8 @@
 
 import { processRefunds } from '../pay-terminal';
 import { isFreeTicket, type CheckoutDetail } from '@shared/checkout';
-import { mealExtraName } from '@shared/ticket-pick';
+import { leisureExtraLineName, mealExtraName, passCharged } from '@shared/ticket-pick';
+import { PLAY_PASS_SUFFIX } from '@shared/play-pass';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
 import { checkoutServiceFee } from '@shared/frontdesk-billing';
@@ -50,7 +51,16 @@ import { CheckoutInput, type CheckoutInputData } from './checkout-input';
 import { absorbOverScan, isDepositOffset, peelStays, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
-import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFeePlan, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
+import {
+  applyAutoRoundOff,
+  assertRoundedSettled,
+  checkoutRoundOffOf,
+  checkoutServiceFeePlan,
+  insertLeisureExtraLine,
+  insertMealExtraLine,
+  insertServiceFeeLine,
+  lineDiscountRef,
+} from './checkout-charges';
 import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
@@ -288,7 +298,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     if (total !== input.expectedTotal) {
       throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(total)}（门票可能刚刚跳档，或账单明细有变化），请核对后重新确认`, {
         total,
-        tickets: priced.map((r) => ({ tagCode: r.tagCode, segments: r.ticket.segments, amount: r.ticket.amount, mealAmount: r.pick.mealAmount })),
+        tickets: priced.map((r) => ({ tagCode: r.tagCode, segments: r.ticket.segments, amount: r.ticket.amount, mealAmount: r.pick.mealAmount, leisureAmount: r.pick.leisureAmount })),
       });
     }
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
@@ -354,8 +364,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const feeLineOf = new Map<number, number>();
     for (const r of priced) {
       if (r.ticket.amount > 0) {
-        // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）；1206-06 / 07 / 08 写定出来的票种（几张票的写「A + B」）与档
-        const name = `门票 · ${r.pick.name}（${r.pick.tierLabel}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）`.slice(0, 48);
+        // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）；1206-06 / 07 / 08 写定出来的票种（几张票的写「A + B」）与档；
+        // 畅玩券（2026-12-10，WQ8）并进这一行收的写「+ 畅玩券」（套餐含的票种名里已经写了）
+        const pass = passCharged(r.pick.cards) ? PLAY_PASS_SUFFIX : '';
+        const name = `门票 · ${r.pick.name}（${r.pick.tierLabel}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）${pass}`.slice(0, 48);
         const [line] = await tx<{ id: number }[]>`
           INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at,
                                   ticket_type_id, ticket_segments)
@@ -373,6 +385,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       }
       // 1206-07：随票餐费另记一行（餐饮；与服务费一样随结账挂、反结账作废，不打会员折扣、不用券，见 couponLines）
       if (r.pick.mealAmount > 0) await insertMealExtraLine(tx, { billId: r.billId, amount: r.pick.mealAmount, name: mealExtraName(r.pick.cards), key, date, staffId: ctx.actor.id, at });
+      // 2026-12-10 WQ9：随票娱乐费另记一行（与随票餐费同一个规矩）
+      if (r.pick.leisureAmount > 0) {
+        await insertLeisureExtraLine(tx, { billId: r.billId, amount: r.pick.leisureAmount, name: leisureExtraLineName(r.pick.cards), key, date, staffId: ctx.actor.id, at });
+      }
       // 门店需求 1205-00：服务费那一行与门票一起挂上（与本次结账共用操作编号）
       const fee = serviceFees.get(Number(r.id)) ?? 0;
       if (fee > 0) feeLineOf.set(Number(r.id), await insertServiceFeeLine(tx, { billId: r.billId, amount: fee, bp: rules.serviceFeeBp, key, date, staffId: ctx.actor.id, at }));

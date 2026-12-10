@@ -13,7 +13,7 @@ import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
 import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest } from '@shared/grants';
 import { discountedAmount, rateLabel } from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
-import { mealExtraOf } from '@shared/ticket-pick';
+import { ticketExtraOf } from '@shared/ticket-pick';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useCan, useReasons, useSession } from '../../lib/session';
@@ -166,9 +166,9 @@ export function useTicketDowngrade(o: {
     const canDown = canCut && t!.segments > 1;
     const canDisc = canCut && t!.amount > 0;
     if (!t || (!canDown && !canDisc)) return o.changeType(x);
-    // 1206-08：按实际定票种的，降一档以后整个重算（门票 + 随票餐费），与服务端降档同一个算法
+    // 1206-08：按实际定票种的，降一档以后整个重算（门票 + 随票餐费 + 随票娱乐费），与服务端降档同一个算法
     const lower = canDown ? (t.pick?.downgradeTotal ?? ticketPrice(t, t.segments - 1)) : 0;
-    const now = t.amount + mealExtraOf(t);
+    const now = t.amount + ticketExtraOf(t);
     const cur = t.discount ?? null;
     const how = await o.askFor({
       title: '门票',

@@ -964,7 +964,7 @@ R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，见 docs/
 | revoked_by | bigint |  | 是 |  | staff | 撤下的人 |
 | revoked_at | timestamp with time zone |  | 是 |  |  | 撤下的时间 |
 | revoke_reason | text |  | 是 |  |  | 撤下的原因 |
-| rule | text |  | 是 |  |  | 8.2.8：系统按规则打的自动折扣（档 auto）是哪条规则：included_meal 含餐、buffet 自助、first_cup 首杯赠、round_off 手牌结账自动抹零（迁移 854）；人工打的为空 |
+| rule | text |  | 是 |  |  | 8.2.8：系统按规则打的自动折扣（档 auto）是哪条规则：included_meal 含餐、buffet 自助、first_cup 首杯赠、round_off 手牌结账自动抹零（迁移 854）、play_pass 随门票结的娱乐与新生乐园门票（迁移 878）；人工打的为空 |
 
 ### bill_line_moves
 
@@ -7662,7 +7662,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | window_start | smallint |  | 是 |  |  | 1205-00 时段票（夜间票）：从一天里的第几分钟起能入场、开票（门店时区）；空 = 不是时段票 |
 | window_end | smallint |  | 是 |  |  | 1205-00 时段票：到一天里的第几分钟为止（不含，不晚于开始的跨过午夜）；门票第一段到入场以后第一次到这一刻为止，之后每 12 小时一段 |
 | auto_pick | boolean |  |  | false |  | 1206-07：参与结账时按实际定票种（在勾了的在用票种里取应收最少的）；默认不参与，免票勾了也不参与 |
-| hours | smallint |  | 是 |  |  | 店主 2026-12-07：时长 12 / 24 小时（只一个价、一个含几餐，照 ticketTiers 存进两档列：24 小时票两档一样，12 小时票的 24 小时档是两张的价与餐数）；空 = 升级前的两档票种或时段票 |
+| hours | smallint |  | 是 |  |  | 店主 2026-12-07：时长 12 / 24 小时（只一个价、一个含几餐，照 ticketTiers 存进两档列：24 小时票两档一样，12 小时票的 24 小时档是两张的价与餐数）；2026-12-10 加 6 小时（一定含畅玩券、参与按实际定票种，两档一样）；空 = 升级前的两档票种或时段票 |
 
 ### visit_bill_adjustments
 

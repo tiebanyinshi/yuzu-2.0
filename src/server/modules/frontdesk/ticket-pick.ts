@@ -4,13 +4,15 @@
 //
 //   · 自动判定（auto）：入场选的票种勾了「参与自动判定」、不是免票，而且这次来访没有按老规矩（included / paid）在入口收过餐的；
 //   · 随门票结的餐：进餐登记 kind = ticket、那一行没作废的；
-//   · 只补不退（floor）：团队预订来的（同行组按团队预订建的），或登记了抵门票的团购券（收款前登记着的）。
+//   · 只补不退（floor）：团队预订来的（同行组按团队预订建的），或登记了抵门票的团购券（收款前登记着的）；
+//   · 畅玩券（2026-12-10，WQ4–WQ6，docs/PLAY_PASS.md）：规则生效时读每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（play-pass-data.ts）。
 
 import { isFreeTicket, ticketWindowOf, type TicketHours, type TicketWindow } from '@shared/checkout';
 import type { MealPeriodKey } from '@shared/dining-meals';
-import { pickTicket, type PickedTicket, type PickPeriods, type PickTicketType, type TicketPickView } from '@shared/ticket-pick';
+import { pickTicket, type PickedTicket, type PickPeriods, type PickPlayPass, type PickTicketType, type TicketPickView } from '@shared/ticket-pick';
 import type { Db } from '../../db';
 import { loadDiningRules } from '../dining';
+import { loadPlayActivity, loadPlayPass, type PlayActivity } from '../play-pass-data';
 
 interface TypeRow {
   id: number;
@@ -46,6 +48,9 @@ export interface TicketPickContext {
   meals: Map<number, { period: MealPeriodKey; at: Date; kind: string }[]>;
   floor: Set<number>;
   timeZone: string;
+  /** 畅玩券：券价与自动换（规则不生效为 null）、每位客人的娱乐 / 新生乐园 / 单独买的 */
+  playPass: Pick<PickPlayPass, 'price' | 'autoSwap'> | null;
+  play: Map<number, PlayActivity>;
 }
 
 const toType = (t: TypeRow, window: TicketWindow | null): PickTicketType => ({
@@ -88,7 +93,10 @@ export async function loadTicketPick(db: Db, visitIds: number[], timeZone: strin
       SELECT h.visit_id AS id FROM visit_group_buys h WHERE h.visit_id IN ${db(ids)} AND h.status = 'active' AND h.cover_ticket`;
     for (const r of held) floor.add(Number(r.id));
   }
-  return { types: new Map(types.map((t) => [Number(t.id), t])), periods, meals, floor, timeZone };
+  const cfg = await loadPlayPass(db);
+  const play = await loadPlayActivity(db, cfg, ids);
+  const playPass = cfg.active && cfg.passItem ? { price: cfg.passItem.price, autoSwap: cfg.rules.autoSwap } : null;
+  return { types: new Map(types.map((t) => [Number(t.id), t])), periods, meals, floor, timeZone, playPass, play };
 }
 
 /** 这位客人按实际参不参与自动判定：票种勾了、不是免票、这次来访没有按老规矩在入口收过餐 */
@@ -123,11 +131,13 @@ export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date,
         sortOrder: 0,
       };
   const auto = isAutoPick(ctx, v);
-  const candidates = auto
-    ? [...ctx.types.values()]
-        .filter((t) => t.active && t.autoPick && !isFreeTicket({ price12h: Number(t.price12h), price24h: Number(t.price24h) }))
-        .map((t) => toType(t, ticketWindowOf(t, ctx.timeZone)))
-    : [];
+  // 入场选了 6 小时票的，不自动判定也要能换成 12 / 24 小时的票（WQ3），候选照样给
+  const candidates =
+    auto || booked.hours === 6
+      ? [...ctx.types.values()]
+          .filter((t) => t.active && t.autoPick && !isFreeTicket({ price12h: Number(t.price12h), price24h: Number(t.price24h) }))
+          .map((t) => toType(t, ticketWindowOf(t, ctx.timeZone)))
+      : [];
   return pickTicket({
     checkedInAt: v.checkedInAt,
     end,
@@ -139,14 +149,15 @@ export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date,
     floor: ctx.floor.has(Number(v.id)),
     meals: (ctx.meals.get(Number(v.id)) ?? []).filter((m) => m.kind === 'ticket').map((m) => ({ period: m.period, at: m.at })),
     periods: ctx.periods,
+    playPass: ctx.playPass ? { ...ctx.playPass, ...(ctx.play.get(Number(v.id)) ?? { leisure: [], parks: [], manual: [] }) } : null,
   });
 }
 
 /** 页面看的定票：每张票、为什么、随票餐费，再降一档以后的合计（只按一档算的为 null） */
 export function pickViewOf(ctx: TicketPickContext, v: PickVisit, p: PickedTicket, end: Date, graceMinutes: number): TicketPickView {
   const lower = p.segments > 1 ? pickVisitTicket(ctx, v, end, graceMinutes, p.segmentsDelta - 1) : null;
-  return { cards: p.cards, reason: p.reason, auto: p.auto, mealAmount: p.mealAmount, downgradeTotal: lower ? lower.amount : null };
+  return { cards: p.cards, reason: p.reason, auto: p.auto, mealAmount: p.mealAmount, leisureAmount: p.leisureAmount, downgradeTotal: lower ? lower.amount : null };
 }
 
 /** 结账单上记的定票明细（checkout_bills.ticket_detail） */
-export const ticketDetailOf = (p: PickedTicket) => ({ cards: p.cards, reason: p.reason, auto: p.auto, mealAmount: p.mealAmount });
+export const ticketDetailOf = (p: PickedTicket) => ({ cards: p.cards, reason: p.reason, auto: p.auto, mealAmount: p.mealAmount, leisureAmount: p.leisureAmount });

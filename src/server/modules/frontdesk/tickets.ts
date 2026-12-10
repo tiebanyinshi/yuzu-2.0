@@ -66,9 +66,10 @@ const mealCount = z.number('餐数必须是整数').int('餐数必须是整数')
 const TicketTypeInput = z
   .object({
     name: z.string().trim().min(1, '请填写票种名称').max(32, '名称最多 32 字'),
-    // 店主 2026-12-07：时长 12 / 24 小时，带了就只看 price、meals（照 ticketTiers 存两档）；不带或为空的照旧给两档的价（升级前的写法）
+    // 店主 2026-12-07：时长 12 / 24 小时，带了就只看 price、meals（照 ticketTiers 存两档）；不带或为空的照旧给两档的价（升级前的写法）。
+    // 2026-12-10（WQ1）加 6 小时：一定含畅玩券、一定参与按实际定票种、价大于 0
     hours: z
-      .union([z.literal(12), z.literal(24)], '时长只能是 12 或 24 小时')
+      .union([z.literal(6), z.literal(12), z.literal(24)], '时长只能是 6、12 或 24 小时')
       .nullable()
       .optional(),
     price: cents('票价').optional(),
@@ -105,6 +106,7 @@ const TicketTypeInput = z
   })
   .refine((v) => !!v.hours || (v.price24h ?? 0) >= (v.price12h ?? 0), { message: '24 小时档价格不能低于 12 小时档', path: ['price24h'] })
   .refine((v) => !v.hours || (v.windowStart ?? null) === null, { message: '时段票（夜间票）不分 12 / 24 小时', path: ['hours'] })
+  .refine((v) => v.hours !== 6 || (v.price ?? 0) > 0, { message: '6 小时票含畅玩券，票价要大于 0', path: ['price'] })
   .refine((v) => (v.windowStart === undefined) === (v.windowEnd === undefined) && (v.windowStart === null) === (v.windowEnd === null), {
     message: '时段票的开始和结束要一起填（不是时段票两个都空着）',
     path: ['windowEnd'],
@@ -143,7 +145,8 @@ export async function saveTicketType(sql: Sql, id: number | null, raw: TicketTyp
       // 12 / 24 小时票不是时段票（改成 12 / 24 小时的，原来的时段去掉）
       windowStart: hours ? null : input.windowStart === undefined ? (before?.windowStart ?? null) : input.windowStart,
       windowEnd: hours ? null : input.windowEnd === undefined ? (before?.windowEnd ?? null) : input.windowEnd,
-      autoPick: input.autoPick ?? before?.autoPick ?? false,
+      // 6 小时票一定参与按实际定票种（WQ1：超过 6 小时要换 12 / 24 小时的票；库里有同样的 CHECK）
+      autoPick: hours === 6 ? true : (input.autoPick ?? before?.autoPick ?? false),
     };
     if (id) {
       await tx`

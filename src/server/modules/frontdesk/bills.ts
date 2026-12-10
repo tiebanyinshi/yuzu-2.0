@@ -30,6 +30,7 @@ import { locateCharges, locateSession } from '../locations';
 import { currentStoreId } from '../../lib/store-context';
 import { assertNotAwayLocked, assertVisitWritable } from './away-lock';
 import { revokeBuffetOfMeal } from './line-discounts';
+import { loadPlayPass, loadPlayPassRules, zeroForPlayPass } from '../play-pass-data';
 
 export const PostInput = z
   .object({
@@ -484,6 +485,23 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
         const { issuePickup } = await import('../dining-pickup');
         await issuePickup(tx, { orderNo, visitId: visit.id, date, at, itemIds: drinks.map((d) => d.itemId) });
       }
+    }
+  }
+  // 畅玩券（店主 2026-12-10，WQ6）：新生乐园门票随门票结（记原价、折成 0；录了的那张票结账时一定收一张畅玩券）。只认后台设的那一项
+  {
+    const passRules = await loadPlayPassRules(tx);
+    const parkId = passRules.enabled ? passRules.parkItemId : null;
+    const parks = parkId === null ? [] : lines.filter((l) => l.itemId === parkId);
+    if (parks.length) {
+      await zeroForPlayPass(tx, await loadPlayPass(tx), {
+        visitId: visit.id,
+        billId: visit.billId,
+        date,
+        at,
+        opKey: key,
+        staffId: ctx.actor.id,
+        lines: parks.map((l) => ({ lineId: lineIds.get(l)!, amount: l.amount })),
+      });
     }
   }
   // 餐台自助（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0

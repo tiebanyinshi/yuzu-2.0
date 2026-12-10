@@ -9,6 +9,8 @@
 // 12 / 24 小时拆成两种票（店主 2026-12-07，docs/TICKET_PICK.md 第 12 节）：票种记「时长」hours，只填一个价、一个含几餐，
 //   照 ticketTiers 存成两档：24 小时票两档一样（不满 12 小时也是这个价）；12 小时票的 24 小时档记两张 12 小时（超过 12 小时、
 //   又没有 24 小时的票可换时才按它收，见 @shared/ticket-pick）。hours 为空的是升级前的两档票种与时段票，照旧。
+// 6 小时票（店主 2026-12-10，WQ1，docs/PLAY_PASS.md）：一定含畅玩券、一定参与按实际定票种，与 24 小时票一样两档存同一个价；
+//   只用在不超过 6 小时（加跳档宽限）的那一张，超过的换成 12 / 24 小时的票（@shared/ticket-pick）。
 
 import { minuteOfDay } from './business-date';
 import type { MealPeriodKey } from './dining-meals';
@@ -22,13 +24,16 @@ import { TICKET_AUTH_ENABLED } from './grants';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
 
-/** 票种的时长（店主 2026-12-07）：12 小时票、24 小时票 */
-export type TicketHours = 12 | 24;
+/** 票种的时长（店主 2026-12-07）：12 小时票、24 小时票；6 小时票（2026-12-10）一定含畅玩券 */
+export type TicketHours = 6 | 12 | 24;
+
+/** 6 小时票一定含畅玩券（WQ1）：票种名后面、选票种时写明 */
+export const isPassTicket = (t: { hours?: TicketHours | null }) => t.hours === 6;
 
 export interface TicketType {
   id: number;
   name: string;
-  /** 时长（店主 2026-12-07 拆成两种票）：12 / 24 小时；null = 升级前的两档票种或时段票（12 小时档、24 小时档各一个价）。升级前的服务端没有这一项 */
+  /** 时长（店主 2026-12-07 拆成两种票）：12 / 24 小时，6 小时（2026-12-10，含畅玩券）；null = 升级前的两档票种或时段票（12 小时档、24 小时档各一个价）。升级前的服务端没有这一项 */
   hours?: TicketHours | null;
   /** 12 小时档 / 24 小时档（分）；免票两档都为 0。12 / 24 小时票照 ticketTiers 存（24 小时票两档一样，12 小时票的 24 小时档是两张的价） */
   price12h: number;
@@ -52,16 +57,16 @@ export interface TicketType {
 }
 
 /**
- * 12 / 24 小时票存成两档的价与含几餐（服务端保存票种、页面预览都经这里；库里有同样的 CHECK）：
- * 24 小时票两档一样；12 小时票的 24 小时档 = 两张 12 小时（超过 12 小时、又没有 24 小时的票可换时按它收），含几餐也是两张的（最多 9）
+ * 6 / 12 / 24 小时票存成两档的价与含几餐（服务端保存票种、页面预览都经这里；库里有同样的 CHECK）：
+ * 6 小时、24 小时票两档一样；12 小时票的 24 小时档 = 两张 12 小时（超过 12 小时、又没有 24 小时的票可换时按它收），含几餐也是两张的（最多 9）
  */
 export function ticketTiers(hours: TicketHours, price: number, meals: number): Pick<TicketType, 'price12h' | 'price24h' | 'meals12h' | 'meals24h'> {
   return hours === 12 ? { price12h: price, price24h: price * 2, meals12h: meals, meals24h: Math.min(9, meals * 2) } : { price12h: price, price24h: price, meals12h: meals, meals24h: meals };
 }
 
-/** 12 / 24 小时票的票价与含几餐（只有一个价）；两档的（升级前的票种、时段票）为 null */
+/** 6 / 12 / 24 小时票的票价与含几餐（只有一个价）；两档的（升级前的票种、时段票）为 null */
 export function ticketFace(t: Pick<TicketType, 'hours' | 'price12h' | 'price24h' | 'meals12h' | 'meals24h'>): { price: number; meals: number } | null {
-  if (t.hours === 12) return { price: t.price12h, meals: t.meals12h };
+  if (t.hours === 12 || t.hours === 6) return { price: t.price12h, meals: t.meals12h };
   if (t.hours === 24) return { price: t.price24h, meals: t.meals24h };
   return null;
 }
@@ -69,6 +74,7 @@ export function ticketFace(t: Pick<TicketType, 'hours' | 'price12h' | 'price24h'
 /** 选票种、票种列表上那一句价：「12 小时 ¥499」「24 小时 ¥599」「夜间一口价 ¥599」（时段票两档一样的）「12 小时 ¥499 · 24 小时 ¥599」「免票」 */
 export function ticketPriceText(t: Pick<TicketType, 'hours' | 'price12h' | 'price24h' | 'windowStart' | 'windowEnd'>): string {
   if (isFreeTicket(t)) return '免票';
+  if (t.hours === 6) return `6 小时 ${formatYuan(t.price12h)}（含畅玩券）`;
   if (t.hours) return `${t.hours} 小时 ${formatYuan(t.hours === 12 ? t.price12h : t.price24h)}`;
   if (t.windowStart !== null && t.windowEnd !== null && t.price12h === t.price24h) return `夜间一口价 ${formatYuan(t.price12h)}`;
   return `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`;

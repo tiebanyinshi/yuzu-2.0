@@ -3,10 +3,11 @@
 // （ticketRulesPreset.ts 算改哪几样，这里按顺序走现有接口，每一步照旧核权限、记审计）。
 // 店主 2026-12-07：12 小时、24 小时拆成两种票种单独配置——每种票选「时长」（12 小时 / 24 小时 / 夜间时段），只填一个价、一个含几餐；
 // 升级前的两档票种照旧，改它时选一种时长就拆开（另一种时长新增一个票种）。已经拆开配了的，不再给「按 2026-12-05 新规则设置」（它按两档写，会改回去）。
+// 店主 2026-12-10（WQ1、WQ13，docs/PLAY_PASS.md）：时长加「6 小时 + 畅玩券」（没有纯 6 小时票，一定参与按实际定票种）；含餐的两句提示写明没勾的照价收。
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { ticketFace, ticketPriceText, ticketWindowText, type TicketType } from '@shared/checkout';
+import { isPassTicket, ticketFace, ticketPriceText, ticketWindowText, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriodKey } from '@shared/dining-meals';
 import type { DiningAdmin } from '@shared/dining';
 import type { FrontdeskRules } from '@shared/frontdesk';
@@ -21,8 +22,9 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { rulesPresetPlan, type PresetStep } from './ticketRulesPreset';
 
-/** 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS4）：「含几餐」留着，只看是不是 0 */
-const MEALS_HINT = '0 = 不含餐；不是 0 的含下面勾的那几段：早餐、午餐、夜宵吃几顿都含，晚餐每张票含一顿';
+/** 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS4、WQ13）：「含几餐」留着，只看是不是 0；没勾的餐段照价收 */
+const MEALS_HINT = '0 = 不含餐，吃了都照价收。不是 0 = 含下面勾的那几段：早餐、午餐、夜宵吃几顿都含，晚餐每张票含一顿；没勾的照价收';
+const PERIODS_HINT = '勾上的才含，没勾的吃了照价收。一个都不勾 = 四餐都含';
 
 const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const fromTime = (v: string) => {
@@ -59,8 +61,8 @@ export function TicketTypesCard() {
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3" data-testid="ticket-types-hours-help">
-        每种票选时长：12 小时票、24 小时票分开配，各填一个价。接待时为每位客人选票种，留存当时的票价；结账时 12 小时票只管在店 12 小时以内，超过换成 24
-        小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算），满 24 小时另起一张。夜间票只能在时段里入场。跳档宽限在「手牌 → 前台规则」设置。
+        每种票选时长：6 小时（含畅玩券）、12 小时、24 小时票分开配，各填一个价。接待时为每位客人选票种，留存当时的票价；结账时 6 小时票只管在店 6 小时以内，超过换成 12 小时票，12 小时票超过换成 24
+        小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算），满 24 小时另起一张。夜间票只能在时段里入场。跳档宽限在「手牌 → 前台规则」设置；畅玩券的规则在「价目与套餐 → 畅玩券」。
       </p>
       {/* 1206-03（店主 2026-12-06）：门票只在这里配，保存就是收银规则；全品类价目表不再管门票、夜间票、餐票，原来到「门店价格」的入口去掉 */}
       <p className="mt-1 text-[12.5px] font-semibold text-ink-2" data-testid="ticket-types-only-here">
@@ -81,10 +83,11 @@ export function TicketTypesCard() {
                 {t.isDefault && <Badge tone="pine">接待默认</Badge>}
                 {!t.active && <Badge tone="neutral">已停用</Badge>}
                 {t.autoPick && (t.price12h > 0 || t.price24h > 0) && <Badge tone="pine">按实际定票</Badge>}
+                {isPassTicket(t) && <Badge tone="lake">含畅玩券</Badge>}
                 {t.meals12h > 0 && (
                   <Badge tone="yuzu">
                     {/* 含餐自助（店主 2026-12-10，ZS4）：「含几餐」只看是不是 0，标签只写含哪几段 */}
-                    含餐{t.mealPeriods.length > 0 ? `（${t.mealPeriods.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}）` : '（四餐都算）'}
+                    含餐{t.mealPeriods.length > 0 ? `（${t.mealPeriods.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}）` : '（四餐都含）'}
                   </Badge>
                 )}
                 {t.windowStart !== null && t.windowEnd !== null && <Badge tone="lake">时段票 {ticketWindowText({ start: t.windowStart, end: t.windowEnd })}</Badge>}
@@ -108,9 +111,9 @@ export function TicketTypesCard() {
   );
 }
 
-/** 时长：12 / 24 小时票、夜间时段票；legacy 是升级前的两档票种（只在改它时出现） */
-type Kind = '12' | '24' | 'window' | 'legacy';
-const KIND_LABELS: Record<Kind, string> = { '12': '12 小时', '24': '24 小时', window: '夜间时段', legacy: '原两档' };
+/** 时长：6 小时（含畅玩券）、12 / 24 小时票、夜间时段票；legacy 是升级前的两档票种（只在改它时出现） */
+type Kind = '6' | '12' | '24' | 'window' | 'legacy';
+const KIND_LABELS: Record<Kind, string> = { '6': '6 小时 + 畅玩券', '12': '12 小时', '24': '24 小时', window: '夜间时段', legacy: '原两档' };
 
 /** 已有票种是哪一种：记了时长的照它；时段票；两档一样的（免票、原来按一个价卖的）当 24 小时票；别的是升级前的两档 */
 function kindOf(t: TicketType | null): Kind {
@@ -137,8 +140,8 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
   const [active, setActive] = useState(t?.active ?? true);
   const [isDefault, setIsDefault] = useState(t?.isDefault ?? false);
   const [sort, setSort] = useState(String(t?.sortOrder ?? 50));
-  // 1206-07：参与「按实际定票种」；新增的默认勾上（12 小时票超时要有 24 小时票可换）
-  const [autoPick, setAutoPick] = useState(t ? (t.autoPick ?? false) : true);
+  // 1206-07：参与「按实际定票种」；新增的默认勾上（12 小时票超时要有 24 小时票可换）；6 小时票一定参与（WQ1）
+  const [autoPickRaw, setAutoPick] = useState(t ? (t.autoPick ?? false) : true);
   // 8.2.8：含几餐（餐厅入口登记时抵扣）
   const [m12, setM12] = useState(String(t?.meals12h ?? 0));
   const [m24, setM24] = useState(String(t?.meals24h ?? 0));
@@ -153,6 +156,8 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const windowed = kind === 'window';
+  const six = kind === '6';
+  const autoPick = six || autoPickRaw;
   const one = kind !== 'legacy';
   const cOne = parseYuan(price || '0');
   const c12 = parseYuan(p12 || '0');
@@ -166,7 +171,17 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
     }
     setKind(k);
   };
-  const priceProblem = one ? (cOne === null ? '价格格式不正确' : null) : c12 === null || c24 === null ? '价格格式不正确' : c24 < c12 ? '24 小时档不能低于 12 小时档' : null;
+  const priceProblem = one
+    ? cOne === null
+      ? '价格格式不正确'
+      : six && cOne === 0
+        ? '6 小时票含畅玩券，票价要大于 0'
+        : null
+    : c12 === null || c24 === null
+      ? '价格格式不正确'
+      : c24 < c12
+        ? '24 小时档不能低于 12 小时档'
+        : null;
   const problem = !name.trim()
     ? '请填写名称'
     : (priceProblem ??
@@ -183,7 +198,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       const mealsOne = Math.min(9, Number(meals) || 0);
       // 12 / 24 小时票只给一个价、一个含几餐（服务端照 ticketTiers 存两档）；夜间票两档一样；两档的照旧
       const prices =
-        kind === '12' || kind === '24'
+        kind === '6' || kind === '12' || kind === '24'
           ? { hours: Number(kind), price: cOne, meals: mealsOne }
           : kind === 'window'
             ? { hours: null, price12h: cOne, price24h: cOne, meals12h: mealsOne, meals24h: mealsOne }
@@ -212,7 +227,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       setBusy(false);
     }
   };
-  const kinds: Kind[] = legacy ? ['12', '24', 'window', 'legacy'] : ['12', '24', 'window'];
+  const kinds: Kind[] = legacy ? ['6', '12', '24', 'window', 'legacy'] : ['6', '12', '24', 'window'];
   return (
     <Dialog
       open
@@ -239,20 +254,22 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
           label="时长"
           className="sm:col-span-2"
           hint={
-            kind === '12'
-              ? '只管在店 12 小时以内；超过换成 24 小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算）'
-              : kind === '24'
-                ? '不满 12 小时也是这个价；满 24 小时另起一张'
-                : kind === 'window'
-                  ? '只能在时段里入场；入场、离场都在时段里按一口价，过了时段按别的票算'
-                  : `升级前的两档票种（12 小时 ${formatYuan(t?.price12h ?? 0)} · 24 小时 ${formatYuan(t?.price24h ?? 0)}）；选 12 或 24 小时就拆开，另一种时长再新增一个票种`
+            kind === '6'
+              ? '6 小时浴票一定含畅玩券（价目表「畅玩卷」），没有纯 6 小时票；只管在店 6 小时以内，超过换成 12 小时票（吃了饭换含餐的），玩了娱乐另收一张畅玩券、没玩不收'
+              : kind === '12'
+                ? '只管在店 12 小时以内；超过换成 24 小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算）'
+                : kind === '24'
+                  ? '不满 12 小时也是这个价；满 24 小时另起一张'
+                  : kind === 'window'
+                    ? '只能在时段里入场；入场、离场都在时段里按一口价，过了时段按别的票算'
+                    : `升级前的两档票种（12 小时 ${formatYuan(t?.price12h ?? 0)} · 24 小时 ${formatYuan(t?.price24h ?? 0)}）；选 12 或 24 小时就拆开，另一种时长再新增一个票种`
           }
         >
           <Segmented<Kind> value={kind} onChange={pickKind} ariaLabel="时长" options={kinds.map((k) => ({ value: k, label: KIND_LABELS[k] }))} className="w-full sm:w-auto" />
         </Field>
         {one ? (
           <>
-            <Field label={windowed ? '一口价（元）' : '票价（元）'} hint="免票填 0">
+            <Field label={windowed ? '一口价（元）' : six ? '套餐价（元）' : '票价（元）'} hint={six ? '门票 + 畅玩券一个价；报表里拆成畅玩券（照价目表）与门票' : '免票填 0'}>
               <MoneyInput value={price} onChange={(e) => setPrice(e.target.value)} aria-label="票价" data-testid="ticket-price" />
             </Field>
             <Field label="含几餐" hint={MEALS_HINT}>
@@ -306,7 +323,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         <Field label="排序">
           <Input value={sort} onChange={(e) => setSort(e.target.value.replace(/\D/g, ''))} inputMode="numeric" className="num" aria-label="排序" />
         </Field>
-        <Field label="含哪几餐" hint="含的早餐、午餐、夜宵吃几顿都含，晚餐每张票一顿；都不选 = 四餐都算" className="sm:col-span-2">
+        <Field label="含哪几餐" hint={PERIODS_HINT} className="sm:col-span-2">
           <div className="flex flex-wrap gap-2" data-testid="ticket-meal-periods">
             {MEAL_PERIOD_KEYS.map((k) => {
               const on = periods.includes(k);
@@ -344,9 +361,15 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         </Field>
       </div>
       <div className="mt-3 space-y-2">
-        <ConfirmCheck checked={autoPick} onChange={setAutoPick}>
-          参与按实际定票种：结账时在勾了的票种里，按吃了哪几餐、在店多久、几点进出取应收最少的那一种（免票勾了也不参与）
-        </ConfirmCheck>
+        {six ? (
+          <p className="text-[13px] text-ink-2" data-testid="ticket-six-autopick">
+            6 小时票一定参与按实际定票种：在店超过 6 小时，结账时换成 12 小时（或 24 小时）的票。
+          </p>
+        ) : (
+          <ConfirmCheck checked={autoPick} onChange={setAutoPick}>
+            参与按实际定票种：结账时在勾了的票种里，按吃了哪几餐、在店多久、几点进出取应收最少的那一种（免票勾了也不参与）
+          </ConfirmCheck>
+        )}
         <ConfirmCheck checked={active} onChange={setActive}>
           启用
         </ConfirmCheck>

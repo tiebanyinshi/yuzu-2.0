@@ -8,7 +8,7 @@ import { areaLabel } from '@shared/desk-areas';
 import { normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
 import { INCIDENT_KIND_LABELS, type IncidentKind, type IncidentTodo } from '@shared/frontdesk-risk';
 import { formatYuan, parseYuan } from '@shared/money';
-import { mealExtraOf } from '@shared/ticket-pick';
+import { ticketExtraOf } from '@shared/ticket-pick';
 import { api } from '../../lib/api';
 import { cn, formatTime, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -361,7 +361,7 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
     });
     if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
     if (k === 'report') return incident(x, 'report', { note: note.trim(), assigneeId: null }, `上报（${note.trim()}）`);
-    const owed = Math.max(0, x.bill.amountCents - (x.bill.discountCents ?? 0) + (x.ticket?.amount ?? 0) + mealExtraOf(x.ticket));
+    const owed = Math.max(0, x.bill.amountCents - (x.bill.discountCents ?? 0) + (x.ticket?.amount ?? 0) + ticketExtraOf(x.ticket));
     if (owed <= 0) return toast({ tone: 'info', title: '这张牌现在没有应收的钱', body: '没有欠账，不用记未结离店' });
     return incident(x, 'unsettled', { amount: owed, note: note.trim(), assigneeId: null }, `未结离店 ${formatYuan(owed)}（${note.trim()}）`, owed);
   };

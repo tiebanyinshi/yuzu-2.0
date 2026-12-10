@@ -50,7 +50,7 @@ import type { PriceTier } from '@shared/catalog';
 import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS } from '@shared/tag-deposit';
-import { mealExtraName } from '@shared/ticket-pick';
+import { leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -172,6 +172,19 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
         itemId: null,
         category: null,
         quota: { kind: 'item', refId: null, tier: null, quantity: 1, amount: mealExtra },
+      });
+    }
+    // 随票娱乐费（2026-12-10，WQ9）：这张票没有畅玩券、娱乐费不到券价照实另收的；同样没有项目编号，部分自付时自付
+    const leisureExtra = v.ticket.pick?.leisureAmount ?? 0;
+    if (leisureExtra > 0) {
+      charges.push({
+        lineId: null,
+        name: leisureExtraLineName(v.ticket.pick!.cards),
+        amount: leisureExtra,
+        ticket: false,
+        itemId: null,
+        category: null,
+        quota: { kind: 'item', refId: null, tier: null, quantity: 1, amount: leisureExtra },
       });
     }
   }

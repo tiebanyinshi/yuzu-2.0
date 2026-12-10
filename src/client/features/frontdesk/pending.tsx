@@ -425,10 +425,13 @@ export function pendingFor(
     technicianId?: number | null;
     /** 房态点单：那间房（卡片的 key，s12 / r3） */
     roomKey?: string | null;
+    /** 按地址认（娱乐接待台录新生乐园门票：挂账，页面上没有来访） */
+    url?: string | null;
   } = {},
 ) {
   return list.find((p) => {
     if (p.type !== type) return false;
+    if (table.url) return p.url === table.url;
     // 房态点单（回测整改 P08）：按房间认，同一间房上不能另起一笔（只为点单来看房态的账号拿不到来访）
     if (type === 'room_order') return !!table.roomKey && p.url === roomOrderUrl(table.roomKey);
     if (type === 'technician_state') return table.technicianId != null && !!p.technicianIds?.includes(table.technicianId);
@@ -570,6 +573,8 @@ export function useFrontdeskOp<T>(opts: {
   technicianId?: number | null;
   /** 房态点单：那间房（卡片的 key） */
   roomKey?: string | null;
+  /** 按地址认（娱乐接待台录新生乐园门票） */
+  url?: string | null;
   staffName: string;
   pick: Pick<T>;
 }) {
@@ -586,6 +591,7 @@ export function useFrontdeskOp<T>(opts: {
       bookingId: opts.bookingId,
       technicianId: opts.technicianId,
       roomKey: opts.roomKey,
+      url: opts.url,
     }) ?? null;
   const [state, setState] = useState<OpState>({ phase: 'idle' });
   const qc = useQueryClient();

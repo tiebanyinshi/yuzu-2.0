@@ -1531,6 +1531,7 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       if (detail.key === 'room_rules') return '修改了客房规则';
       if (detail.key === 'location_rules') return '修改了实时位置的开关与区域';
       if (detail.key === 'usage_rules') return '修改了开单即占用的业态';
+      if (detail.key === 'play_pass_rules') return '修改了畅玩券规则';
       if (detail.key === 'booking_rules') return '修改了预约规则';
       if (detail.key === 'guide_rules') return '修改了对客导览的设置';
       const after = (detail.after ?? {}) as Record<string, unknown>;
