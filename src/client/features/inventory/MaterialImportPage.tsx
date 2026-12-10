@@ -3,22 +3,33 @@ import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
-import { MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_MODE_LABELS, type MaterialImportIssue, type MaterialImportMode, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
+import {
+  MATERIAL_CODE_ROLE_LABELS,
+  MATERIAL_IMPORT_MAX_ROWS,
+  MATERIAL_IMPORT_MODE_LABELS,
+  type MaterialCodeChoice,
+  type MaterialImportIssue,
+  type MaterialImportMode,
+  type MaterialImportPreview,
+  type MaterialImportResult,
+} from '@shared/inventory';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useTableImport } from '../../lib/useTableImport';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, ConfirmCheck, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
 
 // 物料批量导入（8.3.14 ERP V1.1 FR-04；8.3.60 认 SCM 商品分类明细等三种表、加「全部覆盖」）：下载模板 → 选方式 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
 // 追加：编码已存在的跳过；全部覆盖：编码已有的按表更新、原物品编号对上的改成新编号、表里没有的停用（要再勾一次确认）。
 // 有问题的行不建、不改，其余照常；结果写明建了、更新了、停用了几样，跳过与失败的行号和原因（导入记录里留着）。
+// 店主 2026-12-10（SKU 维护与物料档案合一，docs/ERP_SUPPLY_1209.md 第 14 节）：表头像编码的列（SCM 编码、商品编码、货号……）都认；
+// 两列以上时预览里列出来，导入的人定哪一列当 SKU 编码、哪一列记原编码或条形码；两列以上都像 SKU 编码的必须先选。
 
 const TEMPLATE_URL = '/api/inventory/material-imports/template';
 const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'material-imports'], queryFn: () => api.get<MaterialImportResult[]>('/api/inventory/material-imports'), enabled });
@@ -34,6 +45,8 @@ export function MaterialImportPage() {
   const [result, setResult] = useState<MaterialImportResult | null>(null);
   const [mode, setMode] = useState<MaterialImportMode>('append');
   const [confirmed, setConfirmed] = useState(false);
+  // 编码列的用途：null = 按表头猜（两列以上都像 SKU 编码时预览会要求选）；换了文件清掉
+  const [columns, setColumns] = useState<MaterialCodeChoice | null>(null);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
@@ -42,7 +55,15 @@ export function MaterialImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
-  const body = (overwriteOld = false) => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding, mode, overwriteOld });
+  const body = (overwriteOld = false, cols = columns) => ({
+    fileName: file!.fileName,
+    csv: file!.csv,
+    xlsxBase64: file!.xlsxBase64,
+    encoding: file!.encoding,
+    mode,
+    overwriteOld,
+    columns: cols,
+  });
   // 换了方式，原来的预览不算数，要重新预览、重新确认
   const changeMode = (m: MaterialImportMode) => {
     setMode(m);
@@ -53,11 +74,17 @@ export function MaterialImportPage() {
   const choose = (f: File | undefined) => {
     setResult(null);
     setConfirmed(false);
+    setColumns(null);
     return chooseFile(f);
   };
-  const runPreview = (overwriteOld = false) => {
+  const runPreview = (overwriteOld = false, cols = columns) => {
     setConfirmed(false);
-    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld)));
+    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld, cols)));
+  };
+  // 改了编码列的用途：照新的选择重新预览（追加时原编号覆盖的勾选跟着清掉，换了原编码列它就不算数了）
+  const pickColumns = (cols: MaterialCodeChoice) => {
+    setColumns(cols);
+    return runPreview(false, cols);
   };
   const replace = preview?.mode === 'replace';
   const workCount = preview ? preview.ready.length + preview.updates.length : 0;
@@ -74,7 +101,7 @@ export function MaterialImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/material-imports',
-        body: { ...body(preview.overwriteOld), clientKey, confirmReplace: confirmed },
+        body: { ...body(preview.overwriteOld, preview.codeChoice), clientKey, confirmReplace: confirmed },
         summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行`,
         staffName: session.staff.displayName,
       });
@@ -99,7 +126,7 @@ export function MaterialImportPage() {
         dateMode="calendar"
         title={
           <span className="flex items-center gap-2.5">
-            <Link to={MATERIAL_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回物料档案">
+            <Link to={MATERIAL_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回 SKU 维护">
               <ArrowLeft className="size-[18px]" />
             </Link>
             批量导入物料
@@ -167,7 +194,7 @@ export function MaterialImportPage() {
               </Button>
               <Button
                 variant="primary"
-                disabled={!preview || workCount === 0 || !!preview.duplicateOf || pending.length > 0 || (replace && !confirmed)}
+                disabled={!preview || preview.needsCodeChoice || workCount === 0 || !!preview.duplicateOf || pending.length > 0 || (replace && !confirmed)}
                 loading={busy === 'apply'}
                 icon={<CircleCheck className="size-4" />}
                 onClick={apply}
@@ -212,6 +239,9 @@ export function MaterialImportPage() {
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
                 {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
               </div>
+              {preview.codeColumns.length > 1 && (
+                <CodeColumns preview={preview} choice={busy === 'preview' && columns ? columns : preview.codeChoice} busy={busy !== null} onPick={(c) => void pickColumns(c)} />
+              )}
               {preview.duplicateOf && (
                 <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(preview.duplicateOf.createdAt)} 由 ${preview.duplicateOf.createdByName} 这样导入过`}>
                   同一个文件同一种方式只能写入一次。
@@ -220,7 +250,7 @@ export function MaterialImportPage() {
               {preview.failed.length > 0 && <IssueList title="有问题的行（写入时不建，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
               {!replace && preview.oldMatches.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-old-matches">
-                  <p className="text-[13px] font-bold text-ink">有 {preview.oldMatches.length} 行的原物品编号在物料档案里已经有了，要不要覆盖？</p>
+                  <p className="text-[13px] font-bold text-ink">有 {preview.oldMatches.length} 行的原物品编号在物品资料里已经有了，要不要覆盖？</p>
                   <p className="text-[12.5px] leading-relaxed text-ink-2">
                     覆盖：把原来那样物料改成表里的新编号，名称、分类、参考价等按表更新（库存与出入库记录跟着它，不另建）；不覆盖：这几行跳过，原物料不动。
                   </p>
@@ -284,6 +314,77 @@ export function MaterialImportPage() {
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * 编码列（店主 2026-12-10）：表里两列以上像编码时，列出每一列与前几行的值；一列当 SKU 编码（单选），其余的选记成原编码、条形码或不导。
+ * 两列以上都像 SKU 编码的还没选时，上面不逐行核对、写入按钮不能点
+ */
+/**
+ * choice：显示的用途——重新预览的时候先显示刚选的（点了马上看得到），预览回来以后照预览的（预览没成功就退回预览的那一份，与写入带的一样）
+ */
+function CodeColumns({ preview, choice, busy, onPick }: { preview: MaterialImportPreview; choice: MaterialCodeChoice | null; busy: boolean; onPick: (c: MaterialCodeChoice) => void }) {
+  const c = choice;
+  const roleOf = (index: number) => (!c ? null : c.code === index ? 'code' : c.oldCode === index ? 'oldCode' : c.barcode === index ? 'barcode' : null);
+  // 选一列当 SKU 编码：它原来是原编码、条形码的，那一项空出来；其余的保持（没选过的按表头猜的用途带上）
+  const asCode = (index: number) => {
+    const guess = (role: 'oldCode' | 'barcode') => preview.codeColumns.find((x) => x.suggested === role && x.index !== index)?.index ?? null;
+    const base = c ?? { code: index, oldCode: guess('oldCode'), barcode: guess('barcode') };
+    onPick({ code: index, oldCode: base.oldCode === index ? null : base.oldCode, barcode: base.barcode === index ? null : base.barcode });
+  };
+  const setOther = (index: number, role: 'oldCode' | 'barcode' | 'none') => {
+    if (!c) return;
+    const next = { ...c, oldCode: c.oldCode === index ? null : c.oldCode, barcode: c.barcode === index ? null : c.barcode };
+    if (role !== 'none') next[role] = index;
+    onPick(next);
+  };
+  return (
+    <div className={cn('space-y-2 rounded-lg border p-4', preview.needsCodeChoice ? 'border-yuzu/60 bg-yuzu-soft/40' : 'border-line bg-card')} data-testid="material-import-code-columns">
+      <p className="text-[13px] font-bold text-ink">
+        {preview.needsCodeChoice ? `表里有 ${preview.codeColumns.length} 列像编码，请选哪一列当 SKU 编码` : `表里有 ${preview.codeColumns.length} 列像编码，按下面的用途导入（可以改）`}
+      </p>
+      <p className="text-[12.5px] leading-relaxed text-ink-2">SKU 编码就是物品资料里的编码（最多 16 位）；其余的可以记成原编码（全部覆盖时把原编码的物料改成新编码）、条形码，或者不导。</p>
+      <ul className="divide-y divide-line/70">
+        {preview.codeColumns.map((col) => {
+          const role = roleOf(col.index);
+          return (
+            <li key={col.index} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2" data-testid={`material-import-code-column-${col.index}`}>
+              <label className="tap relative flex min-h-9 cursor-pointer items-center gap-2 text-[13px] font-bold">
+                <input
+                  type="radio"
+                  name="material-import-code"
+                  className="size-4 accent-pine"
+                  checked={role === 'code'}
+                  disabled={busy}
+                  onChange={() => asCode(col.index)}
+                  data-testid={`material-import-code-pick-${col.index}`}
+                />
+                {col.header}
+              </label>
+              <span className="num min-w-0 flex-1 truncate text-[12.5px] text-ink-3">{col.samples.length ? `如 ${col.samples.join('、')}` : '前几行都空着'}</span>
+              {role === 'code' ? (
+                <Badge tone="pine">{MATERIAL_CODE_ROLE_LABELS.code}</Badge>
+              ) : c ? (
+                <Select
+                  aria-label={`${col.header} 记成`}
+                  fullWidth={false}
+                  className="h-8 w-[120px] text-[12.5px]"
+                  value={role ?? 'none'}
+                  disabled={busy}
+                  onChange={(e) => setOther(col.index, e.target.value as 'oldCode' | 'barcode' | 'none')}
+                  data-testid={`material-import-code-role-${col.index}`}
+                >
+                  <option value="oldCode">记成{MATERIAL_CODE_ROLE_LABELS.oldCode}</option>
+                  <option value="barcode">记成{MATERIAL_CODE_ROLE_LABELS.barcode}</option>
+                  <option value="none">不导</option>
+                </Select>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

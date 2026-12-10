@@ -354,17 +354,20 @@ export const ERP_NAV_GROUPS: readonly { key: string; title: string; modules: rea
   { key: 'moved', title: '已挪到后台', modules: ['revenue', 'canteen', 'patrol'] },
 ];
 
-/** 信息管理的地址（2026-12-09 需求 4）：页签写进地址，/erp/info 是物料档案，/erp/info/suppliers、skus、departments、usage */
+/** 信息管理的地址（2026-12-09 需求 4）：页签写进地址，/erp/info 是 SKU 维护（2026-12-10 物料档案并进来），/erp/info/suppliers、departments、usage */
 export const INFO_PATH = '/erp/info';
 
 /**
- * 物料档案的入口（店主 2026-12-09《ERP 供应链模块优化》需求 1，docs/ERP_SUPPLY_1209.md）：采购商城原来的「物料主档」与库存的物料档案去重，
+ * 物料档案的入口（店主 2026-12-09《ERP 供应链模块优化》需求 1，docs/ERP_SUPPLY_1209.md；2026-12-10 起是「SKU 维护」的物品资料）：采购商城原来的「物料主档」与库存的物料档案去重，
  * 只留物料档案一份；商城里指向物料的地方都到这里。需求 4 起物料档案在「信息管理」（旧地址 /inventory/master 跳过来）
  */
 export const MATERIAL_ARCHIVE_PATH = INFO_PATH;
 export const SUPPLIER_ARCHIVE_PATH = `${INFO_PATH}/suppliers`;
-/** 采购商城的 SKU 维护（上架、改价审核）：店主 2026-12-10 收进信息管理（docs/ERP_SUPPLY_1209.md 第 13 节），旧地址 /erp/shop/skus 跳过来 */
-export const SKU_ADMIN_PATH = `${INFO_PATH}/skus`;
+/**
+ * 采购商城的 SKU 维护（上架、改价审核）：店主 2026-12-10 收进信息管理（docs/ERP_SUPPLY_1209.md 第 13 节），旧地址 /erp/shop/skus 跳过来；
+ * 同天物料档案也并进「SKU 维护」（第 14 节），报价是里面的「供应商报价」一块
+ */
+export const SKU_ADMIN_PATH = `${INFO_PATH}?view=quotes`;
 
 /** 「ERP 设置」的地址（8.0.18）：各模块的规则收在这一页的页签里（「模块开关」页签 2026-12-09 移除） */
 export const ERP_SETTINGS_PATH = '/erp/settings';

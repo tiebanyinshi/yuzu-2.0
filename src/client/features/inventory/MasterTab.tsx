@@ -52,14 +52,20 @@ export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
  * 档案的一块（物料 / 供应商 / 部门）。2026-12-09（《ERP 供应链模块优化》需求 4，docs/ERP_SUPPLY_1209.md 第 5 节）起
  * 不再是「库存 → 档案」里的三段切换，而是「信息管理」的三个页签，每个页签里还是原来那一块。
  */
-export function MasterSection({ section, extra }: { section: MasterSectionKey; extra?: ReactNode }) {
+/** SKU 维护（店主 2026-12-10 物料档案并进来）：能看报价的人，物品资料每一行多一列「报价」，点了到这一样的供应商报价 */
+export interface MaterialQuotes {
+  of: (materialId: number) => { total: number; onSale: number };
+  open: (materialId: number) => void;
+}
+
+export function MasterSection({ section, extra, quotes }: { section: MasterSectionKey; extra?: ReactNode; quotes?: MaterialQuotes }) {
   const can = useCan();
   const editable = can('inventory.master');
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid={`info-${section}`}>
       <p className="mb-3 text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
       {extra}
-      {section === 'materials' && <Materials editable={editable} />}
+      {section === 'materials' && <Materials editable={editable} quotes={quotes} />}
       {section === 'suppliers' && <Suppliers editable={editable} />}
       {section === 'departments' && <Departments editable={editable} />}
     </div>
@@ -68,7 +74,7 @@ export function MasterSection({ section, extra }: { section: MasterSectionKey; e
 
 // ───────────────────────── 物料 ─────────────────────────
 
-function Materials({ editable }: { editable: boolean }) {
+function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQuotes }) {
   const materials = useMaterials(true);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<Material | 'new' | null>(null);
@@ -103,8 +109,8 @@ function Materials({ editable }: { editable: boolean }) {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="编码 / 名称 / 规格 / 分类"
-            aria-label="搜索物料档案"
+            placeholder="SKU 编码 / 名称 / 规格 / 分类"
+            aria-label="搜索物品资料"
             className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
           />
         </div>
@@ -137,7 +143,7 @@ function Materials({ editable }: { editable: boolean }) {
         rowKey={(m) => m.id}
         onRowClick={editable ? (m) => setEditing(m) : undefined}
         rowClassName={(m) => (!m.active ? 'opacity-55' : undefined)}
-        empty="还没有物料档案"
+        empty="还没有物品资料"
         emptyDescription="先建立首批试点物料：明确名称、规格、库存单位与采购包装换算。"
         columns={[
           ...(shopTools
@@ -162,7 +168,7 @@ function Materials({ editable }: { editable: boolean }) {
                 },
               ]
             : []),
-          { key: 'code', header: '编码', headerClassName: 'w-[64px]', cellClassName: 'num font-semibold text-ink-3', cell: (m) => m.code },
+          { key: 'code', header: 'SKU 编码', headerClassName: 'w-[64px]', cellClassName: 'num font-semibold text-ink-3', cell: (m) => m.code },
           {
             key: 'name',
             header: '名称与规格',
@@ -193,6 +199,31 @@ function Materials({ editable }: { editable: boolean }) {
             headerClassName: 'w-[110px]',
             cell: (m) => (m.refPriceCents !== null ? `¥${formatAmount(m.refPriceCents)}/${m.purchaseUnit}` : <span className="text-ink-4">—</span>),
           },
+          ...(quotes
+            ? [
+                {
+                  key: 'quotes',
+                  header: '供应商报价',
+                  headerClassName: 'w-[110px]',
+                  cell: (m: Material) => {
+                    const n = quotes.of(m.id);
+                    return (
+                      <button
+                        type="button"
+                        className="tap relative -mx-1 rounded px-1 text-left text-[12.5px] font-semibold text-pine hover:underline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          quotes.open(m.id);
+                        }}
+                        data-testid={`material-quotes-${m.id}`}
+                      >
+                        {n.total ? `${n.total} 条${n.onSale < n.total ? `（上架 ${n.onSale}）` : ''}` : '去加报价'}
+                      </button>
+                    );
+                  },
+                },
+              ]
+            : []),
           {
             key: 'low',
             header: '提醒线',
@@ -325,7 +356,7 @@ export function MaterialDialog({
     try {
       const saved = m ? await api.put<Material>(`/api/inventory/materials/${m.id}`, body) : await api.post<Material>('/api/inventory/materials', body);
       await invalidate();
-      toast({ tone: 'success', title: '物料档案已保存', body: body.name });
+      toast({ tone: 'success', title: '物品资料已保存', body: body.name });
       onSaved?.(saved);
       onClose();
     } catch (e) {

@@ -828,6 +828,28 @@ export interface MaterialImportDeactivate {
 }
 
 /** 预览：能建的、要更新的、要停用的、要跳过的、有问题的（写入时不建、不改），以及只提醒不拦的 */
+/**
+ * 编码列（店主 2026-12-10「表格的标题可能是SCM编码或者其他之类的，如表格出现多个编码，需要手动选择使用哪一个作为SKU编码」，
+ * docs/ERP_SUPPLY_1209.md 第 14 节）：表头像编码的列都列出来；一列当 SKU 编码（就是物料编码），其余的可以记成原编码、条形码，或者不导
+ */
+export type MaterialCodeRole = 'code' | 'oldCode' | 'barcode';
+export const MATERIAL_CODE_ROLE_LABELS: Record<MaterialCodeRole, string> = { code: 'SKU 编码', oldCode: '原编码', barcode: '条形码' };
+export interface MaterialCodeColumn {
+  /** 表头里的第几列（从 0 起） */
+  index: number;
+  header: string;
+  /** 前几行的值，给导入的人认是哪一种编码 */
+  samples: string[];
+  /** 按表头的名字猜的用途 */
+  suggested: MaterialCodeRole;
+}
+/** 导入的人选的：哪一列当 SKU 编码、哪一列记原编码、哪一列记条形码（null = 不导） */
+export interface MaterialCodeChoice {
+  code: number;
+  oldCode: number | null;
+  barcode: number | null;
+}
+
 export interface MaterialImportPreview {
   fileName: string;
   fileSha256: string;
@@ -846,6 +868,12 @@ export interface MaterialImportPreview {
   oldMatches: MaterialImportOldMatch[];
   /** 这次预览是不是按「覆盖原编号的物料」算的 */
   overwriteOld: boolean;
+  /** 表里像编码的列（两列以上时页面上让导入的人定每一列的用途） */
+  codeColumns: MaterialCodeColumn[];
+  /** 这次预览按的用途（导入的人选的，或按表头猜的）；needsCodeChoice 时为 null */
+  codeChoice: MaterialCodeChoice | null;
+  /** 两列以上都像 SKU 编码、导入的人还没选：这时不逐行核对，选好再预览 */
+  needsCodeChoice: boolean;
   duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
 }
 

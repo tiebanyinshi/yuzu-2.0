@@ -4,7 +4,7 @@
 //   · 清单 /erp/shop/cart → 提交 /erp/shop/checkout：业务信息一起填，生成一张采购需求单（来源「商城」）
 //   · 自主申请 /erp/shop/custom：商城里没有的，写名称、规格、数量、理由
 //   · 我的采购需求 /erp/shop/mine（与 /erp/shop/mine/<单>）；需求池 /erp/shop/pool（采购、库管）；SKU 维护 /erp/shop/skus（采购；
-//     店主 2026-12-10 起进得去信息管理的跳到 /erp/info/skus）
+//     店主 2026-12-10 起进得去信息管理的跳到 /erp/info?view=quotes，SKU 维护的「供应商报价」）
 // 清单存在本机（每个账号一份）；提交时服务端按 SKU 重新核对价格版本、能不能买、起订量。
 // 提交带操作编号：先在本机记下这一笔再发，结果不确定时可以原样重提、查回或确认作废（AGENTS.md「结果待确认」）。
 
@@ -113,8 +113,8 @@ function useCart() {
 /** 旧地址「物料主档」：没有「查看库存」的人进不了信息管理，说一声去哪、找谁开，不悄悄跳走 */
 function MaterialsMoved() {
   return (
-    <Notice tone="info" title="物料档案并进了「信息管理」" data-testid="shop-materials-moved">
-      采购商城原来的「物料主档」与库存的物料档案合成一份（2026-12-09），在 ERP「信息管理 → 物料档案」；那里要「查看库存」权限，需要的话请店长在岗位权限里打开。
+    <Notice tone="info" title="物料档案并进了「信息管理 → SKU 维护」" data-testid="shop-materials-moved">
+      采购商城原来的「物料主档」与库存的物料档案合成一份（2026-12-09），在 ERP「信息管理 → SKU 维护」的物品资料里；那里要「查看库存」权限，需要的话请店长在岗位权限里打开。
     </Notice>
   );
 }

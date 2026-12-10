@@ -120,6 +120,9 @@ export const SUPPLIER_TEMPLATE_MAIN_COLUMNS = [
   '供应商状态',
   '供应商编码',
   '备注',
+  // 店主 2026-12-10 同意加的两列（放在最后，模板原来的列与下拉位置不变）：填了就直接登记营业执照，批量准入不用再补登
+  '营业执照号码',
+  '营业执照有效期至',
 ] as const;
 /** 模版写明必填的（统一社会信用代码另按主体类型核对） */
 export const SUPPLIER_TEMPLATE_MAIN_REQUIRED = ['供应商全称', '主体类型', '供货品类', '联系人', '联系电话', '适用门店'] as const;
@@ -142,10 +145,12 @@ export interface SupplierProfileImportLine {
   contact: string;
   phone: string;
   /**
-   * 新建：一律先「待审核」（准入要没过期的营业执照，导入带不了；负责人在档案里看过证照再准入），表里写「停用」的建成停用；
+   * 新建：一律先「待审核」（准入要没过期的营业执照：表里填了营业执照号码的一起登记，负责人看过再准入），表里写「停用」的建成停用；
    * 已有：档案里对上的那家（统一社会信用代码、编码或全称）。资料不一样的在预览里问要不要更新（店主 2026-12-10），一样的不用动
    */
   outcome: { kind: 'create'; status: 'pending' | 'inactive' } | { kind: 'existing'; supplierId: number; existingCode: string; existingName: string; matchedBy: string; changed: boolean };
+  /** 这一行填了营业执照号码（新建的一起登记；已有的号码或有效期不一样的，选了更新另登记一张） */
+  license: boolean;
   /** 结算资料里有没有这一家的一行 */
   settlement: boolean;
 }
@@ -230,6 +235,8 @@ export interface SupplierProfileImportResult {
   skipped: { row: number; code: string; name: string; reason: string }[];
   /** 结算资料写进了哪几家；bank：改了收款账户（待另一人复核，店主导入的算复核过） */
   settled: { row: number; code: string; name: string; bank: boolean }[];
+  /** 登记了营业执照的（新建的、选了更新的） */
+  licensed: { row: number; code: string; name: string }[];
   createdByName: string;
   createdAt: string;
 }

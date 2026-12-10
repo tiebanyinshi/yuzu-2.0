@@ -4,12 +4,23 @@
 //   · 追加：编码已有的跳过，原物品编号已有的预览里问要不要覆盖（勾了改成新编号并按表更新，不勾跳过）；全部覆盖：编码已有的按表更新并启用、原物品编号对上的改成新编号、表里没有的停用、
 //     有问题的行对得上的原物料保留不动、已有流水的不改库存单位；要页面确认；同一个文件追加过还能再全部覆盖一次，全部覆盖同一个文件只写一次
 //   · 模板是 SCM 商品分类明细的样式，下载下来原样导入认得出
+//   · 店主 2026-12-10（docs/ERP_SUPPLY_1209.md 第 14 节，ES24）：表里两列以上像 SKU 编码的，预览里由导入的人选哪一列当 SKU 编码，其余记原编码、条形码或不导
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import { todayIn } from '../src/server/modules/inventory/common';
-import { isMaterialHeader, materialFormat, roundYuanToCents, scmCode, scmNote } from '../src/server/modules/inventory/material-import-format';
+import {
+  choiceProblem,
+  codeChoiceNeeded,
+  codeColumns,
+  isMaterialHeader,
+  materialFormat,
+  roundYuanToCents,
+  scmCode,
+  scmNote,
+  suggestedChoice,
+} from '../src/server/modules/inventory/material-import-format';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -54,6 +65,24 @@ describe('认表头（纯函数）', () => {
     expect(sku.col.get('编码')).toBe(2);
     expect(sku.col.get('区域')).toBe(10);
     expect(materialFormat(['编码', '名称', '分类', '库存单位']).kind).toBe('plain');
+  });
+  it('两列以上像编码要人选；「新物品编号 + 原物品编号」分得清的不用选；选的列要是编码列、一列一种用途', () => {
+    const head = ['SCM编码', '物品编码', '名称', '库存单位', '条形码'];
+    const cols = codeColumns(head, [{ cells: ['0101000002', 'A-01', '毛巾', '条', '6901234567890'] }, { cells: ['', 'A-02', '浴巾', '条', ''] }]);
+    expect(cols.map((c) => [c.index, c.suggested, c.samples])).toEqual([
+      [0, 'code', ['0101000002']],
+      [1, 'code', ['A-01', 'A-02']],
+      [4, 'barcode', ['6901234567890']],
+    ]);
+    expect(codeChoiceNeeded(cols)).toBe(true);
+    expect(codeChoiceNeeded(codeColumns(SCM_HEAD))).toBe(false);
+    expect(suggestedChoice(codeColumns(SCM_HEAD))).toEqual({ code: 0, oldCode: 3, barcode: null });
+    expect(suggestedChoice(codeColumns(['名称', '库存单位']))).toBeNull();
+    expect(choiceProblem(cols, { code: 1, oldCode: 1, barcode: null })).toBe('同一列只能选一种用途');
+    expect(choiceProblem(cols, { code: 2, oldCode: null, barcode: null })).toContain('不是表里的编码列');
+    expect(choiceProblem(cols, { code: 1, oldCode: 0, barcode: null })).toBeNull();
+    const f = materialFormat(head, { code: 1, oldCode: 0, barcode: null });
+    expect([f.col.get('编码'), f.col.get('原编码'), f.has('条形码')]).toEqual([1, 0, false]);
   });
   it('单价四舍五入到分、编码补零、备注拼接', () => {
     expect(roundYuanToCents('13.4721235521236')).toBe(1347);
@@ -262,5 +291,39 @@ describe('导入', () => {
     // 10.004 元 → 1000 分 / 包，1 箱 = 12 包 → 12000 分 / 箱
     expect(await row('0101009200')).toMatchObject({ id: box.id, inventoryUnit: '包', refPriceCents: 12000 });
     expect(await row('0101009201')).toMatchObject({ id: locked.id, inventoryUnit: '包', refPriceCents: 5000 });
+  });
+  it('表里两列编码（店主 2026-12-10，ES24）：预览先让人选、没选不能写入；选错报错；选了按选的列建，条形码照选的列记', async () => {
+    const head = ['SCM编码', '物品编码', '名称', '库存单位', '条形码'];
+    const book = xlsx([
+      {
+        name: '物品',
+        rows: [head, ['0909000001', 'KC-001', '一次性拖鞋（选列）', '双', '6900000000011'], ['0909000002', 'KC-002', '浴帽（选列）', '个', '']],
+      },
+    ]);
+    const body = upload('两列编码.xlsx', book, 'append');
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.needsCodeChoice).toBe(true);
+    expect(pv.body.codeColumns.map((c: { header: string }) => c.header)).toEqual(['SCM编码', '物品编码', '条形码']);
+    expect(pv.body.ready).toEqual([]);
+    const blocked = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID() });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.code).toBe('CODE_COLUMN_REQUIRED');
+    const wrong = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', { ...body, columns: { code: 1, oldCode: 1, barcode: null } });
+    expect(wrong.status).toBe(422);
+    expect(wrong.body.error.code).toBe('CODE_COLUMN_INVALID');
+
+    const columns = { code: 1, oldCode: null, barcode: 4 };
+    const pv2 = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', { ...body, columns });
+    expect(pv2.status, JSON.stringify(pv2.body)).toBe(200);
+    expect([pv2.body.needsCodeChoice, pv2.body.codeChoice]).toEqual([false, columns]);
+    expect(pv2.body.ready.map((r: { code: string }) => r.code)).toEqual(['KC-001', 'KC-002']);
+    const ap = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, columns, clientKey: randomUUID() });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    expect(ap.body.import).toMatchObject({ createdCount: 2 });
+    expect(await row('KC-001')).toMatchObject({ name: '一次性拖鞋（选列）', inventoryUnit: '双' });
+    const [m] = await ctx.sql<{ barcode: string | null }[]>`SELECT barcode FROM materials WHERE code = 'KC-001'`;
+    expect(m!.barcode).toBe('6900000000011');
+    expect(await row('0909000001')).toBeUndefined();
   });
 });

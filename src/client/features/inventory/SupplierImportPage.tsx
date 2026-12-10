@@ -244,6 +244,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
         ) : (
           <span className="flex flex-wrap gap-1">
             <Badge tone={l.outcome.status === 'inactive' ? 'neutral' : 'yuzu'}>{l.outcome.status === 'inactive' ? '新建 · 停用' : '新建 · 待审核'}</Badge>
+            {l.license && <Badge tone="pine">带营业执照</Badge>}
             {l.settlement && <Badge tone="pine">带结算资料</Badge>}
           </span>
         ),
@@ -394,6 +395,11 @@ function ResultLists({ r }: { r: SupplierProfileImportResult }) {
       {r.updated.length > 0 && (
         <p>
           <b>按表更新</b>：{r.updated.map((u) => `${u.code} ${u.name}（${u.fields.join('、')}）`).join('；')}
+        </p>
+      )}
+      {r.licensed.length > 0 && (
+        <p>
+          <b>登记了营业执照</b>：{r.licensed.map((l) => `${l.code} ${l.name}`).join('、')}
         </p>
       )}
       {r.settled.length > 0 && (

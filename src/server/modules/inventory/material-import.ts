@@ -15,6 +15,8 @@ import {
   MATERIAL_IMPORT_MODES,
   MATERIAL_IMPORT_REQUIRED,
   MATERIAL_TEMPLATE_COLUMNS,
+  type MaterialCodeChoice,
+  type MaterialCodeColumn,
   type MaterialImportIssue,
   type MaterialImportMode,
   type MaterialImportOldMatch,
@@ -37,7 +39,19 @@ import { buildWorkbook } from '../../lib/xlsx';
 import { erpOpAbandoned } from '../erp-ops';
 import { setTxTimeouts } from './common';
 import { MaterialInput } from './master';
-import { isMaterialHeader, materialFormat, roundYuanToCents, scmCategory, scmCode, scmNote, type MaterialSheetFormat } from './material-import-format';
+import {
+  choiceProblem,
+  codeChoiceNeeded,
+  codeColumns,
+  isMaterialHeader,
+  materialFormat,
+  roundYuanToCents,
+  scmCategory,
+  scmCode,
+  scmNote,
+  suggestedChoice,
+  type MaterialSheetFormat,
+} from './material-import-format';
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
@@ -47,6 +61,15 @@ const FileFields = z.object({
   mode: z.enum(MATERIAL_IMPORT_MODES, '导入方式只能选：追加、全部覆盖').default('append'),
   /** 追加时原物品编号已有的：true = 覆盖（原物料改成新编号、按表更新），false = 跳过（店主 2026-12-05「需要提醒是否覆盖」） */
   overwriteOld: z.boolean().default(false),
+  /** 编码列的用途（店主 2026-12-10：表里有多个编码时由导入的人选哪一列当 SKU 编码）；不给的按表头猜，两列以上都像 SKU 编码时必须给 */
+  columns: z
+    .object({
+      code: z.number().int().min(0).max(500),
+      oldCode: z.number().int().min(0).max(500).nullable().default(null),
+      barcode: z.number().int().min(0).max(500).nullable().default(null),
+    })
+    .nullable()
+    .default(null),
 });
 const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
 const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
@@ -106,6 +129,9 @@ interface Existing {
 interface Plan {
   sheet: Sheet;
   format: 'scm' | 'plain';
+  codeColumns: MaterialCodeColumn[];
+  /** 按的编码列用途；null = 两列以上像 SKU 编码、还没选（这时下面都是空的） */
+  codeChoice: MaterialCodeChoice | null;
   ready: Ready[];
   updates: Upd[];
   deactivate: Existing[];
@@ -241,17 +267,26 @@ const loadExisting = (db: Db) => db<Existing[]>`
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: MaterialImportMode, overwriteOld = false): Promise<Plan> {
+async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: MaterialCodeChoice | null }, mode: MaterialImportMode, overwriteOld = false): Promise<Plan> {
   const sheet = readMaterialSheet(f);
-  const fmt = materialFormat(sheet.header);
+  if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
+  if (sheet.rows.length > MATERIAL_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${MATERIAL_IMPORT_MAX_ROWS} 行，请分批导入`);
+  // 编码列：导入的人选了的照选的（核一遍），没选的按表头猜；两列以上都像 SKU 编码又没选的，先不逐行核对，等选
+  const cols = codeColumns(sheet.header, sheet.rows);
+  if (f.columns) {
+    const why = choiceProblem(cols, f.columns);
+    if (why) throw unprocessable('CODE_COLUMN_INVALID', why);
+  }
+  const choice = f.columns ?? (codeChoiceNeeded(cols) ? null : suggestedChoice(cols));
+  const empty = { ready: [], updates: [], deactivate: [], skipped: [], failed: [], warnings: [], oldMatches: [], seenIds: [] };
+  if (!choice && codeChoiceNeeded(cols)) return { sheet, format: materialFormat(sheet.header).kind, codeColumns: cols, codeChoice: null, ...empty };
+  const fmt = materialFormat(sheet.header, choice);
   const scm = fmt.kind === 'scm';
   const required = scm ? ['编码', '名称'] : [...MATERIAL_IMPORT_REQUIRED];
   const missing = required.filter((c) => !fmt.has(c));
   if (missing.length) {
     throw unprocessable('IMPORT_HEADER', `表头缺少「${missing.join('」「')}」列（认得的表：下载的模板、SCM 商品分类明细、物资编码总表；或原来的列：${MATERIAL_IMPORT_COLUMNS.join('、')}）`);
   }
-  if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
-  if (sheet.rows.length > MATERIAL_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${MATERIAL_IMPORT_MAX_ROWS} 行，请分批导入`);
   const existing = await loadExisting(db);
   const byCode = new Map(existing.map((m) => [m.code, m]));
   const barcodeOwner = new Map(existing.filter((m) => m.barcode).map((m) => [m.barcode!, m.id]));
@@ -362,7 +397,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
   }
   // 表里没有的停用（对上了、但那一行有问题的不更新也不停用，claimed 里已经算上）
   const deactivate = mode === 'replace' ? existing.filter((m) => m.active && !claimed.has(m.id) && !protectedIds.has(m.id)) : [];
-  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings, oldMatches, seenIds: existing.map((m) => m.id) };
+  return { sheet, format: fmt.kind, codeColumns: cols, codeChoice: choice, ready, updates, deactivate, skipped, failed, warnings, oldMatches, seenIds: existing.map((m) => m.id) };
 }
 
 async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Promise<MaterialImportPreview['duplicateOf']> {
@@ -390,6 +425,9 @@ export async function previewMaterialImport(deps: Deps, raw: unknown): Promise<M
     warnings: p.warnings,
     oldMatches: p.oldMatches,
     overwriteOld: f.mode === 'append' && f.overwriteOld,
+    codeColumns: p.codeColumns,
+    codeChoice: p.codeChoice,
+    needsCodeChoice: p.codeChoice === null,
     duplicateOf: await duplicateOf(deps.sql, p.sheet.sha256, f.mode),
   };
 }
@@ -570,6 +608,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       await lockIds(unlocked);
       p = await plan(tx, f, mode, f.overwriteOld);
     }
+    if (!p.codeChoice) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
     if (!p.ready.length && !p.updates.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的物料：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
     }
