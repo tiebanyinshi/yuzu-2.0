@@ -7,12 +7,12 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { ShopMaterialRow } from '@shared/shop';
 import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { Button, Field, Input } from '../../components/ui';
+import { Button, Field, Input, Skeleton } from '../../components/ui';
 import { MaterialImagesEditor } from '../shop/ProductImage';
 import { ShopImageImportButton } from '../shop/ShopImageImport';
 import { useShopMasterWrite } from '../shop/useShopMasterWrite';
@@ -92,18 +92,26 @@ export function MaterialShopToolbar({ picked, onDone }: { picked: number[]; onDo
   );
 }
 
-/** 编辑物料时的商品图：单独保存（与商城原来的「物料主档 → 维护」同一个部件、同一个接口） */
+/** 编辑物料时的商品图：单独保存（与商城原来的「物料主档 → 维护」同一个部件、同一个保存接口） */
 export function MaterialImagesSection({ materialId, name }: { materialId: number; name: string }) {
   const enabled = useMaterialShopTools();
   const { run, busy, blocked } = useShopMasterWrite();
-  // 商城的物料主档列表带着每样物料的商品图编号（受管物料才有）
-  const list = useQuery({ queryKey: ['shop', 'materials'], queryFn: () => api.get<ShopMaterialRow[]>('/api/erp/shop/materials'), enabled });
+  // 只取这一样物料的图片编号（不带商城报价）；有「物料档案」权限就取得到，与保存商品图同一个权限（Antigravity 审查）
+  const q = useQuery({
+    queryKey: ['shop', 'materials', materialId, 'images'],
+    queryFn: () => api.get<{ imageIds: number[] }>(`/api/erp/shop/materials/${materialId}/images`),
+    enabled,
+  });
   if (!enabled) return null;
-  const row = list.data?.find((m) => m.id === materialId);
-  if (!row) return null;
   return (
     <div className="border-t border-line pt-3 sm:col-span-6" data-testid="material-images">
-      <MaterialImagesEditor key={row.imageIds.join(',')} materialId={materialId} name={name} imageIds={row.imageIds} canEdit run={run} busy={busy} blocked={blocked} />
+      {q.data ? (
+        <MaterialImagesEditor key={q.data.imageIds.join(',')} materialId={materialId} name={name} imageIds={q.data.imageIds} canEdit run={run} busy={busy} blocked={blocked} />
+      ) : q.error ? (
+        <LoadFailed title="商品图没有取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="material-images-failed" />
+      ) : (
+        <Skeleton className="h-24" />
+      )}
     </div>
   );
 }

@@ -783,6 +783,33 @@ describe('商品图（8.1.50，迁移 510）', () => {
     expect((await put(boss, [], [a])).body.imageIds).toEqual([]);
     expect((await put(boss, [a], [], lost)).body.imageIds).toEqual([]);
   });
+
+  it('编辑区挪进物料档案（2026-12-09 需求 1，Antigravity 审查）：只有「物料档案」权限的能取这一样物料的图片编号与图片、能保存；带报价的商城物料清单照旧取不到', async () => {
+    await createStaff(ctx.sql, { username: 'shop_master_only', displayName: '档案员', role: 'backoffice', duties: [], password: PASSWORD, mustChangePassword: false });
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: ['inventory.read', 'inventory.master'], remove: [] })} WHERE username = 'shop_master_only'`;
+    const keeper = await login(ctx.app, 'shop_master_only');
+    const a = await upload(boss, 11);
+    const before = await api(ctx.app, boss, 'GET', `/api/erp/shop/materials/${mat.id}/images`);
+    expect(before.status, JSON.stringify(before.body)).toBe(200);
+    const set = await put(keeper, [a], before.body.imageIds as number[]);
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    const mine = await api(ctx.app, keeper, 'GET', `/api/erp/shop/materials/${mat.id}/images`);
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    expect(mine.body).toEqual({ imageIds: [a] });
+    const img = await ctx.app.inject({ method: 'GET', url: `/api/erp/shop/images/${a}`, headers: { cookie: keeper } });
+    expect(img.statusCode).toBe(200);
+    expect(img.headers['content-type']).toBe('image/png');
+    // 商城的物料清单带着最低报价：照旧只给采购（采购管理、采购规则）
+    expect((await api(ctx.app, keeper, 'GET', '/api/erp/shop/materials')).status).toBe(403);
+    // 部门申购既没有「物料档案」也不是采购：取不到编号
+    expect((await api(ctx.app, reqA, 'GET', `/api/erp/shop/materials/${mat.id}/images`)).status).toBe(403);
+    // 不是受管物料、没有这样物料：404
+    const [untracked] = await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE NOT tracked ORDER BY id LIMIT 1`;
+    if (untracked) expect((await api(ctx.app, boss, 'GET', `/api/erp/shop/materials/${untracked.id}/images`)).status).toBe(404);
+    expect((await api(ctx.app, boss, 'GET', '/api/erp/shop/materials/99999999/images')).status).toBe(404);
+    // 收尾：清空，别影响别的用例
+    expect((await put(keeper, [], [a])).body.imageIds).toEqual([]);
+  });
 });
 
 describe('原单补资料（8.1.51，Codex 审查）', () => {

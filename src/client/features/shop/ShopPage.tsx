@@ -52,8 +52,10 @@ import { useCustomDraft } from './ShopDraft';
 import { CustomItemFields, customItemBody, customItemProblem, CustomSpecView, lineDetailsText, ResubmitPanel, SourcingPanel } from './ShopPilot';
 import { ImageThumbs } from '../../components/Images';
 import { SkuAdmin } from './SkuAdmin';
+import { useInfoArchives } from './useInfoArchives';
 
 const ShopComparePage = lazyPage(() => import('./ShopComparePage').then((m) => m.ShopComparePage));
+const ShopSuppliersPage = lazyPage(() => import('./ShopMasterPages').then((m) => m.ShopSuppliersPage));
 const ShopOverviewPage = lazyPage(() => import('./ShopOverviewPage').then((m) => m.ShopOverviewPage));
 const ShopCheckoutView = lazyPage(() => import('./ShopCheckoutView').then((m) => m.ShopCheckoutView));
 
@@ -107,6 +109,15 @@ function useCart() {
   return { cart, setCart };
 }
 
+/** 旧地址「物料主档」：没有「查看库存」的人进不了信息管理，说一声去哪、找谁开，不悄悄跳走 */
+function MaterialsMoved() {
+  return (
+    <Notice tone="info" title="物料档案并进了「信息管理」" data-testid="shop-materials-moved">
+      采购商城原来的「物料主档」与库存的物料档案合成一份（2026-12-09），在 ERP「信息管理 → 物料档案」；那里要「查看库存」权限，需要的话请店长在岗位权限里打开。
+    </Notice>
+  );
+}
+
 // ───────────────────────── 外壳 ─────────────────────────
 
 export function ShopPage() {
@@ -138,6 +149,7 @@ export function ShopPage() {
     if (urlStoreId !== null && c && c.storeId === urlStoreId) setStoreId(urlStoreId);
   }, [urlStoreId, c]);
   const canAdminView = !!c && (c.me.canManageSku || c.me.canApproveSku);
+  const canInfo = useInfoArchives();
   const overviewQ = useQuery({
     queryKey: ['shop', 'overview'],
     queryFn: () => api.get<ShopOverview>('/api/erp/shop/overview'),
@@ -204,9 +216,10 @@ export function ShopPage() {
   else if (path === 'overview') body = canAdminView ? <ShopOverviewPage catalog={q.data} /> : <Navigate to={BASE} replace />;
   else if (path === 'skus') body = <SkuAdmin catalog={q.data} />;
   // 供应商档案（8.1.50）：2026-12-09《ERP 供应链模块优化》需求 4 并进「信息管理 → 供应商档案」的「商城报价与 SKU」视图
-  else if (path === 'suppliers') body = <Navigate to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} replace />;
+  else if (path === 'suppliers')
+    body = canInfo ? <Navigate to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} replace /> : canAdminView ? <ShopSuppliersPage catalog={q.data} /> : <Navigate to={BASE} replace />;
   // 物料主档（8.1.50）：店主 2026-12-09《ERP 供应链模块优化》需求 1 与库存的物料档案去重，只留物料档案一份（商品图、批量改分类也挪过去了）
-  else if (path === 'materials') body = <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
+  else if (path === 'materials') body = canInfo ? <Navigate to={MATERIAL_ARCHIVE_PATH} replace /> : canAdminView ? <MaterialsMoved /> : <Navigate to={BASE} replace />;
   else body = <Navigate to={BASE} replace />;
   return (
     <ErpPage title="采购商城" description="选品比价、加清单、提采购需求；商城里没有的走自主申请。提交后就是一张采购需求单，主管确认、核库、采购审核照常办。">

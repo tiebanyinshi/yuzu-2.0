@@ -22,6 +22,7 @@
   - 批量改分类（勾几条库存跟踪的物料 →「批量改分类」）；
   - 批量导入图片（工具栏「导入图片」）。
   - 这三样只在 ERP 开着「采购商城」模块、并且有「物料档案维护」权限时出现，与原来商城那一页一致。
+  - **读图片两边对齐（Antigravity 审查）**：编辑区原来读商城的物料清单 `GET /api/erp/shop/materials` 取图片编号，那个接口带着最低报价、只给采购（采购管理、采购规则），只有「物料档案维护」的人编辑区会整块不见。改成只取这一样物料的 `GET /api/erp/shop/materials/:id/images`（`{ imageIds }`，不带报价；物料档案维护、采购管理、采购规则都能取；不是受管物料 404），按编号取图 `GET /api/erp/shop/images/:id` 也加上「物料档案维护」；商城物料清单的权限不变。取不回来时编辑区写明「商品图没有取回来」、可以重试。
 - 商城那一页删掉（`ShopMasterPages.tsx` 里的物料主档与编辑对话框），旧地址 `/erp/shop/materials` 跳到物料档案；商城首页、商城概览里的「物料主档」链接改指物料档案（`MATERIAL_ARCHIVE_PATH`，`src/shared/erp.ts`）。
 - 商城的供应商档案（`/erp/shop/suppliers`）与 SKU 维护不在这一条里，照旧。
 
@@ -58,6 +59,7 @@
 - 每个页签里还是原来那一块：接口、权限、保存、「结果待确认」都不变，数据一条不动。模块没有自己的接口，跟着库存（`/api/inventory`）与采购商城（`/api/erp/shop`）拦；看得到要「查看库存」，依赖库存模块。
 - **供应商档案的两个视图**：「档案维护」（准入、证照、收款账户、合同，原库存那一块）与「商城报价与 SKU」（合作品类、在架 SKU、交期、最近改价、联系人，原采购商城那一页，`?view=shop`）。第二个视图只给原来看得到它的人（商城的 SKU 维护或审核），ERP 关着采购商城时没有。
 - **旧入口**：库存的「档案」「用料与扣料」两个页签拿掉；`/inventory/master` 跳到 `/erp/info`（带着查询参数：入库页「新建物料」用 `?new=1&name=…&return=…`），`/inventory/usage` 跳到 `/erp/info/usage`；采购商城的「供应商档案」页签拿掉，`/erp/shop/suppliers` 跳到 `/erp/info/suppliers?view=shop`。只有「看成本」没有「查看库存」的照旧回到库存的成本页。
+- **进不了信息管理的采购（Antigravity 审查）**：只有采购管理或采购规则、没有「查看库存」的（或 ERP 关着信息管理）进不了信息管理。对他们 `/erp/shop/suppliers` 照旧在采购商城里显示商城那一页供应商档案；`/erp/shop/materials` 写明「物料档案并进了信息管理、要查看库存权限」，不悄悄跳回 ERP 首页；商城后台总览里的物料、供应商链接同样按这条走（`src/client/features/shop/useInfoArchives.ts`）。
 - 页面上写着「库存 → 档案 → …」「库存 → 用料与扣料」的提示都改成「信息管理 → …」。
 - 商城的 SKU 维护（上架、改价审核）不在这一条里，照旧在采购商城（待确认 ES4）。
 
@@ -126,7 +128,7 @@
 
 ## 12. 用例
 
-- P01：`tests/erp-ia.test.ts`、`tests/supply-807.test.ts`、`tests/check-code.test.ts`（名词统一「待滞」）；浏览器 `e2e/erp-ia.spec.ts`、`e2e/erp.spec.ts`、`e2e/shop.spec.ts`、`e2e/purchase-flow.spec.ts` 等跟着入口调整。
+- P01：`tests/erp-ia.test.ts`、`tests/supply-807.test.ts`、`tests/check-code.test.ts`（名词统一「待滞」）、`tests/shop.test.ts`（只有物料档案维护权限的能取这一样物料的图片编号与图片、能保存，带报价的商城物料清单照旧取不到）；浏览器 `e2e/erp-ia.spec.ts`、`e2e/erp.spec.ts`、`e2e/shop.spec.ts`、`e2e/purchase-flow.spec.ts` 等跟着入口调整。
 - P02：`tests/erp-ia.test.ts`、`tests/erp.test.ts`（信息管理的入口与旧地址跳转）；`tests/price-item-codes.test.ts`（编码规则、跨版本认同一项、改名、存量补号只做一次、不能手改）；浏览器 `e2e/erp-ia.spec.ts`。
 - P03：`tests/erp-supply-p03.test.ts`（收货选仓库与核对、门店主仓与停用的仓拒收、急采不能另选；申请人写供应商、随单到待转行；采购在途的数量、部门、天数、权限、不带价格；盘点库位的核对、去重、小仓只能全部；三处新字段空着时操作编号摘要与升级前一致）；浏览器 `e2e/erp-supply.spec.ts`（门店电脑：收货选部门小仓 → 单据与小仓库存；申请人写供应商 → 详情、转采购单 → 采购在途；盘点库位）。
 
