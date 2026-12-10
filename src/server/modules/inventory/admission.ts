@@ -2,6 +2,7 @@
 //   · 准入状态：待准入 / 已准入 / 暂停。页面上新建的供应商是「待准入」；已有的（升级前）都是「已准入」。
 //   · 准入由负责人（inventory.approve）登记：要有一张没过期的营业执照（V1）；暂停要写原因。
 //   · 证照：号码、有效期至（空 = 长期）、照片或 PDF；不能删，撤下要写原因（换证 = 撤下旧的、登记新的）。
+//     店主 2026-12-10 起由新增供应商的人在「新增供应商」里一并填（页面保存供应商后逐张调这里的登记接口），负责人只看、只准入；接口不变。
 //   · 采购单提交时：供应商不是「已准入」的，打开了「采购单只能给已准入的供应商」（V2，默认关）就拒绝（SUPPLIER_NOT_ADMITTED），
 //     关着只在页面上提醒；补单（急采后补）、演示数据不拦。
 //   · 证照到期前 N 天（V3，默认 30）进 ERP 待办，已过期的标红。
@@ -176,7 +177,7 @@ export async function setAdmission(deps: Deps, supplierId: number, raw: unknown,
     if (input.action === 'approve') {
       if (s.admission === 'approved') return;
       if (!(await hasValidBusinessLicense(tx, supplierId, today))) {
-        throw unprocessable('LICENSE_REQUIRED', `「${s.name}」还没有登记没过期的营业执照，先在「证照」里登记再准入`);
+        throw unprocessable('LICENSE_REQUIRED', `「${s.name}」还没有登记没过期的营业执照：请新增这家供应商的同事在供应商档案的「补登 / 换证」里登记，再准入`);
       }
     } else {
       if (s.admission === 'suspended') return;

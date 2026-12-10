@@ -1,7 +1,8 @@
 // ERP 供应链优化 P03（店主 2026-12-09《ERP供应链模块优化需求开发文档》，docs/ERP_SUPPLY_1209.md 第 8–11 节）的浏览器验收：
 //   ① 需求 3：库管收货在表头选「入库仓库」（选一个部门小仓），每行的入库位置跟着显示，单据详情写进了那个小仓，库存按那个仓查得到；
 //   ② 需求 5、7：申请人在需求单每行写供应商信息，详情里看得到；转采购单时采购看得到；下单后库管在「库存 → 采购在途」看到这一行和申请部门；
-//   ③ 需求 8：盘点单可选盘点库位，默认全部，点一个库位只剩那个范围。
+//   ③ 需求 8：盘点单可选盘点库位，默认全部，点一个库位只剩那个范围；
+//   ④ 店主 2026-12-10（第 13 节）：证照由新增供应商的人在「新增供应商」里一并填，档案里打开一家是管理与审批（证照只读、准入），补登 / 换证收起来。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
 // 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
 import { expect, test, type Page } from '@playwright/test';
@@ -147,5 +148,51 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await expect(page.getByTestId('count-location-all')).toHaveAttribute('aria-pressed', 'false');
     await page.getByTestId('count-location-all').click();
     await expect(page.getByTestId('count-location-all')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('店主 2026-12-10：新增供应商时一并填营业执照 → 打开这家证照只读、没有填写框，负责人准入；补登 / 换证点开才有', async ({ page }) => {
+    const tag = String(Date.now()).slice(-6);
+    // 编码排在演示供应商（S001…）后面，不挤动别的用例按顺序选的供应商
+    const code = `ZE${tag}`;
+    const name = `E2E 证照供应商 ${tag}`;
+    const licNo = `91E2E${tag}`;
+    await login(page);
+    await page.goto('/erp/info/suppliers');
+    await page.getByRole('button', { name: '新增供应商' }).click();
+    const dlg = page.getByRole('dialog', { name: '新增供应商' });
+    await dlg.locator('#s-code').fill(code);
+    await dlg.locator('#s-name').fill(name);
+    const lic = dlg.getByTestId('supplier-new-licenses');
+    await expect(lic.getByRole('combobox', { name: '种类' }).first()).toHaveValue('business');
+    await lic.getByTestId('new-license-0-no').fill(licNo);
+    await lic.getByTestId('new-license-0-until').fill(`${Number(today().slice(0, 4)) + 2}${today().slice(4)}`);
+    // 再加一张、只选了文件没填号码：保存时拦下，写明是第几张
+    await lic.getByTestId('new-license-more').click();
+    await lic.getByTestId('new-license-1-file').setInputFiles({ name: 'e2e-food.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e\n%%EOF\n') });
+    await dlg.getByRole('button', { name: '保存' }).click();
+    await expect(dlg.getByText('第 2 张证照：请填写证照号码')).toBeVisible();
+    await lic.getByRole('button', { name: '去掉第 2 张证照' }).click();
+    await dlg.getByRole('button', { name: '保存' }).click();
+    await expect(dlg).toBeHidden();
+
+    // 打开这家：证照是新增的人登记的，只读；没有填写框，负责人准入
+    await page.getByRole('button', { name: new RegExp(code) }).click();
+    const edit = page.getByRole('dialog', { name: new RegExp(`编辑供应商 · ${name}`) });
+    const adm = edit.getByTestId('supplier-admission');
+    await expect(adm.getByTestId('supplier-licenses')).toContainText(licNo);
+    await expect(adm.getByTestId('license-no')).toHaveCount(0);
+    await expect(adm.getByText('待准入', { exact: true })).toBeVisible();
+    await adm.getByTestId('admission-approve').click();
+    await expect(adm.getByText('已准入', { exact: true })).toBeVisible();
+    await expect(adm.getByTestId('admission-approve')).toHaveCount(0);
+    // 补登 / 换证：维护档案的人点开才有填写框与「撤下」
+    await adm.getByTestId('license-fill-open').click();
+    await expect(adm.getByTestId('license-no')).toBeVisible();
+    await expect(adm.getByRole('button', { name: '撤下' })).toHaveCount(1);
+    await page.keyboard.press('Escape');
+
+    // 用完停用（不留在别的用例的下拉里）
+    const sup = ((await (await page.request.get('/api/inventory/suppliers')).json()) as { id: number; code: string }[]).find((x) => x.code === code)!;
+    expect((await page.request.put(`/api/inventory/suppliers/${sup.id}`, { data: { code, name, active: false } })).ok()).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
+import { LICENSE_KIND_LABELS } from '@shared/supply';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
@@ -17,7 +18,7 @@ import {
 } from '@shared/inventory';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { conversionText, formatQty, parseQty } from '@shared/quantity';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { pdfMaxBytes } from '@shared/tunables';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -29,7 +30,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
-import { AdmissionBadges, AdmissionSection } from './SupplierAdmission';
+import { AdmissionBadges, AdmissionSection, blankLicense, LicenseDraftsEditor, licenseDraftEmpty, licenseDraftProblem, registerLicense, type LicenseDraft } from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
@@ -614,6 +615,8 @@ function Suppliers({ editable }: { editable: boolean }) {
   // 负责人（「审核」权限）没有维护档案的权限也能打开，看证照、准入或暂停（8.0.7 2.1）
   const openable = editable || can('inventory.approve') || can('payable.manage');
   const [editing, setEditing] = useState<Supplier | 'new' | null>(null);
+  // 新增时有证照没登记上：转到建好的这家，直接展开「补登 / 换证」
+  const [openLicenseForm, setOpenLicenseForm] = useState(false);
   const supplierCustom = useCustomListValues(
     'supplier',
     (suppliers.data ?? []).map((s) => s.id),
@@ -659,13 +662,43 @@ function Suppliers({ editable }: { editable: boolean }) {
           ))}
         </ul>
       )}
-      <SupplierDialog editing={editing} readOnly={!editable} onClose={() => setEditing(null)} />
+      <SupplierDialog
+        editing={editing}
+        readOnly={!editable}
+        openLicenseForm={openLicenseForm}
+        onClose={() => {
+          setEditing(null);
+          setOpenLicenseForm(false);
+        }}
+        onLicenseFailed={(s) => {
+          setOpenLicenseForm(true);
+          setEditing(s);
+        }}
+      />
     </>
   );
 }
 
-function SupplierDialog({ editing, readOnly, onClose }: { editing: Supplier | 'new' | null; readOnly: boolean; onClose: () => void }) {
+/**
+ * 新增 / 打开一家供应商。店主 2026-12-10（docs/ERP_SUPPLY_1209.md 第 13 节）：证照由新增供应商的人在「新增」里一并填好，
+ * 保存时先建供应商再逐张登记；打开已有的一家是管理与审批（准入与证照只读，补登、换证收起来）。
+ * 新增时有证照没登记上（供应商已经建好）：onLicenseFailed 转到这家，展开「补登 / 换证」接着登记。
+ */
+function SupplierDialog({
+  editing,
+  readOnly,
+  openLicenseForm,
+  onClose,
+  onLicenseFailed,
+}: {
+  editing: Supplier | 'new' | null;
+  readOnly: boolean;
+  openLicenseForm: boolean;
+  onClose: () => void;
+  onLicenseFailed: (created: Supplier) => void;
+}) {
   const toast = useToast();
+  const rules = useSession().rules;
   const invalidate = useInvalidateInventory();
   const purchaseRules = usePurchaseRules(!!editing);
   const blank = {
@@ -682,6 +715,7 @@ function SupplierDialog({ editing, readOnly, onClose }: { editing: Supplier | 'n
     active: true,
   };
   const [form, setForm] = useState(blank);
+  const [licenses, setLicenses] = useState<LicenseDraft[]>(() => [blankLicense(1)]);
   const [last, setLast] = useState<typeof editing>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -703,18 +737,46 @@ function SupplierDialog({ editing, readOnly, onClose }: { editing: Supplier | 'n
           }
         : blank,
     );
+    setLicenses([blankLicense(1)]);
     setError(null);
   }
   const s = editing && editing !== 'new' ? editing : null;
   const save = async () => {
     if (!form.code.trim() || !form.name.trim()) return setError('请填写供应商编码和名称');
+    // 新增时填了的证照先在本机核对（没填的不登记；一张都不填也能存，只是准入不了）
+    const filled = s ? [] : licenses.filter((d) => !licenseDraftEmpty(d));
+    for (const [i, d] of filled.entries()) {
+      const problem = licenseDraftProblem(d, rules.pdfMaxMb);
+      if (problem) return setError(`第 ${i + 1} 张证照：${problem}`);
+    }
     setSaving(true);
     setError(null);
     try {
       if (s) await api.put(`/api/inventory/suppliers/${s.id}`, form);
-      else await api.post('/api/inventory/suppliers', form);
+      else {
+        const list = await api.post<Supplier[]>('/api/inventory/suppliers', form);
+        const created = list.find((x) => x.code === form.code.trim());
+        if (!created && filled.length > 0) throw new Error('供应商已建好，但列表里没找到它，证照没有登记：请刷新后打开这家供应商，在「补登 / 换证」里登记');
+        // 供应商建好了，再逐张登记证照；有一张没登记上就停下，转到这家接着补登（建好的供应商不会因为证照失败而不见）
+        for (const d of created ? filled : []) {
+          try {
+            await registerLicense(created!.id, d, rules);
+          } catch (e) {
+            await invalidate();
+            // 结果不确定（超时、断网、5xx）的这一张可能已经登记上了：先看列表，没有再登（同种类、号码、有效期的服务端不重复记）
+            const uncertain = e instanceof UncertainError;
+            toast({
+              tone: uncertain ? 'info' : 'error',
+              title: uncertain ? '供应商已建好，证照结果待确认' : '供应商已建好，证照没登记完',
+              body: `${LICENSE_KIND_LABELS[d.kind]} ${d.licenseNo.trim()}：${errorMessage(e)}。${uncertain ? '先看「准入与证照」里有没有这张，没有再' : '请'}在「补登 / 换证」里接着登记（原样再登记不会多记）。`,
+            });
+            onLicenseFailed(created!);
+            return;
+          }
+        }
+      }
       await invalidate();
-      toast({ tone: 'success', title: '供应商已保存' });
+      toast({ tone: 'success', title: '供应商已保存', body: s ? undefined : filled.length ? `证照 ${filled.length} 张已登记，等负责人准入` : '还没有证照：准入前要补登营业执照' });
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -750,7 +812,7 @@ function SupplierDialog({ editing, readOnly, onClose }: { editing: Supplier | 'n
             <span className="num font-semibold">{s.code}</span> · {[s.contact, s.phone].filter(Boolean).join(' · ') || '未填写联系人'}
             {s.note ? ` · ${s.note}` : ''}
           </p>
-          <AdmissionSection supplier={s} />
+          <AdmissionSection key={s.id} supplier={s} />
           <SupplierBankSection supplier={s} />
         </div>
       ) : (
@@ -827,11 +889,12 @@ function SupplierDialog({ editing, readOnly, onClose }: { editing: Supplier | 'n
               ]}
             />
           </Field>
+          {!s && <LicenseDraftsEditor drafts={licenses} onChange={setLicenses} disabled={saving} />}
           {error && <Notice tone="error" title={error} className="sm:col-span-3" />}
-          {s && <AdmissionSection supplier={s} />}
+          {s && <AdmissionSection key={s.id} supplier={s} openForm={openLicenseForm} />}
           {!s && (
             <p className="text-[12.5px] text-ink-3 sm:col-span-3">
-              新建的供应商是「待准入」：保存以后登记营业执照，由负责人准入（经营规则里打开「采购单只能给已准入的供应商」以后，没准入的不能下采购单）。
+              新建的供应商是「待准入」：保存时上面的证照一并登记，负责人在供应商档案里看证照、点「准入」（经营规则里打开「采购单只能给已准入的供应商」以后，没准入的不能下采购单）。
             </p>
           )}
           {s && <ContractFiles supplier={s} pendingContracted={form.contracted} />}
