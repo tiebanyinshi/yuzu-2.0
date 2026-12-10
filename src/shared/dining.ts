@@ -16,6 +16,7 @@ import type { TierPrice } from './catalog';
 import type { ItemCatalogCategory } from './types';
 import type { ComboPartOption, DishAddonOption, DishMethodGroup, DishMethodOption, DishPart } from './dishes';
 import type { DishWindow } from './dining-v8139';
+import type { SalePeriod } from './menu-rules';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
 import type { DeviceErrorCode, DeviceStatus } from './devices';
 import type { KitchenPassMode, KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
@@ -63,6 +64,11 @@ export interface DiningRules {
   mealPeriods: import('./dining-meals').MealPeriod[];
   /** 水吧首杯免费（8.2.19）：每位客人水吧每个小分类（手作饮料、糖水、调酒……）第一杯自动折成 0（标「赠」），第二杯起照价 */
   firstCupFree: boolean;
+  /**
+   * 餐厅点单必须填桌号（菜单配置第 3a 批，MC16，默认关、正式切换那天打开）：开着时点单页只刷手牌点不了餐厅的菜（要选桌台，好按分区核对能不能点）；
+   * 平板本来就要填桌号；水吧、果吧在吧台刷手牌照旧不用填
+   */
+  requireTable: boolean;
 }
 
 /** 能自己设小分类的两处（果吧不细分） */
@@ -111,6 +117,7 @@ export const DEFAULT_DINING_RULES: DiningRules = {
   returnWindowMinutes: 30,
   mealPeriods: DEFAULT_MEAL_PERIODS.map((p) => ({ ...p })),
   firstCupFree: true,
+  requireTable: false,
 };
 
 /** 小额退菜上限最多 ¥1,000 */
@@ -413,6 +420,11 @@ export interface MenuDish {
    */
   saleWindows?: DishWindow[];
   offSale?: boolean;
+  /**
+   * 按餐段卖（菜单配置第 3a 批，MC8）：勾了的才带（'all' 为全天，其余为早午晚夜宵）；勾了餐段的 saleWindows 是这几个餐段此刻的起止，
+   * 两餐之间的空档 offSale 为真
+   */
+  salePeriods?: SalePeriod[];
   /** 8.3.46（沽清接口清单第 1 项）：今天最后一次改沽清（谁、几点、改成多少）；只有厨房看板（GET /api/kitchen）带，今天没改过的为 null */
   limitChange?: DishLimitChange | null;
 }

@@ -219,6 +219,7 @@ import { registerPatrolAdminRoutes } from './modules/patrol/routes';
 import { registerTablesV8115Routes } from './modules/tables-v8115';
 import { registerBuffetTableRoutes } from './modules/buffet-tables';
 import { registerDiningZoneRoutes } from './modules/dining-zones';
+import { registerMenuRuleRoutes } from './modules/menu-rules';
 import { registerRoomCloseRoutes } from './modules/room-close';
 import { registerDishRoutes } from './modules/dishes';
 import { registerDishCostRoutes } from './modules/dish-cost';
@@ -641,6 +642,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerBuffetTableRoutes(app, deps);
   // 菜单配置第 2 批：分区列表与自助开关
   registerDiningZoneRoutes(app, deps);
+  registerMenuRuleRoutes(app, deps);
   registerRoomCloseRoutes(app, deps);
   // 菜品管理（8.1.15，docs/DISHES_V8115.md）：菜品表、新增 / 编辑、上下架、改价与改价记录、Excel 导出与导入
   registerDishRoutes(app, deps);

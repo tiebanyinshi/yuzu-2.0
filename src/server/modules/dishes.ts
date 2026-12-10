@@ -83,7 +83,9 @@ import { pricesColumn } from './pricing';
 import { assertNotPriceLinked } from './price-catalog/linked';
 import { setDishPriceMode } from './dish-price-mode';
 import type { PriceMode } from '@shared/dish-price-mode';
+import { isSalePeriod, normalizeSalePeriods, SALE_PERIOD_KEYS, salePeriodsText, type SalePeriod } from '@shared/menu-rules';
 import { pinnedForStation } from './dining-v8224';
+import { loadDiningRules } from './dining';
 import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindowsOf, writeDishWindows } from './dining-v8139';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
@@ -119,6 +121,7 @@ interface DishBase {
   rev: string;
   updatedAt: string;
   saleWindows: DishRow['saleWindows'] | null;
+  salePeriods: string[] | null;
 }
 
 /** 全部菜品（或给定的几道）：挂了出品档口、不需要技师的价目项目，含下架的、档口停用的 */
@@ -129,7 +132,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
            i.dish_image_id, i.dish_name_en, i.dish_unit, ${pricesColumn(db, { base: true })} AS prices,
            (SELECT d.remaining FROM dish_limits d WHERE d.item_id = i.id AND d.business_date = ${today}) AS remaining,
            ed.name AS emenu_name, ed.image_id AS emenu_image_id, ${REV(db)} AS rev, i.updated_at, i.dish_sort, i.dish_deleted_at AS deleted_at,
-           i.price_mode, i.sale_windows
+           i.price_mode, i.sale_windows, i.sale_periods
     FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id
     LEFT JOIN emenu_dish_specs sp ON sp.item_id = i.id LEFT JOIN emenu_dishes ed ON ed.id = sp.dish_id
     WHERE NOT i.technician_required ${onlyIds ? db`AND i.id IN ${db(onlyIds)}` : db``}
@@ -210,6 +213,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
       sort: r.dishSort,
       saleWindows: r.saleWindows ?? [],
       stationWindows: stationWindows.get(r.id) ?? [],
+      salePeriods: normalizeSalePeriods((r.salePeriods ?? []).filter(isSalePeriod)),
       deleted: r.deletedAt !== null,
       rev: r.rev,
       updatedAt: new Date(r.updatedAt).toISOString(),
@@ -222,7 +226,15 @@ async function dishesBoard(db: Db, deps: Deps, filter?: DishFilter): Promise<Dis
   const all = await loadDishRows(db, today);
   const stations = await db<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM kitchen_stations ORDER BY sort_order, id`;
   const categories = await db<{ category: string }[]>`SELECT DISTINCT category FROM service_items WHERE category <> '' ORDER BY category`;
-  return { businessDate: today, dishes: filter ? filterDishes(all, filter) : all, stations, categories: categories.map((c) => c.category) };
+  // 菜单配置第 3a 批：表单里「按餐段卖」旁边写每个餐段的起止
+  const { mealPeriods } = await loadDiningRules(db);
+  return {
+    businessDate: today,
+    dishes: filter ? filterDishes(all, filter) : all,
+    stations,
+    categories: categories.map((c) => c.category),
+    mealPeriods: mealPeriods.map((p) => ({ key: p.key, start: p.start, end: p.end })),
+  };
 }
 
 async function getDish(db: Db, deps: Deps, id: number): Promise<DishRow> {
@@ -389,8 +401,23 @@ const DishFields = z.object({
   /** 8.1.39：售卖时段、档口时段（不带的不改：旧页面、导入） */
   saleWindows: SaleWindowsInput,
   stationWindows: StationWindowsInput,
+  /** 菜单配置第 3a 批（MC8）：按餐段卖（全天 / 早午晚夜宵）；null 为不按餐段；不带的不改 */
+  salePeriods: z.array(z.enum(SALE_PERIOD_KEYS, '售卖餐段不正确')).max(SALE_PERIOD_KEYS.length).nullable().optional(),
 });
 export type DishFieldsData = z.output<typeof DishFields>;
+
+const periodsText = (p: SalePeriod[] | null) => (p ? salePeriodsText(p) : '不按餐段（看售卖时段）');
+
+/** 按餐段卖（菜单配置第 3a 批，MC8）：不带的不改；有变化的直接写，返回改了什么（跟别的改动一起改版本） */
+async function writeSalePeriods(tx: Tx, id: number, raw: SalePeriod[] | null | undefined, opts: { fresh?: boolean } = {}) {
+  if (raw === undefined) return [];
+  const next = normalizeSalePeriods(raw);
+  const [row] = opts.fresh ? [{ salePeriods: null }] : await tx<{ salePeriods: string[] | null }[]>`SELECT sale_periods FROM service_items WHERE id = ${id}`;
+  const cur = normalizeSalePeriods((row?.salePeriods ?? []).filter(isSalePeriod));
+  if (periodsText(cur) === periodsText(next)) return [];
+  await tx`UPDATE service_items SET sale_periods = ${next}::text[] WHERE id = ${id}`;
+  return [{ label: '售卖餐段', before: periodsText(cur), after: periodsText(next) }];
+}
 
 /** 交上来的出品口与小类：要在现在的小分类名单里（8.1.39 名单可以在后台改；与格式不对一样是 400） */
 function slotIn(key: string, outlets: readonly DiningOutletDef[], what = '出品口与小类'): DiningSlot {
@@ -650,6 +677,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   await writeAddons(tx, id, f.addons, true);
   await writeCombo(tx, id, resolveCombo(f.combo, [], refs), true);
   await writeDishWindows(tx, id, f, { fresh: true });
+  await writeSalePeriods(tx, id, f.salePeriods, { fresh: true });
   await recordPriceChanges(tx, { itemId: id, itemName: f.name, before: [], after: f.prices, reason: opts.reason, source: opts.source, staffId: ctx.actor.id });
   return id;
 }
@@ -711,6 +739,7 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   }
   // 8.1.39：售卖时段、档口时段（不带的不改）：有变化的直接写，下面跟别的改动一起改版本
   changes.push(...(await writeDishWindows(tx, id, f)));
+  changes.push(...(await writeSalePeriods(tx, id, f.salePeriods)));
   if (changes.length === 0) return [];
 
   await tx`

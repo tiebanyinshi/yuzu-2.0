@@ -43,6 +43,7 @@ import { StatusChip } from './DishChips';
 import { DishPendingNotice } from './DishPendingNotice';
 import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
 import { DishTimeFields, saleDraftOf, stationDraftOf, windowsFromDraft, type StationWindowDraft, type WindowDraft } from './DishTimeFields';
+import type { SalePeriod } from '@shared/menu-rules';
 import { useDiningOutlets } from './queries';
 
 /** 常用的做法，点一下加进去 */
@@ -67,6 +68,8 @@ interface Draft {
   /** 8.1.39：售卖时段、档口时段（输入框里的「11:00」） */
   sale: WindowDraft[];
   station: StationWindowDraft[];
+  /** 菜单配置第 3a 批：按餐段卖勾的（null 为自定钟点）；新建的默认按餐段、全天 */
+  periods: SalePeriod[] | null;
 }
 
 const emptyDraft = (outlets: DiningOutlet[], slots: readonly DiningSlot[]): Draft => ({
@@ -84,6 +87,7 @@ const emptyDraft = (outlets: DiningOutlet[], slots: readonly DiningSlot[]): Draf
   combo: [],
   sale: [],
   station: [],
+  periods: ['all'],
 });
 
 const draftOf = (d: DishRow): Draft => ({
@@ -106,6 +110,7 @@ const draftOf = (d: DishRow): Draft => ({
   })),
   sale: saleDraftOf(d.saleWindows),
   station: stationDraftOf(d.stationWindows),
+  periods: d.salePeriods ? [...d.salePeriods] : null,
 });
 
 export function DishEditor({
@@ -226,10 +231,13 @@ export function DishEditor({
       }
       combo.push({ itemId: c.itemId, quantity: c.quantity, swappable: c.swappable, swaps });
     }
-    const windows = windowsFromDraft(f.sale, f.station);
+    const windows = windowsFromDraft(f.periods ? [] : f.sale, f.station);
     if (typeof windows === 'string') return setError(windows);
+    if (f.periods && f.periods.length === 0) return setError('售卖时间按餐段的，至少勾一项：全天，或卖的餐段');
     const body: DishBody = {
       ...windows,
+      // 按餐段卖的不看自定钟点（清掉，免得切回自定钟点时冒出旧的）；自定钟点的交 null
+      salePeriods: f.periods,
       name,
       category: f.category.trim(),
       slot: f.slot,
@@ -508,7 +516,14 @@ export function DishEditor({
         </Section>
 
         <Section title="售卖时段与档口时段" hint="不设就是全天卖、一直在上面选的档口出品。">
-          <DishTimeFields sale={f.sale} station={f.station} stations={board.stations} onChange={(p) => set({ ...(p.sale ? { sale: p.sale } : {}), ...(p.station ? { station: p.station } : {}) })} />
+          <DishTimeFields
+            sale={f.sale}
+            station={f.station}
+            stations={board.stations}
+            periods={f.periods}
+            mealPeriods={board.mealPeriods}
+            onChange={(p) => set({ ...(p.sale ? { sale: p.sale } : {}), ...(p.station ? { station: p.station } : {}), ...(p.periods !== undefined ? { periods: p.periods } : {}) })}
+          />
         </Section>
 
         <Section title={`加料 ${f.addons.length ? f.addons.length : ''}`} hint="另外的菜（各有各的价、沽清、档口）。点单时另起一行，出品单上写「配 这道菜」。">

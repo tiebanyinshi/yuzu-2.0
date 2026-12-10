@@ -56,7 +56,8 @@ import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
-import { activeBuffetAreas, assertBuffetDishes, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
+import { activeBuffetAreas, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
+import { assertZoneCategories } from './menu-rules';
 import { assertZoneOpen, ensureZone, zoneOrder } from './dining-zones';
 
 // ───────────────────────── 后台：桌台 ─────────────────────────
@@ -564,12 +565,13 @@ export type TableOrderLine = z.infer<typeof TablePostInput>['lines'][number];
 /**
  * 给一次开台点菜的核心（调用方已锁好开台、核对过开着没转挂账）：账单 → 核对价格 → 明细 → 沽清 → 出品单。
  * 点单页（postTableCharges）与平板只填桌号的单（emenu/core.ts，餐厅第 3 批）都走这里；不写操作编号、不写审计。
- * 自助桌（ZB22、ZB23）：只能点餐厅的菜，写完明细同一笔里折成 0「自助」
+ * 自助桌（ZB22、ZB23）：写完明细同一笔里折成 0「自助」。
+ * 菜单配置第 3a 批（MC11）：按这张桌所在分区核对能点哪些分类（menu-rules.ts；自助桌没设过的和以前一样只点餐厅的菜）
  */
 export async function postSessionLinesTx(
   tx: Tx,
   deps: Deps,
-  s: Pick<LockedSession, 'id' | 'billId' | 'kind'>,
+  s: Pick<LockedSession, 'id' | 'billId' | 'kind' | 'tableId'>,
   input: { key: string; lines: TableOrderLine[]; expectedTotal: number; orderNote?: string },
   ctx: { actor: Actor; at: Date },
   opts: { checkOutlets: boolean },
@@ -589,12 +591,13 @@ export async function postSessionLinesTx(
       input.lines.map((l) => l.itemId),
     );
   }
-  if (s.kind === 'buffet') {
-    await assertBuffetDishes(
-      tx,
-      input.lines.map((l) => l.itemId),
-    );
-  }
+  // 菜单配置第 3a 批（MC11）：这张桌所在分区能点哪些分类；自助按开台时定的种类算（MC12：关掉开关后开着的自助桌照旧）
+  const [table] = await tx<{ area: string }[]>`SELECT area FROM dining_tables WHERE id = ${s.tableId}`;
+  await assertZoneCategories(
+    tx,
+    { area: table?.area ?? '', buffet: s.kind === 'buffet' },
+    input.lines.map((l) => l.itemId),
+  );
   // 8.1.39：售卖时段、档口时段按这一刻算
   const clock = { at, timeZone: deps.config.timezone };
   const stations = await kitchenStationsOf(

@@ -68,7 +68,8 @@ import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
-import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS } from '@shared/dining-meals';
+import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriod } from '@shared/dining-meals';
+import { effectiveSaleWindows, isSalePeriod, normalizeSalePeriods, notInPeriodText, onSaleNow, salePeriodWindows, type SalePeriod } from '@shared/menu-rules';
 import { kitchenPassConfig, lockStationForParent, saveKitchenPass } from './kitchen-pass';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
@@ -153,11 +154,23 @@ export async function takeDishLimits(tx: Tx, lines: DishLine[], date: string, cl
 
 /** 售卖时段（8.1.39 R3）：这几道菜（含套餐的子项）此刻都要在时段里，有一道不在整笔拒绝（409 DISH_NOT_ON_SALE） */
 async function assertOnSale(db: Db, wanted: Map<number, { label: string }>, clock: DiningClock) {
-  const rows = await db<{ id: number; saleWindows: DishWindow[] | null }[]>`
-    SELECT id, sale_windows FROM service_items WHERE id IN ${db([...wanted.keys()])} AND sale_windows IS NOT NULL ORDER BY id`;
+  // 菜单配置第 3a 批（MC8）：勾了餐段的按餐段卖（时间读餐饮规则的餐段，两餐之间的空档不卖），没勾的照旧看售卖时段
+  const rows = await db<{ id: number; saleWindows: DishWindow[] | null; salePeriods: string[] | null }[]>`
+    SELECT id, sale_windows, sale_periods FROM service_items
+    WHERE id IN ${db([...wanted.keys()])} AND (sale_windows IS NOT NULL OR sale_periods IS NOT NULL) ORDER BY id`;
+  if (rows.length === 0) return;
   const minute = minuteOfDay(clock.at, clock.timeZone);
-  const off = rows.find((r) => !onSaleAt(r.saleWindows, minute));
-  if (off) throw conflict('DISH_NOT_ON_SALE', notOnSaleText(wanted.get(off.id)!.label, off.saleWindows!), { itemId: off.id, saleWindows: off.saleWindows });
+  const { mealPeriods } = await loadDiningRules(db);
+  for (const r of rows) {
+    const salePeriods = normalizeSalePeriods((r.salePeriods ?? []).filter(isSalePeriod));
+    if (onSaleNow({ salePeriods, saleWindows: r.saleWindows }, mealPeriods, minute)) continue;
+    const label = wanted.get(r.id)!.label;
+    if (salePeriods) {
+      const windows = salePeriodWindows(salePeriods, mealPeriods);
+      throw conflict('DISH_NOT_ON_SALE', notInPeriodText(label, salePeriods, windows), { itemId: r.id, salePeriods, saleWindows: windows });
+    }
+    throw conflict('DISH_NOT_ON_SALE', notOnSaleText(label, r.saleWindows!), { itemId: r.id, saleWindows: r.saleWindows });
+  }
 }
 
 export interface KitchenLine {
@@ -337,6 +350,20 @@ async function stationsWithCount(db: Db): Promise<KitchenStation[]> {
 }
 
 /**
+ * 菜品的售卖时间（点单页灰显、写几点卖）：菜单配置第 3a 批（MC8）起勾了餐段的按餐段算（勾了全天的不带），
+ * 没勾的照旧带自己设的售卖时段（没设的不带）
+ */
+function saleFields(item: { salePeriods: SalePeriod[] | null; saleWindows: DishWindow[] | null }, mealPeriods: MealPeriod[], minute: number | null) {
+  if (item.salePeriods) {
+    if (item.salePeriods.includes('all')) return { salePeriods: item.salePeriods };
+    const windows = effectiveSaleWindows(item, mealPeriods);
+    return { salePeriods: item.salePeriods, saleWindows: windows, offSale: minute !== null && !onSaleNow(item, mealPeriods, minute) };
+  }
+  if (!item.saleWindows || item.saleWindows.length === 0) return {};
+  return { saleWindows: item.saleWindows, offSale: minute !== null && !onSaleAt(item.saleWindows, minute) };
+}
+
+/**
  * 进厨房的在售菜品、默认价格档的单价、今天的沽清与点单分类（8.1.7：后台没设的按默认归；8.1.39 按后台设的小分类）。
  * 带了 clock 的（点单页、厨房屏）：设了售卖时段的标出此刻卖不卖（offSale），设了档口时段的写此刻到哪个档口（8.1.39）
  */
@@ -355,16 +382,18 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
       catalogCategory: MenuDish['catalogCategory'];
       priceMode: PriceMode;
       saleWindows: DishWindow[] | null;
+      salePeriods: string[] | null;
     }[]
   >`
-    SELECT i.id, i.name, i.category, i.station_id, s.name AS station_name, ${pricesColumn(db)} AS prices, i.sale_windows,
+    SELECT i.id, i.name, i.category, i.station_id, s.name AS station_name, ${pricesColumn(db)} AS prices, i.sale_windows, i.sale_periods,
            (SELECT d.remaining FROM dish_limits d WHERE d.item_id = i.id AND d.business_date = ${today}) AS remaining,
            i.dining_outlet, i.dining_group, i.price_mode,
            CASE WHEN i.catalog_category_code IS NULL THEN NULL
                 ELSE json_build_object('code', i.catalog_category_code, 'name', i.catalog_category_name, 'group', coalesce(i.catalog_group, ''), 'sort', coalesce(i.catalog_sort, 0)) END AS catalog_category
     FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id AND s.active
     WHERE i.active AND NOT i.technician_required ORDER BY i.dish_sort NULLS LAST, s.sort_order, s.id, i.sort_order, i.id`;
-  const outlets = diningOutletsOf(await loadDiningRules(db));
+  const rules = await loadDiningRules(db);
+  const outlets = diningOutletsOf(rules);
   const minute = clock ? minuteOfDay(clock.at, clock.timeZone) : null;
   const windows = clock
     ? await stationWindowsOf(
@@ -379,7 +408,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
     rows.map((r) => r.id),
   );
   // 8.1.17（BW10）：菜品表里排过的按排的先后（同一个小类挨在一起），没排过的在后面、照原来的顺序
-  return rows.map(({ prices, diningOutlet, diningGroup, catalogCategory, saleWindows, priceMode, ...r }) => {
+  return rows.map(({ prices, diningOutlet, diningGroup, catalogCategory, saleWindows, salePeriods: rawPeriods, priceMode, ...r }) => {
     const slot = diningSlotOf({ outlet: diningOutlet, group: diningGroup, category: r.category, stationName: r.stationName }, outlets);
     // 8.1.39：此刻落在哪一段档口时段的，写那个档口
     const timed = minute === null ? undefined : windows.get(r.id)?.find((w) => inWindow(w, minute));
@@ -389,7 +418,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
       ...r,
       ...(grouped ? { stationId: grouped.id, stationName: grouped.name } : {}),
       ...(timed ? { stationId: timed.stationId, stationName: timed.stationName ?? r.stationName } : {}),
-      ...(saleWindows && saleWindows.length ? { saleWindows, offSale: minute !== null && !onSaleAt(saleWindows, minute) } : {}),
+      ...saleFields({ salePeriods: normalizeSalePeriods((rawPeriods ?? []).filter(isSalePeriod)), saleWindows }, rules.mealPeriods, minute),
       price: defaultPrice(prices),
       outlet: slot.outlet,
       group: slot.group,
@@ -825,6 +854,8 @@ const RulesInput = z.object({
   returnWindowMinutes: z.number('分钟数必须是整数').int('分钟数必须是整数').min(1, '至少 1 分钟').max(MAX_RETURN_WINDOW_MINUTES, `最多 ${MAX_RETURN_WINDOW_MINUTES} 分钟`),
   // 8.2.19：水吧首杯免费
   firstCupFree: z.boolean(),
+  // 菜单配置第 3a 批（MC16）：餐厅点单必须填桌号
+  requireTable: z.boolean(),
   // 8.2.8：餐厅的餐段与裸票餐费（四段各一条，价钱 0 = 这一段不供餐）
   mealPeriods: z
     .array(
