@@ -215,14 +215,16 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page.getByLabel('每月盘点日')).toBeVisible();
   });
 
-  test('信息管理（2026-12-09 需求 4）：物料、供应商、部门档案与用料扣料四个页签；库存里没有「档案」「用料与扣料」，旧地址带着参数跳过来', async ({ page }) => {
+  test('信息管理（2026-12-09 需求 4）：物料、供应商、SKU 维护、部门档案与用料扣料五个页签；库存里没有「档案」「用料与扣料」，旧地址带着参数跳过来', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/erp/info');
     await expect(page.getByTestId('erp-nav-info')).toHaveClass(/nav-on/);
-    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['物料档案', '供应商档案', '部门档案', '用料与扣料']);
+    // 店主 2026-12-10：采购商城的 SKU 维护也收进来（店主看得到，排在供应商档案后面）
+    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['物料档案', '供应商档案', 'SKU 维护', '部门档案', '用料与扣料']);
     await expect(page.getByTestId('info-materials')).toBeVisible();
     for (const [tab, testId] of [
       ['suppliers', 'info-suppliers'],
+      ['skus', 'shop-skus'],
       ['departments', 'departments'],
       ['usage', 'usage-tab'],
     ] as const) {
@@ -250,5 +252,11 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page.getByTestId('info-suppliers')).toBeVisible();
     await page.goto('/erp/shop');
     await expect(page.getByRole('link', { name: '供应商档案', exact: true })).toHaveCount(0);
+    // SKU 维护（店主 2026-12-10）：商城的页签里没有了，旧地址跳到信息管理
+    await expect(page.getByTestId('shop-tabs')).toBeVisible();
+    await expect(page.getByTestId('shop-tabs').getByRole('link', { name: 'SKU 维护', exact: true })).toHaveCount(0);
+    await page.goto('/erp/shop/skus');
+    await expect(page).toHaveURL(/\/erp\/info\/skus$/);
+    await expect(page.getByTestId('shop-skus')).toBeVisible({ timeout: 20_000 });
   });
 });

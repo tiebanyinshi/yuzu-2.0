@@ -89,6 +89,8 @@ test.describe('8.0.16 动效套件', () => {
     await expect(dialog).toBeVisible();
     const admission = dialog.getByTestId('supplier-admission');
     await expect(admission).toBeVisible();
+    // 店主 2026-12-10 起证照的填写框收在「补登 / 换证」后面（新增供应商时一并填，档案里打开是管理与审批）
+    await admission.getByTestId('license-fill-open').click();
     // 选一个本地合成的 PDF：文件名显示在按钮上；不登记、不保存
     await admission.locator('input[type="file"]').setInputFiles({ name: 'motion-probe.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e motion\n%%EOF\n') });
     await expect(admission.getByRole('button', { name: /motion-probe\.pdf/ })).toBeVisible();

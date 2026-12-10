@@ -17,8 +17,6 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 
-const BASE = '/erp/shop';
-
 const LICENSE_KIND_LABELS: Record<string, string> = {
   business: '营业执照',
   food: '食品经营许可',
@@ -34,6 +32,7 @@ function supplierStatusBadge(s: Pick<ShopSupplierRow, 'active' | 'admission'>): 
 }
 
 import { useShopMasterWrite } from './useShopMasterWrite';
+import { skuAdminPath, useInfoArchives } from './useInfoArchives';
 
 // ───────────────────────── FR-03 供应商档案页 ─────────────────────────
 
@@ -208,6 +207,7 @@ export function ShopSuppliersPage({ catalog }: { catalog: ShopCatalog }) {
 
 function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: number; canEdit: boolean; onClose: () => void }) {
   const { run, busy, blocked } = useShopMasterWrite();
+  const skusTo = skuAdminPath(useInfoArchives());
   const q = useQuery({
     queryKey: ['shop', 'supplier', supplierId],
     queryFn: () => api.get<ShopSupplierDetail>(`/api/erp/shop/suppliers/${supplierId}`),
@@ -374,7 +374,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h4 className="text-[13.5px] font-bold text-ink">关联 SKU 与报价（{d.skus.length}）</h4>
-              <Link to={`${BASE}/skus`} onClick={onClose} className="text-[12.5px] font-semibold text-pine hover:underline">
+              <Link to={skusTo} onClick={onClose} className="text-[12.5px] font-semibold text-pine hover:underline">
                 前往 SKU 维护 →
               </Link>
             </div>
