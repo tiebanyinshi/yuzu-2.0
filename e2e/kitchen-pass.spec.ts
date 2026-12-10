@@ -35,7 +35,7 @@ test.describe('餐厅第 2 批 · 总档口与传菜单', () => {
     const tag = randomUUID().slice(0, 4);
     const top = `总${tag}`;
     const child = `分${tag}`;
-    await page.goto('/admin/dining/stations');
+    await page.goto('/admin/dining/settings');
     try {
       for (const [name, parent] of [
         [top, null],
@@ -79,7 +79,7 @@ test.describe('餐厅第 2 批 · 总档口与传菜单', () => {
     await login(page, 'linlan');
     const original = (await admin(page)).pass!;
     const [target, label] = original.mode === 'area' ? (['pass', '传菜口'] as const) : (['area', '区域'] as const);
-    await page.goto('/admin/dining/stations');
+    await page.goto('/admin/dining/settings');
     try {
       // 只这一次：请求照常交给服务器，回给页面的换成 500（事务可能已经提交）
       await page.route(

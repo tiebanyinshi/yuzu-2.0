@@ -213,8 +213,10 @@ test.describe('视口冒烟', () => {
       await expectFits(page);
       await page.goto('/admin/dining');
       await expect(page.getByTestId('dining-rules-card')).toBeVisible();
-      await page.getByTestId('subnav-stations').click();
-      await expect(page.getByTestId('dining-items')).toBeVisible();
+      // 菜单配置第 1 批（店主 2026-12-10）：规则与档口在「餐饮设置」同一页，菜品管理是第二个页签
+      await expect(page.getByTestId('dining-stations')).toBeVisible();
+      await page.getByTestId('subnav-dishes').click();
+      await expect(page.getByTestId('dishes-list')).toBeVisible();
       await page.getByTestId('subnav-tables').click();
       await expect(page.getByTestId('dining-tables')).toBeVisible();
       await expectFits(page);

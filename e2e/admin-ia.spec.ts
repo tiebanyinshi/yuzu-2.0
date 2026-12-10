@@ -137,7 +137,8 @@ test.describe('8.0.17 后台的信息架构', () => {
     // 8.0.18：「库存与采购」归了 ERP（ERP 设置 → 库存与审批开关），e2e/erp-ia.spec.ts 核对旧地址的跳转
     await tabs('/admin/rules', ['基本与收款', '交班方式', '可调的数值']);
     await tabs('/admin/tags', ['前台规则', '客人与提醒', '手牌池', '黑名单', '批量添加与导入']);
-    await tabs('/admin/dining', ['餐饮规则', '档口与出品', '桌台']);
+    // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：「餐饮规则」「档口与出品」合成「餐饮设置」，前台的「菜品管理」搬进来
+    await tabs('/admin/dining', ['餐饮设置', '菜品管理', '桌台']);
     await tabs('/admin/rooms', ['客房规则', '房型与房价', '房间', '渠道']);
     // 12.08 第 3 批：「技师项目正式表」（正式表核对与分类快捷键）排在全品类价目表后面
     await tabs('/admin/catalog', ['消费项目', '全品类价目表', '技师项目正式表', '门票', '充值套餐']);
@@ -171,12 +172,13 @@ test.describe('8.0.17 后台的信息架构', () => {
     await expect(page.locator('#r-store')).toHaveValue(before);
 
     // 电子菜单的设置也一样（Codex 2026-11-13 P2：8.0.16 起就会丢，换页签把设置那一块卸掉了）：
-    // 改了「点单密码」不保存，切到「分类与版面」再回来，改的还在、保存按钮还能点；不保存，换分区再回来就是服务器上的
+    // 改了「中英切换」不保存，切到「分类与版面」再回来，改的还在、保存按钮还能点；不保存，换分区再回来就是服务器上的
+    // （原来改的是「点单密码」：菜单配置第 1 批起它搬到「餐饮 → 餐饮设置」，这里换成还在这一块的一行，核对的事不变）
     await page.goto('/admin/emenu');
-    const pin = page.getByTestId('emenu-admin-settings').getByRole('radiogroup', { name: '点单密码' });
+    const pin = page.getByTestId('emenu-admin-settings').getByRole('radiogroup', { name: '中英切换' });
     const save = page.getByTestId('emenu-admin-settings-save');
-    const was = (await pin.getByRole('radio', { name: '不要' }).getAttribute('aria-checked')) === 'true' ? '不要' : '要';
-    const now = was === '不要' ? '要' : '不要';
+    const was = (await pin.getByRole('radio', { name: '关闭' }).getAttribute('aria-checked')) === 'true' ? '关闭' : '开启';
+    const now = was === '关闭' ? '开启' : '关闭';
     await expect(save).toBeDisabled();
     await pin.getByRole('radio', { name: now, exact: true }).click();
     await expect(save).toBeEnabled();

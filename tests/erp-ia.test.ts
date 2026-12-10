@@ -74,6 +74,8 @@ describe('挪到后台的三个模块', () => {
       'academy',
       'announcements',
       'staffmp',
+      // 菜单配置第 1 批（MC23、MC24）：只有「餐饮设置」或菜品权限的进得了后台「餐饮」
+      'dining',
     ]);
     for (const p of [
       'canteen.manage',
@@ -87,6 +89,11 @@ describe('挪到后台的三个模块', () => {
       'payroll.manage',
       'training.manage',
       'oa.announce',
+      'dining.settings',
+      'dish.restaurant',
+      'dish.water',
+      'dish.fruit',
+      'dish.price',
     ] as Permission[])
       expect(ADMIN_ENTRY_PERMISSIONS, p).toContain(p);
     // 权限没变：还是原来那几项

@@ -31,11 +31,11 @@ test.describe('8.2.4 餐饮后台', () => {
     const admin = (await (await page.request.get('/api/admin/dining/tables')).json()) as TablesAdmin;
     expect(admin.roomTypes.find((r) => r.name === name)).toMatchObject({ chargeMode: 'min_spend', minSpend: 50000, midSpend: 30000, midMaxGuests: 2 });
 
-    await page.goto('/admin/dining/stations');
+    // 菜单配置第 1 批（店主 2026-12-10）：「餐饮规则」「档口与出品」合成「餐饮设置」一页
+    await page.goto('/admin/dining/settings');
     await expect(page.getByTestId('dining-group-stations')).toBeVisible();
     await expect(page.getByTestId('dining-group-stations')).toContainText('核对：菜自己的档口与分组默认不一致的菜');
 
-    await page.goto('/admin/dining/rules');
     await expect(page.getByTestId('dining-service-fee')).toBeVisible();
     await expect(page.getByTestId('dining-return-window')).toHaveValue('30');
   });

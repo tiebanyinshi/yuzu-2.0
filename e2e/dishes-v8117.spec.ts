@@ -100,8 +100,8 @@ test.describe('8.1.17 菜品补完', () => {
       await make({ name: FRUIT_A, slot: 'fruit', stationId: hot, prices: { standard: 3800 } });
       await make({ name: FRUIT_B, slot: 'fruit', stationId: hot, prices: { standard: 4800 } });
 
-      await page.goto('/crm/dining');
-      await page.getByTestId('dining-tab-dishes').click();
+      // 菜品管理 12-10 起在后台「餐饮 → 菜品管理」
+      await page.goto('/admin/dining/dishes');
       await expect(page.getByTestId('dishes')).toBeVisible();
       await page.getByTestId('dishes-search').fill(RUN);
       await expect(row(page, FISH)).toBeVisible();

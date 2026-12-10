@@ -132,7 +132,8 @@ describe('二级页签', () => {
   it('规则类的页签排在最前面（规则 → 清单 → 导入与工具）', () => {
     const first = (f: string) => /\{ key: '([^']+)', label: '[^']*' \}/.exec(readFileSync(join(ADMIN_DIR, f), 'utf8'))![1];
     expect(first('TechniciansSection.tsx')).toBe('rules');
-    expect(first('DiningSection.tsx')).toBe('rules');
+    // 菜单配置第 1 批（店主 2026-12-10）：餐饮的「餐饮规则」「档口与出品」合成「餐饮设置」，照旧排第一
+    expect(first('DiningSection.tsx')).toBe('settings');
     expect(first('RoomsSection.tsx')).toBe('rules');
     // 导入与工具排在最后
     // （价目与套餐 8.1.34 起没有导入页签：价目从「全品类价目表」导入，docs/PRICE_V8134.md）
