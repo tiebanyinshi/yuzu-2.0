@@ -5,6 +5,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { readSnapshot } from '../../db';
 import { ctxOf, type Deps } from '../../lib/context';
@@ -15,6 +16,7 @@ import { idParam, parse } from '../../lib/validate';
 import {
   createEmenuCategory,
   createEmenuDish,
+  diningTabletAdmin,
   emenuAdmin,
   emenuEnglishCsv,
   generateEmenuDraft,
@@ -115,7 +117,17 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
 
   // ── 后台「电子菜单」 ──
   app.get('/api/admin/emenu', { preHandler: manage }, async () => readSnapshot(sql, emenuAdmin));
-  app.put('/api/admin/emenu/rules', { preHandler: manage }, async (req) => saveEmenuRules(deps, req.body, ctxOf(req)));
+  // 菜单配置第 1 批（MC23、MC24）：平板点餐的经营项归「餐饮设置」；只有「电子菜单」权限的改到它们拒绝
+  app.put('/api/admin/emenu/rules', { preHandler: manage }, async (req) => {
+    await saveEmenuRules(deps, req.body, ctxOf(req), can(req.actor, 'dining.settings') ? 'all' : 'design');
+    return emenuAdmin(sql);
+  });
+  // 后台「餐饮 → 餐饮设置 → 平板点餐」：平板点餐开关、点单密码、自助餐区、忌口与起菜方式（和电子菜单的设置同一份、同一个版本）
+  app.get('/api/admin/dining/tablet', { preHandler: guard('dining.settings') }, async () => diningTabletAdmin(sql));
+  app.put('/api/admin/dining/tablet', { preHandler: guard('dining.settings') }, async (req) => {
+    await saveEmenuRules(deps, req.body, ctxOf(req), 'ops');
+    return diningTabletAdmin(sql);
+  });
   app.post('/api/admin/emenu/categories', { preHandler: manage }, async (req) => createEmenuCategory(deps, req.body, ctxOf(req)));
   app.put('/api/admin/emenu/categories/:id', { preHandler: manage }, async (req) => updateEmenuCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.put('/api/admin/emenu/categories/:id/pages', { preHandler: manage }, async (req) => saveEmenuPages(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));

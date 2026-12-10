@@ -405,7 +405,7 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
             去配门票
           </Link>
           <span className="mx-1.5 text-ink-3">·</span>
-          <Link to="/admin/dining/rules" className="font-bold text-pine underline-offset-2 hover:underline">
+          <Link to="/admin/dining/settings" className="font-bold text-pine underline-offset-2 hover:underline">
             去配餐段
           </Link>
         </p>

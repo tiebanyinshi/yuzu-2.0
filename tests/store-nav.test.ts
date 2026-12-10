@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
 import { isStoreWorkPage, storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
+import { visibleAdminSections } from '../src/shared/admin';
 
 type Session = Parameters<typeof visibleStoreNav>[1];
 
@@ -155,10 +156,13 @@ describe('主导航的业务域', () => {
     expect(visibleStoreNav(canOf(OWNER), session({ permissions: OWNER })).flatMap((d) => d.items.map((i) => i.label))).not.toContain('柜况');
     // 柜况页签的地址归发卡台：没权限的门店外壳照发卡台的权限拦
     expect(storePageOf('/crm/frontdesk')?.label).toBe('发卡台');
+    // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：菜品管理搬到后台「餐饮 → 菜品管理」，
+    // 只有菜品权限的人从「CRM 设置」进去，后台里只看得到「餐饮」；旧地址 /crm/dishes 不再归门店主导航拦，打开后转到后台
     const dishesOnly: Permission[] = ['dish.water'];
     const nav = visibleStoreNav(canOf(dishesOnly), session({ permissions: dishesOnly }));
-    expect(nav.map((d) => [d.label, d.items.map((i) => i.label)])).toEqual([['餐饮', ['菜品']]]);
-    expect(storeDomainOf('/crm/dishes')).toBe('dining');
+    expect(nav.flatMap((d) => d.items.map((i) => i.to))).toEqual(['/admin']);
+    expect(visibleAdminSections(canOf(dishesOnly), [])).toEqual(['dining']);
+    expect(storePageOf('/crm/dishes')).toBeNull();
   });
 });
 

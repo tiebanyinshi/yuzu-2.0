@@ -93,8 +93,8 @@ test.describe('S5 餐饮', () => {
       await page.goto('/admin');
       await page.getByTestId('admin-nav-dining').click();
       await expect(page.getByTestId('dining-rules-card')).toContainText('餐饮功能');
-      await page.getByTestId('subnav-stations').click();
-      // 8.0.17：后台「餐饮」分成三个页签——餐饮规则、档口与出品、桌台
+      // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：后台「餐饮」三个页签——餐饮设置（规则、档口与出品合在一页）、菜品管理、桌台
+      await expect(page.getByTestId('subnav-settings')).toHaveAttribute('aria-current', 'page');
       let admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
       for (const name of new Set(DISHES.map((d) => d.station))) {
         const old = admin.stations.find((s) => s.name === name);
@@ -109,30 +109,14 @@ test.describe('S5 餐饮', () => {
       }
       await page.reload();
       admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
-      // 菜品列表只列挂了档口的菜；价目里的其他项目收在「从价目里添加菜品」里，需要技师的项目两处都不列出（店主 2026-10-30）
-      const other = admin.items.find((i) => i.stationId === null && !i.technicianRequired && !DISHES.some((d) => d.name === i.name));
-      const tech = admin.items.find((i) => i.technicianRequired);
-      if (other) await expect(page.getByTestId(`dining-item-${other.name}`)).toHaveCount(0);
-      await page.getByTestId('dining-items-add').click();
-      await expect(page.getByTestId('dining-items-candidates')).toBeVisible();
-      if (other) await expect(page.getByTestId(`dining-item-${other.name}`)).toHaveCount(1);
-      if (tech) await expect(page.getByTestId(`dining-item-${tech.name}`)).toHaveCount(0);
-      let changed = 0;
-      for (const d of DISHES) {
-        const station = admin.stations.find((s) => s.name === d.station)!;
-        if (admin.items.find((i) => i.name === d.name)!.stationId === station.id) continue;
-        // 还没挂档口的菜在「从价目里添加菜品」里，选了档口就移到上面的菜品里
-        await page.getByTestId(`dining-item-station-${d.name}`).selectOption({ label: d.station });
-        changed += 1;
-      }
-      if (changed) {
-        await page.getByTestId('dining-items-save').click();
-        await expect(page.getByText('菜品的出品档口与点单分类已保存')).toBeVisible();
-      }
+      // 逐道菜改档口的那张卡 12-10 去掉了（档口跟着分组走，个别菜在「菜品管理」里改）；这里用照旧保留的接口挂档口
+      await send(page, 'put', '/api/admin/dining/items', {
+        items: DISHES.map((d) => ({ id: admin.items.find((i) => i.name === d.name)!.id, stationId: admin.stations.find((s) => s.name === d.station)!.id })),
+      });
       // 8.1.7：点单分类写明（宫保鸡丁在餐厅，柠檬茶在水吧）
       admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
       await send(page, 'put', '/api/admin/dining/items', { items: DISHES.map((d) => ({ id: admin.items.find((i) => i.name === d.name)!.id, slot: d.slot })) });
-      await page.getByTestId('subnav-rules').click();
+      await page.getByTestId('subnav-settings').click();
       const rules = page.getByTestId('dining-rules-card');
       await rules.getByRole('radiogroup', { name: '餐饮功能' }).getByRole('radio', { name: '开启' }).click();
       const save = page.getByTestId('dining-rules-save');
@@ -141,6 +125,10 @@ test.describe('S5 餐饮', () => {
         await expect(page.getByText('餐饮规则已保存')).toBeVisible();
       }
       await noHorizontalScroll(page);
+      // 「菜品管理」页签（12-10 从前台搬来）：挂了档口的菜在列表里
+      await page.getByTestId('subnav-dishes').click();
+      await expect(page).toHaveURL(/\/admin\/dining\/dishes$/);
+      for (const d of DISHES) await expect(page.getByTestId(`dish-row-${d.name}`)).toBeVisible();
       await page.request.post('/api/auth/logout');
 
       // ② 前台：接待一位男宾；主导航有「餐饮」

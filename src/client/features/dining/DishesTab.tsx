@@ -94,6 +94,8 @@ export function DishesTab() {
   /** 8.1.41：成本卡与毛利；「只看没有成本卡的」 */
   const costs = useDishCosts();
   const [noRecipeOnly, setNoRecipeOnly] = useState(false);
+  /** 菜单配置第 1 批（MC18）：逐道菜改档口的卡去掉以后，在这里筛出档口停用了的菜（下单进不了能用的厨房屏） */
+  const [stationOffOnly, setStationOffOnly] = useState(false);
 
   const mine = DINING_OUTLET_KEYS.filter((o) => can(DISH_OUTLET_PERMISSIONS[o]));
   const canPrice = can(DISH_PRICE_PERMISSION);
@@ -104,10 +106,11 @@ export function DishesTab() {
   const deletedCount = everything.length - all.length;
   const costOf = useMemo(() => new Map((costs.data?.rows ?? []).map((r) => [r.itemId, r])), [costs.data]);
   const noRecipeCount = costs.data ? all.filter((d) => needsRecipe(d, costOf.get(d.id))).length : 0;
+  const stationOffCount = all.filter((d) => !d.stationActive).length;
   const shown = useMemo(() => {
-    const list = filterDishes(everything, { q, outlet, status, showDeleted });
+    const list = filterDishes(everything, { q, outlet, status, showDeleted }).filter((d) => !stationOffOnly || !d.stationActive);
     return noRecipeOnly ? list.filter((d) => needsRecipe(d, costOf.get(d.id))) : list;
-  }, [everything, q, outlet, status, showDeleted, noRecipeOnly, costOf]);
+  }, [everything, q, outlet, status, showDeleted, noRecipeOnly, stationOffOnly, costOf]);
   const counts: Partial<Record<DiningOutlet | 'all', number>> = { all: all.length };
   for (const d of all) counts[d.outlet] = (counts[d.outlet] ?? 0) + 1;
   // 只勾得上能维护、没删除、还在表里的
@@ -319,6 +322,12 @@ export function DishesTab() {
               只看没有成本卡的（{noRecipeCount}）
             </label>
           )}
+          {(stationOffCount > 0 || stationOffOnly) && (
+            <label className="inline-flex min-h-11 items-center gap-2 text-[13.5px] font-semibold text-clay" data-testid="dishes-station-off">
+              <input type="checkbox" className="size-4" checked={stationOffOnly} onChange={(e) => setStationOffOnly(e.target.checked)} />
+              只看档口停用的（{stationOffCount}）
+            </label>
+          )}
           {deletedCount > 0 && (
             <label className="inline-flex min-h-11 items-center gap-2 text-[13.5px] font-semibold text-ink-2" data-testid="dishes-show-deleted">
               <input type="checkbox" className="size-4" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
@@ -380,7 +389,7 @@ export function DishesTab() {
           <EmptyState
             art="leaf"
             title="还没有菜品"
-            description="菜品就是挂了出品档口的价目项目。先在「后台 → 餐饮」建好出品档口，再回来点「新增菜品」，或者用「导入」一次导进来。"
+            description="菜品就是挂了出品档口的价目项目。先在「餐饮设置」里建好出品档口，再回来点「新增菜品」，或者用「导入」一次导进来。"
             action={
               mine.length > 0 && canPrice ? (
                 <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>

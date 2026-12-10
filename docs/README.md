@@ -144,6 +144,7 @@
 - [`MEMBERSHIP_P3.md`](MEMBERSHIP_P3.md)：会员体系 v2 第三期：会员折扣、邀请体验与赠送会籍（v0.7.25）
 - [`MEMBERSHIP_V804.md`](MEMBERSHIP_V804.md)：会员体系整改（8.0.4 设计稿）
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
+- [`MENU_CONFIG.md`](MENU_CONFIG.md)：餐饮与电子菜单后台优化（菜单配置）
 - [`MERGE_FLOW.md`](MERGE_FLOW.md)：多会话并行开发：会话收尾、合并列车、登记不抢同一个文件（方案，店主 2026-12-10）
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
@@ -370,6 +371,7 @@
 
 - [`releases/README.md`](releases/README.md)：发版记录（每个 PR 一份，合并前写进自己的 PR）
 - [`releases/pr-357.md`](releases/pr-357.md)：#357 · 房态卡片重排：房号在几人间左边、房态在右下角
+- [`releases/pr-363.md`](releases/pr-363.md)：#363 · 菜单配置第 1 批：后台「餐饮设置」合成一页、菜品管理搬到后台、新权限「餐饮设置」
 - [`releases/pr-370.md`](releases/pr-370.md)：#370 · 房型分大类与板块、去掉「其他」页签、休闲娱乐台位卡片、空间台账整理、「这一单」客人信息合成一块
 - [`releases/pr-376.md`](releases/pr-376.md)：#376 · 包房技师终端改用小维智能面板（155 × 88 毫米，先按 1024 × 600 横屏）
 - [`releases/pr-378.md`](releases/pr-378.md)：#378 · 饭堂终端自动刷脸提速：站定以后约半秒到一秒出结果

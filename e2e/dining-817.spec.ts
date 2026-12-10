@@ -115,15 +115,13 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
     try {
       await prepare(page);
 
-      // ① 后台「出品档口与菜品」：没设的写着默认归哪；莫吉托改成水吧 · 调酒，保存后标成设过的
-      await page.goto('/admin/dining/stations');
-      const mojitoSlot = page.getByTestId(`dining-item-slot-${MOJITO.name}`);
-      await expect(mojitoSlot).toHaveValue('');
-      await expect(mojitoSlot.locator('option').first()).toHaveText('默认（水吧 · 手作饮料）');
-      await expect(page.getByTestId(`dining-item-slot-${SAGO.name}`)).toHaveValue('water:糖水');
-      await mojitoSlot.selectOption('water:调酒');
-      await page.getByTestId('dining-items-save').click();
-      await expect(page.getByText('菜品的出品档口与点单分类已保存')).toBeVisible();
+      // ① 点单分类：没设的按默认归（档口名带「水吧」→ 水吧 · 手作饮料）；莫吉托改成水吧 · 调酒，保存后标成设过的。
+      // 后台逐道菜改分类的那张卡菜单配置第 1 批（店主 2026-12-10）去掉了（分类在「菜品管理」的菜品里改），这里用照旧保留的接口
+      const before = (await getJson<DiningAdmin>(page, '/api/admin/dining')).items;
+      const mojito = before.find((i) => i.name === MOJITO.name)!;
+      expect([mojito.slot, mojito.slotAssigned]).toEqual([{ outlet: 'water', group: '手作饮料' }, false]);
+      expect(before.find((i) => i.name === SAGO.name)!.slot).toEqual({ outlet: 'water', group: '糖水' });
+      await send(page, 'put', '/api/admin/dining/items', { items: [{ id: mojito.id, slot: 'water:调酒' }] });
       const saved = (await getJson<DiningAdmin>(page, '/api/admin/dining')).items.find((i) => i.name === MOJITO.name)!;
       expect([saved.slot, saved.slotAssigned]).toEqual([{ outlet: 'water', group: '调酒' }, true]);
       await relogin(page, 'xiaozhou');

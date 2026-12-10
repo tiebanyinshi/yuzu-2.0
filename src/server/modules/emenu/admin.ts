@@ -45,11 +45,14 @@ import {
   type EmenuLayout,
   type EmenuPageAdmin,
   type EmenuRules,
+  EMENU_OPS_RULES,
+  type DiningTabletAdmin,
+  type EmenuOpsRules,
 } from '@shared/emenu';
 import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
-import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { toCsv } from '../../lib/csv';
 import { hashRequest } from '../../lib/idempotency';
 import { saveRuleSetting } from '../../lib/rule-settings';
@@ -219,9 +222,16 @@ const RulesInput = z.object({
 });
 
 /** 保存设置：只交改过的项；带页面打开时的版本，别人先保存过拒绝 */
-export async function saveEmenuRules(deps: Deps, raw: unknown, ctx: OpContext): Promise<EmenuAdmin> {
+/**
+ * 存电子菜单的设置。scope（菜单配置第 1 批，MC23、MC24）：
+ *   · design：只有「电子菜单」权限的人——改到平板点餐的经营项（EMENU_OPS_RULES）拒绝；
+ *   · ops：后台「餐饮设置 → 平板点餐」——只收经营项，别的项不动；
+ *   · all：两样权限都有（店主、店总）。
+ */
+export async function saveEmenuRules(deps: Deps, raw: unknown, ctx: OpContext, scope: 'design' | 'ops' | 'all' = 'all'): Promise<void> {
   const { rev } = parse(z.object({ rev: z.string('缺少版本，请重新载入').min(1) }).passthrough(), raw);
-  const patch = parse(RulesInput.partial(), raw);
+  const full = parse(RulesInput.partial(), raw);
+  const patch = scope === 'ops' ? Object.fromEntries(EMENU_OPS_RULES.filter((k) => k in full).map((k) => [k, full[k]])) : full;
   await saveRuleSetting(
     deps.sql,
     'emenu_rules',
@@ -229,6 +239,11 @@ export async function saveEmenuRules(deps: Deps, raw: unknown, ctx: OpContext): 
     async (before, tx) => {
       if (rulesRev(before) !== rev) throw changed('设置');
       const merged = parse(RulesInput, { ...DEFAULT_EMENU_RULES, ...before, ...patch });
+      if (scope === 'design') {
+        const was = parse(RulesInput, { ...DEFAULT_EMENU_RULES, ...before });
+        const touched = EMENU_OPS_RULES.filter((k) => JSON.stringify(merged[k]) !== JSON.stringify(was[k]));
+        if (touched.length) throw forbidden('平板点餐开关、点单密码、自助餐区、忌口与起菜方式在后台「餐饮 → 餐饮设置」里改，要「餐饮设置」权限');
+      }
       // 选项的英文只留现在还有的选项、填了字的（删掉的选项的英文跟着去掉）
       const options = new Set([...merged.avoidOptions, ...merged.serveOptions]);
       const next = { ...merged, optionsEn: Object.fromEntries(Object.entries(merged.optionsEn).filter(([k, v]) => options.has(k) && v)) };
@@ -250,7 +265,26 @@ export async function saveEmenuRules(deps: Deps, raw: unknown, ctx: OpContext): 
     },
     ctx,
   );
-  return emenuAdmin(deps.sql);
+}
+
+/** 后台「餐饮设置 → 平板点餐」读的那一份（菜单配置第 1 批）：经营项、版本、桌台区域、平板账号与点单密码数 */
+export async function diningTabletAdmin(db: Db): Promise<DiningTabletAdmin> {
+  const rules = await loadEmenuRules(db);
+  const [meta] = await db<{ updatedAt: string; updatedBy: string | null }[]>`
+    SELECT s.updated_at, st.display_name AS updated_by FROM settings s LEFT JOIN staff st ON st.id = s.updated_by WHERE s.key = 'emenu_rules'`;
+  const [counts] = await db<{ tablets: number; pins: number }[]>`
+    SELECT (SELECT count(*) FROM staff WHERE role = 'tablet' AND active AND NOT system)::int AS tablets,
+           (SELECT count(*) FROM staff_order_pins p JOIN staff s ON s.id = p.staff_id AND s.active)::int AS pins`;
+  return {
+    rules: Object.fromEntries(EMENU_OPS_RULES.map((k) => [k, rules[k]])) as EmenuOpsRules,
+    rulesRev: rulesRev(rules),
+    rulesUpdatedAt: meta?.updatedAt ? new Date(meta.updatedAt).toISOString() : null,
+    rulesUpdatedBy: meta?.updatedBy ?? null,
+    diningEnabled: (await loadDiningRules(db)).enabled,
+    tables: await emenuTables(db),
+    tabletAccounts: counts!.tablets,
+    pinHolders: counts!.pins,
+  };
 }
 
 // ───────────────────────── 分类与各页 ─────────────────────────

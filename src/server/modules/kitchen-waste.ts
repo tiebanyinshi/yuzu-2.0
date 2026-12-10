@@ -28,7 +28,7 @@ import {
 } from '@shared/kitchen-waste';
 import { can } from '@shared/permissions';
 import { fitsDecimals } from '@shared/quantity';
-import { guard, guardAny } from '../auth/guard';
+import { guardAny } from '../auth/guard';
 import type { Db, Tx } from '../db';
 import type { Actor, Deps } from '../lib/context';
 import { writeAudit } from '../lib/audit';
@@ -347,8 +347,8 @@ export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // 后台「餐饮 → 档口与出品」：备菜清单（加、改、停用，不删；一键加常用的）
-  app.get('/api/admin/dining/prep-items', { preHandler: guard('catalog.manage') }, async () => listPrep(sql, true));
-  app.post('/api/admin/dining/prep-items', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.get('/api/admin/dining/prep-items', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async () => listPrep(sql, true));
+  app.post('/api/admin/dining/prep-items', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const b = parse(PrepInput, req.body);
     try {
       await sql.begin(
@@ -361,7 +361,7 @@ export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
     }
     return listPrep(sql, true);
   });
-  app.put('/api/admin/dining/prep-items/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/prep-items/:id', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const id = idOf(req.params);
     const b = parse(PrepInput, req.body);
     try {
@@ -377,7 +377,7 @@ export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
     return listPrep(sql, true);
   });
   // 一键加常用的（KW4，待确认）：在用的同名不重复加；重发也不会多
-  app.post('/api/admin/dining/prep-items/presets', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.post('/api/admin/dining/prep-items/presets', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`prep_presets:${currentStoreId()}`}, 0))`;
       for (const [i, p] of PREP_PRESETS.entries()) {

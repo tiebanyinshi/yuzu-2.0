@@ -314,11 +314,12 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
       await dishDialog.getByTestId('emenu-admin-dish-save').click();
       await expect(page.getByText('菜品已保存')).toBeVisible();
       await expect(page.getByTestId(`emenu-admin-dish-${PORK.name}`)).toContainText('例份');
-      // 设置：打开平板点餐
-      await page.getByTestId('subnav-settings').click();
-      await page.getByTestId('emenu-admin-settings').getByRole('radiogroup', { name: '平板点餐' }).getByRole('radio', { name: '开启' }).click();
-      await page.getByTestId('emenu-admin-settings-save').click();
-      await expect(page.getByText('电子菜单的设置已保存')).toBeVisible();
+      // 打开平板点餐：菜单配置第 1 批（店主 2026-12-10）起在「餐饮 → 餐饮设置」的「平板点餐」里
+      await page.goto('/admin/dining/settings');
+      const tabletOps = page.getByTestId('dining-tablet-card');
+      await tabletOps.getByRole('radiogroup', { name: '平板点餐' }).getByRole('radio', { name: '开启' }).click();
+      await tabletOps.getByTestId('dining-tablet-save').click();
+      await expect(page.getByText('平板点餐的设置已保存')).toBeVisible();
       // 规则总表里有这一项
       await page.goto('/admin/settings');
       await expect(page.getByText('平板点餐', { exact: true }).first()).toBeVisible();
@@ -1374,14 +1375,19 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await page.goto('/admin/emenu');
     await page.getByTestId('subnav-settings').click();
     const settings = page.getByTestId('emenu-admin-settings');
-    const pin = settings.getByRole('radiogroup', { name: '点单密码' });
-    await expect(pin.getByRole('radio', { name: '不要', exact: true })).toBeVisible();
-    await expect(pin.getByRole('radio', { name: '要', exact: true })).toBeVisible();
     const size = settings.getByRole('radiogroup', { name: '字与按钮的大小' });
     await expect(size.getByRole('radio', { name: '放大' })).toBeVisible();
     await expect(size.getByRole('radio', { name: '设计稿原样' })).toBeVisible();
+    // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：点单密码搬到「餐饮 → 餐饮设置」的「平板点餐」，电子菜单这里只留一句指路
+    await expect(settings.getByRole('radiogroup', { name: '点单密码' })).toHaveCount(0);
+    await expect(settings.getByTestId('emenu-admin-ops-moved')).toContainText('餐饮设置');
+    await page.goto('/admin/dining/settings');
+    const tablet = page.getByTestId('dining-tablet-card');
+    const pin = tablet.getByRole('radiogroup', { name: '点单密码' });
+    await expect(pin.getByRole('radio', { name: '不要', exact: true })).toBeVisible();
+    await expect(pin.getByRole('radio', { name: '要', exact: true })).toBeVisible();
     // 不要密码时的提醒写在这一行
-    await expect(settings).toContainText('平板请交给服务员或放在看得到的地方');
+    await expect(tablet).toContainText('平板请交给服务员或放在看得到的地方');
   });
 
   test('待机后唤醒直接是起始页：平板睡着时定时器是停的，屏幕一亮就核对，不先闪上一位客人的菜单；加菜、改数量不会回起始页（合成菜单，只读）', async ({ page }, info) => {

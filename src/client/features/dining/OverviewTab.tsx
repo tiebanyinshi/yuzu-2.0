@@ -320,7 +320,7 @@ export function OverviewTab() {
           <Panel
             icon={<Hourglass className="size-5" />}
             title="备菜"
-            to="/admin/dining/stations"
+            to="/admin/dining/settings"
             testId="overview-prep"
             aside={<span className="text-[12px] text-ink-3">点一格：做好一批、用完、倒掉</span>}
           >

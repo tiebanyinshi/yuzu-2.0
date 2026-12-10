@@ -75,6 +75,20 @@ export const DEFAULT_OUTLET_GROUPS: DiningOutletGroups = { restaurant: ['餐饮'
 export const MAX_DINING_GROUP_NAME = 8;
 export const MAX_DINING_GROUPS = 12;
 
+/**
+ * 餐饮规则里和钱有关、照旧只有「修改经营规则设置」能改的几项（菜单配置第 1 批，店主 2026-12-10 MC24，docs/MENU_CONFIG.md 第 4.1 节）。
+ * 只有「餐饮设置」的人改别的项照常，改到这几项服务端拒绝；页面上这几项对他们只读
+ */
+export const OWNER_ONLY_DINING_RULES = [
+  'enabled',
+  'voidFreeCents',
+  'serviceFeeBp',
+  'serviceFeeScope',
+  'returnWindowMinutes',
+  'firstCupFree',
+  'mealPeriods',
+] as const satisfies readonly (keyof DiningRules)[];
+
 export const DEFAULT_DINING_RULES: DiningRules = {
   // 8.0.20：功能开关都默认开（店主 2026-11-14，docs/PENDING_DECISIONS.md KG1–KG4）；要关在设置页关
   enabled: true,
