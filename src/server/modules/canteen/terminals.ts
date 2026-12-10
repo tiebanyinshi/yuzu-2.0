@@ -29,7 +29,7 @@ import { AppError, conflict, notFound, unauthorized, unprocessable } from '../..
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, CHECKIN_ROW, recordCheckin } from './checkins';
-import { abandonFaceCheckin, canteenFaceEnabled, detectorModel, recordFaceCheckin } from './face';
+import { abandonFaceCheckin, canteenFaceEnabled, detectorModel, recordFaceCheckin, warmFaceEngine } from './face';
 import { AttemptLimiter } from '../../lib/attempt-limiter';
 
 export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
@@ -222,6 +222,12 @@ export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) 
     const model = canteenFaceEnabled(config) ? await detectorModel() : null;
     if (!model) throw notFound('这台门店系统没开刷脸');
     return reply.header('content-type', 'application/octet-stream').header('cache-control', 'private, max-age=86400').send(model);
+  });
+  // 先把认人的模型备好（8.4.x，docs/FACE_V2.md 第 11.6 节）：终端看到有人走过来时叫一声，不等加载完就回
+  app.post('/api/canteen-terminal/face/warm', async (req) => {
+    await terminalOf(req);
+    warmFaceEngine(config);
+    return { ok: true };
   });
   // 结果待确认的那笔刷脸：确认作废（已经记上的回那一笔；还没记的作废，原请求之后到了也不写）
   app.post('/api/canteen-terminal/face/:clientKey/abandon', async (req): Promise<CanteenFaceAbandon> => {

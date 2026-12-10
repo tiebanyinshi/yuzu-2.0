@@ -1,12 +1,15 @@
 // 饭堂门口终端的自动刷脸（8.4.x，docs/FACE_V2.md 第 11.2 节）：什么时候抓帧（纯计算）、哪几张脸算「跟前」、
-// 浏览器里找脸用的 WebAssembly 与 npm 包是不是同一份。秒级，不连数据库。
+// 浏览器里找脸用的 WebAssembly 与 npm 包是不是同一份；站到跟前到抓帧要快（第 11.6 节，店主 2026-12-10「人需要站在前面等5秒钟」）。
+// 秒级，不连数据库。
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CANTEEN_FACE, CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
-import { frontFaces, mainFaceFirst, type FaceBox } from '../src/shared/face-detect';
-import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, type AutoFrame, type AutoState } from '../src/client/features/canteen-terminal/face-auto';
+import { DET_SIZE, detInputSize, frontFaces, mainFaceFirst, type FaceBox } from '../src/shared/face-detect';
+import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, primeKey, type AutoFrame, type AutoState } from '../src/client/features/canteen-terminal/face-auto';
+import { detectSizes } from '../src/client/features/canteen-terminal/face-detector';
+import { speedText } from '../src/client/features/canteen-terminal/FacePanel';
 
 const W = 640;
 const box = (w: number, cx = 320, cy = 240): FaceBox => ({ x: cx - w / 2, y: cy - w * 0.6, w, h: w * 1.2 });
@@ -62,11 +65,11 @@ describe('自动刷脸什么时候抓帧（face-auto）', () => {
     const far = box(R.minFaceRatio * W - 4);
     const { out, state } = run(autoStart(), [
       [0, frame()],
-      [200, frame(far)],
-      [400, frame(NEAR)],
-      [600, frame(NEAR)],
-      [400 + R.steadyMs, frame(NEAR)],
-      [1000 + R.steadyMs, frame(NEAR)],
+      [100, frame(far)],
+      [200, frame(NEAR)],
+      [200 + R.steadyMs / 2, frame(NEAR)],
+      [200 + R.steadyMs, frame(NEAR)],
+      [800 + R.steadyMs, frame(NEAR)],
     ]);
     expect(out).toEqual([
       { hint: 'none', fire: null },
@@ -181,7 +184,7 @@ describe('自动刷脸什么时候抓帧（face-auto）', () => {
       [0, frame(NEAR)],
       [R.steadyMs, frame(NEAR, beside)],
       [R.steadyMs + 5000, frame(NEAR, beside)],
-      [R.steadyMs + 5200, frame(NEAR)],
+      [R.steadyMs * 1.5 + 5000, frame(NEAR)],
       [R.steadyMs * 2 + 5000, frame(NEAR)],
     ]);
     expect(out).toEqual([
@@ -403,6 +406,89 @@ describe('分情况播报（店主 2026-12-07，FV22 改、FV25、FV26）', () =
     expect(autoRetrying(autoResult(again.state, f.id, 'miss', f.at + 5000), f.id)).toBe(false);
     expect(autoRetrying(autoResult(f.state, f.id, 'recognized', f.at + 500), f.id)).toBe(false);
     expect(autoRetrying(autoResult(f.state, f.id, 'error', f.at + 500), f.id)).toBe(false);
+  });
+});
+
+describe('站到跟前到抓帧要快（店主 2026-12-10「人需要站在前面等5秒钟」，第 11.6 节）', () => {
+  // 原来：终端在 640×640 上找脸（慢的终端一次近 1 秒，再隔 1.5 倍才找下一次）、站定 0.4 秒、再隔 0.25 秒拍 3 帧，人要站好几秒。
+  // 这几条把「时间预算」钉住：谁把找脸改回大画面、把站定或拍帧拉长，这里会红。
+  it('一动不动站到跟前：按 detectMs 一次次找，站定 steadyMs 就抓；从看到到抓帧不超过 0.3 秒', () => {
+    let state = autoStart();
+    let firedAt: number | null = null;
+    for (let at = 0; at <= 2000 && firedAt === null; at += R.detectMs) {
+      const r = autoStep(state, frame(NEAR), at);
+      state = r.state;
+      if (r.fire !== null) firedAt = at;
+    }
+    expect(firedAt).not.toBeNull();
+    expect(firedAt!).toBeLessThanOrEqual(300);
+    expect(R.steadyMs + R.detectMs).toBeLessThanOrEqual(300);
+    expect(R.idleDetectMs).toBeLessThanOrEqual(300);
+    expect(R.retryMs).toBeLessThanOrEqual(600);
+    // 交 2 帧（第一帧在站定时已经拍好），手动点的两帧隔 0.1 秒；服务端至少要 2 帧
+    expect(CANTEEN_FACE.frames).toBe(2);
+    expect((CANTEEN_FACE.frames - 1) * CANTEEN_FACE.intervalMs).toBeLessThanOrEqual(100);
+  });
+
+  it('还在往前走（中心不动、脸一步步变大）：不算站定、不抓；停下来站定了再抓', () => {
+    const grow = 1 + R.steadyGrow + 0.05;
+    expect(grow).toBeLessThan(R.sizeJump);
+    const steps: [number, AutoFrame][] = [];
+    for (let i = 0; i < 4; i++) steps.push([i * R.detectMs, frame(box(140 * grow ** i))]);
+    const last = 140 * grow ** 3;
+    steps.push([4 * R.detectMs, frame(box(last))], [3 * R.detectMs + R.steadyMs, frame(box(last))]);
+    const { out } = run(autoStart(), steps);
+    expect(out.map((o) => o.fire)).toEqual([null, null, null, null, null, 1]);
+    expect(out.slice(0, 4).map((o) => o.hint)).toEqual(['hold', 'hold', 'hold', 'hold']);
+  });
+
+  it('站定时先拍好的第一帧（primeKey）：人没动过，抓帧那一刻还是同一个；一挪就换；出过结果、没人时没有', () => {
+    expect(primeKey(autoStart())).toBeNull();
+    const a = autoStep(autoStart(), frame(NEAR), 0);
+    expect(a.hint).toBe('hold');
+    const k = primeKey(a.state);
+    expect(k).toBe('1:0');
+    // 站着没动：还是那一个；站定了抓帧，那一刻也还是那一个（页面拿先拍好的当第一帧）
+    const b = autoStep(a.state, frame(box(204, 322)), R.steadyMs / 2);
+    expect(primeKey(b.state)).toBe(k);
+    const c = autoStep(b.state, frame(NEAR), R.steadyMs);
+    expect(c.fire).toBe(1);
+    expect(primeKey(c.state)).toBe(k);
+    // 挪了：换一个（页面重拍）
+    const moved = autoStep(b.state, frame(box(200, 320 + 200 * (R.steadyMove + 0.1))), R.steadyMs);
+    expect(moved.fire).toBeNull();
+    expect(primeKey(moved.state)).toBe(`1:${R.steadyMs}`);
+    // 认出来了：不再抓，没有；没认出来要再认的：从结果回来那一刻重新站定，换一个
+    expect(primeKey(autoResult(c.state, 1, 'recognized', R.steadyMs + 400))).toBeNull();
+    expect(primeKey(autoResult(c.state, 1, 'miss', R.steadyMs + 400))).toBe(`1:${R.steadyMs + 400}`);
+    // 人走了：没有
+    expect(primeKey(autoStep(c.state, frame(), R.steadyMs + R.leaveMs + 100).state)).toBeNull();
+  });
+
+  it('浏览器里找脸画多大：长边 256、补到 32 的倍数；模型不认小画面时退回 640×640；算的量不到原来的八分之一', () => {
+    expect(detectSizes(640, 480, 'small')).toEqual({ draw: { width: 256, height: 192 }, input: { width: 256, height: 192 } });
+    expect(detectSizes(1280, 720, 'small')).toEqual({ draw: { width: 256, height: 144 }, input: { width: 256, height: 160 } });
+    expect(detectSizes(480, 640, 'small')).toEqual({ draw: { width: 192, height: 256 }, input: { width: 192, height: 256 } });
+    // 摄像头画面比 256 还小：不放大
+    expect(detectSizes(200, 150, 'small')).toEqual({ draw: { width: 200, height: 150 }, input: { width: 224, height: 160 } });
+    expect(detectSizes(640, 480, 'full')).toEqual({ draw: { width: 640, height: 480 }, input: { width: DET_SIZE, height: DET_SIZE } });
+    expect(detectSizes(1280, 720, 'full').draw).toEqual({ width: 640, height: 360 });
+    for (const [w, h] of [
+      [640, 480],
+      [1280, 720],
+      [1920, 1080],
+      [480, 640],
+    ] as const) {
+      const { input } = detInputSize(w, h, 256);
+      expect(input.width % 32, `${w}×${h}`).toBe(0);
+      expect(input.height % 32, `${w}×${h}`).toBe(0);
+      expect(input.width * input.height, `${w}×${h}`).toBeLessThanOrEqual((DET_SIZE * DET_SIZE) / 8);
+    }
+  });
+
+  it('上一位用了多久（画面下面那行小字）', () => {
+    expect(speedText({ standMs: 820, recognizeMs: 410, detectMs: 44.6 })).toBe('上一位 0.8 秒出结果（认人 0.4 秒 · 找脸每次 45 毫秒）');
+    expect(speedText({ standMs: 95, recognizeMs: 60, detectMs: null })).toBe('上一位 0.10 秒出结果（认人 0.06 秒）');
   });
 });
 

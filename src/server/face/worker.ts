@@ -1,8 +1,10 @@
 // 人脸 2.0 的模型进程（docs/FACE_V2.md 第 3 节）：应用主进程按需起它（engine.ts），闲置一段时间就停掉，内存整份还给系统。
 // 只做一件事：收一张 JPEG，找脸（YuNet）、量质量与姿态，要的话算主脸的特征（SFace，128 维），把结果发回去。
 // 不连数据库、不读配置、不写盘、不记日志；照片只在内存里。模型文件路径由主进程在启动参数里给。
-// 用 onnxruntime-web（WebAssembly，单线程）：Alpine 镜像（musl）与 Apple Silicon 都能跑，不用装原生库。
+// 用 onnxruntime-web（WebAssembly）：Alpine 镜像（musl）与 Apple Silicon 都能跑，不用装原生库。
+// 8.4.x 起多线程（最多 4 个，docs/FACE_V2.md 第 11.6 节）：算一次特征从约 0.35 秒降到约 0.1 秒；加载完先空算一次，第一个人不用多等。
 
+import { availableParallelism } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import jpeg from 'jpeg-js';
@@ -12,6 +14,16 @@ import { alignFace, brightness, poseOf, REC_SIZE, sharpness, type FaceMeasure } 
 
 export const DET_MODEL = 'face_detection_yunet_2023mar.onnx';
 export const REC_MODEL = 'face_recognition_sface_2021dec_int8.onnx';
+/** 「任意尺寸」那一份找脸模型（权重同 DET_MODEL）：只给饭堂终端的浏览器用，服务端照旧用 DET_MODEL */
+export const DET_MODEL_ANYSIZE = 'face_detection_yunet_2023mar_anysize.onnx';
+
+/**
+ * 模型进程用几个线程算（纯函数，用例里核对）：机器有几个核用几个，最多 4 个（再多快不了多少）。
+ * 线程只在算的那零点几秒里忙，闲着不占；单核的机器照旧 1 个
+ */
+export function workerThreads(cores: number): number {
+  return Math.max(1, Math.min(4, Math.floor(cores) || 1));
+}
 
 export interface WorkerRequest {
   id: number;
@@ -38,12 +50,15 @@ async function main() {
     process.exit(2);
   }
   ort.env.logLevel = 'error';
-  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.numThreads = workerThreads(availableParallelism());
   let det: ort.InferenceSession;
   let rec: ort.InferenceSession;
   try {
     det = await ort.InferenceSession.create(await readFile(join(dir, DET_MODEL)));
     rec = await ort.InferenceSession.create(await readFile(join(dir, REC_MODEL)));
+    // 空算一次：第一次运行要多花几百毫秒准备，放在加载里付掉
+    await det.run({ [det.inputNames[0]!]: new ort.Tensor('float32', new Float32Array(3 * DET_SIZE * DET_SIZE), [1, 3, DET_SIZE, DET_SIZE]) });
+    await rec.run({ [rec.inputNames[0]!]: new ort.Tensor('float32', new Float32Array(3 * REC_SIZE * REC_SIZE), [1, 3, REC_SIZE, REC_SIZE]) });
   } catch (e) {
     process.send({ fatal: e instanceof Error ? e.message : String(e) } satisfies WorkerReply);
     process.exit(1);
