@@ -2,7 +2,7 @@
 // 满 24 小时另起一张（各按那一段的餐）、夜间票入场离场都在时段里才成立、团队套餐与团购只补不退、不参与判定的照入场选的算。秒级，不要数据库。
 
 import { describe, expect, it } from 'vitest';
-import type { TicketWindow } from '../src/shared/checkout';
+import { ticketTiers, type TicketWindow } from '../src/shared/checkout';
 import { pickTicket, type PickInput, type PickPeriods, type PickTicketType } from '../src/shared/ticket-pick';
 
 const TZ = 'Asia/Shanghai';
@@ -67,15 +67,15 @@ describe('按实际就低收（1206-07）', () => {
     expect(dear.reason).toBe('吃了午餐、晚餐，按「含餐门票（晚餐另付）」收最少（另收晚餐）');
   });
 
-  it('含的餐吃满了：多的那一餐照餐段价另收，不拦、不当成「不含」', () => {
-    // 一天 5 餐（24 小时档）：含四餐含 4 餐、多的早餐 99；含餐 899 + 晚餐 299 + 多的早餐 99 同价 → 取含餐多的
+  it('含餐自助（店主 2026-12-10，ZS1）：比「含几餐」吃得多的早餐、午餐、夜宵照样含，不另收（以前多的那一餐照餐段价另收）', () => {
+    // 一天 5 餐（24 小时档）：含四餐全含 1198；含餐 899 + 晚餐 299 = 1198 同价 → 取含餐多的
     const five = pick({
       checkedInAt: sh('2026-12-06T07:00:00'),
       end: sh('2026-12-07T06:00:00'),
       meals: meals(['breakfast', '2026-12-06T08:00:00'], ['lunch', '2026-12-06T12:00:00'], ['dinner', '2026-12-06T18:00:00'], ['supper', '2026-12-06T23:40:00'], ['supper', '2026-12-07T01:00:00']),
     });
-    expect(five).toMatchObject({ typeId: 3, segments: 2, amount: 119800 + 9900 });
-    expect(five.cards[0]!.meals.filter((m) => !m.included)).toEqual([{ period: 'supper', included: false, price: 9900, notCovered: false }]);
+    expect(five).toMatchObject({ typeId: 3, segments: 2, amount: 119800, mealAmount: 0 });
+    expect(five.cards[0]!.meals.every((m) => m.included)).toBe(true);
   });
 
   it('参与判定的票都不含这一段（不单独卖）：照餐段价另收并写明，不拦', () => {
@@ -133,15 +133,16 @@ describe('满 24 小时另起一张（1206-08）', () => {
   it('宽限以内不起第二张：24 小时 30 分以内的餐都算进第一张', () => {
     const r = pick({ checkedInAt: inAt, end: sh('2026-12-07T10:30:00'), meals: eaten.slice(0, 4).concat(meals(['breakfast', '2026-12-07T10:10:00'])) });
     expect(r.cards).toHaveLength(1);
-    expect(r).toMatchObject({ segments: 2, typeId: 3, amount: 119800 + 9900, nextJumpAt: sh('2026-12-07T10:30:00').toISOString() });
+    // 含餐自助（2026-12-10）：两顿早餐也含，不再另收 99
+    expect(r).toMatchObject({ segments: 2, typeId: 3, amount: 119800, nextJumpAt: sh('2026-12-07T10:30:00').toISOString() });
   });
 
   it('一键降档照旧作用在定出来的票上：降一档只剩一张 24 小时票、餐都算进去', () => {
     const r = pick({ checkedInAt: inAt, end: sh('2026-12-07T14:00:00'), meals: eaten, segmentsDelta: -1 });
     expect(r).toMatchObject({ segments: 2, rawSegments: 3, segmentsDelta: -1 });
     expect(r.cards).toHaveLength(1);
-    // 5 餐一张：含四餐含价高的 4 餐（晚餐、两顿午餐、夜宵），多的早餐 99 → 1297；含餐含两顿午餐、夜宵，晚餐 299 + 早餐 99 → 1297 → 同价取含餐多的
-    expect(r).toMatchObject({ typeId: 3, amount: 119800 + 9900 });
+    // 5 餐一张（含餐自助 2026-12-10）：含四餐全含 → 1198；含餐含两顿午餐、夜宵、早餐，晚餐 299 → 1198 → 同价取含餐多的
+    expect(r).toMatchObject({ typeId: 3, amount: 119800 });
   });
 });
 
@@ -170,5 +171,69 @@ describe('团队套餐、团购只补不退；不参与判定的照入场选的�
     const end = sh('2026-12-07T10:45:00');
     expect(pick({ checkedInAt: inAt, end, booked: NIGHT_T }).typeId).toBe(4);
     expect(pick({ checkedInAt: inAt, end, booked: NO_MEAL }).typeId).toBe(1);
+  });
+});
+
+describe('含餐自助（店主 2026-12-10，ZS1、ZS2）：早餐、午餐、夜宵吃几顿都含，晚餐每张票一顿', () => {
+  it('24 小时浴票吃了两顿午餐：13:00 进、次日 13:00 走，午餐、夜宵、早餐、午餐四顿都含（含几餐 3 也不另收）', () => {
+    const r = pick({
+      checkedInAt: sh('2026-12-06T13:00:00'),
+      end: sh('2026-12-07T13:00:00'),
+      meals: meals(['lunch', '2026-12-06T13:05:00'], ['supper', '2026-12-06T23:40:00'], ['breakfast', '2026-12-07T08:00:00'], ['lunch', '2026-12-07T12:00:00']),
+    });
+    expect(r.cards).toHaveLength(1);
+    expect(r).toMatchObject({ typeId: 2, amount: 89900, mealAmount: 0 });
+    expect(r.cards[0]!.meals.every((m) => m.included)).toBe(true);
+    // 再吃一顿晚餐（这里不让含四餐门票参与）：含餐门票照它写的晚餐价 299 另收
+    const d = pick({
+      checkedInAt: sh('2026-12-06T13:00:00'),
+      end: sh('2026-12-07T13:00:00'),
+      candidates: [NO_MEAL, MEAL3],
+      meals: meals(['lunch', '2026-12-06T13:05:00'], ['dinner', '2026-12-06T18:00:00'], ['lunch', '2026-12-07T12:00:00']),
+    });
+    expect(d).toMatchObject({ typeId: 2, amount: 89900 + 29900, mealAmount: 29900 });
+  });
+
+  it('含晚餐的票一张只含一顿：24 小时以内吃了两顿晚餐，第二顿照晚餐价另收', () => {
+    const r = pick({
+      checkedInAt: sh('2026-12-06T17:30:00'),
+      end: sh('2026-12-07T17:55:00'),
+      booked: MEAL4,
+      candidates: [MEAL4],
+      meals: meals(['dinner', '2026-12-06T18:00:00'], ['supper', '2026-12-06T23:40:00'], ['lunch', '2026-12-07T12:00:00'], ['dinner', '2026-12-07T17:45:00']),
+    });
+    expect(r.cards).toHaveLength(1);
+    expect(r).toMatchObject({ typeId: 3, amount: 119800 + 39900, mealAmount: 39900 });
+    expect(r.cards[0]!.meals.filter((m) => !m.included)).toEqual([{ period: 'dinner', included: false, price: 39900, notCovered: false }]);
+    expect(r.reason).toContain('另收晚餐');
+  });
+
+  it('在店超过 24 小时另起一张：两张各含一顿晚餐', () => {
+    const r = pick({
+      checkedInAt: sh('2026-12-06T10:00:00'),
+      end: sh('2026-12-07T20:00:00'),
+      booked: MEAL4,
+      candidates: [MEAL4],
+      meals: meals(['dinner', '2026-12-06T18:00:00'], ['dinner', '2026-12-07T18:00:00']),
+    });
+    expect(r.cards.map((c) => [c.segments, c.meals.map((m) => m.included)])).toEqual([
+      [2, [true]],
+      [1, [true]],
+    ]);
+    expect(r).toMatchObject({ amount: 119800 + 99800, mealAmount: 0 });
+  });
+
+  it('12 小时票按两张收（超过 12 小时、没有 24 小时票可换）：含两顿晚餐', () => {
+    const m12: PickTicketType = { ...MEAL4, id: 9, name: '12 含四餐门票', hours: 12, ...ticketTiers(12, 99800, 4) };
+    const r = pick({
+      checkedInAt: sh('2026-12-06T17:30:00'),
+      end: sh('2026-12-07T17:55:00'),
+      booked: m12,
+      candidates: [m12],
+      meals: meals(['dinner', '2026-12-06T18:00:00'], ['dinner', '2026-12-07T17:45:00']),
+    });
+    expect(r.cards).toHaveLength(1);
+    expect(r.cards[0]).toMatchObject({ hours: 12, segments: 2 });
+    expect(r).toMatchObject({ amount: 99800 * 2, mealAmount: 0 });
   });
 });

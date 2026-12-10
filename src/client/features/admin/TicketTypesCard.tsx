@@ -21,6 +21,9 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { rulesPresetPlan, type PresetStep } from './ticketRulesPreset';
 
+/** 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS4）：「含几餐」留着，只看是不是 0 */
+const MEALS_HINT = '0 = 不含餐；不是 0 的含下面勾的那几段：早餐、午餐、夜宵吃几顿都含，晚餐每张票含一顿';
+
 const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const fromTime = (v: string) => {
   const [h, m] = v.split(':').map(Number);
@@ -80,8 +83,8 @@ export function TicketTypesCard() {
                 {t.autoPick && (t.price12h > 0 || t.price24h > 0) && <Badge tone="pine">按实际定票</Badge>}
                 {t.meals12h > 0 && (
                   <Badge tone="yuzu">
-                    {t.hours || t.meals12h === t.meals24h ? `含 ${ticketFace(t)?.meals ?? t.meals12h} 餐` : `含餐 ${t.meals12h} / ${t.meals24h}`}
-                    {t.mealPeriods.length > 0 && `（${t.mealPeriods.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}）`}
+                    {/* 含餐自助（店主 2026-12-10，ZS4）：「含几餐」只看是不是 0，标签只写含哪几段 */}
+                    含餐{t.mealPeriods.length > 0 ? `（${t.mealPeriods.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}）` : '（四餐都算）'}
                   </Badge>
                 )}
                 {t.windowStart !== null && t.windowEnd !== null && <Badge tone="lake">时段票 {ticketWindowText({ start: t.windowStart, end: t.windowEnd })}</Badge>}
@@ -252,7 +255,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
             <Field label={windowed ? '一口价（元）' : '票价（元）'} hint="免票填 0">
               <MoneyInput value={price} onChange={(e) => setPrice(e.target.value)} aria-label="票价" data-testid="ticket-price" />
             </Field>
-            <Field label="含几餐" hint="餐厅入口登记时抵扣成 0；0 = 不含餐">
+            <Field label="含几餐" hint={MEALS_HINT}>
               <Input value={meals} onChange={(e) => setMeals(e.target.value.replace(/\D/g, '').slice(0, 1))} inputMode="numeric" className="num w-16" aria-label="含几餐" data-testid="ticket-meals" />
             </Field>
           </>
@@ -264,7 +267,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
             <Field label="24 小时档（元）">
               <MoneyInput value={p24} onChange={(e) => setP24(e.target.value)} aria-label="24 小时档价格" />
             </Field>
-            <Field label="含几餐（12 小时档 / 24 小时档）" hint="餐厅入口登记时抵扣成 0；0 = 不含餐" className="sm:col-span-2">
+            <Field label="含几餐（12 小时档 / 24 小时档）" hint={MEALS_HINT} className="sm:col-span-2">
               <span className="flex items-center gap-2">
                 <Input
                   value={m12}
@@ -303,7 +306,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         <Field label="排序">
           <Input value={sort} onChange={(e) => setSort(e.target.value.replace(/\D/g, ''))} inputMode="numeric" className="num" aria-label="排序" />
         </Field>
-        <Field label="含哪几餐" hint="含的那几餐只能在这几段里吃；都不选 = 哪一餐都算" className="sm:col-span-2">
+        <Field label="含哪几餐" hint="含的早餐、午餐、夜宵吃几顿都含，晚餐每张票一顿；都不选 = 四餐都算" className="sm:col-span-2">
           <div className="flex flex-wrap gap-2" data-testid="ticket-meal-periods">
             {MEAL_PERIOD_KEYS.map((k) => {
               const on = periods.includes(k);

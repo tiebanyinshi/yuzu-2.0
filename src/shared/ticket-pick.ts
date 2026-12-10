@@ -4,7 +4,9 @@
 //   · 按实际就低收（RE06）：入场选的票只当预估；在「参与自动判定」的在用票种里，按实际吃了哪几餐、在店多久、进出时间，
 //     取应收最少的那一种。应收 = 这张票的档位价 + 票里没含的餐另收的价（票种上单写了这一餐的价照它，没写的照餐段价）。
 //     「不单独卖」的餐段（餐段设置里的 sellAlone = false）先找含这一段的票：吃了早餐的不会因为「非餐门票 + 早餐」更便宜就按非餐门票算；
-//     含这一段、只是含的餐吃满了的，多的那一餐照餐段价另收；哪种票都不含的也照餐段价另收，不再拦人。
+//     哪种票都不含的照餐段价另收，不再拦人。
+//   · 含餐自助（店主 2026-12-10，ZS1–ZS5，docs/TICKET_PICK.md 第 13 节）：票含的早餐、午餐、夜宵吃几顿都含（「含几餐」只看是不是 0）；
+//     晚餐吃一顿记一顿，票种含晚餐的每张票含一顿（12 小时票按两张收的含两顿），多吃的照价另收。
 //   · 满 24 小时另起一张（RE08）：每 24 小时一张（过了宽限才起下一张），每张按那 24 小时里吃的餐各自定票种，
 //     最后一张不满 24 小时的从 12 小时档起算。
 //   · 夜间票（1206-06）：入场、离场都在同一个时段里（离场不晚于时段结束 + 宽限）才成立，一口价（12 小时档的价）；
@@ -17,7 +19,7 @@
 //     12 小时票只用在 12 小时以内的那一张——超过 12 小时换成能取的 24 小时票里应收最少的，一种都没有（不自动判定、没有 24 小时的票）
 //     才按两张 12 小时收（ticketTiers 存的 24 小时档）。只补不退时 12 小时票的底价照它的 12 小时价比。
 
-import { MEAL_PERIOD_LABELS, type MealPeriodKey } from './dining-meals';
+import { MEAL_PERIOD_LABELS, oncePerTicket, ticketsOf, type MealPeriodKey } from './dining-meals';
 import { effectiveSegments, firstSegmentMs, inTicketWindow, nextTicketJumpAt, ticketSegments, ticketTierLabel, ticketWindowText, type TicketHours, type TicketWindow } from './checkout';
 
 const DAY_MS = 24 * 3_600_000;
@@ -175,19 +177,23 @@ interface Scored {
 }
 
 /**
- * 一种票算一张：能含几餐（24 小时档按 meals24h），只含它限的那几段；含哪几餐由另收价高的先含（就低收），同价先吃的先含。
+ * 一种票算一张：这一档含几餐（24 小时档按 meals24h）不是 0 的，只含它限的那几段。
+ * 含餐自助（2026-12-10，ZS1、ZS2）：含的早餐、午餐、夜宵吃几顿都含；含的晚餐每张票一顿（12 小时票按两张收的两顿，不超过含几餐），
+ * 含哪几顿由另收价高的先含（就低收），同价先吃的先含。
  * 不单独卖的餐段、这张票不含（不在它限的餐段里，或这一档一餐都不含）又没单写价的，记 notCovered，挑票时先避开
  */
 export function cardOf(t: PickTicketType, segments: 1 | 2, night: boolean, meals: readonly PickMeal[], periods: PickPeriods): Scored {
   const allowance = Math.max(0, segments === 2 && !night ? t.meals24h : t.meals12h);
+  const once = Math.min(allowance, ticketsOf(night ? null : t.hours, night ? 1 : segments));
   const rows = meals.map((m, i) => ({ period: m.period, i, extra: mealExtra(t, m.period, periods), covered: allowance > 0 && covers(t, m.period) }));
-  const take = new Set(
-    rows
-      .filter((r) => r.covered)
+  const take = new Set([
+    ...rows.filter((r) => r.covered && !oncePerTicket(r.period)).map((r) => r.i),
+    ...rows
+      .filter((r) => r.covered && oncePerTicket(r.period))
       .sort((a, b) => b.extra - a.extra || a.i - b.i)
-      .slice(0, allowance)
+      .slice(0, once)
       .map((r) => r.i),
-  );
+  ]);
   const lines = rows.map((r) => {
     const included = take.has(r.i);
     return { period: r.period, included, price: included ? 0 : r.extra, notCovered: !r.covered && ownPrice(t, r.period) === null && periods[r.period]?.sellAlone === false };

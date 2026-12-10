@@ -39,6 +39,9 @@ const preview = (over: Partial<MealEntryPreview> = {}): MealEntryPreview => ({
   period: { key: 'dinner', label: '晚餐', range: '17:00–21:00', price: 29900 },
   allowance: 2,
   used: 0,
+  covers: true,
+  cap: 1,
+  capUsed: 0,
   entered: false,
   kind: 'included',
   awayLock: null,
@@ -105,9 +108,13 @@ describe('餐厅入口 · 餐段', () => {
 });
 
 describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => {
-  it('含餐写第几餐折 0；照价写价钱和为什么', () => {
-    expect(chargeText(preview({ used: 1 }))).toBe('含餐（含 2 餐，这是第 2 餐），折 0');
-    expect(chargeText(preview({ kind: 'paid', used: 2 }))).toBe('照价 ¥299.00（含的 2 餐已用完）');
+  it('含餐写为什么含、折 0；照价写价钱和为什么（2026-12-10 含餐自助：早午夜宵不限顿数，晚餐每张票一顿）', () => {
+    const lunch = { key: 'lunch' as const, label: '午餐', range: '11:00–14:30', price: 19900 };
+    expect(chargeText(preview({ period: lunch, cap: null, used: 5 }))).toBe('含餐（票含午餐，吃几顿都含），折 0');
+    expect(chargeText(preview())).toBe('含餐（这次能含 1 顿晚餐，这是第 1 顿），折 0');
+    expect(chargeText(preview({ cap: 2, capUsed: 1 }))).toBe('含餐（这次能含 2 顿晚餐，这是第 2 顿），折 0');
+    expect(chargeText(preview({ kind: 'paid', capUsed: 1 }))).toBe('照价 ¥299.00（含的 1 顿晚餐已用完）');
+    expect(chargeText(preview({ kind: 'paid', covers: false, cap: 0 }))).toBe('照价 ¥299.00（票不含晚餐）');
     // 2026-12-04 收银需求 11：票种没设含餐的写明票种、去哪设（「全日自助餐」升级时没填含几餐）
     expect(chargeText(preview({ kind: 'paid', allowance: 0, ticketName: '全日自助餐' }))).toBe('照价 ¥299.00（票种「全日自助餐」没设含餐：后台「门票票种」里设 12 / 24 小时档含几餐）');
     expect(chargeText(preview({ kind: 'paid', allowance: 0, ticketName: null }))).toBe('照价 ¥299.00（票里不含餐）');
@@ -151,10 +158,13 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
     expect(mealCardProblem(f('inactive'))).toContain('已停用');
     expect(mealCardProblem(f('locked'))).toContain('已锁定（丢失）');
   });
-  it('登上以后那一句：含餐的写还剩几餐（按登记接口回的，不到 0）；照价的写价钱；没拿到登记以后的不写还剩', () => {
-    expect(mealDoneText('A8061', preview(), preview({ used: 1 }))).toBe('A8061 含餐折 0（还剩 1 餐）');
-    expect(mealDoneText('A8061', preview(), preview({ used: 2 }))).toBe('A8061 含餐折 0（还剩 0 餐）');
-    expect(mealsLeft({ allowance: 2, used: 3 })).toBe(0);
+  it('登上以后那一句：含餐的晚餐写还剩几顿（按登记接口回的，不到 0），早午夜宵不限顿数不写；照价的写价钱；没拿到登记以后的不写还剩', () => {
+    expect(mealDoneText('A8061', preview(), preview({ cap: 2, capUsed: 1 }))).toBe('A8061 含餐折 0（晚餐还剩 1 顿）');
+    expect(mealDoneText('A8061', preview(), preview({ capUsed: 1 }))).toBe('A8061 含餐折 0（晚餐还剩 0 顿）');
+    expect(mealsLeft({ cap: 1, capUsed: 3 })).toBe(0);
+    expect(mealsLeft({ cap: null, capUsed: 0 })).toBeNull();
+    const lunch = { key: 'lunch' as const, label: '午餐', range: '11:00–14:30', price: 19900 };
+    expect(mealDoneText('A8061', preview({ period: lunch, cap: null }), preview({ period: lunch, cap: null, used: 3 }))).toBe('A8061 含餐折 0');
     expect(mealDoneText('A8061', preview({ kind: 'paid' }), preview({ kind: 'paid', used: 2 }))).toBe('A8061 照价 ¥299.00');
     expect(mealDoneText('A8061', preview(), null)).toBe('A8061 含餐折 0');
   });

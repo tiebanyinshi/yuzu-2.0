@@ -1,9 +1,9 @@
 // 1205-00 门票与餐票新规则（店主 2026-12-05）的纯函数：时段票（夜间票）的分段与价钱、不是时段票的照原来一样；
-// 餐厅入口这一餐怎么收（含哪几段、吃满了、票种单定的价；1206-07 起不单独计费的也不拦，照餐段价收）；「按 2026-12-05 新规则设置」要改哪几样。秒级，不要数据库。
+// 餐厅入口这一餐怎么收（含哪几段、票种单定的价；1206-07 起不单独计费的也不拦，照餐段价收；2026-12-10 含餐自助：早午夜宵不限顿数、晚餐每张票一顿）；「按 2026-12-05 新规则设置」要改哪几样。秒级，不要数据库。
 
 import { describe, expect, it } from 'vitest';
 import { firstSegmentMs, inTicketWindow, nextTicketJumpAt, priceTicket, TICKET_SEGMENT_MS, ticketSegments, ticketWindowText, type TicketType, type TicketWindow } from '../src/shared/checkout';
-import { DEFAULT_MEAL_PERIODS, mealCharge, type MealPeriod } from '../src/shared/dining-meals';
+import { DEFAULT_MEAL_PERIODS, mealCharge, mealCover, ONCE_PER_TICKET, ticketsOf, type MealPeriod } from '../src/shared/dining-meals';
 import { GRACE_1205, rulesPresetPlan, SERVICE_FEE_1205, TICKETS_1205 } from '../src/client/features/admin/ticketRulesPreset';
 
 const TZ = 'Asia/Shanghai';
@@ -59,31 +59,55 @@ describe('餐厅入口这一餐怎么收（mealCharge）', () => {
   const breakfast = period('breakfast', { price: 9900, sellAlone: false });
   const dinner = period('dinner', { price: 39900, sellAlone: true });
   const meal3 = { name: '含餐门票（晚餐另付）', mealPeriods: ['breakfast', 'lunch', 'supper'] as const, mealPrices: { dinner: 29900 } };
+  const meal4 = { name: '含四餐门票', mealPeriods: [] as const, mealPrices: {} };
   const noMeal = { name: '非餐门票', mealPeriods: [] as const, mealPrices: { dinner: 39900 } };
+  /** 含几餐、算几张票、已经含了几顿晚餐 */
+  const q = (allowance: number, onceUsed = 0, tickets = 1) => ({ allowance, tickets, onceUsed });
 
-  it('含的那几段含餐；吃满了、不含的照票种的价，不单独计费的照餐段价（1206-07 起不拦）', () => {
-    expect(mealCharge(breakfast, meal3, 3, 0)).toEqual({ kind: 'included', price: 9900 });
-    expect(mealCharge(breakfast, meal3, 3, 2)).toEqual({ kind: 'included', price: 9900 });
-    expect(mealCharge(breakfast, meal3, 3, 3)).toEqual({ kind: 'paid', price: 9900 });
+  it('含的那几段含餐；不含的照票种的价，不单独计费的照餐段价（1206-07 起不拦）', () => {
+    expect(mealCharge(breakfast, meal3, q(3))).toEqual({ kind: 'included', price: 9900 });
     // 晚餐不在含的那几段里：照票种单定的 299（不是餐段的 399）
-    expect(mealCharge(dinner, meal3, 3, 0)).toEqual({ kind: 'paid', price: 29900 });
+    expect(mealCharge(dinner, meal3, q(3))).toEqual({ kind: 'paid', price: 29900 });
     // 非餐门票：早餐照餐段价 99、晚餐 399
-    expect(mealCharge(breakfast, noMeal, 0, 0)).toEqual({ kind: 'paid', price: 9900 });
-    expect(mealCharge(dinner, noMeal, 0, 0)).toEqual({ kind: 'paid', price: 39900 });
-    // 含四餐（没限餐段）：晚餐也含
-    expect(mealCharge(dinner, { name: '含四餐门票', mealPeriods: [], mealPrices: {} }, 4, 3)).toEqual({ kind: 'included', price: 39900 });
+    expect(mealCharge(breakfast, noMeal, q(0))).toEqual({ kind: 'paid', price: 9900 });
+    expect(mealCharge(dinner, noMeal, q(0))).toEqual({ kind: 'paid', price: 39900 });
     // 还没选票种
-    expect(mealCharge(dinner, null, 0, 0)).toEqual({ kind: 'paid', price: 39900 });
-    expect(mealCharge(breakfast, null, 0, 0)).toEqual({ kind: 'paid', price: 9900 });
+    expect(mealCharge(dinner, null, q(0))).toEqual({ kind: 'paid', price: 39900 });
+    expect(mealCharge(breakfast, null, q(0))).toEqual({ kind: 'paid', price: 9900 });
   });
 
-  it('以前的做法照旧：没限餐段、没单定价、都能单买——含的用完照餐段价收', () => {
+  it('含餐自助（店主 2026-12-10，ZS1）：含的早餐、午餐、夜宵吃几顿都含，不按「含几餐」封顶（以前第 4 顿起照价）', () => {
+    expect(mealCharge(breakfast, meal3, q(3))).toEqual({ kind: 'included', price: 9900 });
+    // 已经含了好几顿（这里只数晚餐，早餐、午餐、夜宵不数）、含几餐只有 1：照样含
+    expect(mealCharge(breakfast, meal3, q(1, 0))).toEqual({ kind: 'included', price: 9900 });
+    expect(mealCover('breakfast', meal3, q(1))).toEqual({ covers: true, cap: null, capUsed: 0 });
+    // 含几餐是 0 = 不含餐
+    expect(mealCharge(breakfast, meal3, q(0))).toEqual({ kind: 'paid', price: 9900 });
+    expect(mealCover('breakfast', meal3, q(0))).toEqual({ covers: false, cap: null, capUsed: 0 });
+  });
+
+  it('含餐自助（ZS2）：含晚餐的票每张票含一顿，第二顿照价；在店超过 24 小时算两张的含两顿', () => {
+    expect(mealCharge(dinner, meal4, q(4, 0))).toEqual({ kind: 'included', price: 39900 });
+    expect(mealCharge(dinner, meal4, q(4, 1))).toEqual({ kind: 'paid', price: 39900 });
+    expect(mealCover('dinner', meal4, q(4, 1))).toEqual({ covers: true, cap: 1, capUsed: 1 });
+    expect(mealCharge(dinner, meal4, q(4, 1, 2))).toEqual({ kind: 'included', price: 39900 });
+    expect(mealCharge(dinner, meal4, q(4, 2, 2))).toEqual({ kind: 'paid', price: 39900 });
+    // 不含晚餐的票：cap 0、照票种的价
+    expect(mealCover('dinner', meal3, q(3))).toEqual({ covers: false, cap: 0, capUsed: 0 });
+    // 几张票：12 小时票每 12 小时一张，别的每 24 小时一张，不满的算一张
+    expect([ticketsOf(24, 1), ticketsOf(24, 2), ticketsOf(24, 3), ticketsOf(null, 2), ticketsOf(null, 4), ticketsOf(12, 1), ticketsOf(12, 2), ticketsOf(12, 3)]).toEqual([1, 1, 2, 1, 2, 1, 2, 3]);
+    expect(ONCE_PER_TICKET).toEqual(['dinner']);
+  });
+
+  it('以前存的票种（没限餐段、没单定价、都能单买）：含几餐不是 0 的四段都含，晚餐每张票一顿', () => {
     const legacy = { name: '含餐门票', mealPeriods: [], mealPrices: {} };
     const lunch = DEFAULT_MEAL_PERIODS.find((p) => p.key === 'lunch')!;
     expect(lunch.sellAlone).toBe(true);
-    expect(mealCharge(lunch, legacy, 2, 1)).toEqual({ kind: 'included', price: 19900 });
-    expect(mealCharge(lunch, legacy, 2, 2)).toEqual({ kind: 'paid', price: 19900 });
-    expect(mealCharge(lunch, { ...legacy, name: '不含餐' }, 0, 0)).toEqual({ kind: 'paid', price: 19900 });
+    expect(mealCharge(lunch, legacy, q(2))).toEqual({ kind: 'included', price: 19900 });
+    expect(mealCharge(lunch, legacy, q(2, 1))).toEqual({ kind: 'included', price: 19900 });
+    expect(mealCharge(lunch, { ...legacy, name: '不含餐' }, q(0))).toEqual({ kind: 'paid', price: 19900 });
+    const dinnerDefault = DEFAULT_MEAL_PERIODS.find((p) => p.key === 'dinner')!;
+    expect(mealCharge(dinnerDefault, legacy, q(2, 1))).toEqual({ kind: 'paid', price: 29900 });
   });
 });
 
