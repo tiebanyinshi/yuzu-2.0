@@ -120,6 +120,20 @@ describe('台位的业态（店主 2026-12-10：台球、足球这些的数据�
     const t = await assign(id.T601!, fun.id);
     expect(t.body.error.code).toBe('SPACE_IS_TABLE');
   });
+
+  it('「客房 → 客房规则」保存时新设成台位的同样核对（店主 2026-12-10：两个入口也拦）；原来就是台位的不挡', async () => {
+    const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
+    const withTypes = (types: string[]) => ({ ...rules, businessTypes: [...new Set([...rules.businessTypes, ...types])] });
+    // 派对房还在房型「派对房」里
+    const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', { ...withTypes(['派对房']), leisureTypes: [...(rules.leisureTypes ?? []), '派对房'] });
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body.error.code).toBe('TABLE_TYPE_IN_CATEGORY');
+    expect(((await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules).leisureTypes).toEqual(['台球', '足球']);
+    // 只改别的、台位照旧：通过
+    const same = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', rules);
+    expect(same.status, JSON.stringify(same.body)).toBe(200);
+    expect((await admin()).tableTypes).toEqual(['台球', '足球']);
+  });
 });
 
 describe('改房号（空间编码，迁移 983）', () => {

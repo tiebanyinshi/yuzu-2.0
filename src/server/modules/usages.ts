@@ -54,6 +54,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { assertSpaceNotInMaintenance, closeRegistrationsOfVisits } from './room-state';
+import { assertNewTableTypes } from './table-types';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -121,10 +122,15 @@ async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
     deps.sql,
     'usage_rules',
     loadUsageRules,
-    (cur) => {
+    async (cur, tx) => {
       const pricing = next.pricing ?? cur.pricing;
       // 不再是开单即占用的业态，计费一起去掉
       const leisure = [...new Set(next.leisureTypes ?? cur.leisureTypes ?? [])].filter((t) => next.businessTypes.includes(t));
+      // 一种业态只能是房间或台位（店主 2026-12-10）：新设成台位的与房态房型树「台位」同一条核对
+      await assertNewTableTypes(
+        tx,
+        leisure.filter((t) => !(cur.leisureTypes ?? []).includes(t)),
+      );
       return {
         businessTypes: next.businessTypes,
         pricing: Object.fromEntries(Object.entries(pricing).filter(([t]) => next.businessTypes.includes(t))),

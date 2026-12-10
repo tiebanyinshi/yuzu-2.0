@@ -43,7 +43,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { erpOpAbandoned } from './erp-ops';
 import { businessDate } from './frontdesk';
 import { loadRoomFacts, statusOfFacts } from './room-center-core';
-import { lockCategories } from './room-center';
+import { lockCategories } from './table-types';
 import { lockLedger } from './spaces';
 import { loadUsageRules } from './usages';
 
@@ -210,9 +210,19 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }): Promise<P
   });
   // 新房间要推得出楼层
   const issues = [...parsed.issues];
+  // 一种业态只能是房间或台位（店主 2026-12-10，docs/CRM_ROOM_FLOW.md 第 22 节）：台位（PS5、台球……）不归房型，导入也不能把它按房号归进来
+  const tableTypes = new Set((await loadUsageRules(db)).leisureTypes ?? []);
   for (const r of rows) {
     const lost = r.rooms.filter((x) => x.state === 'new' && !x.floor).map((x) => x.code);
     if (lost.length) issues.push({ row: r.row, message: `新房间 ${lost.join('、')} 推不出楼层（按房号字母后第一位数字找楼层 L1、L2…），请先在「楼层与区域」里建好那一层` });
+    const tables = r.rooms.map((x) => ({ code: x.code, type: byCode.get(x.code)?.businessType ?? r.businessType })).filter((x) => tableTypes.has(x.type));
+    if (tables.length) {
+      const type = tables[0]!.type;
+      issues.push({
+        row: r.row,
+        message: `${tables.map((x) => x.code).join('、')} 是台位（「${type}」在休闲娱乐的台位里），台位不归房型：去掉这几个房号，或先在「房态房型 → 台位」里去掉「${type}」`,
+      });
+    }
   }
   const scopeTypes = categories.filter((c) => REPLACE_SOURCES.includes(c.source));
   const scopeIds = new Set(scopeTypes.map((c) => c.id));

@@ -20,6 +20,7 @@ import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { activePriceCatalog } from './price-catalog/index';
 import { lockLedger } from './spaces';
+import { assertNewTableTypes } from './table-types';
 import { loadUsageRules } from './usages';
 
 const MAX_NAME = 8;
@@ -109,6 +110,11 @@ export async function setupLeisure(deps: Deps, raw: unknown, ctx: OpContext): Pr
       if (!floor) throw notFound('楼层不存在，请刷新后重试');
       if (!floor.active) throw conflict('FLOOR_INACTIVE', `楼层 ${floor.code} 已停用`);
       const plan = await leisurePlan(tx);
+      // 一种业态只能是房间或台位（店主 2026-12-10）：新设成台位的不能还在房型里，与房态房型树「台位」同一条核对
+      await assertNewTableTypes(
+        tx,
+        input.types.map((t) => t.name).filter((n) => !(cur.leisureTypes ?? []).includes(n)),
+      );
       const next: UsageRules = { businessTypes: [...cur.businessTypes], pricing: { ...cur.pricing }, leisureTypes: [...(cur.leisureTypes ?? [])] };
       for (const t of input.types) {
         const row = plan.rows.find((r) => r.name === t.name);

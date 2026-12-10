@@ -15,7 +15,7 @@ import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import {
   categoryProblem,
-  DEFAULT_ROOM_CATEGORIES,
+  defaultCategoriesWithout,
   EMPTY_ROOM_COUNTS,
   MAX_CATEGORY_GROUP,
   MAX_CATEGORY_NAME,
@@ -54,7 +54,7 @@ import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { monthDayTime, readBookings } from './bookings';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
@@ -84,6 +84,7 @@ import {
 import { moveGuest } from './room-center-guest-move';
 import { loadRoomRules, roomsBoard } from './rooms';
 import { loadUsageRules, usageBoard } from './usages';
+import { lockCategories } from './table-types';
 import { effectiveOrderSwitches, ORDER_SWITCHES, type OrderSwitch, type RoomOrderSummary } from '@shared/room-orders';
 import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
@@ -107,9 +108,6 @@ async function loadCategories(db: Db): Promise<RoomCategory[]> {
 function categoryOfRoom<C extends Pick<RoomCategory, 'id' | 'businessTypes'>>(active: readonly C[], businessType: string, roomCategoryId: number | null): C | undefined {
   return (roomCategoryId === null ? undefined : active.find((x) => x.id === Number(roomCategoryId))) ?? active.find((x) => x.businessTypes.includes(businessType));
 }
-
-/** 房型的写入都串行（按门店一把锁）：同一种业态不会同时被两个在用的房型管上 */
-export const lockCategories = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${currentStoreId() === DEFAULT_STORE_ID ? 'room_categories' : `room_categories:${currentStoreId()}`}))`;
 
 export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> {
   const categories = await loadCategories(db);
@@ -325,7 +323,9 @@ async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<Room
     await lockCategories(tx);
     if ((await loadCategories(tx)).length > 0) throw conflict('CATEGORY_EXISTS', '已经有房型了，不用再按默认的建；要改直接改现有的');
     const at = ctx.at ?? new Date();
-    for (const d of DEFAULT_ROOM_CATEGORIES) {
+    // 一种业态只能是房间或台位（店主 2026-12-10）：已经设成台位的业态不进默认房型
+    const defaults = defaultCategoriesWithout((await loadUsageRules(tx)).leisureTypes ?? []);
+    for (const d of defaults) {
       await tx`
         INSERT INTO room_categories (name, source, business_types, sort_order, created_by, created_at, updated_by, updated_at)
         VALUES (${d.name}, ${d.source}, ${d.businessTypes}, ${d.sortOrder}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})`;
@@ -334,7 +334,7 @@ async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<Room
       staffId: ctx.actor.id,
       action: 'room_category',
       targetType: 'room_category',
-      detail: { change: 'defaults', names: DEFAULT_ROOM_CATEGORIES.map((d) => d.name) },
+      detail: { change: 'defaults', names: defaults.map((d) => d.name) },
       ip: ctx.ip,
     });
   });
