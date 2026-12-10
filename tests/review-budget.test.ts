@@ -53,7 +53,8 @@ const b = budgetModule as {
     draft?: boolean;
     pr?: number | null;
   }) => Rounds;
-  renderBudget: (input: { tier: Tier; rounds: Rounds; head: string; checklist?: string }) => string;
+  REVIEW_PAUSE: { since: string; reason: string } | null;
+  renderBudget: (input: { tier: Tier; rounds: Rounds; head: string; checklist?: string; pause?: { since: string; reason: string } | null }) => string;
   budgetFor: (input: {
     pull: { number?: number; draft?: boolean; head: { sha: string }; labels?: { name: string }[] };
     files: { path: string; additions?: number; deletions?: number; patch?: string | null }[];
@@ -451,6 +452,33 @@ describe('申请口令识别、权限隔离、全角防自触发与原 Codex 兼
     expect(body).toContain('＠agy review');
     expect(body).toContain('＠codex review');
     expect(body).not.toMatch(/(?<![\w.])@(?:codex|agy)\s+review\b/i);
+  });
+
+  it('审查暂停：名额评论写不申请、CI 全绿即可合并，不写怎么申请；已报的问题照旧提醒，可靠性清单照旧列', () => {
+    const tier = t.reviewTier([{ path: 'src/server/modules/dishes.ts', additions: 300 }]);
+    const pause = { since: '2026-12-10', reason: '审查额度用完' };
+    const none = b.countRounds({ comments: [], draft: false });
+    const body = b.renderBudget({ tier, rounds: none, head: SHA_A, pause, checklist: '#### 可靠性清单\n- R1' });
+    expect(body.startsWith(b.MARKER)).toBe(true);
+    expect(body).toContain('审查暂停（店主 2026-12-10：审查额度用完）');
+    expect(body).toContain('全绿就可以合并');
+    expect(body).toContain('可靠性清单');
+    expect(body).not.toContain('等结果');
+    expect(body).not.toContain('＠agy review');
+    expect(body).not.toMatch(/(?<![\w.])@(?:codex|agy)\s+review\b/i);
+    const found = b.countRounds({ comments: [agyComment({ sha: SHA_A, at: '2026-12-08T10:00:00Z', p1: 1 })] });
+    const withFindings = b.renderBudget({ tier, rounds: found, head: SHA_B, pause });
+    expect(withFindings).toContain('已经报出来的 P0/P1 照旧先修');
+    expect(withFindings).not.toContain('＠agy review');
+    // 不传 pause：照旧是名额的写法（恢复以后用）
+    expect(b.renderBudget({ tier, rounds: found, head: SHA_B })).toContain('＠agy review');
+  });
+
+  it('暂停开关与规则文档一致：REVIEW_PAUSE 开着时 AGENTS.md、docs/REVIEW.md 都写着审查暂停，关了两处都不该再写', () => {
+    const read = (rel: string) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8');
+    const paused = Boolean(b.REVIEW_PAUSE);
+    expect(read('AGENTS.md').includes('**审查暂停（')).toBe(paused);
+    expect(read('docs/REVIEW.md').includes('**审查暂停（')).toBe(paused);
   });
 
   it('原 Codex 机器人路径与 budgetFor 无回归', () => {

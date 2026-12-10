@@ -20,6 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { matchItems, renderMarkdown } from './reliability.mjs';
 import { describeTier, reviewTier } from './review-tier.mjs';
 
+/**
+ * 审查暂停（店主 2026-12-10：审查额度用完，「目前先不要申请审查，CI 过了就行」，docs/REVIEW.md 第 4 节第一条）。
+ * 不是 null 时名额评论改成写暂停：不申请、不等，CI 全绿即可合并；档位、已审过的、未决的安全发现与可靠性清单照旧列出来。
+ * 恢复：改回 null，并删掉 AGENTS.md「Review guidelines」与 docs/REVIEW.md 第 4 节的暂停条目（tests/review-budget.test.ts 核对两边一致）。
+ */
+export const REVIEW_PAUSE = { since: '2026-12-10', reason: '审查额度用完' };
+
 export const CODEX_BOT = 'chatgpt-codex-connector[bot]';
 export const MARKER = '<!-- yuzu-review-budget:v1 -->';
 export const AGY_MARKER = '<!-- yuzu-agy-review:v1 ';
@@ -146,12 +153,26 @@ export function countRounds({ reviews = [], comments = [], draft = false, pr = n
 }
 
 /** 名额评论的正文（纯函数）。故意不写半角的「@codex review」或「@agy review」：这条评论自己不能触发审查 */
-export function renderBudget({ tier, rounds, head, checklist = '' }) {
+export function renderBudget({ tier, rounds, head, checklist = '', pause = null }) {
   const remaining = Math.max(0, tier.rounds - rounds.used);
   const securityFindings = rounds.securityFindings ?? 0;
   const last = rounds.outcomes[rounds.outcomes.length - 1];
   const short = (sha) => (sha ? `\`${sha.slice(0, 7)}\`` : '`?`');
   const lines = [MARKER, '### 审查名额（自动维护，规则见 docs/REVIEW.md）', ''];
+  if (pause) {
+    // 暂停：不写怎么申请、不写「等结果」；已经报出来的照旧提醒
+    lines.push(
+      `**审查暂停（店主 ${pause.since}：${pause.reason}）**：另行通知前不申请 Codex / Antigravity 审查，也不等审查结果；最后一个提交上非草稿的「CI 结论」全绿就可以合并。PR 说明里写「审查暂停，未审」。`,
+      '',
+      `档位：**${tier.label}**（暂停前的名额 ${tier.rounds} 轮，仅供参考）`,
+      `依据：${tier.reasons.join('；')}`,
+    );
+    if (rounds.outcomes.length) lines.push(`已审：${rounds.outcomes.map((o) => `${short(o.sha)}${o.findings ? '（有问题）' : '（无问题）'}`).join(' → ')}`);
+    if (last?.findings) lines.push('', '已经报出来的 P0/P1 照旧先修，或回复那条评论写明为什么不是问题；修好不用申请复审。');
+    if (securityFindings > 0) lines.push('', `注意：最近一次安全审查仍有 **${securityFindings}** 项未决安全发现，合并前须修复或交店主裁决。`);
+    if (checklist) lines.push('', checklist);
+    return lines.join('\n');
+  }
   lines.push(`档位：**${tier.label}**（Codex / Antigravity 审查最多 ${tier.rounds} 轮，含开 PR 时那一次；硬上限 ${tier.maxRounds}）　已用 **${rounds.used}**　剩 **${remaining}**`);
   lines.push(`依据：${tier.reasons.join('；')}`);
   if (rounds.outcomes.length) lines.push(`已审：${rounds.outcomes.map((o) => `${short(o.sha)}${o.findings ? '（有问题）' : '（无问题）'}`).join(' → ')}`);
@@ -247,7 +268,7 @@ function main() {
     console.log(`${describeTier(b.tier)}\n已用 ${b.rounds.used} 轮，剩 ${b.remaining} 轮${b.rounds.pending || b.rounds.reservedNative ? '（有一轮正在审）' : ''}`);
   }
   if (!argv.includes('--post') || data.pull.state !== 'open') return;
-  const body = renderBudget({ tier: b.tier, rounds: b.rounds, head: b.head, checklist: renderMarkdown(matchItems(data.files)) });
+  const body = renderBudget({ tier: b.tier, rounds: b.rounds, head: b.head, checklist: renderMarkdown(matchItems(data.files)), pause: REVIEW_PAUSE });
   const mine = data.comments.find((c) => isBot(c.user) && (c.body ?? '').startsWith(MARKER));
   if (mine && mine.body === body) return console.log('名额评论没变');
   if (mine) gh(['api', '-X', 'PATCH', `repos/${repo}/issues/comments/${mine.id}`, '--input', '-'], JSON.stringify({ body }));

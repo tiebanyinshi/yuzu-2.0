@@ -20,6 +20,27 @@ describe('合并前核对', () => {
     expect(r[0]).toContain('落后');
   });
 
+  it('只落后机器人的版本号提交：放行（合并结果与 CI 测过的只差版本号）；混进别的提交、别的文件、别人写的、给不全的都不放行', () => {
+    const bump = (v: string, author = 'github-actions[bot]') => ({ message: `chore(release): v${v} [skip ci]\n\n基于通过全量 CI 的 main 提交…`, author });
+    const files = ['package-lock.json', 'package.json'];
+    expect(m.mergeBlockers({ pr: pr(), behindBy: 1, checkRuns: green, behind: { commits: [bump('8.4.72')], files } })).toEqual([]);
+    expect(m.mergeBlockers({ pr: pr(), behindBy: 2, checkRuns: green, behind: { commits: [bump('8.4.72'), bump('8.4.73')], files } })).toEqual([]);
+    const blocked = (behindBy: number, behind: unknown) => m.mergeBlockers({ pr: pr(), behindBy, checkRuns: green, behind }).join().includes('落后');
+    // 中间夹着别人的合并
+    expect(blocked(2, { commits: [bump('8.4.72'), { message: 'Merge pull request #1', author: 'someone' }], files: [...files, 'src/a.ts'] })).toBe(true);
+    // 提交信息像、但不是机器人写的
+    expect(blocked(1, { commits: [bump('8.4.72', 'someone')], files })).toBe(true);
+    // 机器人的提交改到了别的文件
+    expect(blocked(1, { commits: [bump('8.4.72')], files: [...files, 'src/a.ts'] })).toBe(true);
+    // 接口给的提交不全（落后 3 个只拿到 2 个）、没拿到文件
+    expect(blocked(3, { commits: [bump('8.4.72'), bump('8.4.73')], files })).toBe(true);
+    expect(blocked(1, { commits: [bump('8.4.72')], files: [] })).toBe(true);
+    // 提交信息不是版本号提交的写法
+    expect(blocked(1, { commits: [{ message: 'fix: chore(release): v8.4.72', author: 'github-actions[bot]' }], files })).toBe(true);
+    // 放行落后不等于放行别的：CI 没过照旧不合并
+    expect(m.mergeBlockers({ pr: pr(), behindBy: 1, checkRuns: [run('CI 结论（全量）', 'completed', 'failure')], behind: { commits: [bump('8.4.72')], files } }).join()).toContain('failure');
+  });
+
   it('草稿、已合并、已关闭的不合并', () => {
     expect(m.mergeBlockers({ pr: pr({ draft: true }), behindBy: 0, checkRuns: green }).join()).toContain('草稿');
     expect(m.mergeBlockers({ pr: pr({ state: 'closed', merged: true }), behindBy: 0, checkRuns: green }).join()).toContain('已合并');

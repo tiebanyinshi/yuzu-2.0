@@ -7,6 +7,8 @@
 //
 // 合并前核对（AGENTS.md「提交、PR 与评论」）：PR 开着、不是草稿；分支不落后 main（落后的先合 main，在合并结果上重跑 CI）；
 // 最后一个提交上「CI 结论」出了非草稿的结论（按改动挑选 / 全量）且通过。Codex 审查与店主的同意不归脚本管，照旧由会话自己确认。
+// 只落后机器人的版本号提交（`chore(release): vX.Y.Z`，只改 package.json / package-lock.json）的放行：合并结果与 CI 测过的只差
+// 版本号，为它再合一次 main、重跑一轮 CI 没有意义（2026-12-10，docs/MERGE_FLOW.md 第 2 节根因二、第 5 节第一期）。
 // 合并时把头提交的 SHA 一起交给 GitHub：核对之后分支又有新提交，GitHub 拒绝合并。
 
 import { execFileSync } from 'node:child_process';
@@ -23,12 +25,33 @@ export function ciVerdict(checkRuns) {
   return runs[0] ?? null;
 }
 
-/** 不能合并的原因；空数组表示可以合并 */
-export function mergeBlockers({ pr, behindBy, checkRuns }) {
+/** 机器人的版本号提交：release-tag.yml 写的 `chore(release): vX.Y.Z [skip ci]`，只改这两个文件的版本号 */
+const RELEASE_COMMIT_RE = /^chore\(release\): v\d+\.\d+\.\d+\b/;
+const RELEASE_BOT = 'github-actions[bot]';
+const VERSION_FILES = new Set(['package.json', 'package-lock.json']);
+
+/**
+ * 分支落后的那几个提交是不是全是机器人的版本号提交。
+ * behind = { commits: [{ message, author }], files: [路径] }：目标分支上比这个分支多出来的提交，与这些提交合起来改到的文件。
+ * 三样都要对上才算：提交一个不少（接口一次最多给 250 个，给不全的不算）、每个都是机器人写的版本号提交、改到的只有两个版本号文件。
+ */
+export function behindOnlyByVersionBumps(behindBy, behind) {
+  if (!(behindBy > 0) || !behind) return false;
+  const commits = behind.commits ?? [];
+  const files = behind.files ?? [];
+  if (commits.length !== behindBy) return false;
+  if (!commits.every((c) => c.author === RELEASE_BOT && RELEASE_COMMIT_RE.test(c.message ?? ''))) return false;
+  return files.length > 0 && files.every((f) => VERSION_FILES.has(f));
+}
+
+/** 不能合并的原因；空数组表示可以合并。behind 不传就是老规矩：落后一个提交也不合并 */
+export function mergeBlockers({ pr, behindBy, checkRuns, behind = null }) {
   const reasons = [];
   if (pr.state !== 'open' || pr.merged) reasons.push(`PR 不是开着的（${pr.merged ? '已合并' : pr.state}）`);
   if (pr.draft) reasons.push('PR 还是草稿：先改成待审，等完整 CI');
-  if (behindBy > 0) reasons.push(`分支落后 ${pr.base?.ref ?? 'main'} ${behindBy} 个提交：先合 main、推上去，在合并结果上等 CI`);
+  if (behindBy > 0 && !behindOnlyByVersionBumps(behindBy, behind)) {
+    reasons.push(`分支落后 ${pr.base?.ref ?? 'main'} ${behindBy} 个提交（不全是机器人的版本号提交）：先合 main、推上去，在合并结果上等 CI`);
+  }
   const v = ciVerdict(checkRuns);
   if (!v) reasons.push('最后一个提交上没有非草稿的「CI 结论」（按改动挑选 / 全量）');
   else if (v.status !== 'completed') reasons.push(`「${v.name}」还没出结论`);
@@ -55,13 +78,23 @@ async function main() {
     checkRuns.push(...res.check_runs);
     if (res.check_runs.length < 100) break;
   }
-  const reasons = mergeBlockers({ pr, behindBy: cmp.behind_by, checkRuns });
+  // 落后的话，看 main 上多出来的是哪些提交、改了哪些文件（反过来比一次）
+  let behind = null;
+  if (cmp.behind_by > 0) {
+    const rev = gh([`repos/${REPO}/compare/${head}...${pr.base.ref}`]);
+    behind = {
+      commits: (rev.commits ?? []).map((c) => ({ message: c.commit?.message ?? '', author: c.author?.login ?? '' })),
+      files: (rev.files ?? []).map((f) => f.filename),
+    };
+  }
+  const reasons = mergeBlockers({ pr, behindBy: cmp.behind_by, checkRuns, behind });
   if (reasons.length) {
     console.error(`✗ #${num}（${head.slice(0, 7)}）现在不能合并：\n${reasons.map((r) => `  · ${r}`).join('\n')}`);
     process.exit(1);
   }
   const v = ciVerdict(checkRuns);
-  console.log(`✓ #${num}（${head.slice(0, 7)}）不落后 ${pr.base.ref}，「${v.name}」通过`);
+  const sync = cmp.behind_by > 0 ? `只落后 ${pr.base.ref} ${cmp.behind_by} 个机器人的版本号提交（不用再合 ${pr.base.ref}）` : `不落后 ${pr.base.ref}`;
+  console.log(`✓ #${num}（${head.slice(0, 7)}）${sync}，「${v.name}」通过`);
   if (dry) return;
   const body = ['-X', 'PUT', `repos/${REPO}/pulls/${num}/merge`, '-f', 'merge_method=merge', '-f', `sha=${head}`];
   if (title) body.push('-f', `commit_title=${title}`);

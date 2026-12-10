@@ -14,7 +14,7 @@
 
 - **只写**：`miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`、`compose.mp.yaml`，以及小程序线自己的用例与文档（`tests/mp-*.test.ts`、`tests/gateway*.test.ts`、`e2e/mp-*`、`docs/MINIPROGRAM.md`、`docs/MP_*`、`docs/HANDOFF_MP*`、`docs/DEPLOY_GATEWAY.md`）。
 - **登记处只加挂接的几行**：`src/server/app.ts`、`src/shared/permissions.ts`、`src/client/App.tsx`、`src/server/lib/audit.ts`、`src/shared/admin.ts`、`src/server/config.ts`、`src/shared/types.ts`、`tests/helpers.ts`、`.env.example`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`，以及两份部署手册（`docs/DEPLOY_MAC_MINI.md`、`docs/DEPLOY_TEST_SERVER.md`）里小程序端口、网关的几段。登记处的文件不删、不改名。
-- **迁移**：只新加 `src/server/migrations/NNN_mp_<用途>.sql`，用之前先在 `docs/ROADMAP.md` 第 7 节写用途；小程序线预留 `170`–`179`。只建小程序线自己的表，只用外键引用会员、绑定等；已有的迁移一律不改。
+- **迁移**：只新加 `src/server/migrations/NNN_mp_<用途>.sql`，用之前先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号（店主 2026-12-10），再在 `docs/ROADMAP.md` 第 7 节写用途；小程序线预留 `170`–`179`。只建小程序线自己的表，只用外键引用会员、绑定等；已有的迁移一律不改。
 - **不改**：会员、钱包、券、结账、前台等核心，yuzu 的版本号（`package.json` 与锁文件），CI，`AGENTS.md`。要核心加能力，在主线开着的 PR（标题【主线】开头）上留言写清需求，由主线做。
 - `tests/mp-entries.test.ts`、`tests/mp-claim-coupon.test.ts` 名字像小程序线，其实是主线写给小程序线的入口（`src/server/modules/mp-entries.ts` 等）的用例，不改。
 - CI 的「线范围」检查会核对以上几条：范围外的文件检查不通过；登记处与新迁移列出来，由主线开发会话复核。
@@ -23,6 +23,7 @@
 
 - 从最新 `main` 拉 `gemini/<主题>` 分支（例如 `gemini/mp-ui-renderer`）；只推 `gemini/*`，不推 `main`、`claude/*`，不改写别人的分支历史。
 - 小程序线同时只开一个 PR：标题以【小程序线】开头，加「小程序线」标签，先开成草稿；PR 说明开头写这条线管哪些目录、报告第一行怎么写（`【小程序线·测试】→ 小程序线 · PR #<号> · <完整 SHA>`）。
+- **审查暂停（店主 2026-12-10：审查额度用完）**：另行通知前不申请 Codex / Antigravity 审查、不等审查结果，CI 全绿即可交店主；下一条恢复后再用（[`docs/REVIEW.md`](docs/REVIEW.md) 第 4 节第一条）。
 - 代码审查（店主 2026-12-02）：Codex 审查按档位最多 1 / 2 / 3 轮、硬上限 3，PR 上的「审查名额」评论写明还剩几轮；交 PR 前照 [`docs/REVIEW.md`](docs/REVIEW.md) 第 5 节跑测试计划（店主 2026-12-03 起不另开子代理自审），复审由自己照名额评论申请，名额用完不再申请。
 - 交店主之前：CI 全绿（含「线范围」）、Codex「小程序助手」在最新的完整 SHA 上验收通过、没有阻断项；然后改成待审。**不合并、不打标签**。
 - 这次交代的需求全部合并以后收尾（店主 2026-12-10，[`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节）：不再重新拉分支、不开新的草稿 PR；留下的事开 Issue，结束这次会话，删掉分支与本机的工作树。测 `main` 的报告没有开着的 PR 可发时开 Issue。
