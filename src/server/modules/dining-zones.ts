@@ -137,9 +137,13 @@ async function updateZone(deps: Deps, id: number, raw: unknown, ctx: OpContext) 
       if (dup) throw conflict('ZONE_NAME_TAKEN', `已有分区「${z0.name}」`);
       const [printerTaken] = await tx<{ area: string }[]>`SELECT area FROM kitchen_area_printers WHERE store_id = ${store} AND area = ${z0.name}`;
       if (printerTaken) throw conflict('ZONE_NAME_TAKEN', `「${z0.name}」在传菜方案里配过区域打印机，请先在「传菜单」里去掉再改名`);
-      // 桌台（这家店用旧名的）一起改：桌台 → 传菜方案 → 区域打印机
+      // 桌台（这家店用旧名的）一起改：桌台 → 传菜方案 → 区域打印机。
+      // 先按编号升序锁住这些桌台再改（与结账、合并锁桌台同一个顺序，不让 UPDATE 按扫描顺序一次锁几行）
       const tables = await tx<{ id: number }[]>`
-        UPDATE dining_tables SET area = ${z0.name}, updated_at = now() WHERE store_id = ${store} AND area = ${cur.name} RETURNING id`;
+        SELECT id FROM dining_tables WHERE store_id = ${store} AND area = ${cur.name} ORDER BY id FOR UPDATE`;
+      if (tables.length) {
+        await tx`UPDATE dining_tables SET area = ${z0.name}, updated_at = now() WHERE id IN ${tx(tables.map((t) => t.id))}`;
+      }
       moved = tables.length;
       const printers = await tx<{ area: string }[]>`SELECT area FROM kitchen_area_printers WHERE store_id = ${store} AND area = ${cur.name}`;
       if (printers.length) {
