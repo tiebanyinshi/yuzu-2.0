@@ -5,7 +5,8 @@
 //   · 自动判定（auto）：入场选的票种勾了「参与自动判定」、不是免票，而且这次来访没有按老规矩（included / paid）在入口收过餐的；
 //   · 随门票结的餐：进餐登记 kind = ticket、那一行没作废的；
 //   · 只补不退（floor）：团队预订来的（同行组按团队预订建的），或登记了抵门票的团购券（收款前登记着的）；
-//   · 畅玩券（2026-12-10，WQ4–WQ6，docs/PLAY_PASS.md）：规则生效时读每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（play-pass-data.ts）。
+//   · 畅玩券（2026-12-10，WQ4–WQ6，docs/PLAY_PASS.md）：规则生效时读每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（play-pass-data.ts）；
+//     不生效时只读已随门票结（折成 0）的那几行，照价收进随票娱乐费（2026-12-11）。
 
 import { isFreeTicket, ticketWindowOf, type TicketHours, type TicketWindow } from '@shared/checkout';
 import type { MealPeriodKey } from '@shared/dining-meals';
@@ -48,7 +49,7 @@ export interface TicketPickContext {
   meals: Map<number, { period: MealPeriodKey; at: Date; kind: string }[]>;
   floor: Set<number>;
   timeZone: string;
-  /** 畅玩券：券价与自动换（规则不生效为 null）、每位客人的娱乐 / 新生乐园 / 单独买的 */
+  /** 畅玩券：券价与自动换（规则不生效为 null）、每位客人的娱乐 / 新生乐园 / 单独买的（规则不生效时只有已随门票结的那几行，带 off） */
   playPass: Pick<PickPlayPass, 'price' | 'autoSwap'> | null;
   play: Map<number, PlayActivity>;
 }
@@ -149,8 +150,18 @@ export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date,
     floor: ctx.floor.has(Number(v.id)),
     meals: (ctx.meals.get(Number(v.id)) ?? []).filter((m) => m.kind === 'ticket').map((m) => ({ period: m.period, at: m.at })),
     periods: ctx.periods,
-    playPass: ctx.playPass ? { ...ctx.playPass, ...(ctx.play.get(Number(v.id)) ?? { leisure: [], parks: [], manual: [] }) } : null,
+    playPass: playPassOf(ctx, Number(v.id)),
   });
+}
+
+/**
+ * 这位客人的畅玩券输入：规则生效的给券价与明细；不生效、但还有规则开着时随门票结（折成 0）的那几行的，照价收（off）；
+ * 都没有的为 null（与原来一样）
+ */
+function playPassOf(ctx: TicketPickContext, visitId: number): PickPlayPass | null {
+  const play = ctx.play.get(visitId);
+  if (ctx.playPass) return { ...ctx.playPass, ...(play ?? { leisure: [], parks: [], manual: [] }) };
+  return play?.off ? { price: 0, autoSwap: false, ...play } : null;
 }
 
 /** 页面看的定票：每张票、为什么、随票餐费，再降一档以后的合计（只按一档算的为 null） */
