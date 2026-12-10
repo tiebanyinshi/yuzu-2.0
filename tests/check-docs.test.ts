@@ -3,21 +3,23 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型声明
 import * as docsCheck from '../scripts/check-docs.mjs';
 
-const { AGENTS_BUDGET_BYTES, INDEX_END, INDEX_START, buildIndex, checkDocs, classifyDoc, devProfile, docRefs, docTitle, patternToRegExp, relativeLinks, replaceIndex, resolveLink } = docsCheck as {
-  AGENTS_BUDGET_BYTES: number;
-  INDEX_END: string;
-  INDEX_START: string;
-  buildIndex: (docs: { rel: string; title: string }[]) => string;
-  checkDocs: (files: string[], read: (path: string) => string | null) => { problems: string[]; docs: { rel: string; title: string }[]; wantedReadme: string | null };
-  classifyDoc: (rel: string) => string;
-  devProfile: (agents: string) => Record<string, string[]> | null;
-  docRefs: (text: string) => string[];
-  docTitle: (markdown: string) => string | null;
-  patternToRegExp: (pattern: string) => RegExp;
-  relativeLinks: (markdown: string) => { line: number; target: string }[];
-  replaceIndex: (readme: string, index: string) => string | null;
-  resolveLink: (fromFile: string, target: string) => string | null;
-};
+const { AGENTS_BUDGET_BYTES, INDEX_END, INDEX_START, buildIndex, checkDocs, classifyDoc, inIndex, devProfile, docRefs, docTitle, patternToRegExp, relativeLinks, replaceIndex, resolveLink } =
+  docsCheck as {
+    AGENTS_BUDGET_BYTES: number;
+    INDEX_END: string;
+    INDEX_START: string;
+    buildIndex: (docs: { rel: string; title: string }[]) => string;
+    inIndex: (rel: string) => boolean;
+    checkDocs: (files: string[], read: (path: string) => string | null) => { problems: string[]; docs: { rel: string; title: string }[]; wantedReadme: string | null };
+    classifyDoc: (rel: string) => string;
+    devProfile: (agents: string) => Record<string, string[]> | null;
+    docRefs: (text: string) => string[];
+    docTitle: (markdown: string) => string | null;
+    patternToRegExp: (pattern: string) => RegExp;
+    relativeLinks: (markdown: string) => { line: number; target: string }[];
+    replaceIndex: (readme: string, index: string) => string | null;
+    resolveLink: (fromFile: string, target: string) => string | null;
+  };
 
 const PROFILE = [
   '## 快测、门禁与高风险目录（oil-dev）',
@@ -135,6 +137,26 @@ describe('文档检查', () => {
         .filter((l) => l.startsWith('- '))
         .map((l) => /`([^`]+)`/.exec(l)![1]),
     ).toEqual(['LOCKING.md', 'TESTING.md', 'APPLE.md', 'ZEBRA.md']);
+  });
+
+  it('发版记录不逐份列进索引：新加一份发版记录不用改 docs/README.md（两个 PR 各加一行就冲突，docs/MERGE_FLOW.md 第 3.3 节）', () => {
+    expect(['releases/README.md', 'releases/pr-375.md', 'releases/v8.3.15.md', 'TESTING.md', 'changelog/CHANGELOG-8.0.md'].map(inIndex)).toEqual([true, false, false, true, true]);
+    const index = buildIndex([
+      { rel: 'releases/README.md', title: '发版记录' },
+      { rel: 'releases/pr-375.md', title: '#375 · 多会话协作' },
+      { rel: 'releases/v8.3.15.md', title: 'v8.3.15' },
+    ]);
+    expect(index).toContain('releases/README.md');
+    expect(index).not.toContain('pr-375');
+    expect(index).not.toContain('v8.3.15');
+    // 整个检查：多一份发版记录，索引不变、不报「索引不是最新的」；没写一级标题照旧报
+    const before = checkDocs(repo().list, repo().read);
+    const more = repo({ 'docs/releases/pr-999.md': '# #999 · 新的一份\n' });
+    const after = checkDocs(more.list, more.read);
+    expect(after.problems).toEqual(before.problems);
+    expect(after.wantedReadme).toBe(before.wantedReadme);
+    const untitled = repo({ 'docs/releases/pr-998.md': '没有标题\n' });
+    expect(checkDocs(untitled.list, untitled.read).problems.some((p) => p.includes('没有一级标题'))).toBe(true);
   });
 
   it('开发约定小节：缺了报出来；高风险、禁改的路径匹配不到文件报出来', () => {
