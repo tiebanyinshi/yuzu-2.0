@@ -149,8 +149,7 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
   test('按批次对账：供应商改成按批次后，采购勾选收货单登记已对账；记录里可以撤销', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     // 供应商档案：S003 改成「按批次」对账
-    await page.goto('/inventory/master');
-    await page.getByRole('radio', { name: '供应商' }).click();
+    await page.goto('/erp/info/suppliers');
     await page.getByRole('button', { name: /S003/ }).click();
     const supDialog = page.getByRole('dialog', { name: /编辑供应商/ });
     await supDialog.getByRole('radio', { name: '按批次' }).click();

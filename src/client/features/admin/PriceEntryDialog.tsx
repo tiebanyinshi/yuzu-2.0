@@ -292,10 +292,14 @@ export function PriceEntryDialog({
             </Field>
           </>
         )}
+        {/* 项目编码（2026-12-09《ERP 供应链模块优化》需求 11）：系统生成，改名、改价都不变，这里只看不改 */}
+        <Field label="项目编码" htmlFor="pe-item-code" hint={creating ? '保存后按板块自动生成' : '系统生成，改名、改价都不变'}>
+          <Input id="pe-item-code" value={creating ? '' : (entry?.itemCode ?? '')} placeholder={creating ? '自动生成' : '—'} readOnly disabled data-testid="price-entry-item-code" />
+        </Field>
         <Field label="名称" htmlFor="pe-name">
           <Input id="pe-name" data-autofocus value={form.name} maxLength={48} onChange={(e) => set('name', e.target.value)} data-testid="price-entry-name" />
         </Field>
-        <Field label="编号" htmlFor="pe-code" hint="表格里的原始编号，可不填">
+        <Field label="原始编号" htmlFor="pe-code" hint="表格里的原始编号，可不填；与项目编码无关">
           <Input id="pe-code" value={form.code} maxLength={12} onChange={(e) => set('code', e.target.value)} />
         </Field>
         {sections.length > 0 ? (

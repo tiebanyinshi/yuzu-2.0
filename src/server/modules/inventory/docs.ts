@@ -127,6 +127,8 @@ const Header = {
   docDate: docDateSchema,
   note: note(200),
 };
+/** 盘点库位的长度上限（物料档案的库位最多 20 个字，留余量） */
+const COUNT_LOCATION_MAX = 40;
 /** 期初、耗用、报损、盘点动哪个仓（v0.7.11 两级库存；不填是总仓） */
 const WarehouseField = { warehouseId: id.default(CENTRAL_WAREHOUSE_ID) };
 
@@ -146,6 +148,11 @@ const DocBody = z.discriminatedUnion('docType', [
     departmentId: id.nullable().default(null),
     /** 库管入库（8.1.9，docs/ERP_V819.md 第 3 节，KR1）：不选采购单，其余与按采购单收货一样 */
     direct: z.boolean().default(false),
+    /**
+     * 入库仓库（店主 2026-12-09《ERP 供应链模块优化》需求 3，docs/ERP_SUPPLY_1209.md 第 8 节）：不是急采的收货可以选进哪个仓——
+     * 总仓或在用的部门小仓；不传（升级前的页面、台账导入）是总仓。急采照旧进给哪个部门买的那个小仓，不能另选
+     */
+    warehouseId: id.nullable().default(null),
     /** 到货日期（8.3.12 FR-06，迁移 789）：选填，与入库日期（docDate）分开记，不能晚于入库日期 */
     arrivedOn: docDateSchema.nullable().default(null),
     /**
@@ -168,7 +175,21 @@ const DocBody = z.discriminatedUnion('docType', [
     lines: lines(QtyLine),
   }),
   z.object({ docType: z.literal('damage'), ...Header, ...WarehouseField, note: z.string().trim().min(2, '请填写报损原因').max(200), lines: lines(QtyLine) }),
-  z.object({ docType: z.literal('count'), ...Header, ...WarehouseField, lines: lines(CountLine) }),
+  z.object({
+    docType: z.literal('count'),
+    ...Header,
+    ...WarehouseField,
+    /**
+     * 这次盘哪些库位（店主 2026-12-09《ERP 供应链模块优化》需求 8，docs/ERP_SUPPLY_1209.md 第 11 节）：物料档案的「库位」文字，
+     * 空字符串 = 没填库位的物料；不传或空数组 = 全部库位。只有总仓有库位；每一行的物料要在选的库位里（不串库位）
+     */
+    locations: z
+      .array(z.string().trim().max(COUNT_LOCATION_MAX, `库位最多 ${COUNT_LOCATION_MAX} 个字`))
+      .max(50, '一次最多选 50 个库位')
+      .default([])
+      .transform((ls) => [...new Set(ls)].sort()),
+    lines: lines(CountLine),
+  }),
   z.object({ docType: z.literal('supplier_return'), ...Header, note: z.string().trim().min(2, '请填写退货原因').max(200), sourceDocId: id, lines: lines(SourceLine) }),
 ]);
 export type DocBodyInput = z.input<typeof DocBody>;
@@ -237,8 +258,9 @@ export interface WarehouseRef {
  * 部门小仓：本部门的部门申购（期初、耗用、报损、盘点、退供应商），财务成本岗可给任何部门盘点、登记耗用；店主不限。
  * 急采（进部门小仓的收货）8.0.1 起收拢到采购（采购组整改 05，CG05）：只有「编制与提交采购单」的（与店主）能登记，部门、仓库都不能。
  */
-export async function assertCanOperate(db: Db, actor: Actor, type: InvDocType, wh: WarehouseRef | null) {
-  const central = !wh || wh.kind === 'central' || type === 'issue' || type === 'issue_return';
+export async function assertCanOperate(db: Db, actor: Actor, type: InvDocType, wh: WarehouseRef | null, urgent?: boolean) {
+  // 收货进部门小仓但不是急采（2026-12-09 需求 3：库管收货时选了部门小仓）：与进总仓的收货一样要「物资经办」
+  const central = !wh || wh.kind === 'central' || type === 'issue' || type === 'issue_return' || (type === 'receipt' && urgent === false);
   if (central) {
     if (!can(actor, OPERATE_PERMISSION[type])) throw forbidden(`当前账号没有「${INV_DOC_META[type].title}」的职责`);
     return;
@@ -261,6 +283,23 @@ export async function warehouseRef(db: Db, warehouseId: number | null): Promise<
   return w;
 }
 
+/**
+ * 收货可以进的仓（2026-12-09 需求 3）：总仓或在用的部门小仓。门店主仓（第二家店）不收供应商的货，走门店间调拨（8.0.22）；
+ * 停用的部门小仓不能再进货
+ */
+async function receiptWarehouse(db: Db, warehouseId: number): Promise<WarehouseRef> {
+  const w = await warehouseRef(db, warehouseId);
+  if (w!.kind === 'store_main') throw unprocessable('RECEIPT_WAREHOUSE_INVALID', `${w!.name}不收供应商的货，请用门店间调拨`);
+  if (!w!.active) throw unprocessable('RECEIPT_WAREHOUSE_INVALID', `${w!.name}已停用，不能入库`);
+  return w!;
+}
+
+/** 盘点单记下的库位（别的单据是空数组） */
+const countLocationsOf = (body: z.infer<typeof DocBody>): string[] => (body.docType === 'count' ? body.locations : []);
+
+/** 收货是不是急采（别的单据不看这一项） */
+const urgentOf = (body: z.infer<typeof DocBody>) => (body.docType === 'receipt' ? body.urgent : undefined);
+
 /** 新建、编辑时按输入算这张单动的仓 */
 async function warehouseOfBody(db: Db, body: z.infer<typeof DocBody>): Promise<WarehouseRef | null> {
   switch (body.docType) {
@@ -270,10 +309,11 @@ async function warehouseOfBody(db: Db, body: z.infer<typeof DocBody>): Promise<W
     case 'count':
       return warehouseRef(db, body.warehouseId);
     case 'receipt': {
-      if (!body.urgent) return warehouseRef(db, CENTRAL_WAREHOUSE_ID);
+      if (!body.urgent) return receiptWarehouse(db, body.warehouseId ?? CENTRAL_WAREHOUSE_ID);
       if (!body.departmentId) throw badRequest('急采要选是哪个部门买的');
       const w = await departmentWarehouse(db, body.departmentId);
       if (!w) throw unprocessable('WAREHOUSE_NOT_FOUND', '这个部门还没有小仓，请刷新后重试');
+      if (body.warehouseId !== null && body.warehouseId !== w.id) throw badRequest('急采进给哪个部门买的那个小仓，不能另选仓库');
       return warehouseRef(db, w.id);
     }
     case 'issue': {
@@ -319,7 +359,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
   const [d] = await db<(InvDoc & Record<string, unknown>)[]>`
     SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.arrived_on::text AS arrived_on, d.handler, d.note, d.amount_cents, d.no_po, d.is_synthetic, d.created_by,
            d.created_at, d.submitted_at, d.confirmed_at, d.returned_reason, d.voided_at, d.void_reason,
-           d.warehouse_id, d.urgent, d.urgent_cap_cents, d.urgent_approved_at, d.use_purpose, d.direct, d.import_id,
+           d.warehouse_id, d.urgent, d.urgent_cap_cents, d.urgent_approved_at, d.use_purpose, d.direct, d.import_id, d.count_locations,
            CASE WHEN uh.id IS NULL THEN NULL ELSE json_build_object('id', uh.id, 'name', uh.display_name) END AS use_handler,
            CASE WHEN w.id IS NULL THEN NULL ELSE json_build_object('id', w.id, 'name', ${WAREHOUSE_NAME_SQL(db)}, 'kind', w.kind) END AS warehouse,
            CASE WHEN ca.id IS NULL THEN NULL ELSE json_build_object('id', ca.id, 'name', ca.display_name) END AS co_acceptor,
@@ -653,6 +693,29 @@ function expiryOf(m: MaterialInfo, l: { batchNo: string | null; producedOn: stri
   return { batchNo: l.batchNo || null, producedOn: l.producedOn, expiresOn };
 }
 
+/**
+ * 盘点库位（2026-12-09 需求 8）：选了库位的，每一行的物料要在这几个库位里（按物料档案现在的库位，空 = 没填库位），列出不在的行、整单不保存。
+ * 只有总仓的物料有库位（档案的库位是总仓的），部门小仓的盘点只能盘全部。盘点差异、盈亏的算法不变
+ */
+async function assertCountLocations(db: Db, locations: string[], wh: WarehouseRef | null, lines: readonly { materialId: number }[]) {
+  if (locations.length === 0) return;
+  if (wh && wh.kind !== 'central') throw badRequest('部门小仓的物料没有库位，盘点范围只能是全部');
+  const want = new Set(locations);
+  const rows = await db<{ id: number; name: string; location: string }[]>`
+    SELECT id, name, location FROM materials WHERE id IN ${db([...new Set(lines.map((l) => l.materialId))])}`;
+  const byId = new Map(rows.map((r) => [Number(r.id), r]));
+  const problems = lines.flatMap((l, i) => {
+    const m = byId.get(l.materialId);
+    const loc = (m?.location ?? '').trim();
+    return m && !want.has(loc) ? [{ row: i + 1, message: `「${m.name}」的库位是${loc ? `「${loc}」` : '空的'}，不在这次盘点的库位里` }] : [];
+  });
+  if (problems.length > 0) {
+    throw unprocessable('COUNT_LOCATION_MISMATCH', `第 ${problems.map((p) => p.row).join('、')} 行不在这次盘点的库位里，整单没有保存：${problems.map((p) => p.message).join('；')}`, {
+      rows: problems.map((p) => p.row),
+    });
+  }
+}
+
 async function loadMaterials(db: Db, ids: number[]): Promise<Map<number, MaterialInfo>> {
   const unique = [...new Set(ids)];
   const rows = unique.length
@@ -887,6 +950,7 @@ async function prepare(
         body.lines.map((l) => l.materialId),
       );
       if (wh?.kind === 'department') assertNoCounterUse(mats, 'dept');
+      await assertCountLocations(db, body.locations, wh, body.lines);
       // 账面按盘点的仓：总仓在物料上，部门小仓在 warehouse_stock（v0.7.11）
       if (wh && wh.kind === 'department') {
         const dept = await deptBalances(
@@ -1596,12 +1660,12 @@ async function insertDocRow(
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO inv_docs (doc_no, doc_type, status, doc_date, supplier_id, purchase_order_id, department_id, handler,
                           source_doc_id, note, amount_cents, no_po, price_basis, warehouse_id, urgent, urgent_cap_cents,
-                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id, arrived_on)
+                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id, arrived_on, count_locations)
     VALUES (${o.docNo}, ${body.docType}, 'draft', ${body.docDate}, ${prepared.supplierId}, ${prepared.purchaseOrderId},
             ${prepared.departmentId}, ${prepared.handler}, ${prepared.sourceDocId}, ${body.note}, ${prepared.amountCents},
             ${prepared.noPo}, ${prepared.priceBasis}, ${prepared.warehouseId}, ${prepared.urgent}, ${prepared.urgentCapCents},
             ${prepared.coAcceptorId}, ${prepared.usePurpose}, ${prepared.useHandlerId}, ${o.clientKey}, ${o.staffId}, ${prepared.direct}, ${o.importId},
-            ${o.ledgerImportId ?? null}, ${body.docType === 'receipt' ? body.arrivedOn : null})
+            ${o.ledgerImportId ?? null}, ${body.docType === 'receipt' ? body.arrivedOn : null}, ${countLocationsOf(body)}::text[])
     RETURNING id`;
   return Number(row!.id);
 }
@@ -1617,7 +1681,7 @@ export async function createImportedReceipt(tx: Tx, deps: Deps, raw: DocBodyInpu
   const body = parse(DocBody, raw);
   if (body.docType !== 'receipt' || !body.direct) throw badRequest('台账导入只生成库管入库');
   const wh = await warehouseOfBody(tx, body);
-  await assertCanOperate(tx, actor, body.docType, wh);
+  await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
   const prepared = await prepare(tx, deps, body, null, wh, actor);
   const newId = await insertDocRow(tx, body, prepared, { docNo: o.docNo, clientKey: randomUUID(), staffId: actor.id, importId: o.importId });
   await insertLines(tx, newId, prepared.lines);
@@ -1640,7 +1704,7 @@ export async function createLedgerDoc(tx: Tx, deps: Deps, raw: DocBodyInput, act
   const body = parse(DocBody, raw);
   if (!((body.docType === 'receipt' && body.direct) || body.docType === 'issue')) throw badRequest('出入库台账导入只生成库管入库与部门领料');
   const wh = await warehouseOfBody(tx, body);
-  await assertCanOperate(tx, actor, body.docType, wh);
+  await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
   const prepared = await prepare(tx, deps, body, null, wh, actor);
   const newId = await insertDocRow(tx, body, prepared, { docNo: o.docNo, clientKey: randomUUID(), staffId: actor.id, importId: null, ledgerImportId: o.ledgerImportId });
   await insertLines(tx, newId, prepared.lines);
@@ -1703,6 +1767,10 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
     ...(receipt && !body.direct ? { direct: undefined } : {}),
     ...(receipt && body.arrivedOn === null ? { arrivedOn: undefined } : {}),
     ...(receipt && !body.photoImageIds?.length ? { photoImageIds: undefined } : {}),
+    // 入库仓库（2026-12-09 需求 3）不选（总仓）时不进摘要：升级前的请求没有这一项
+    ...(receipt && body.warehouseId === null ? { warehouseId: undefined } : {}),
+    // 盘点库位（2026-12-09 需求 8）没选（全部库位）时不进摘要：升级前的请求没有这一项
+    ...(body.docType === 'count' && body.locations.length === 0 ? { locations: undefined } : {}),
     action: meta.action,
     approveNow: meta.approveNow,
   };
@@ -1731,7 +1799,7 @@ export function docRequestHashesOf(raw: unknown) {
 
 async function insertNewDoc(tx: Tx, deps: Deps, body: z.infer<typeof DocBody>, clientKey: string, requestHash: string, actor: Actor, ip?: string) {
   const wh = await warehouseOfBody(tx, body);
-  await assertCanOperate(tx, actor, body.docType, wh);
+  await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
   const prepared = await prepare(tx, deps, body, null, wh, actor);
   const meta2 = INV_DOC_META[body.docType];
   const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
@@ -1750,7 +1818,7 @@ async function insertNewDoc(tx: Tx, deps: Deps, body: z.infer<typeof DocBody>, c
 export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, ip?: string): Promise<{ doc: InvDoc; replayed: boolean }> {
   const meta = parse(CreateInput, raw);
   const body = parse(DocBody, raw);
-  await assertCanOperate(deps.sql, actor, body.docType, await warehouseOfBody(deps.sql, body));
+  await assertCanOperate(deps.sql, actor, body.docType, await warehouseOfBody(deps.sql, body), urgentOf(body));
   if (meta.approveNow && !can(actor, 'inventory.approve')) throw forbidden('当前账号不能确认这类单据，请提交给负责人');
   const { requestHash, legacy826Hash } = docRequestHashes(body, meta);
   const findExisting = async (db: Db) => {
@@ -1800,9 +1868,9 @@ export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & {
     const doc = await lockDoc(tx, docId);
     if (doc.docType !== body.docType) throw badRequest('不能更改单据类型');
     // 原单的仓与改后的仓都要有权限（不能借改单把单据挪到别的部门小仓）
-    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId));
+    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId), doc.urgent);
     const wh = await warehouseOfBody(tx, body);
-    await assertCanOperate(tx, actor, body.docType, wh);
+    await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
     if (doc.status !== 'draft' && doc.status !== 'returned') throw conflict('INVALID_STATE', '只有草稿或退回修改的单据可以编辑');
     if (body.docType === 'receipt') {
       const [cur] = await tx<{ direct: boolean }[]>`SELECT direct FROM inv_docs WHERE id = ${docId}`;
@@ -1819,7 +1887,8 @@ export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & {
              note = ${body.note}, amount_cents = ${prepared.amountCents}, no_po = ${prepared.noPo}, price_basis = ${prepared.priceBasis},
              warehouse_id = ${prepared.warehouseId}, urgent = ${prepared.urgent}, urgent_cap_cents = ${prepared.urgentCapCents},
              co_acceptor_id = ${prepared.coAcceptorId}, use_purpose = ${prepared.usePurpose}, use_handler_id = ${prepared.useHandlerId},
-             direct = ${prepared.direct}, arrived_on = ${body.docType === 'receipt' ? body.arrivedOn : null}, updated_at = now()
+             direct = ${prepared.direct}, arrived_on = ${body.docType === 'receipt' ? body.arrivedOn : null},
+             count_locations = ${countLocationsOf(body)}::text[], updated_at = now()
       WHERE id = ${docId}`;
     await insertLines(tx, docId, prepared.lines);
     if (body.docType === 'receipt') await attachReceiptPhotos(tx, docId, body.photoImageIds, actor);
@@ -1832,7 +1901,7 @@ export async function submitDoc(deps: Deps, docId: number, actor: Actor, approve
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const doc = await lockDoc(tx, docId);
-    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId));
+    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId), doc.urgent);
     await submitLocked(tx, doc, actor, approveNow, deps.config.timezone);
   });
   return getDoc(deps.sql, docId, deps.config.timezone);
@@ -2044,7 +2113,7 @@ export async function voidDoc(deps: Deps, docId: number, raw: unknown, actor: Ac
 export async function refreshCountBook(deps: Deps, docId: number, actor: Actor) {
   await deps.sql.begin(async (tx) => {
     const doc = await lockDoc(tx, docId);
-    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId));
+    await assertCanOperate(tx, actor, doc.docType, await warehouseRef(tx, doc.warehouseId), doc.urgent);
     if (doc.docType !== 'count') throw badRequest('只有盘点单需要核对账面');
     if (doc.status !== 'draft' && doc.status !== 'returned') throw conflict('INVALID_STATE', '待确认的盘点单请由负责人退回后再重新核对');
     const whId = doc.warehouseId ?? CENTRAL_WAREHOUSE_ID;
@@ -2141,8 +2210,8 @@ export function registerDocRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const docId = (req: FastifyRequest) => parse(idParam, req.params).id;
   const typeOf = async (id: number) => {
-    const [row] = await sql<{ docType: InvDocType; createdBy: number; warehouseId: number | null }[]>`
-      SELECT doc_type, created_by, warehouse_id FROM inv_docs WHERE id = ${id}`;
+    const [row] = await sql<{ docType: InvDocType; createdBy: number; warehouseId: number | null; urgent: boolean }[]>`
+      SELECT doc_type, created_by, warehouse_id, urgent FROM inv_docs WHERE id = ${id}`;
     if (!row) throw notFound('单据不存在');
     return row;
   };
@@ -2180,7 +2249,7 @@ export function registerDocRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/inventory/docs/:id/cancel', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const id = docId(req);
     const row = await typeOf(id);
-    await assertCanOperate(sql, req.actor, row.docType, await warehouseRef(sql, row.warehouseId));
+    await assertCanOperate(sql, req.actor, row.docType, await warehouseRef(sql, row.warehouseId), row.urgent);
     return cancelDoc(deps, id, req.body, req.actor);
   });
   // #21：库存冲销由仓库或财务成本岗操作，只限当月（v0.7.11）

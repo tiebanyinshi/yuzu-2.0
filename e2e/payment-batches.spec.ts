@@ -31,8 +31,8 @@ test.describe('8.0.21 批量付款', () => {
     const code = `BK${stamp}`;
     const created = await page.request.post('/api/inventory/suppliers', { data: { code, name: `批量付款验收${stamp}` } });
     expect(created.ok(), await created.text()).toBe(true);
-    await page.goto('/inventory/master');
-    await page.getByRole('radiogroup', { name: '档案' }).getByRole('radio', { name: '供应商' }).click();
+    // 2026-12-09 起供应商档案在「信息管理」
+    await page.goto('/erp/info/suppliers');
     await page
       .getByRole('button')
       .filter({ hasText: `批量付款验收${stamp}` })
@@ -65,8 +65,7 @@ test.describe('8.0.21 批量付款', () => {
     await login(payerPage, 'qianfen');
     const changed = await payerPage.request.put(`/api/inventory/suppliers/${sid}/bank`, { data: { bankPayee: `批量付款验收${stamp}`, bankName: '建设银行验收支行', bankAccount: '6227000033334444' } });
     expect(changed.ok(), await changed.text()).toBe(true);
-    await payerPage.goto('/inventory/master');
-    await payerPage.getByRole('radiogroup', { name: '档案' }).getByRole('radio', { name: '供应商' }).click();
+    await payerPage.goto('/erp/info/suppliers');
     await payerPage
       .getByRole('button')
       .filter({ hasText: `批量付款验收${stamp}` })
@@ -76,7 +75,6 @@ test.describe('8.0.21 批量付款', () => {
     await expect(payerPage.getByText('改的人自己不能复核')).toBeVisible();
     await payer.close();
     await page.reload();
-    await page.getByRole('radiogroup', { name: '档案' }).getByRole('radio', { name: '供应商' }).click();
     await page
       .getByRole('button')
       .filter({ hasText: `批量付款验收${stamp}` })

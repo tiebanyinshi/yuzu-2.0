@@ -334,7 +334,8 @@ test.describe('补货方式（迁移 161）', () => {
     await modes.getByRole('radio', { name: '按需采购' }).click();
     await expect(dialog.locator('#m-low')).toBeDisabled();
     await expect(dialog.locator('#m-cover')).toBeDisabled();
-    await dialog.getByRole('button', { name: '保存' }).click();
+    // 编辑受管物料的窗口里还有商品图自己的「保存商品图」（2026-12-09 需求 1），这里点的是物料的「保存」
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await expect(dialog).toBeHidden();
     expect(await materialOf(page, mat.id)).toMatchObject({ replenishMode: 'on_demand', isLow: false });
     await expect(page.getByRole('row', { name: new RegExp(mat.code) })).toContainText('按需采购');
