@@ -11,7 +11,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { LICENSE_KINDS, type LicenseDueItem, type SupplierAdmissionView, type SupplierLicense } from '@shared/supply';
+import { BATCH_ADMISSION_MAX, LICENSE_KINDS, type BatchAdmissionResult, type LicenseDueItem, type SupplierAdmissionView, type SupplierLicense, type SupplierPendingAdmission } from '@shared/supply';
 import type { Db, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -43,6 +43,11 @@ const RemoveInput = z.object({ reason: z.string().trim().min(2, '请写撤下的
 
 const AdmissionInput = z.object({
   action: z.enum(['approve', 'suspend'], '请选择准入还是暂停'),
+  note: z.string().trim().max(200, '说明最多 200 个字').default(''),
+});
+
+const BatchAdmissionInput = z.object({
+  ids: z.array(z.number().int().positive()).min(1, '请勾选要准入的供应商').max(BATCH_ADMISSION_MAX, `一次最多准入 ${BATCH_ADMISSION_MAX} 家`),
   note: z.string().trim().max(200, '说明最多 200 个字').default(''),
 });
 
@@ -199,6 +204,73 @@ export async function setAdmission(deps: Deps, supplierId: number, raw: unknown,
   return admissionView(deps.sql, supplierId, today);
 }
 
+/** 批量准入的名单：在用、待准入的，按导入批次（新的在前）、编码排 */
+export async function pendingAdmissions(db: Db, today: string): Promise<SupplierPendingAdmission[]> {
+  const rows = await db<SupplierPendingAdmission[]>`
+    SELECT s.id, s.code, s.name, s.contact, s.phone, s.created_at, s.import_id, i.file_name AS import_file_name, i.created_at AS import_at,
+           EXISTS (SELECT 1 FROM supplier_licenses l
+                   WHERE l.supplier_id = s.id AND l.kind = 'business' AND l.removed_at IS NULL AND (l.valid_until IS NULL OR l.valid_until >= ${today}::date)) AS can_approve
+    FROM suppliers s LEFT JOIN erp_imports i ON i.id = s.import_id
+    WHERE s.active AND s.admission = 'pending'
+    ORDER BY s.import_id DESC NULLS LAST, s.code`;
+  return rows.map((r) => ({ ...r, id: Number(r.id), importId: r.importId === null ? null : Number(r.importId) }));
+}
+
+/**
+ * 批量准入（店主 2026-12-10「批量导入的供应商可以在审批人那里需要支持批量勾选通过的功能」）：条件与逐家准入一样，
+ * 每一家都要有没过期的营业执照；有一家不够、或已暂停（要逐家打开看过再准入）整批不写。已经准入了的不重复记。
+ * 锁：勾的这几家按编号升序一句锁住（FOR NO KEY UPDATE），再读证照、再改——与逐家准入、补登 / 撤下证照同样先锁供应商这一行，
+ * 证照在这期间改不了；不锁表（与按模板导入的锁表、先锁行的顺序见 docs/LOCKING.md）。按状态天然幂等：重提只会把还没准入的准入。
+ */
+export async function batchApprove(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<BatchAdmissionResult> {
+  const input = parse(BatchAdmissionInput, raw);
+  const ids = [...new Set(input.ids)].sort((a, b) => a - b);
+  const today = todayIn(deps.config.timezone);
+  return deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    const rows = await tx<{ id: number; code: string; name: string; admission: string }[]>`
+      SELECT id, code, name, admission FROM suppliers WHERE id = ANY(${ids}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
+    if (rows.length !== ids.length) throw notFound('勾的供应商有的不存在了：请刷新后重新勾选');
+    const brief = (r: (typeof rows)[number]) => ({ id: Number(r.id), code: r.code, name: r.name });
+    type Row = (typeof rows)[number];
+    const names = (list: Row[]) =>
+      `${list
+        .slice(0, 5)
+        .map((r) => `${r.code}「${r.name}」`)
+        .join('、')}${list.length > 5 ? ` 等 ${list.length} 家` : ''}`;
+    const suspended = rows.filter((r) => r.admission === 'suspended');
+    if (suspended.length) throw unprocessable('SUPPLIER_SUSPENDED', `${names(suspended)}已暂停：暂停过的请逐家打开看过再准入，整批没有准入`);
+    const todo = rows.filter((r) => r.admission === 'pending');
+    const licensed = new Set(
+      (
+        await tx<{ supplierId: number }[]>`
+          SELECT DISTINCT supplier_id FROM supplier_licenses
+          WHERE supplier_id = ANY(${todo.map((r) => r.id)}::bigint[]) AND kind = 'business' AND removed_at IS NULL AND (valid_until IS NULL OR valid_until >= ${today}::date)`
+      ).map((r) => Number(r.supplierId)),
+    );
+    const lacking = todo.filter((r) => !licensed.has(Number(r.id)));
+    if (lacking.length) {
+      throw unprocessable('LICENSE_REQUIRED', `${names(lacking)}还没有登记没过期的营业执照，整批没有准入：请去掉这几家，或请新增的同事在「补登 / 换证」里登记后再准入`, {
+        ids: lacking.map((r) => Number(r.id)),
+      });
+    }
+    for (const r of todo) {
+      await tx`
+        UPDATE suppliers SET admission = 'approved', admission_note = ${input.note}, admission_by = ${actor.id}, admission_at = now(), updated_at = now()
+        WHERE id = ${r.id}`;
+      await writeAudit(tx, {
+        staffId: actor.id,
+        action: 'supplier_admission',
+        targetType: 'supplier',
+        targetId: r.id,
+        detail: { supplier: r.name, from: r.admission, to: 'approved', note: input.note, batch: ids.length },
+        ip,
+      });
+    }
+    return { approved: todo.map(brief), already: rows.filter((r) => r.admission === 'approved').map(brief) };
+  });
+}
+
 /** 到期前 days 天以内（含已过期）的证照：在用的供应商、没撤下的 */
 export async function licensesDue(db: Db, today: string, days: number): Promise<LicenseDueItem[]> {
   const rows = await db<(Omit<LicenseDueItem, 'daysLeft'> & { daysLeft: number })[]>`
@@ -255,6 +327,9 @@ export function registerAdmissionRoutes(app: FastifyInstance, deps: Deps) {
     return reply.send(file.data);
   });
   app.post('/api/inventory/suppliers/:id/admission', { preHandler: guard('inventory.approve') }, async (req) => setAdmission(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
+  // 批量准入（店主 2026-12-10）：名单与一次准入几家
+  app.get('/api/inventory/supplier-admissions/pending', { preHandler: guard('inventory.approve') }, async () => pendingAdmissions(sql, today()));
+  app.post('/api/inventory/supplier-admissions/batch', { preHandler: guard('inventory.approve') }, async (req) => batchApprove(deps, req.body, req.actor, req.ip));
   app.get('/api/inventory/supplier-licenses/due', { preHandler: guard('inventory.read') }, async () => {
     const { licenseRemindDays } = await loadSettings(sql);
     return licensesDue(sql, today(), licenseRemindDays);

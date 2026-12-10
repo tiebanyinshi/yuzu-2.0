@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 568 张表、6781 列。
+共 568 张表、6796 列。
 
 ## 目录
 
@@ -7161,6 +7161,21 @@ v0.7.32（主线）付款流 第二部分（docs/PAYMENTS.md 第 4 节，默认 
 | bank_changed_at | timestamp with time zone |  | 是 |  |  |  |
 | bank_verified_by | bigint |  | 是 |  | staff |  |
 | bank_verified_at | timestamp with time zone |  | 是 |  |  |  |
+| entity_type | text |  |  | ''::text |  | 主体类型（供应商入库模版）：domestic = 境内企业，individual = 个体工商户，overseas = 境外企业，person = 个人，other = 其他；空 = 没填（升级前建的） |
+| credit_code | text |  |  | ''::text |  | 统一社会信用代码（18 位，大写）：填了的同一个代码只能有一家（导入按它认已有的供应商）；空 = 没填（境外企业可以不填，个人不填） |
+| categories | text |  |  | ''::text |  | 供货品类（供应商入库模版）：多个用顿号分隔，按 ERP 物资品类写；最多 100 个字 |
+| stores | text |  |  | ''::text |  | 适用门店（供应商入库模版）：多个用顿号分隔，如 宝安店；最多 100 个字 |
+| supply_mode | text |  |  | ''::text |  | 供货方式：stock = 现货，custom = 定制，both = 现货及定制，service = 服务，other = 其他；空 = 没填 |
+| main_goods | text |  |  | ''::text |  | 主供商品或服务（如 布草、定制工服）；最多 100 个字 |
+| email | text |  |  | ''::text |  | 联系邮箱（业务邮箱） |
+| address | text |  |  | ''::text |  | 所在地及地址（国家或地区、省市、地址）；最多 100 个字 |
+| buyer | text |  |  | ''::text |  | 我方采购负责人（对接采购或供应链 BP 的名字，文字）；最多 20 个字 |
+| attachment_url | text |  |  | ''::text |  | 资质附件链接（营业执照、准入资质等内部可访问的链接，http / https）；登记证照照旧在 supplier_licenses |
+| pay_terms | text |  |  | ''::text |  | 结算方式（合同上的说法）：prepay = 预付，cod = 货到付款，monthly = 月结，other = 其他；空 = 没填。记账照旧看 settlement（挂账 / 现付） |
+| payment_days | integer |  | 是 |  |  | 账期（天，合同约定，0–365）；空 = 没有账期或没填 |
+| currency | text |  |  | 'CNY'::text |  | 结算币种（三位大写币种代码，如 CNY、USD）；金额照旧都按人民币分记，这一列只是登记 |
+| invoice_types | text |  |  | ''::text |  | 可开票类型（如 增值税专用发票、普通发票）；最多 40 个字 |
+| settlement_note | text |  |  | ''::text |  | 结算资料的备注（账期起算点等）；最多 200 个字 |
 
 ### table_events
 

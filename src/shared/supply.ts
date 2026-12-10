@@ -51,6 +51,32 @@ export interface SupplierAdmissionView {
   canApprove: boolean;
 }
 
+/**
+ * 批量准入里列的一家（店主 2026-12-10「批量导入的供应商可以在审批人那里需要支持批量勾选通过的功能」）：
+ * 在用、待准入的供应商；canApprove 与逐家准入同一个条件（有一张没过期的营业执照）；importId 是哪次按模板导入建的
+ */
+export interface SupplierPendingAdmission {
+  id: number;
+  code: string;
+  name: string;
+  contact: string;
+  phone: string;
+  createdAt: string;
+  importId: number | null;
+  importFileName: string | null;
+  importAt: string | null;
+  canApprove: boolean;
+}
+
+/** 批量准入一次最多几家 */
+export const BATCH_ADMISSION_MAX = 200;
+
+export interface BatchAdmissionResult {
+  approved: { id: number; code: string; name: string }[];
+  /** 勾的时候已经准入了的（别人刚准入过）：不重复记 */
+  already: { id: number; code: string; name: string }[];
+}
+
 // ───────────────────────── 季度评分（2.2） ─────────────────────────
 
 /** 评分的权重（V4，待确认）：准时 40、合格 40、价格 20 */

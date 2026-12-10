@@ -162,6 +162,7 @@ const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPag
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
 const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
 const MaterialImportPage = lazyPage(() => import('./features/inventory/MaterialImportPage').then((m) => m.MaterialImportPage));
+const SupplierImportPage = lazyPage(() => import('./features/inventory/SupplierImportPage').then((m) => m.SupplierImportPage));
 const PayablesPage = lazyPage(() => import('./features/payables/PayablesPage').then((m) => m.PayablesPage));
 const PaymentFormPage = lazyPage(() => import('./features/payables/PaymentFormPage').then((m) => m.PaymentFormPage));
 const ImportPage = lazyPage(() => import('./features/payables/ImportPage').then((m) => m.ImportPage));
@@ -553,6 +554,8 @@ const router = createBrowserRouter([
       { path: 'inventory/direct/import', element: <LedgerImportPage /> },
       // 物料批量导入（8.3.14 FR-04）
       { path: 'inventory/materials/import', element: <MaterialImportPage /> },
+      // 供应商按模板导入（需求 10，2026-12-10）：信息管理 → 供应商档案的「按模板导入」
+      { path: 'inventory/suppliers/import', element: <SupplierImportPage /> },
       { path: 'inventory/direct/:id/edit', element: <DirectDocFormPage /> },
       { path: 'inventory/new/:type', element: <DocFormPage /> },
       { path: 'inventory/docs/:id/edit', element: <DocFormPage /> },

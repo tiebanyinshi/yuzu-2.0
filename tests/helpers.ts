@@ -482,6 +482,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '661_price_item_codes_validate.sql',
   '662_erp_supply_p03.sql',
   '663_erp_supply_p03_validate.sql',
+  '664_supplier_profile.sql',
+  '665_supplier_profile_validate.sql',
   '700_self_purchase.sql',
   '710_gf_role_snapshot.sql',
   '720_gf_flow_config.sql',

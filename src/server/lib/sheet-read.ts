@@ -31,6 +31,8 @@ export interface SheetOptions {
   headerScan?: number;
   /** Excel 不只看第一张：用第一张在前 headerScan 行里找得到表头（findHeader）的工作表 */
   anySheet?: boolean;
+  /** Excel 有这个名字（去首尾空格）的工作表就读它，没有再照 anySheet / 第一张（供应商模版导入：一个文件两张表分别读） */
+  sheetName?: string;
   /** Excel 的读表上限（不给用默认的） */
   xlsxLimits?: XlsxLimits;
   /** 拿到解析好的工作簿再看一眼（如核对公式有没有存结果），不用再解析一遍 */
@@ -86,7 +88,8 @@ export function readSheet(f: { csv?: string; xlsxBase64?: string }, options: str
   };
   const first = book.sheets[0];
   if (!first) throw unprocessable('IMPORT_EMPTY', 'Excel 文件里没有工作表');
-  const picked = opts.anySheet && opts.findHeader ? book.sheets.map((ws) => ({ ws, s: scanSheet(ws) })).find((x) => x.s.found !== undefined) : undefined;
+  const named = opts.sheetName === undefined ? undefined : book.sheets.find((ws) => ws.name.trim() === opts.sheetName);
+  const picked = named ? { ws: named, s: scanSheet(named) } : opts.anySheet && opts.findHeader ? book.sheets.map((ws) => ({ ws, s: scanSheet(ws) })).find((x) => x.s.found !== undefined) : undefined;
   const sheet = picked?.ws ?? first;
   const { rowNos, filled, lineOf, found } = picked?.s ?? scanSheet(first);
   if (filled.length === 0) throw unprocessable('IMPORT_EMPTY', '文件是空的');
