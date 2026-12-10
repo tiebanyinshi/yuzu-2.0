@@ -3,7 +3,8 @@
 //   · 比价 /erp/shop/item/<物料>：这样物料所有供应商的报价，能买的可以填数量加进清单（不低于起订量）
 //   · 清单 /erp/shop/cart → 提交 /erp/shop/checkout：业务信息一起填，生成一张采购需求单（来源「商城」）
 //   · 自主申请 /erp/shop/custom：商城里没有的，写名称、规格、数量、理由
-//   · 我的采购需求 /erp/shop/mine（与 /erp/shop/mine/<单>）；需求池 /erp/shop/pool（采购、库管）；SKU 维护 /erp/shop/skus（采购）
+//   · 我的采购需求 /erp/shop/mine（与 /erp/shop/mine/<单>）；需求池 /erp/shop/pool（采购、库管）；SKU 维护 /erp/shop/skus（采购；
+//     店主 2026-12-10 起进得去信息管理的跳到 /erp/info/skus）
 // 清单存在本机（每个账号一份）；提交时服务端按 SKU 重新核对价格版本、能不能买、起订量。
 // 提交带操作编号：先在本机记下这一笔再发，结果不确定时可以原样重提、查回或确认作废（AGENTS.md「结果待确认」）。
 
@@ -15,7 +16,7 @@ import { formatYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { MALL_GROUP_LABELS, MALL_REQUEST_GROUPS, type MallDisplayStatus, type MallRequest, type MallRequestBrief, type MallRequestGroup } from '@shared/mall';
 import { isTerminatedRequest } from '@shared/mall-fix';
-import { MATERIAL_ARCHIVE_PATH, SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
+import { MATERIAL_ARCHIVE_PATH, SKU_ADMIN_PATH, SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type RequestPriority } from '@shared/requests';
 import {
   buildCompareOffers,
@@ -163,7 +164,9 @@ export function ShopPage() {
     { to: `${BASE}/mine`, label: '我的采购需求', icon: <ClipboardList className="size-4" />, show: true },
     { to: `${BASE}/pool`, label: '需求池', icon: <Warehouse className="size-4" />, show: !!c?.me.canPool },
     { to: `${BASE}/overview`, label: '后台总览', icon: <LayoutDashboard className="size-4" />, show: canAdminView, badge: todoCount, testId: 'shop-tab-overview' },
-    { to: `${BASE}/skus`, label: 'SKU 维护', icon: <Warehouse className="size-4" />, show: canAdminView },
+    // SKU 维护（店主 2026-12-10 收进「信息管理」，docs/ERP_SUPPLY_1209.md 第 13 节）：进得去信息管理的去那里，商城里不再有这个页签；
+    // 进不去的（只有采购或 SKU 审核权限、没有「查看库存」，或 ERP 关着信息管理）照旧在商城里维护
+    { to: `${BASE}/skus`, label: 'SKU 维护', icon: <Warehouse className="size-4" />, show: canAdminView && !canInfo },
   ];
   const active = (to: string) => (to === BASE ? path === '' || path.startsWith('item') || path.startsWith('compare') : `${BASE}/${path}`.startsWith(to));
   const nav = (
@@ -214,7 +217,7 @@ export function ShopPage() {
   else if (path === 'mine' || path === 'pool') body = <RequestList scope={path} />;
   else if (path.startsWith('mine/') || path.startsWith('pool/')) body = <RequestDetail id={Number(path.split('/')[1])} cart={cart} setCart={setCart} c={q.data} />;
   else if (path === 'overview') body = canAdminView ? <ShopOverviewPage catalog={q.data} /> : <Navigate to={BASE} replace />;
-  else if (path === 'skus') body = <SkuAdmin catalog={q.data} />;
+  else if (path === 'skus') body = canInfo ? <Navigate to={SKU_ADMIN_PATH} replace /> : <SkuAdmin catalog={q.data} />;
   // 供应商档案（8.1.50）：2026-12-09《ERP 供应链模块优化》需求 4 并进「信息管理 → 供应商档案」的「商城报价与 SKU」视图
   else if (path === 'suppliers')
     body = canInfo ? <Navigate to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} replace /> : canAdminView ? <ShopSuppliersPage catalog={q.data} /> : <Navigate to={BASE} replace />;
