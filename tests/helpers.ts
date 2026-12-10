@@ -599,8 +599,12 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '909_kitchen_pass_review_validate.sql',
   '910_room_type_import.sql',
   '911_room_type_import_validate.sql',
+  '912_cs_reviews.sql',
+  '913_cs_reviews_validate.sql',
   '920_org_layout_op.sql',
   '921_org_layout_op_validate.sql',
+  '922_menu_replace.sql',
+  '923_menu_replace_validate.sql',
   '930_shift_blind_default.sql',
   '931_pay_refund_offline_method.sql',
   '932_pay_refund_offline_validate.sql',
@@ -625,8 +629,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '972_tech_prep_clock_kind.sql',
   '973_tech_prep_clock_kind_validate.sql',
   '980_room_auto_dirty.sql',
-  '990_cs_reviews.sql',
-  '991_cs_reviews_validate.sql',
+  '990_room_terminal.sql',
+  '991_room_terminal_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

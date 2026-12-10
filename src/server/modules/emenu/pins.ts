@@ -42,6 +42,7 @@ export async function setOrderPin(deps: Deps, staffId: number, ctx: OpContext): 
         if (!s || s.system) throw notFound('员工不存在');
         if (!s.active) throw new AppError(422, 'STAFF_INACTIVE', '这位员工已停用，不能生成点单密码');
         if (s.role === 'tablet') throw new AppError(422, 'PIN_NOT_FOR_TABLET', '「点餐平板」是设备账号，不用点单密码；请给点单的同事生成');
+        if (s.role === 'room_terminal') throw new AppError(422, 'PIN_NOT_FOR_TABLET', '「包房终端」是设备账号，不用点单密码；请给点单的同事生成');
         // 前三位已经有人在用：换一个再试（不告诉调用方是谁的）
         const [taken] = await tx<{ staffId: number }[]>`SELECT staff_id FROM staff_order_pins WHERE slot = ${pin.slice(0, 3)} AND staff_id <> ${staffId}`;
         if (taken) return null;

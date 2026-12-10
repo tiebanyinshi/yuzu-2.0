@@ -226,6 +226,29 @@ export interface BoardSession {
   prepUntil?: string | null;
   /** 准备超时记了迟到 */
   prepLate?: boolean;
+  /** 包房终端暂停计时（迁移 990）：正在暂停的这一次从什么时候起；没在暂停为 null */
+  pausedAt?: string | null;
+}
+
+/**
+ * 包房终端暂停计时（迁移 990，docs/ROOM_TERMINAL.md 第 4 节）：到 at 为止一共暂停了多少毫秒——已经结束的几次（paused_seconds）
+ * 加上正在暂停的这一次（paused_at 到 at）。计划下钟时刻顺延这么久；按分钟的提成不算这段（BT2）
+ */
+export function pausedMsAt(s: { pausedSeconds?: number | null; pausedAt?: string | Date | null }, at: number): number {
+  const done = Math.max(0, Number(s.pausedSeconds ?? 0)) * 1000;
+  return s.pausedAt ? done + Math.max(0, at - new Date(s.pausedAt).getTime()) : done;
+}
+
+/** 计划下钟时刻（毫秒）：上钟 + 计划时长 + 到 at 为止暂停的时长；没上钟为 null */
+export function plannedEndMs(s: { startedAt: string | Date | null; minutes: number; pausedSeconds?: number | null; pausedAt?: string | Date | null }, at: number): number | null {
+  if (!s.startedAt) return null;
+  return new Date(s.startedAt).getTime() + s.minutes * 60_000 + pausedMsAt(s, at);
+}
+
+/** plannedEndMs 的 ISO 字符串（看板、房态、平面图给页面的 plannedEnd） */
+export function plannedEndIso(s: { startedAt: string | Date | null; minutes: number; pausedSeconds?: number | null; pausedAt?: string | Date | null }, at: number): string | null {
+  const ms = plannedEndMs(s, at);
+  return ms === null ? null : new Date(ms).toISOString();
 }
 
 /** 准备中的一句：「准备中 · 还剩 6 分钟」/「准备超时 3 分钟」；不是准备期的（或已上钟）为 null */

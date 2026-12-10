@@ -603,15 +603,36 @@ export async function generateEmenuDraft(deps: Deps, ctx: OpContext): Promise<Em
       await setTxTimeouts(tx);
       await tx`SELECT pg_advisory_xact_lock(hashtext('emenu_draft'))`;
       const items = (await loadItemOptions(tx)).filter((i) => i.dishId === null);
+      // 价目表零点菜品建的菜按「餐段·分类」分（品牌部的新菜单：取消原来的「餐饮」一类，照表格里的板块分，docs/PRICE_CATALOG.md 第 11 节），
+      // 照价目表的先后排；别的照旧按收银项目的分类
+      const meta = new Map<number, { group: string; name: string; sort: number }>();
+      if (items.length) {
+        const rows = await tx<{ id: number; catalogGroup: string | null; catalogCategoryName: string | null; catalogSort: number | null }[]>`
+          SELECT id, catalog_group, catalog_category_name, catalog_sort FROM service_items
+          WHERE id IN ${tx(items.map((i) => i.id))} AND catalog_managed AND catalog_category_code LIKE 'dish.%'`;
+        for (const r of rows) meta.set(Number(r.id), { group: r.catalogGroup ?? '', name: r.catalogCategoryName ?? '', sort: Number(r.catalogSort ?? 0) });
+      }
+      const categoryOf = (i: EmenuItemOption) => {
+        const m = meta.get(i.id);
+        return m ? `${m.group}·${m.name}`.slice(0, 16) : i.category || '其他';
+      };
+      const ordered = [...items.filter((i) => meta.has(i.id)).sort((a, b) => meta.get(a.id)!.sort - meta.get(b.id)!.sort), ...items.filter((i) => !meta.has(i.id))];
       const byCategory = new Map<string, EmenuItemOption[]>();
-      for (const i of items) byCategory.set(i.category || '其他', [...(byCategory.get(i.category || '其他') ?? []), i]);
+      for (const i of ordered) byCategory.set(categoryOf(i), [...(byCategory.get(categoryOf(i)) ?? []), i]);
+      // 早餐、午餐、晚餐的分类带上供应时段（店主在电子菜单设置里开了分段才生效）；2 楼零点全天
+      const periodOf = (name: string) => (name.startsWith('早餐·') ? ['breakfast'] : name.startsWith('午餐·') ? ['lunch'] : name.startsWith('晚餐·') ? ['dinner'] : []);
       let categories = 0;
       let pages = 0;
       for (const [name, list] of byCategory) {
         const dishIds: number[] = [];
         for (const item of list) {
+          // 菜品自己的英文名、单位、图（价目表零点菜品落库时写的，迁移 922）一起带过去；没有的照旧空着、单位默认「份」
+          const [own] = await tx<{ dishNameEn: string; dishUnit: string; dishImageId: number | null }[]>`
+          SELECT dish_name_en, dish_unit, dish_image_id FROM service_items WHERE id = ${item.id}`;
+          const unit = own?.dishUnit.trim() || '份';
           const [d] = await tx<{ id: number }[]>`
-          INSERT INTO emenu_dishes (name, created_by, updated_by) VALUES (${item.name}, ${ctx.actor.id}, ${ctx.actor.id}) RETURNING id`;
+          INSERT INTO emenu_dishes (name, name_en, unit, image_id, created_by, updated_by)
+          VALUES (${item.name}, ${own?.dishNameEn ?? ''}, ${unit}, ${own?.dishImageId ?? null}, ${ctx.actor.id}, ${ctx.actor.id}) RETURNING id`;
           await tx`INSERT INTO emenu_dish_specs (dish_id, item_id) VALUES (${d!.id}, ${item.id})`;
           dishIds.push(Number(d!.id));
         }
@@ -619,7 +640,7 @@ export async function generateEmenuDraft(deps: Deps, ctx: OpContext): Promise<Em
         if (!cat) {
           const [last] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order), 0)::int AS n FROM emenu_categories`;
           [cat] = await tx<{ id: number }[]>`
-          INSERT INTO emenu_categories (name, sort_order, created_by, updated_by) VALUES (${name}, ${last!.n + 10}, ${ctx.actor.id}, ${ctx.actor.id}) RETURNING id`;
+          INSERT INTO emenu_categories (name, sort_order, periods, created_by, updated_by) VALUES (${name}, ${last!.n + 10}, ${`{${periodOf(name).join(',')}}`}::text[], ${ctx.actor.id}, ${ctx.actor.id}) RETURNING id`;
           categories += 1;
         }
         const [next] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_no) + 1, 0)::int AS n FROM emenu_pages WHERE category_id = ${cat!.id}`;

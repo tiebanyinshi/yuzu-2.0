@@ -25,6 +25,7 @@ import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, l
 import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
 import { locateSessionEnd, locateSignOut } from './locations';
 import { writeAudit } from '../lib/audit';
+import { endPauseLocked } from './clockroom-pause';
 
 // ───────────────────────── 超时退技师 ─────────────────────────
 
@@ -174,6 +175,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
     if (!sameTech) {
       // 换工种：原钟单收尾，原技师回到派这一钟之前的排位（不算被退钟）
       const serving = old!.status === 'serving';
+      // 包房终端暂停计时（迁移 990）：还在暂停的，这一次暂停一并结束
+      if (serving) await endPauseLocked(tx, Number(old!.id), ctx.actor, at, '换工种时结束');
       await tx`
         UPDATE technician_sessions SET status = ${serving ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${ctx.actor.id}, void_reason = ${`换工种：${input.reason}`}
         WHERE id = ${old!.id}`;

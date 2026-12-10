@@ -82,7 +82,7 @@ export async function positionCatalog(db: Db): Promise<PositionCatalogView> {
     ORDER BY l.id DESC LIMIT 100`;
   const [legacy] = await db<{ waiting: number; special: number }[]>`
     SELECT count(*) FILTER (WHERE needs_position)::int AS waiting,
-           count(*) FILTER (WHERE role IN ('other_store', 'tablet', 'designer'))::int AS special
+           count(*) FILTER (WHERE role IN ('other_store', 'tablet', 'designer', 'room_terminal'))::int AS special
     FROM staff WHERE active AND NOT system AND position IS NULL`;
   return {
     departments,

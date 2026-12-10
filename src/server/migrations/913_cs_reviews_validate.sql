@@ -1,7 +1,7 @@
 -- yuzu:no-transaction
--- 990_cs_reviews.sql 的外键与 CHECK 校验（新表都是空的，站内通知的种类只放宽，校验很快）。
+-- 912_cs_reviews.sql 的外键与 CHECK 校验（新表都是空的，站内通知的种类只放宽，校验很快）。
 -- 风险已知：新表没有旧数据；站内通知已有的行都满足原来的约束，放宽以后照样满足，VALIDATE 不会失败。
--- 回滚：docs/rollback/991_cs_reviews_validate.down.sql。
+-- 回滚：docs/rollback/913_cs_reviews_validate.down.sql。
 
 ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_store_id_fkey;
 ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_created_by_fkey;

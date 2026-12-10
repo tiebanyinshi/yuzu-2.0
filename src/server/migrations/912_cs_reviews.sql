@@ -6,9 +6,9 @@
 --     评查流水 cs_review_events：登记、评查、转发、部门回复，只追加；
 --     抄送 cs_review_sends（一次登记 / 转发 / 评查更新）、cs_review_send_items（涉及哪几条）、cs_review_recipients（发给谁、抄送哪个部门的负责人、谁看过）；
 --   ④ 站内通知 oa_notifications 的种类在当时的表达式上追加 cs_review（照 824 的写法读出来再 OR 上，不照旧名单重建）。
--- 不加操作编号类型：新表自带 client_key 唯一（同编号原样重提返回原来的结果）。外键、CHECK 先 NOT VALID，991 再 VALIDATE。
+-- 不加操作编号类型：新表自带 client_key 唯一（同编号原样重提返回原来的结果）。外键、CHECK 先 NOT VALID，913 再 VALIDATE。
 -- 风险已知：新建五张表；放宽一条约束；加一个部门、两个岗位与几行建议权限，不改已有的岗位、账号与权限。
--- 回滚：docs/rollback/991_cs_reviews_validate.down.sql、docs/rollback/990_cs_reviews.down.sql。
+-- 回滚：docs/rollback/913_cs_reviews_validate.down.sql、docs/rollback/912_cs_reviews.down.sql。
 
 -- ───────────── 客服部与岗位 ─────────────
 
