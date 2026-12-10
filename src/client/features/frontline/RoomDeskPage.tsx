@@ -1137,8 +1137,14 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
             </Notice>
           )}
           {order ? (
-            <OrderBox need={need} at={arrange.at} rows={arrange.rows} visitId={order.guest.visitId} note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。">
-              <GuestProfileBox guest={order.guest} showMoney={showMoney} />
+            <OrderBox
+              need={need}
+              at={arrange.at}
+              rows={arrange.rows}
+              visitId={order.guest.visitId}
+              guest={<GuestProfileBox guest={order.guest} showMoney={showMoney} />}
+              note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。"
+            >
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
                   type="button"

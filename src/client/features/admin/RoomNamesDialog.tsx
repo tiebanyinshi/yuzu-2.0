@@ -1,4 +1,4 @@
-// 房态中心房型的「房间」（8.3.11，店主 2026-12-02：单个房间也要能自定义名字）：列出这个房型管的业态在空间台账里在用的房间，
+// 房态中心房型的「房间」（8.3.11，店主 2026-12-02：单个房间也要能自定义名字）：列出这个房型在房态页上管的房间（2026-12-10 起含按房号直接指定的），
 // 每间改显示名（房态中心卡片上编码下面那行、登记与排钟时写的「编码 显示名」）。编码不在这里改（编码是房号，单据里记着）。
 // 走空间台账同一个修改接口（带着开始改时看到的版本号，刚被别人改过的拒绝）；其余字段原样带回，只改显示名。
 // 开始改的那一刻把名字与版本号一起记下（Codex 审查 b3f06a9）：窗口切回来会重取台账，版本号跟着变，
@@ -16,9 +16,11 @@ import { useToast } from '../../components/Toast';
 import { Button, Input, Skeleton } from '../../components/ui';
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
 
-export function RoomNamesDialog({ category, onClose }: { category: RoomCategory; onClose: () => void }) {
+/** spaceIds：这个房型在房态页上管的房间（后台房型接口按「按房号直接指定优先、其次按业态」算好的，店主 2026-12-10 细分房型） */
+export function RoomNamesDialog({ category, spaceIds, onClose }: { category: RoomCategory; spaceIds: number[]; onClose: () => void }) {
   const ledger = useSpaceLedger();
-  const rooms = (ledger.data?.spaces ?? []).filter((s) => s.active && category.businessTypes.includes(s.businessType)).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
+  const mine = new Set(spaceIds);
+  const rooms = (ledger.data?.spaces ?? []).filter((s) => s.active && mine.has(s.id)).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   return (
     <Dialog
       open

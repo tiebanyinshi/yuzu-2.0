@@ -92,7 +92,7 @@ test.describe('8.2.37 房态中心改造', () => {
     await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
 
     // 后台：床位二改编号——和床位一的编码重复拦下；换一个能保存，房态中心按新编号显示
-    await page.goto('/admin/spaces/room-categories');
+    await page.goto('/admin/spaces/room-rules');
     const card = page.getByTestId('hall-zones');
     await card.getByTestId(`hall-bed-edit-${B2}`).click();
     const dlg = page.getByTestId('hall-bed-no-dialog');

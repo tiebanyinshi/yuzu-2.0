@@ -15,8 +15,11 @@ import { Notice, Skeleton } from '../../components/ui';
 import { StatusChip } from './parts';
 import { stayText, useGuestRules } from './queries';
 
-/** 全店刷手牌的地方看的那一条：类别、高风险、偏好、没撤下的备注；都没有时不占地方 */
-export function GuestNoteStrip({ visitId, className }: { visitId: number | null | undefined; className?: string }) {
+/**
+ * 全店刷手牌的地方看的那一条：类别、高风险、偏好、没撤下的备注；都没有时不占地方。
+ * remarks=false 时不列备注（房态「这一单」最上面的客人信息块另有「备注」一行，店主 2026-12-10：同一句不写两遍）
+ */
+export function GuestNoteStrip({ visitId, className, remarks: withRemarks = true }: { visitId: number | null | undefined; className?: string; remarks?: boolean }) {
   const q = useQuery({
     queryKey: ['frontdesk', 'guest-notes', visitId],
     queryFn: () => api.get<GuestNotes[]>(`/api/frontdesk/guest-notes?visitIds=${visitId}`),
@@ -24,7 +27,8 @@ export function GuestNoteStrip({ visitId, className }: { visitId: number | null 
     staleTime: 15_000,
   });
   const n = q.data?.[0];
-  if (!n || (!n.categoryMark && !n.highRisk && n.prefs.length === 0 && n.remarks.length === 0)) return null;
+  const remarks = withRemarks ? (n?.remarks ?? []) : [];
+  if (!n || (!n.categoryMark && !n.highRisk && n.prefs.length === 0 && remarks.length === 0)) return null;
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-paper-2/60 px-2.5 py-1.5 text-[13px]', className)} data-testid="guest-notes" aria-label="客人偏好与备注">
       {n.categoryMark && (
@@ -42,7 +46,7 @@ export function GuestNoteStrip({ visitId, className }: { visitId: number | null 
           <b className="text-ink-3">{p.label}</b> {p.value}
         </span>
       ))}
-      {n.remarks.map((r, i) => (
+      {remarks.map((r, i) => (
         <span key={i} className="rounded-md bg-card px-2 py-0.5">
           {r.tag && <b className="mr-1 text-clay">{r.tag}</b>}
           {r.note}

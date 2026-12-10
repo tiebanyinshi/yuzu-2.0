@@ -268,6 +268,14 @@ test.describe('前端线 · 房态（新版）', () => {
       await typeEnter(page, tag);
       const order = page.getByTestId('room-order');
       await expect(order).toContainText(tag);
+      // 店主 2026-12-10：手牌、入场、这次的消费、前台备注合成一块在最上面；刚入场没消费写「0 件」「0 项」，没有备注写「无」
+      const guestBlock = order.getByTestId('room-order-guest');
+      await expect(guestBlock.getByTestId('room-order-手牌')).toContainText(tag);
+      await expect(guestBlock.getByTestId('room-order-入场')).toContainText('在场');
+      await expect(guestBlock.getByTestId('room-guest-spend-餐饮娱乐')).toContainText('0 件');
+      await expect(guestBlock.getByTestId('room-guest-spend-按摩项目')).toContainText('0 项');
+      await expect(guestBlock.getByTestId('room-guest-remark')).toHaveText('无');
+      await expect(order).not.toContainText('暂无消费');
       await typeEnter(page, '前端线房态');
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
       await typeEnter(page, ROOM);
@@ -606,10 +614,11 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
       const ask = page.getByTestId('room-ask');
       const recent = page.getByTestId('room-recent');
-      // R-2：这一单里看得到客人的前台备注
+      // R-2：这一单里看得到客人的前台备注（店主 2026-12-10 起写在最上面客人信息块的「备注」一行，偏好那一条不再重复写备注）
       await typeEnter(page, tag);
       const order = page.getByTestId('room-order');
-      await expect(order.getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+      await expect(order.getByTestId('room-order-guest').getByTestId('room-guest-remark')).toContainText('E2E 前端线：力度轻');
+      await expect(order.getByText('E2E 前端线：力度轻')).toHaveCount(1);
       await typeEnter(page, '前端线房态');
       await expect(ask).toContainText('选房间');
       await typeEnter(page, ROOM);
@@ -856,9 +865,10 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
     await expect(page).not.toHaveURL(/status=/);
     const party = board.categories.find((c) => c.source === 'party');
     if (party) {
-      // 第二份文档需求 3：派对房归休闲娱乐，那个房型有房间的，旧链接带着页签跳到那一页（空的房型照旧在康美养生列）
+      // 第二份文档需求 3：派对房归休闲娱乐，旧链接带着页签跳到那一页（店主 2026-12-10：空的房型按它的板块，也在休闲娱乐）
       await page.goto(`${NEW_URL}?tab=party`);
-      if (board.rooms.some((r) => r.categoryKey === party.key)) await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
+      const partyRooms = board.rooms.filter((r) => r.categoryKey === party.key);
+      if (partyRooms.length ? partyRooms.every((r) => r.department === 'leisure') : party.department === 'leisure') await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
       await expect(page.getByTestId('room-tabs').getByRole('tab', { selected: true })).toContainText(party.name);
       await expect(page).toHaveURL(new RegExp(`tab=${party.key}`));
     }
