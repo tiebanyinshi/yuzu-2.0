@@ -1561,4 +1561,12 @@ async function expectCodesVisible(page: Page) {
   expect(code.height).toBeGreaterThan(occ.height);
   expect(box.x + box.width - (chip.x + chip.width)).toBeLessThan(20);
   expect(box.y + box.height - (chip.y + chip.height)).toBeLessThan(20);
+  // 店主 2026-12-10：卡片外面不套框（原来下钟超时的外面一圈红框），各种房态都和空闲的一样
+  const framed = await page.$$eval('[data-testid="room-cards"] > [data-room]', (els) =>
+    els.flatMap((e) => {
+      const st = getComputedStyle(e);
+      return st.boxShadow !== 'none' || st.outlineStyle !== 'none' ? [e.getAttribute('data-room')] : [];
+    }),
+  );
+  expect(framed, `卡片外面有框：${framed.join('、')}`).toEqual([]);
 }
