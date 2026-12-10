@@ -1,0 +1,39 @@
+-- yuzu:no-transaction
+-- 912_cs_reviews.sql 的外键与 CHECK 校验（新表都是空的，站内通知的种类只放宽，校验很快）。
+-- 风险已知：新表没有旧数据；站内通知已有的行都满足原来的约束，放宽以后照样满足，VALIDATE 不会失败。
+-- 回滚：docs/rollback/913_cs_reviews_validate.down.sql。
+
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_store_id_fkey;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_created_by_fkey;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_dept_key_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_dept_name_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_content_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_summary_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_status_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_note_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_owner_name_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_version_check;
+ALTER TABLE cs_reviews VALIDATE CONSTRAINT cs_reviews_note_required_check;
+ALTER TABLE cs_review_sends VALIDATE CONSTRAINT cs_review_sends_store_id_fkey;
+ALTER TABLE cs_review_sends VALIDATE CONSTRAINT cs_review_sends_staff_id_fkey;
+ALTER TABLE cs_review_sends VALIDATE CONSTRAINT cs_review_sends_kind_check;
+ALTER TABLE cs_review_sends VALIDATE CONSTRAINT cs_review_sends_note_check;
+ALTER TABLE cs_review_sends VALIDATE CONSTRAINT cs_review_sends_due_check;
+ALTER TABLE cs_review_send_items VALIDATE CONSTRAINT cs_review_send_items_send_id_fkey;
+ALTER TABLE cs_review_send_items VALIDATE CONSTRAINT cs_review_send_items_review_id_fkey;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_send_id_fkey;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_staff_id_fkey;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_role_check;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_shape_check;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_name_check;
+ALTER TABLE cs_review_recipients VALIDATE CONSTRAINT cs_review_recipients_read_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_review_id_fkey;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_send_id_fkey;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_staff_id_fkey;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_kind_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_status_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_note_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_owner_name_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_reply_check;
+ALTER TABLE cs_review_events VALIDATE CONSTRAINT cs_review_events_plan_check;
+ALTER TABLE oa_notifications VALIDATE CONSTRAINT oa_notifications_kind_check;
