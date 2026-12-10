@@ -1,0 +1,69 @@
+# 合并列车（docs/MERGE_FLOW.md 第 3.2 节；店主 2026-12-10 定走 A 自建）：main 一班一班往前走，不再由各个 PR 一个一个推。
+#
+#   上车  PR 自己的 CI 过了以后加「上车」标签（node scripts/merge-pr.mjs <PR 号> --queue）；
+#   编组  列车在最新的 main 上依次用合并提交合进这一班的 PR（最多 6 个），并进变更记录碎片，要递增版本号的再加一个版本号提交；
+#   全量  候选提交推到 train/<编号>，在它上面派发一次全量 CI（ci.yml 的列车模式）；
+#   到站  通过了把 main 快进到候选提交、连同版本标签一次原子推送；PR 由 GitHub 自动记为已合并，分支删掉；
+#   拆半  没通过的对半拆开各跑一次，找出是哪个 PR、把它请下车（摘标签、留言），别的照常到站。
+#
+# 没人上车不发车。列车出问题时的退路：在 Actions 页面停用这个工作流，各 PR 退回 node scripts/merge-pr.mjs <PR 号> --direct。
+#
+# 安全：这个工作流在 pull_request_target 上跑，令牌能写仓库，所以
+#   · 一律检出 main、跑 main 上的 scripts/ci/merge-train.mjs，不检出也不执行 PR 分支里的任何代码（对 PR 只做 git 的取回与合并）；
+#   · 从事件里读到的值只用在 if 与 concurrency 的比较里，不拼进命令；
+#   · main 只做快进、不强推；改到 .github/workflows/ 的 PR 不带（工作流令牌本来也推不了这类改动）；
+#   · 能加标签的只有仓库的协作者，外部 fork 的 PR 列车不接。
+# 候选提交的全量 CI 跑在 ci.yml 里，令牌只读，和原来 main 上推送以后的全量一样。
+# 列车用工作流令牌推 main，这样的推送不会再触发 ci.yml 的 push 与 release-tag.yml：版本号与标签由列车自己在候选提交上做好，
+# 全量 CI 测的就是打标签的那个提交。
+name: 合并列车
+
+on:
+  pull_request_target:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      max_batch:
+        description: 一班最多带几个 PR（1–20）
+        required: false
+        default: '6'
+      dry_run:
+        description: 试跑（只看排队、只在运行机上编组；不推分支、不跑 CI、不到站、不摘标签不留言）
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write # 推 train/* 分支、把 main 快进到候选提交、推版本标签、删已经到站的分支
+  pull-requests: write # 留言
+  issues: write # 摘标签、留言（走 issues 接口）
+  actions: write # 派发候选提交的全量 CI、派发下一趟
+  checks: read # 读 PR 最后一个提交上的「CI 结论」
+
+# 同时只跑一趟；排着的只留最新的一趟（它开车时会带上所有排队的 PR）。
+# 加的不是「上车」标签的事件各自一组、马上结束，不占这一组的位置（不然会把排着的那一趟顶掉）。
+concurrency:
+  group: ${{ (github.event_name != 'pull_request_target' || github.event.label.name == '上车') && 'merge-train' || format('merge-train-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  train:
+    name: 合并列车
+    if: github.event_name != 'pull_request_target' || github.event.label.name == '上车'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main # 只跑 main 上的列车脚本；不检出 PR 的代码
+          fetch-depth: 0 # 编组、算版本号要完整的历史与标签
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 发车（编组 → 全量 → 到站；没过的拆半）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_BATCH: ${{ inputs.max_batch || '6' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          TRAIN_RUN_ID: ${{ github.run_id }}
+        run: node scripts/ci/merge-train.mjs run
