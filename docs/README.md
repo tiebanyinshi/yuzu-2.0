@@ -160,7 +160,7 @@
 - [`ROOMS.md`](ROOMS.md)：S7 客房（v0.7.4）
 - [`ROOM_CENTER_V8115.md`](ROOM_CENTER_V8115.md)：8.1.15 / 8.1.16 · 房态中心（《浴族系统需求汇总》房态中心 1–4）
 - [`ROOM_FL_V8357.md`](ROOM_FL_V8357.md)：8.3.57 一线几条按需求方（店主 2026-12-04 FL2–FL6）
-- [`ROOM_TERMINAL.md`](ROOM_TERMINAL.md)：包房技师终端（第 1 批）
+- [`ROOM_TERMINAL.md`](ROOM_TERMINAL.md)：包房技师终端（第 1、2 批）
 - [`ROOM_WAITS.md`](ROOM_WAITS.md)：项目配可用房间、排队等房（《1206 需求》第五批：1206-05）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）

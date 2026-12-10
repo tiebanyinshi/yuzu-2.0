@@ -1,6 +1,10 @@
 // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：每间技师房一台平板（先按小米平板 6S Pro 12.4 横屏做，BT4），
 // 「包房终端」设备账号登录、绑一间房。技师到房核对上钟、加钟（确认后 5 秒内可撤销）、暂停计时、呼叫服务、看只读账单；
 // 换技师 / 换项目 / 换房 / 退钟 / 加项目提交给钟房确认（BT1）。终端上不显示提成（BT3），不收款、不改价。
+// 第 2 批（店主 2026-12-10）：茶水点单（就是房态点单：挂到这间房客人的手牌上、出品单送水吧 / 果吧）；PC 触屏大屏（1440 × 900）同一个页面。
+
+import type { MenuDish } from './dining';
+import type { RoomOrderOutlet } from './room-orders';
 
 /** 提交给钟房的申请 */
 export const TERMINAL_REQUEST_KINDS = ['transfer', 'change_item', 'move_room', 'void', 'add_item'] as const;
@@ -182,3 +186,44 @@ export interface TerminalAdminView {
 
 /** 手牌号只露后两位：房间里的屏幕客人看得到 */
 export const maskTag = (code: string) => (code.length <= 2 ? code : `${'•'.repeat(Math.min(4, code.length - 2))}${code.slice(-2)}`);
+
+// ───────────────────────── 第 2 批：茶水点单（docs/ROOM_TERMINAL.md 第 10 节） ─────────────────────────
+
+/** 终端上能点的一样：只点价目上的一档价、不用选规格与必选做法、不是时价称重、现在在售的（与房态中心就地点单同一个范围） */
+export const terminalOrderable = (d: Pick<MenuDish, 'prices' | 'methodGroups' | 'combo' | 'priceMode' | 'offSale'>): boolean =>
+  !(d.prices && d.prices.length > 1) && !d.methodGroups?.some((g) => g.required) && !(d.combo ?? []).some((p) => p.swaps?.length) && !d.priceMode && !d.offSale;
+
+/** 终端点单面板的一样 */
+export interface TerminalDish {
+  id: number;
+  name: string;
+  outlet: RoomOrderOutlet;
+  /** 房态点单的分类（水吧按点单小分类，果吧按价目分类） */
+  category: string;
+  /** 单价（分） */
+  price: number;
+  /** null 为不限量，0 为沽清 */
+  remaining: number | null;
+}
+
+/** 本房客人点过的一单（手牌不显示；没出品单号的为 null） */
+export interface TerminalOrder {
+  id: number;
+  outlet: RoomOrderOutlet;
+  orderNo: string | null;
+  createdAt: string;
+  /** 没退的合计（分） */
+  total: number;
+  lines: { name: string; quantity: number; amount: number; voided: boolean }[];
+}
+
+/** GET /api/room-terminal/order-menu：这间房开放的出品口、点了挂在哪张手牌（只露后两位，房里没客人为 null）、能点的、本房点过的 */
+export interface TerminalOrderMenu {
+  outlets: RoomOrderOutlet[];
+  tagHint: string | null;
+  dishes: TerminalDish[];
+  orders: TerminalOrder[];
+}
+
+/** 终端上列本房点过的最近几单 */
+export const TERMINAL_ORDER_HISTORY = 20;

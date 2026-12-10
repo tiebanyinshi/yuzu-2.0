@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { pausedMsAt, plannedEndIso, plannedEndMs } from '../src/shared/clockroom';
 import { maskTag } from '../src/shared/room-terminal';
-import { extendBlocked, extendOp, terminalOpLabel } from '../src/client/features/room-terminal/terminalOps';
+import { extendBlocked, extendOp, ORDER_URL, orderBlocked, orderOp, terminalOpLabel } from '../src/client/features/room-terminal/terminalOps';
 import { homeIsRoomTerminal } from '../src/client/lib/landing';
 import { type Permission, permissionsOf, ROLES } from '../src/shared/permissions';
 
@@ -86,5 +86,33 @@ describe('上一笔加钟没确认，不能再加一笔', () => {
     expect(extendBlocked(12, { ...idle, pending: [extendOp(12, 19800, 1)] })).toBe(true);
     expect(extendBlocked(12, { ...idle, pending: [extendOp(13, 19800, 1)] })).toBe(false);
     expect(extendBlocked(12, { ...idle, pending: [{ url: '/api/room-terminal/sessions/12/pause' }] })).toBe(false);
+  });
+});
+
+describe('茶水点单（第 2 批）的本机记录与「没确认不能再点」', () => {
+  const KEY2 = '9a3e7a5c-3b1f-4b8c-8a6f-2d1c4e5f6a7b';
+  const order = (body: Record<string, unknown>) => terminalOpLabel({ key: KEY2, method: 'POST', url: ORDER_URL, body: { clientKey: KEY2, ...body } });
+  const line = { itemId: 3, quantity: 2 };
+  it('认得的：出品口、几样几份、整单备注选填；说明按内容生成', () => {
+    expect(order({ outlet: 'water', lines: [line, { itemId: 4, quantity: 1 }], expectedTotal: 5400 })).toBe('茶水点单（水吧 3 份，¥54.00）');
+    expect(order({ outlet: 'fruit', lines: [line], orderNote: '少冰', expectedTotal: 0 })).toBe('茶水点单（果吧 2 份，¥0.00）');
+    expect(orderOp('water', [line], '', 3600, 1).body).toEqual({ clientKey: expect.any(String), outlet: 'water', lines: [line], expectedTotal: 3600 });
+    expect(orderOp('water', [line], '快一点', 3600, 1).summary).toBe('茶水点单（水吧 2 份，¥36.00）');
+  });
+  it('认不得的：带房间、单行备注、别的出品口、份数不对、空的、合计不对', () => {
+    expect(order({ outlet: 'water', lines: [line], expectedTotal: 3600, roomKey: 's2' })).toBeNull();
+    expect(order({ outlet: 'water', lines: [{ ...line, note: '少冰' }], expectedTotal: 3600 })).toBeNull();
+    expect(order({ outlet: 'restaurant', lines: [line], expectedTotal: 3600 })).toBeNull();
+    expect(order({ outlet: 'water', lines: [{ itemId: 3, quantity: 0 }], expectedTotal: 0 })).toBeNull();
+    expect(order({ outlet: 'water', lines: [{ itemId: 3, quantity: 100 }], expectedTotal: 0 })).toBeNull();
+    expect(order({ outlet: 'water', lines: [], expectedTotal: 0 })).toBeNull();
+    expect(order({ outlet: 'water', lines: [line], expectedTotal: -1 })).toBeNull();
+    expect(order({ outlet: 'water', lines: [line], expectedTotal: 3600, orderNote: 'x'.repeat(61) })).toBeNull();
+  });
+  it('正在发、或本机还有没确认的点单：不能再点；加钟之类的不挡', () => {
+    expect(orderBlocked({ sending: false, pending: [] })).toBe(false);
+    expect(orderBlocked({ sending: true, pending: [] })).toBe(true);
+    expect(orderBlocked({ sending: false, pending: [orderOp('water', [line], '', 3600, 1)] })).toBe(true);
+    expect(orderBlocked({ sending: false, pending: [extendOp(12, 19800, 1)] })).toBe(false);
   });
 });
