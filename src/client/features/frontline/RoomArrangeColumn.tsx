@@ -261,8 +261,8 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-[13px]">
-        <span className={cn(label, 'mb-0')}>过夜</span>
+      {/* 店主 2026-12-10：两个按钮本身写着「不过夜 / 过夜」，左边不再另写「过夜」，按钮靠左与上面几项对齐 */}
+      <div className="flex">
         <NightPick
           value={night && r.overnight}
           onChange={p.onNight}
