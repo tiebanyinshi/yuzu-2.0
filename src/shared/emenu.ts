@@ -17,6 +17,8 @@ export interface EmenuRules {
   coverImageId: number | null;
   /** 起始页底部的版权行 */
   footerText: string;
+  /** 版权行的英文（8.4.x，EE5）：切到 EN 时用；空着时用中文那一行去掉汉字（「汤崎」写成 TANGQI） */
+  footerTextEn: string;
   /** 忌口（多选） */
   avoidOptions: string[];
   /** 起菜方式（单选，可以不选） */
@@ -106,6 +108,7 @@ export const DEFAULT_EMENU_RULES: EmenuRules = {
   enabled: true,
   coverImageId: null,
   footerText: 'COPYRIGHT©2026 汤崎 ALL RIGHTS RESERVED',
+  footerTextEn: '',
   avoidOptions: ['不加香菜', '不加辣椒', '少辣', '不加洋葱', '不加香葱', '重辣'],
   serveOptions: ['即起', '慢起'],
   idleMinutes: 10,
@@ -272,6 +275,24 @@ export const EMENU_OPTION_EN: Readonly<Record<string, string>> = {
   叫起: 'Serve on call',
 };
 
+/**
+ * 英文页面不留中文（8.4.x，品牌部《电子菜单工作台需求汇总》4 第 2 条，docs/EMENU.md 第 23 节，EE1–EE7）：
+ * 有没有汉字——连同中文标点与全角字符（「」，。（）这些在英文页面上一样是「中文残留」）
+ */
+const ZH_CHARS = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60]/;
+const ZH_RUNS = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60]+/g;
+export const emenuHasZh = (text: string): boolean => ZH_CHARS.test(text);
+/** 去掉汉字（连同中文标点），留下的空格并成一个 */
+export const emenuStripZh = (text: string): string => text.replace(ZH_RUNS, ' ').replace(/\s+/g, ' ').trim();
+/** 品牌名的英文：版权行没填英文时替换用 */
+const BRAND_EN: Readonly<Record<string, string>> = { 汤崎: 'TANGQI' };
+/** 版权行切到 EN 时显示什么：后台填的英文 → 中文那一行把品牌名换成英文、去掉其余汉字 */
+export function emenuFooterEn(footerText: string, footerTextEn: string): string {
+  if (footerTextEn.trim()) return footerTextEn.trim();
+  const named = Object.entries(BRAND_EN).reduce((t, [zh, en]) => t.split(zh).join(en), footerText);
+  return emenuStripZh(named);
+}
+
 /** 单位的英文：后台填的 → 内置的 → 中文 */
 export const emenuUnitEn = (unit: string, unitEn: string): string => unitEn.trim() || EMENU_UNIT_EN[unit.trim()] || unit;
 /** 规格名的英文：后台填的 → 内置的 → 中文 */
@@ -303,7 +324,7 @@ export function emenuEnglishGaps(data: {
   rules: Pick<EmenuRules, 'avoidOptions' | 'serveOptions' | 'optionsEn' | 'periods'>;
 }): EmenuEnglishGap[] {
   // 中文那一项本来就没有汉字（如「BBQ」）：切到英文时显示的就是它，不算缺
-  const zh = (text: string) => /[\u3400-\u9fff]/.test(text);
+  const zh = emenuHasZh;
   const out: EmenuEnglishGap[] = [];
   const shown = new Set<number>();
   for (const c of data.categories) {
@@ -566,6 +587,8 @@ export interface EmenuMenu {
   enabled: boolean;
   rules: Pick<EmenuRules, 'footerText' | 'avoidOptions' | 'serveOptions' | 'idleMinutes' | 'offHours' | 'langSwitch' | 'optionsEn' | 'motion' | 'requirePin' | 'textSize' | 'periods'> & {
     coverUrl: string | null;
+    /** 版权行的英文（8.4.x，EE5；8.4.x 以前存在平板上的菜单没有这一项，当空：按中文那一行去掉汉字） */
+    footerTextEn?: string;
     /** 现在生效的自助餐区（餐厅第 3 批）：开关关着、桌台点单下架时为空（没有这一项当空）。这几个区域的桌手牌可以不填 */
     buffetAreas?: string[];
   };

@@ -219,7 +219,7 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
     }
   });
 
-  test('英文：服务员那一步英文在上、中文在下；门店系统的拒绝按拒绝码给英文（合成接口，写请求不到门店系统）', async ({ browser, baseURL }, info) => {
+  test('英文：服务员那一步只写英文（8.4.x EE4）；门店系统的拒绝按拒绝码给英文（合成接口，写请求不到门店系统）', async ({ browser, baseURL }, info) => {
     test.skip(info.project.name !== '门店电脑', '另开小米平板大小的窗口，只跑一次');
     let posts = 0;
     const { ctx, page } = await xiaomiPad(browser, baseURL, (route, request) => {
@@ -243,28 +243,27 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       await expect(page.getByTestId('emenu-confirm')).toContainText('CONFIRM INFORMATION');
       await page.getByTestId('emenu-confirm-go').click();
 
-      // 结果待确认：按钮是英文；说明英文在上、门店系统的中文在下一行
+      // 结果待确认：按钮、说明都是英文；8.4.x 起英文页面不留中文（EE4），下面不再有门店系统的中文
       const pending = page.getByTestId('emenu-pending');
       await expect(pending).toContainText('ORDER NOT CONFIRMED YET');
       await expect(pending.getByTestId('emenu-pending-check')).toHaveText('Check result');
       await expect(pending.getByTestId('emenu-error')).toContainText('The store system ran into a problem');
-      await expect(pending.getByTestId('emenu-error').getByTestId('emenu-zh-line')).toHaveText('门店系统出了点问题，这一单有没有下成暂时不确定');
+      await expect(pending.getByTestId('emenu-error').getByTestId('emenu-zh-line')).toHaveCount(0);
       await pending.getByTestId('emenu-pending-check').click();
       await expect(pending.getByTestId('emenu-hint')).toContainText('No placed order found yet');
-      await expect(pending.getByTestId('emenu-hint').getByTestId('emenu-zh-line')).toContainText('暂时没有查到已经下单');
+      await expect(pending.getByTestId('emenu-hint').getByTestId('emenu-zh-line')).toHaveCount(0);
+      expect(await pending.innerText()).not.toMatch(/[\u3400-\u9fff]/);
 
-      // 重新提交被拒（沽清）：先作废编号，再说没有下成——英文按拒绝码，下面是门店系统原来的中文
+      // 重新提交被拒（沽清）：先作废编号，再说没有下成——英文按拒绝码，不带门店系统原来的中文
       await pending.getByTestId('emenu-pending-retry').click();
       const notice = page.getByTestId('emenu-notice');
       await expect(notice).toContainText('This order was not placed: A dish has just sold out');
-      await expect(notice.getByTestId('emenu-zh-line')).toContainText('「和牛牛肉汉堡」今天已沽清');
+      await expect(notice.getByTestId('emenu-zh-line')).toHaveCount(0);
       await expect(notice.getByTestId('emenu-notice-ok')).toHaveText('OK');
-      // 弹窗没有超出屏幕、提示没有压到按钮
+      expect(await notice.innerText()).not.toMatch(/[\u3400-\u9fff]/);
+      // 弹窗没有超出屏幕
       const box = (await notice.boundingBox())!;
-      const ok = (await notice.getByTestId('emenu-notice-ok').boundingBox())!;
-      const zh = (await notice.getByTestId('emenu-zh-line').boundingBox())!;
       expect(box.y + box.height).toBeLessThanOrEqual(XIAOMI.height);
-      expect(zh.y + zh.height).toBeLessThanOrEqual(ok.y);
       expect(posts).toBe(2);
     } finally {
       await ctx.close();

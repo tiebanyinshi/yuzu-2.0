@@ -846,13 +846,14 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     near((await at('emenu-lang')).x, 751.7);
     near((await at('emenu-search-open')).x, 795.4);
 
-    // 切到英文：英文名为主、中文名还在（小字）；介绍、小字、单位、手牌、分类页签都是英文
+    // 切到英文：只有英文名（8.4.x EE1，原来下面还有中文小字）；介绍、小字、单位、手牌、分类页签都是英文
     await page.getByTestId('emenu-lang').click();
     await expect(page.getByTestId('emenu')).toHaveAttribute('data-lang', 'en');
     await expect(page.getByTestId('emenu-name-1')).toContainText('Hot Spring Egg And Black Truffle Cream Spaghetti');
     await expect(page.getByTestId('emenu-name-1')).toContainText('(Regular)');
-    await expect(dish1).toContainText('温泉蛋黑松露奶油意粉');
+    await expect(dish1).not.toContainText('温泉蛋黑松露奶油意粉');
     await expect(dish1).toContainText('/portion');
+    await expect(page.getByTestId('emenu-cat-1')).not.toContainText('西式午餐');
     await expect(page.getByTestId('emenu-tag')).toHaveText('Tag: A8060');
     await expect(page.getByTestId('emenu-cat-1')).toContainText('WESTERN LUNCH');
     // 第 2 道只录了英文名：名字是英文
@@ -862,11 +863,12 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await expect(page.getByTestId('emenu-detail-name')).toContainText('Hot Spring Egg');
     await expect(page.getByTestId('emenu-detail-desc')).toHaveText('Onsen egg and black truffle.');
     await page.getByTestId('emenu-detail-close').click();
-    // 没录英文名的菜（封面那道）照旧显示中文，不留空白；封面的大标题是分类的英文名
+    // 没录英文名的菜（封面那道）名字照旧显示中文，不留空白（EE2）；没有英文的介绍不显示；封面的大标题是分类的英文名、下面不带中文
     await page.getByTestId('emenu-cat-2').click();
     await expect(page.getByTestId('emenu-cover-title')).toHaveText('CHINESE LUNCH');
     await expect(page.getByTestId('emenu-name-3')).toHaveText('广式猪脚姜浸花胶');
-    await expect(page.getByTestId('emenu-dish-3')).toContainText('猪脚姜。');
+    await expect(page.getByTestId('emenu-dish-3')).not.toContainText('猪脚姜。');
+    await expect(page.getByTestId('emenu-cat-2')).not.toContainText('中式午餐');
 
     // 加菜、订单抽屉、备注：界面是英文；忌口的选项显示内置的英文，交给门店系统的仍是中文选项（这里不提交）
     await page.getByTestId('emenu-add-3').click();

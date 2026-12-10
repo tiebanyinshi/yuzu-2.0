@@ -349,7 +349,8 @@ export function Header({
                 {/* 主行字号改了：副行跟着往下（上）挪同样多，不叠在一起 */}
                 {name.mainEn ? (
                   <>
-                    <FitLine room={textRoom} top={12.6} size={enMain.size} en spacing={enMain.ls} weight={mainOv?.weight} part={catPart('main')}>
+                    {/* 切到英文只有一行（8.4.x EE1，下面不再带中文小字）：这一行在页签里上下居中，与标志、图标同一条中线 */}
+                    <FitLine room={textRoom} top={name.sub && !subOv?.hidden ? 12.6 : (46 - enMain.size) / 2} size={enMain.size} en spacing={enMain.ls} weight={mainOv?.weight} part={catPart('main')}>
                       {name.main}
                     </FitLine>
                     {name.sub && !subOv?.hidden && (

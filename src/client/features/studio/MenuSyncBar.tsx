@@ -10,7 +10,7 @@ import type { StudioDoc, StudioEmenuCatalog } from '@shared/studio';
 import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { cn } from '../../lib/utils';
-import { catalogTotals, dishGaps, hiddenByView, stalePages, viewTotals } from './menuSync';
+import { catalogTotals, dishGaps, hiddenByView, stalePageImageIds, stalePages, viewTotals } from './menuSync';
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
@@ -25,6 +25,7 @@ export function MenuSyncBar({
   onShowAll,
   onJump,
   onDropStale,
+  onFixImages,
 }: {
   catalog: StudioEmenuCatalog | undefined;
   menu: EmenuMenu | null;
@@ -39,6 +40,8 @@ export function MenuSyncBar({
   /** 跳到画布页选择里的第几页 */
   onJump: (index: number) => void;
   onDropStale: (keys: string[]) => void;
+  /** 嵌在已经没有的页上的图：改成每一页都有，或删掉（8.4.x 导入图片） */
+  onFixImages?: (ids: string[], del: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const total = catalog ? catalogTotals(catalog) : null;
@@ -46,6 +49,7 @@ export function MenuSyncBar({
   const hidden = catalog ? hiddenByView(catalog, menu) : [];
   const gaps = dishGaps(menu);
   const stale = catalog ? stalePages(doc, catalog) : [];
+  const lost = catalog && onFixImages ? stalePageImageIds(doc, catalog) : [];
   return (
     <div className="border-b border-line bg-paper-2/70 px-3 py-1.5 text-[12px] text-ink-2" data-testid="studio-menu-sync">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -77,9 +81,11 @@ export function MenuSyncBar({
             还没排菜：{total.empty.join('、')}
           </span>
         )}
-        {(gaps.length > 0 || stale.length > 0) && (
+        {(gaps.length > 0 || stale.length > 0 || lost.length > 0) && (
           <button type="button" className="text-clay underline" onClick={() => setOpen((o) => !o)} data-testid="studio-menu-sync-issues">
-            {[gaps.length ? `${gaps.length} 道菜缺图 / 英文 / 价格` : '', stale.length ? `${stale.length} 页单独改的后台已没有` : ''].filter(Boolean).join('，')}
+            {[gaps.length ? `${gaps.length} 道菜缺图 / 英文 / 价格` : '', stale.length ? `${stale.length} 页单独改的后台已没有` : '', lost.length ? `${lost.length} 张图嵌的页已没有` : '']
+              .filter(Boolean)
+              .join('，')}
             {open ? ' ▴' : ' ▾'}
           </button>
         )}
@@ -96,13 +102,24 @@ export function MenuSyncBar({
           <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} /> 重新同步
         </button>
       </div>
-      {open && (gaps.length > 0 || stale.length > 0) && (
+      {open && (gaps.length > 0 || stale.length > 0 || lost.length > 0) && (
         <div className="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-line bg-card p-1.5" data-testid="studio-menu-sync-list">
           {stale.length > 0 && (
             <div className="flex items-center gap-2 px-1.5 py-1">
               <span className="min-w-0 flex-1">单独改过的 {stale.length} 页在后台已经没有了，或那一页换了版式：这些改动平板上不会用上。</span>
               <button type="button" className="shrink-0 rounded border border-clay px-1.5 text-clay" onClick={() => onDropStale(stale)} data-testid="studio-menu-sync-drop">
                 清掉
+              </button>
+            </div>
+          )}
+          {lost.length > 0 && onFixImages && (
+            <div className="flex items-center gap-2 px-1.5 py-1" data-testid="studio-menu-sync-lost-images">
+              <span className="min-w-0 flex-1">{lost.length} 张图只嵌在某一页里，那一页在后台已经没有了：平板上哪一页都不显示。</span>
+              <button type="button" className="shrink-0 rounded border border-pine px-1.5 text-pine" onClick={() => onFixImages(lost, false)} data-testid="studio-menu-sync-unpin">
+                改成每一页都有
+              </button>
+              <button type="button" className="shrink-0 rounded border border-clay px-1.5 text-clay" onClick={() => onFixImages(lost, true)} data-testid="studio-menu-sync-drop-images">
+                删掉
               </button>
             </div>
           )}

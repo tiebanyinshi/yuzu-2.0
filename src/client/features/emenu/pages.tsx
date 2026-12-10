@@ -4,7 +4,7 @@
 // 没改过时数与以前一模一样。
 
 import type { CSSProperties, ReactNode } from 'react';
-import { dishBlock, type EmenuBlock, type EmenuDishView, type EmenuPageView, type EmenuSpecView } from '@shared/emenu';
+import { dishBlock, emenuHasZh, type EmenuBlock, type EmenuDishView, type EmenuPageView, type EmenuSpecView } from '@shared/emenu';
 import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, namePair, useLang, useM } from './i18n';
 import { COVER_RING_PATH, COVER_RING_VIEWBOX } from './coverRing';
 import { PlusDot } from './icons';
@@ -81,10 +81,13 @@ export function Price({
       <Part id={parts.id('price')} ov={parts.ov('price')} style={{ fontSize: 14 * scale, lineHeight: `${14 * scale}px` }}>
         {yuan(cents)}
       </Part>
-      <Part id={parts.id('unit')} ov={slash} style={{ fontFamily: 'var(--em-zh)', fontSize: 10.05 * scale, letterSpacing: 0 }}>
-        /
-      </Part>
-      {unit.en ? (
+      {/* 切到英文、单位没有英文：连斜杠一起不画（EE3） */}
+      {unit.text && (
+        <Part id={parts.id('unit')} ov={slash} style={{ fontFamily: 'var(--em-zh)', fontSize: 10.05 * scale, letterSpacing: 0 }}>
+          /
+        </Part>
+      )}
+      {!unit.text ? null : unit.en ? (
         <Part id={parts.id('unit')} ov={u} style={{ fontSize: 8 * scale }}>
           {unit.text}
         </Part>
@@ -260,7 +263,7 @@ export function Photo({
               <span className="em-en" style={{ fontSize: 15 * f, lineHeight: `${15 * f}px` }}>
                 {why.main}
               </span>
-              <span style={{ fontSize: 9 * f, lineHeight: `${9 * f}px`, marginTop: 3 * f }}>{why.sub}</span>
+              {why.sub && <span style={{ fontSize: 9 * f, lineHeight: `${9 * f}px`, marginTop: 3 * f }}>{why.sub}</span>}
             </>
           ) : (
             <>
@@ -485,8 +488,10 @@ export function wrapParen(text: string): string {
  * 英文 14 号，文字框在中文左边 19.4、比中文低 2.4 开始。
  */
 function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: number; title: string; titleEn: string; slot?: string; cfg?: SlotCfg }) {
-  // 切到英文：英文那一竖用深色、中文用浅色（位置不动）
-  const en = useLang() === 'en' && !!titleEn;
+  // 切到英文：英文那一竖用深色；中文那一竖不画（8.4.x EE1：英文页面不留中文，原来是浅色）；位置不动
+  const langEn = useLang() === 'en';
+  const en = langEn && !!titleEn;
+  const showZh = !!title && !(langEn && emenuHasZh(title));
   // 放大的一档：整块绕中文第一个字的左上角放大（x、y 由各版面另给）
   const large = useBig();
   // 工作台里整块拉大拉小过（8.4.x）：再乘上放大的倍数
@@ -509,7 +514,7 @@ function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: numb
           {titleEn}
         </div>
       )}
-      {title && (
+      {showZh && (
         <div
           // 竖排一字一行：改了字号，这一竖的宽跟着字号
           style={textStyle({ ...box(0, 4.7), width: zh?.size ?? 16, fontSize: 16, lineHeight: '16px', wordBreak: 'break-all', textAlign: 'center', color: en ? MUTE : undefined }, zh)}
@@ -532,6 +537,7 @@ const noteIfNoImage = (_dish: EmenuDishView, url: string | null) => !url;
 /** 卡片模板里的一张图（照片位）：藏起来的不画；当前这一档的位置；用菜品的餐品图或特写图 */
 function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
   const pos = useSlotPos();
+  const en = useLang() === 'en';
   if (s.hidden) return null;
   const p = pos(s);
   const url = s.def.source === 'detail' ? (dish?.detailUrl ?? null) : (dish?.imageUrl ?? null);
@@ -544,7 +550,7 @@ function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
       h={p.h}
       dish={dish ?? null}
       ctx={ctx}
-      label={s.def.source === 'detail' ? '特写图' : '餐品展示'}
+      label={en ? (s.def.source === 'detail' ? 'Close-up' : 'Dish photo') : s.def.source === 'detail' ? '特写图' : '餐品展示'}
       tint={s.def.tint}
       slot={s.def.key}
       focus={s.focus}
@@ -612,7 +618,7 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
                   <CoverDot en />
                 </span>
               </div>
-              {!sub?.hidden && (
+              {!sub?.hidden && title.sub && (
                 <div
                   style={textStyle({ ...box(40 - t.def.x, 274 - t.def.y), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap', ...z }, sub)}
                   data-studio-slot="title"

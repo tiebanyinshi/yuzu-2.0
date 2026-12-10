@@ -6,7 +6,7 @@
 // （按 x / y 算不准），不能拖着挪（按先后排：方向键、图层里的上下），改大小可以（改了的那一边变成「固定」）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { colorValue, devicePx, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
+import { colorValue, devicePx, isPageImage, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
 import { EmbeddedStage } from '../emenu/stage';
 import { LangProvider, type Lang } from '../emenu/i18n';
 import { StudioNodes, StudioPhoneScreen } from '../../studio-render/StudioNodes';
@@ -54,6 +54,7 @@ export function StudioCanvas({
   onInlineText,
   onInlineDone,
   onOpenBlock,
+  pageKey = null,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -87,6 +88,11 @@ export function StudioCanvas({
    * slot / part 是双击的地方画着的那一块、那个元素（菜单页的 data-studio-slot / data-studio-part，顶栏的 data-studio-head）
    */
   onOpenBlock?: (block: string, at: { slot: string | null; part: string | null }) => void;
+  /**
+   * 菜单页画布上现在是哪一页（8.4.x 图片导入，「分类编号-第几页」）：嵌在这一页里的图画在菜单页里面（与平板一样），
+   * 嵌在别的页里的看不到、点不到、不当对齐的参照
+   */
+  pageKey?: string | null;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -132,8 +138,10 @@ export function StudioCanvas({
     // 只在换了选中的时候滚（拖动、改属性时不滚）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey, measured]);
+  // 嵌在别的页里的图（8.4.x 图片导入）：这一页上没有它
+  const offPage = useMemo(() => new Set(s.nodes.filter((n) => isPageImage(n) && n.page !== pageKey).map((n) => n.id)), [s.nodes, pageKey]);
   /** 一块在画布上的位置：自由摆放的按 x / y 算（与 8.1.1 一样，旋转的也按没转的框），自动排列里的用量出来的 */
-  const boxOf = (id: string, d: StudioDoc = doc): Box | null => absBox(d, screen, id) ?? measured.boxes.get(id) ?? null;
+  const boxOf = (id: string, d: StudioDoc = doc): Box | null => (offPage.has(id) ? null : (absBox(d, screen, id) ?? measured.boxes.get(id) ?? null));
 
   const pointAt = (e: { clientX: number; clientY: number }) => {
     const r = layer.current!.getBoundingClientRect();
@@ -314,7 +322,8 @@ export function StudioCanvas({
   const singleRules = single ? geometryRules(single.node, surface, single.flow) : null;
   const singleBox = single ? boxOf(single.node.id) : null;
   const background = colorValue(s.background, surface.cssVar);
-  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks, editor: true, components: doc.components };
+  // 嵌在某一页里的图画在「菜单页」那一块里面（emenuBlocks），这一层不画
+  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks, editor: true, components: doc.components, skip: isPageImage };
 
   return (
     <div

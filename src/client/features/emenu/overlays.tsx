@@ -105,9 +105,11 @@ export function DishDetail({
           <span className={why.mainEn ? 'em-en' : undefined} style={{ fontSize: (why.mainEn ? 20 : 22) * k, lineHeight: `${22 * k}px` }}>
             {why.main}
           </span>
-          <span className={why.mainEn ? undefined : 'em-en'} style={{ fontSize: 11 * k, marginTop: 4 * k }}>
-            {why.sub}
-          </span>
+          {why.sub && (
+            <span className={why.mainEn ? undefined : 'em-en'} style={{ fontSize: 11 * k, marginTop: 4 * k }}>
+              {why.sub}
+            </span>
+          )}
         </div>
       )}
       {round(onClose, 954, 134.4, 30, <CloseDot />, m.close, 'emenu-detail-close')}
@@ -163,7 +165,7 @@ export function DishDetail({
               {intro.text}
               {attrs.list.length > 0 && (
                 <span className={attrs.en ? 'em-en' : undefined} style={{ fontFamily: attrs.en ? undefined : 'var(--em-zh)' }}>
-                  {intro.text ? '　' : ''}
+                  {intro.text ? (attrs.en ? '  ' : '　') : ''}
                   {attrs.list.join(attrs.en ? ' · ' : '　')}
                 </span>
               )}
@@ -172,7 +174,7 @@ export function DishDetail({
               <div className="em-en" style={{ position: 'absolute', right: 32.5, top: 27.1, display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }} data-testid="emenu-detail-price">
                 <span style={{ fontSize: 12, width: 7.3, marginRight: 1.6 }}>¥</span>
                 <span style={{ fontSize: 24, lineHeight: '24px' }}>{yuan(spec.price)}</span>
-                {unit.en ? <span style={{ fontSize: 11 }}>/{unit.text}</span> : <span style={{ fontFamily: 'var(--em-zh)', fontSize: 12, letterSpacing: 0 }}>/{unit.text}</span>}
+                {!unit.text ? null : unit.en ? <span style={{ fontSize: 11 }}>/{unit.text}</span> : <span style={{ fontFamily: 'var(--em-zh)', fontSize: 12, letterSpacing: 0 }}>/{unit.text}</span>}
               </div>
             )}
             {dish.specs.length > 1 && (

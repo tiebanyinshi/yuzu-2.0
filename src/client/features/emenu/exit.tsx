@@ -481,9 +481,9 @@ function StaffCheck({ onCancel, onPassed }: { onCancel: () => void; onPassed: ()
       onPassed();
     } catch (e) {
       setPin('');
-      const zh = e instanceof ApiError ? e.message : m.network;
-      const enText = e instanceof ApiError ? errorEn(e.code) : null;
-      setError(en && enText ? `${enText}\n${zh}` : zh);
+      // 切到英文时只有英文（8.4.x EE4，原来是「英文\n中文」）；没有对应英文的拒绝码写「门店系统拒绝了（拒绝码）」
+      const text = e instanceof ApiError ? (en ? (errorEn(e.code) ?? `${m.refused} (${e.code})`) : e.message) : m.network;
+      setError(text);
       setBusy(false);
     }
   };

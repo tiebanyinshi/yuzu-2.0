@@ -28,6 +28,8 @@ import {
   type EmenuPageView,
   type EmenuSpecView,
   type EmenuTableCheck,
+  emenuFooterEn,
+  emenuHasZh,
 } from '@shared/emenu';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { connectionSnapshot, useConnection } from '../../lib/connection';
@@ -47,8 +49,21 @@ import { EmenuTemplatesProvider } from './templates';
 import { dotsScale } from './dots';
 import { BIG, Bleed, box, Stage, useBig } from './stage';
 import { MenuStrip, type StripHandle } from './strip';
-import { LangBlock, LogoBlock, LogoRowBlock, StartCoverBlock, StartFooterBlock, StartPendingBlock, StudioPreviewBand, StudioVersionMark, studioAssetUrl, useEmenuLayout } from './studio';
-import { colorValue, EMENU_SURFACE, pageKeyOf, type StudioDoc } from '@shared/studio';
+import {
+  LangBlock,
+  LogoBlock,
+  LogoRowBlock,
+  PageWithImages,
+  skipPageImages,
+  StartCoverBlock,
+  StartFooterBlock,
+  StartPendingBlock,
+  StudioPreviewBand,
+  StudioVersionMark,
+  studioAssetUrl,
+  useEmenuLayout,
+} from './studio';
+import { colorValue, EMENU_SURFACE, pageKeyOf, type StudioDoc, type StudioNode } from '@shared/studio';
 import { StudioNodes, type StudioRenderCtx } from '../../studio-render/StudioNodes';
 import {
   cartKey,
@@ -78,6 +93,7 @@ import { cartRows, optionLineKeys, withOptionLines, type CartHit } from './cart'
 
 /** 一页菜单页：内容（这一页的菜、这个分类的上下文）没变就不重画（8.1.6，QZ4）；语言、版面这些从上下文来，变了照样重画 */
 const MemoPage = memo(PageCanvas);
+const NO_NODES: StudioNode[] = [];
 
 const ZH_M = messages('zh');
 const EN_M = messages('en');
@@ -97,9 +113,9 @@ interface OpNote {
 const noteText = (note: OpNote | null, lang: Lang): { error?: string; hint?: string } | null =>
   note && { error: note.error && bothText(note.error, lang), hint: note.hint && bothText(note.hint, lang) };
 
-/** 门店系统的拒绝原因（8.1.6，QZ6）：中文照门店系统给的；英文按拒绝码，没有对应英文的写「门店系统拒绝了」 */
+/** 门店系统的拒绝原因（8.1.6，QZ6）：中文照门店系统给的；英文按拒绝码，没有对应英文的写「门店系统拒绝了（拒绝码）」（EE3） */
 function reasonOf(error: unknown): Both {
-  if (error instanceof ApiError) return { zh: error.message, en: errorEn(error.code) ?? EN_M.refused };
+  if (error instanceof ApiError) return { zh: error.message, en: errorEn(error.code) ?? `${EN_M.refused} (${error.code})` };
   if (error instanceof UncertainError) return { zh: error.message, en: uncertainEn(error.reason) };
   return { zh: errorMessage(error), en: EN_M.serverTrouble };
 }
@@ -779,20 +795,23 @@ export function EmenuPage() {
       <Stage testId="emenu">
         <StartBackdrop coverUrl={null} />
         <div style={{ ...box(0, 480, 1024), textAlign: 'center', fontSize: 13, color: 'var(--em-mute)' }} data-testid="emenu-loading">
-          {/* 菜单还没取到：不知道这台平板上次是哪种语言，两种都写（8.1.6，QZ6） */}
+          {/* 菜单还没取到：不知道这台平板上次是哪种语言，两种都写（8.1.6，QZ6）；
+              页面刷新前客人切到了英文的（记在这台平板上）只写英文（8.4.x EE4：英文页面不留中文） */}
           {menuQ.isError ? (
             <>
-              {ZH_M.cannotReach}
-              <EnLine>{EN_M.cannotReach}</EnLine>
+              {lang === 'en' ? <div className="em-en">{EN_M.cannotReach}</div> : ZH_M.cannotReach}
+              {lang !== 'en' && <EnLine>{EN_M.cannotReach}</EnLine>}
               <button
                 type="button"
                 onClick={() => void menuQ.refetch()}
                 style={{ marginTop: 14, height: 28, padding: '0 22px', border: '0.5px solid var(--em-mute)', background: 'transparent', fontSize: 14, color: 'var(--em-ink)' }}
                 data-testid="emenu-loading-retry"
               >
-                {ZH_M.tryAgain} <span className="em-en">{EN_M.tryAgain}</span>
+                {lang === 'en' ? null : ZH_M.tryAgain} <span className="em-en">{EN_M.tryAgain}</span>
               </button>
             </>
+          ) : lang === 'en' ? (
+            <div className="em-en">{EN_M.opening}</div>
           ) : (
             <>
               {ZH_M.opening}
@@ -811,15 +830,15 @@ export function EmenuPage() {
       <Stage testId="emenu">
         <StartBackdrop coverUrl={null} />
         <div style={{ ...box(262, 470, 500), textAlign: 'center', fontSize: 14, lineHeight: '24px' }} data-testid="emenu-disabled">
-          {ZH_M.emenuOff}
-          <EnLine>{EN_M.emenuOff}</EnLine>
+          {lang === 'en' ? <div className="em-en">{EN_M.emenuOff}</div> : ZH_M.emenuOff}
+          {lang !== 'en' && <EnLine>{EN_M.emenuOff}</EnLine>}
           <div style={{ fontSize: 12, color: 'var(--em-mute)' }}>
-            请店主在「后台 → 电子菜单 → 设置」里打开（还要开着餐饮功能）
+            {lang === 'en' ? 'Please ask the owner to turn it on in Admin → E-menu → Settings (dining must be on too)' : '请店主在「后台 → 电子菜单 → 设置」里打开（还要开着餐饮功能）'}
             {can('emenu.manage') && (
               <>
                 <br />
                 <a href="/admin/emenu" style={{ color: 'var(--em-tan)', textDecoration: 'underline' }}>
-                  去后台设置
+                  {lang === 'en' ? 'Open settings' : '去后台设置'}
                 </a>
               </>
             )}
@@ -872,6 +891,7 @@ export function EmenuPage() {
   };
 
   const inMenu = phase === 'menu' && !!session;
+  const menuNodes = layout.doc.screens.menu?.nodes ?? NO_NODES;
   // 抽屉里换内容（未下单 ⇄ 备注）：新的那一块不重新滑进来
   const swap = cameFrom.current === 'drawer' || cameFrom.current === 'remark';
   return (
@@ -883,12 +903,14 @@ export function EmenuPage() {
             <>
               {/* 菜单页的几块（UI 工作台的版面，8.1.1）：菜单页、顶栏、翻页圆点，以及设计师加的装饰 */}
               <StudioNodes
-                nodes={layout.doc.screens.menu?.nodes ?? []}
+                nodes={menuNodes}
                 ctx={{
                   surface: EMENU_SURFACE,
                   lang: shown,
                   assetUrl: studioAssetUrl,
                   components: layout.doc.components,
+                  // 嵌在某一页里的图（8.4.x 图片导入）画在那一页里面、跟着翻页，不在这一层
+                  skip: skipPageImages,
                   blocks: {
                     'menu.pages': () =>
                       flat.length === 0 ? (
@@ -901,7 +923,11 @@ export function EmenuPage() {
                             index={Math.min(index, flat.length - 1)}
                             onIndex={setIndex}
                             pageKey={(i) => `${flat[i]!.category.id}-${flat[i]!.pageNo}`}
-                            renderPage={(i) => <MemoPage page={flat[i]!.page} ctx={pageCtx(flat[i]!)} />}
+                            renderPage={(i) => (
+                              <PageWithImages screenNodes={menuNodes} pageKey={pageKeyOf(flat[i]!.category.id, flat[i]!.pageNo)} lang={shown}>
+                                <MemoPage page={flat[i]!.page} ctx={pageCtx(flat[i]!)} />
+                              </PageWithImages>
+                            )}
                           />
                         </div>
                       ),
@@ -1133,7 +1159,8 @@ export function EmenuPage() {
                 (pending.refused
                   ? {
                       error: bothText(
-                        both((t) => t.queuedRefused(pending.refused!)),
+                        // 存下的原因是门店系统给的中文：切到英文时写「门店系统拒绝了」（EE4）
+                        both((t, l) => t.queuedRefused(l === 'en' && emenuHasZh(pending.refused!) ? t.refused : pending.refused!)),
                         shown,
                       ),
                     }
@@ -1271,7 +1298,9 @@ function StartPage({
       'brand.logoRow': (n) => <LogoRowBlock node={n} tone={tone} />,
       'start.pending': (n) => <StartPendingBlock node={n} tone={tone} show={!asking && pending} />,
       // 长按版权行 3 秒：员工退出这台平板的登录
-      'start.footer': (n) => <StartFooterBlock node={n} tone={tone} text={menu.rules.footerText} onExit={onExit} />,
+      'start.footer': (n) => (
+        <StartFooterBlock node={n} tone={tone} text={lang === 'en' ? emenuFooterEn(menu.rules.footerText, menu.rules.footerTextEn ?? '') : menu.rules.footerText} onExit={onExit} />
+      ),
       // 「中 | EN」：输入信息的弹窗开着时也能点（盖在弹窗上面的那一层，见下面）
       lang: (n) => (onLang ? <LangBlock node={n} lang={lang} onToggle={onLang} autoLight={!!cover && !asking} /> : null),
     },

@@ -10,6 +10,7 @@ import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
 import { deviceStage, imageUpscale, type EmenuDevice } from './devices';
 import { STUDIO_SURFACE_DEFS, themeColor, type StudioBlockDef, type StudioPropDef, type StudioSurfaceDef } from './surfaces';
+import { emenuHasZh } from '../emenu';
 
 export interface StudioIssue {
   level: 'error' | 'warn';
@@ -132,6 +133,11 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
       ids.add(n.id);
       if (depth > STUDIO_LIMITS.depth) err(`框最多套 ${STUDIO_LIMITS.depth} 层`, screen, n.id);
       nodeRules(n, screen);
+      // 嵌在一页里的图（8.4.x 图片导入，docs/STUDIO_IMAGES.md）：只有平板菜单「菜单页」这一屏最外层的图片
+      if (n.type === 'image' && n.page) {
+        if (doc.surface !== 'emenu' || screen !== 'menu') err('只有平板菜单「菜单页」上的图片能嵌在某一页里', screen, n.id);
+        else if (parent) err('嵌在某一页里的图片不能放进框里', screen, n.id);
+      }
       if (n.type !== 'block') return;
       const b = def.blocks[n.block];
       if (!b) return err(`没有「${n.block}」这个功能块`, screen, n.id);
@@ -165,6 +171,7 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
       cids.add(n.id);
       if (depth > STUDIO_LIMITS.depth) err(`框最多套 ${STUDIO_LIMITS.depth} 层`, where, n.id);
       if (n.type === 'block') err(`功能块不能存进组件（「${c.name}」）`, where, n.id);
+      if (n.type === 'image' && n.page) err(`组件「${c.name}」里的图片不能嵌在某一页里`, where, n.id);
       nodeRules(n, where);
     });
   }
@@ -320,7 +327,8 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
         }
       }
       if (n.type === 'text') {
-        if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim()) add('warn', `「${n.name || n.text.zh.slice(0, 10)}」没填英文：切到 EN 时显示中文`, screenDef.key, n.id);
+        if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim() && (!def.enOnly || emenuHasZh(n.text.zh)))
+          add('warn', `「${n.name || n.text.zh.slice(0, 10)}」没填英文：切到 EN 时${def.enOnly ? '不显示（英文页面不留中文）' : '显示中文'}`, screenDef.key, n.id);
         const fg = resolveColor(doc, n.color);
         const bg = resolveColor(doc, n.fill) ?? (parent ? resolveColor(doc, parent.fill) : null) ?? screenBg;
         const ratio = fg && bg ? contrastRatio(fg, bg) : null;
@@ -339,7 +347,8 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
         const fixedW = !n.sizing || n.sizing.w === 'fixed';
         const fixedH = !n.sizing || n.sizing.h === 'fixed';
         if ((fixedW && n.w < 44) || (fixedH && n.h < 44)) add('warn', `「${label}」比 44×44 小，手指可能点不准`, screenDef.key, n.id);
-        if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim()) add('warn', `「${label}」没填英文：切到 EN 时显示中文`, screenDef.key, n.id);
+        if (ctx.langSwitch && n.text.zh.trim() && !n.text.en.trim() && (!def.enOnly || emenuHasZh(n.text.zh)))
+          add('warn', `「${label}」没填英文：切到 EN 时${def.enOnly ? '不显示（英文页面不留中文）' : '显示中文'}`, screenDef.key, n.id);
         const fg = resolveColor(doc, n.color);
         const bg = resolveColor(doc, n.fill) ?? (parent ? resolveColor(doc, parent.fill) : null) ?? screenBg;
         const ratio = fg && bg ? contrastRatio(fg, bg) : null;
