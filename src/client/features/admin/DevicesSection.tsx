@@ -14,6 +14,7 @@ import {
   DEVICE_KIND_CONNECTIONS,
   DEVICE_KIND_LABELS,
   DEVICE_KINDS,
+  DEVICE_MODEL_PRESETS,
   NETWORK_CONNECTIONS,
   type Device,
   type DeviceConnection,
@@ -326,6 +327,37 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
+        {!editing && (
+          // 按型号填（店主 2026-12-10）：门店在用的爱普生 TM-T83III、得力 GE231 与采购清单里的打印机，填好种类、品牌、型号与纸宽 / 标签设置
+          <Field label="按型号填（可选）" hint="选了帮你填种类、品牌、型号与纸宽 / 标签设置，填完照常能改" className="sm:col-span-2">
+            <Select
+              value=""
+              onChange={(e) => {
+                const p = DEVICE_MODEL_PRESETS.find((x) => x.key === e.target.value);
+                if (!p) return;
+                set({
+                  kind: p.kind,
+                  brand: p.brand,
+                  model: p.model,
+                  connection: p.connection,
+                  paperWidth: p.options.paperWidth === 58 ? '58' : '80',
+                  labelLanguage: p.options.labelLanguage ?? 'tspl',
+                  labelWidthMm: String(p.options.labelWidthMm ?? 40),
+                  labelHeightMm: String(p.options.labelHeightMm ?? 30),
+                  note: draft.note || p.note,
+                });
+              }}
+              data-testid="device-preset"
+            >
+              <option value="">选型号…</option>
+              {DEVICE_MODEL_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label="编号" hint={editing ? '编号登记后不能改' : '大写字母、数字与「-」，如 PRN-SY-05'}>
           <Input value={draft.code} disabled={!!editing} onChange={(e) => set({ code: e.target.value.toUpperCase() })} data-testid="device-code" />
         </Field>
@@ -387,7 +419,17 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
         )}
         {network && (
           <>
-            <Field label="IP 或主机名" hint="每台网口打印机要固定 IP（由门店 IT 在路由器上分配）">
+            {draft.connection === 'print_server' && (draft.kind === 'printer' || draft.kind === 'label_printer') && (
+              // USB 打印中继（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：USB 线接在电脑上的打印机，那台电脑就是它的「打印服务器」
+              <p className="text-[12.5px] text-ink-3 sm:col-span-2" data-testid="device-usb-relay-hint">
+                USB 线接在电脑上的打印机：在那台电脑上开「USB 打印中继」（Windows 版{' '}
+                <a className="font-semibold text-pine underline" href="/tools/usb-print-relay.ps1" download data-testid="device-usb-relay-download">
+                  usb-print-relay.ps1
+                </a>
+                ），下面 IP 填那台电脑的局域网 IP、端口填中继给这台打印机的端口（如 9101）；华科 G4 这类打印服务器照旧填它的 IP 与端口。
+              </p>
+            )}
+            <Field label="IP 或主机名" hint={draft.connection === 'print_server' ? '打印服务器（或开着 USB 打印中继的电脑）的固定 IP' : '每台网口打印机要固定 IP（由门店 IT 在路由器上分配）'}>
               <Input value={draft.host} onChange={(e) => set({ host: e.target.value.trim() })} placeholder="192.168.1.50" data-testid="device-host" />
             </Field>
             <Field label="端口" hint={`不填按 ${DEFAULT_PRINTER_PORT}；经打印服务器的填它给这台打印机的端口`}>
@@ -418,7 +460,7 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
             <Field label="指令语言">
               <Select value={draft.labelLanguage} onChange={(e) => set({ labelLanguage: e.target.value as Draft['labelLanguage'] })}>
                 <option value="tspl">TSPL（芯烨等）</option>
-                <option value="escpos">ESC/POS（爱普生 TM-L100）</option>
+                <option value="escpos">ESC/POS（爱普生 TM-L100、得力 GE231）</option>
               </Select>
             </Field>
             <Field label="标签尺寸（毫米，宽 × 高）">

@@ -1,12 +1,15 @@
 // 资产标签（8.0.7 ERP P2 3.2）：二维码就是资产编号；A4 一页三列，贴在资产上，扫码盘点时扫它。
+// 这台电脑设了标签纸、资产标签选了「标签机一张一个」（本机打印设置，店主 2026-12-10）的，按标签纸一张印一个。
 
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import { ASSET_CATEGORY_LABELS, type AssetCard } from '@shared/assets';
+import { labelQrSizeMm, labelTextScale } from '@shared/label-paper';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { QrCode } from '../../canteen-kit/QrCode';
-import { PrintFrame } from '../print/PrintFrame';
+import { LabelBox, PrintFrame } from '../print/PrintFrame';
+import { useLocalPrint } from '../print/localPrint';
 
 /** 一次取几张（与接口的上限一样） */
 const LABEL_BATCH = 300;
@@ -14,6 +17,8 @@ const LABEL_BATCH = 300;
 export function AssetLabelsPrintPage() {
   const { ids = '' } = useParams();
   const session = useSession();
+  const local = useLocalPrint();
+  const labelPaper = local.assetLayout === 'label' ? local.labelPaper : null;
   const wanted = [
     ...new Set(
       ids
@@ -42,6 +47,33 @@ export function AssetLabelsPrintPage() {
       : cards.isSuccess && list.length < wanted.length
         ? `选的 ${wanted.length} 张里有 ${wanted.length - list.length} 张找不到，请回资产页重新选`
         : null;
+  if (labelPaper) {
+    const t = labelTextScale(labelPaper);
+    const qr = labelQrSizeMm(labelPaper);
+    return (
+      <PrintFrame title="资产标签" ready={cards.isSuccess} error={error} paper={labelPaper}>
+        {list.map((c) => (
+          <LabelBox key={c.id} paper={labelPaper} className="flex-row items-center gap-[1.5mm]" testId="asset-label">
+            <div className="shrink-0" style={{ width: `${qr}mm`, height: `${qr}mm` }}>
+              <QrCode text={c.assetNo} className="size-full" color="black" eye="black" label={c.assetNo} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-mono leading-tight font-bold break-all" style={{ fontSize: t.sub }}>
+                {c.assetNo}
+              </p>
+              <p className="mt-[0.5mm] line-clamp-2 leading-tight font-bold" style={{ fontSize: t.sub }}>
+                {c.name}
+              </p>
+              <p className="mt-[0.5mm] truncate leading-tight" style={{ fontSize: t.meta }}>
+                {session.storeName}
+                {c.departmentName ? ` · ${c.departmentName}` : ''}
+              </p>
+            </div>
+          </LabelBox>
+        ))}
+      </PrintFrame>
+    );
+  }
   return (
     <PrintFrame title="资产标签" ready={cards.isSuccess} error={error} paper="a4">
       <div className="grid grid-cols-3 gap-0" data-testid="asset-labels">

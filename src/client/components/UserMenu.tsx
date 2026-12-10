@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { KeyRound, LogOut, MonitorSmartphone, Wifi } from 'lucide-react';
+import { KeyRound, LogOut, MonitorSmartphone, Printer, Wifi } from 'lucide-react';
 import { DUTY_LABELS, ROLE_LABELS } from '@shared/labels';
 import { useTerminalState } from '../features/devices/terminal';
 import { api } from '../lib/api';
@@ -93,6 +93,10 @@ export function UserMenu({ placement = 'rail' }: { placement?: MenuPlacement }) 
               </span>
             </MenuItem>
           )}
+          {/* 本机打印（店主 2026-12-10）：这台电脑的标签纸、试打小票与标签；只影响这台电脑，谁都能设 */}
+          <MenuItem icon={<Printer className="size-4" />} onClick={() => go('/print/setup')} testId="user-menu-print">
+            本机打印
+          </MenuItem>
           {/* 网络与同步（8.1.3 WL12）：连接、版本、这台电脑上的待确认、最近的问题 */}
           <MenuItem icon={<Wifi className="size-4" />} onClick={() => go('/network')} testId="user-menu-network">
             网络与同步

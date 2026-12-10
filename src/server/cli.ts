@@ -92,6 +92,9 @@
 //   device-selftest                       硬件连接一键自检（不连数据库、不要真机）：模拟打印机与模拟桥走一遍打印、状态、拔线恢复、读卡、扫码
 //   device-printer-mock [--port 9100] [--mode normal|paper_out|cover_open|fault|silent|drop]
 //                                         模拟网口打印机（不连数据库）：收到的打印内容打到屏幕上；输入 mode <模式>、stop、start、quit
+//   device-usb-relay --port 9101 (--printer CUPS队列名 | --device /dev/usb/lp0 | --dir 目录) [--listen 0.0.0.0] [--allow IP,IP] [--no-status]
+//                                         USB 打印中继（macOS / Linux，不连数据库，docs/HARDWARE.md 第 11 节）：把 USB 线接在这台电脑上的打印机
+//                                         开成局域网里的网口（服务器直连时后台按「这台电脑的 IP + 端口」登记）；Windows 用 /tools/usb-print-relay.ps1
 //   device-bridge-mock [--port 17890] [--terminal 终端编号] [--auto 秒]
 //                                         模拟终端上的设备服务（桥，不连数据库）：输入 card <卡号>、scan <条码>、nfc <卡号>、unplug <键>、plug <键>、
 //                                         fail、quit；--auto 每隔几秒自动发一次读卡与扫码
@@ -115,6 +118,7 @@ import { startMockBridge } from './devices/mock-bridge';
 import { startMockLockerBridge } from './devices/mock-locker-bridge';
 import { MOCK_PRINTER_MODES, startMockPrinter, type MockPrinterMode } from './devices/mock-printer';
 import { runDeviceSelftest } from './devices/selftest';
+import { cupsSink, cupsStatus, deviceFileSink, dirSink, startUsbRelay } from './devices/usb-relay';
 import { importDevices, importPreview } from './modules/devices';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from './auth/password';
 import { destroyStaffSessions } from './auth/session';
@@ -328,6 +332,27 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
         } else return console.log('不认识的命令');
         console.log('✓');
       });
+      await new Promise(() => {});
+      return true;
+    }
+    case 'device-usb-relay': {
+      const port = Number(flag(args, 'port') ?? 9100);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port 填 1–65535 的端口（每台打印机一个）');
+      const printer = flag(args, 'printer');
+      const device = flag(args, 'device');
+      const dir = flag(args, 'dir');
+      if ([printer, device, dir].filter(Boolean).length !== 1) throw new Error('--printer（CUPS 队列名，lpstat -p 能看到）、--device（如 /dev/usb/lp0）、--dir（只存文件、不打印）三选一');
+      const sink = printer ? cupsSink(printer) : device ? deviceFileSink(device) : dirSink(dir!);
+      const allow = (flag(args, 'allow') ?? '')
+        .split(/[,;\s]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const status = printer && !args.includes('--no-status') ? cupsStatus(printer) : undefined;
+      const relay = await startUsbRelay({ host: flag(args, 'listen') ?? '0.0.0.0', port, sink, status, allow, log: (line) => console.log(`${new Date().toLocaleTimeString()} ${line}`) });
+      console.log(
+        `USB 打印中继在 ${relay.host}:${relay.port} → ${printer ? `打印队列「${printer}」` : device ? `设备文件 ${device}` : `目录 ${dir}（不打印）`}${allow.length ? `；只接受 ${allow.join('、')}` : ''}`,
+      );
+      console.log('后台「设备」登记这台打印机：接法选「经打印服务器」，IP 填这台电脑的局域网 IP，端口填上面的端口。Ctrl+C 停止。');
       await new Promise(() => {});
       return true;
     }
@@ -1410,7 +1435,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-purge-db-copies | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-purge-db-copies | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-usb-relay | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }

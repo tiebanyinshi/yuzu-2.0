@@ -619,6 +619,65 @@ export const DEVICE_QUOTE: DeviceQuoteLine[] = [
   },
 ];
 
+/**
+ * 后台登记设备时「按型号填」（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：门店实际在用的爱普生 TM-T83III（M352A）、
+ * 得力 GE231，加上采购清单里的几种。只是帮着填种类、品牌、型号与纸宽 / 标签设置，填完照常能改。
+ */
+export interface DeviceModelPreset {
+  key: string;
+  label: string;
+  kind: 'printer' | 'label_printer';
+  brand: string;
+  model: string;
+  /** 默认接法：只有 USB 口的按「经打印服务器」（USB 打印中继或华科 G4 这类打印服务器） */
+  connection: DeviceConnection;
+  options: DeviceOptions;
+  note: string;
+}
+export const DEVICE_MODEL_PRESETS: readonly DeviceModelPreset[] = [
+  {
+    key: 'epson-tm-t83iii',
+    label: '爱普生 TM-T83III（80mm 小票机）',
+    brand: '爱普生',
+    model: 'TM-T83III',
+    kind: 'printer',
+    connection: 'network',
+    options: { paperWidth: 80 },
+    note: '型号 M352A；网口版填打印机的 IP，USB 接在电脑上的接法选「经打印服务器」、开 USB 打印中继',
+  },
+  {
+    key: 'deli-ge231',
+    label: '得力 GE231（2 英寸标签机，ESC/POS，打印宽 48mm）',
+    brand: '得力',
+    model: 'GE231',
+    kind: 'label_printer',
+    connection: 'print_server',
+    options: { labelLanguage: 'escpos', labelWidthMm: 50, labelHeightMm: 30 },
+    note: '只有 USB 口：接在电脑上、开 USB 打印中继；自检页 PL SET 是 ESCPOS、代码页 PC936（GB18030）',
+  },
+  { key: 'xp-c260m', label: '芯烨 XP-C260M（80mm 小票机）', brand: '芯烨', model: 'XP-C260M', kind: 'printer', connection: 'network', options: { paperWidth: 80 }, note: 'USB + 网口' },
+  {
+    key: 'xp-246b',
+    label: '芯烨 XP-246B（标签机，TSPL）',
+    brand: '芯烨',
+    model: 'XP-246B',
+    kind: 'label_printer',
+    connection: 'network',
+    options: { labelLanguage: 'tspl', labelWidthMm: 40, labelHeightMm: 30 },
+    note: 'USB + 网口，TSPL',
+  },
+  {
+    key: 'tm-l100',
+    label: '爱普生 TM-L100（标签机，ESC/POS）',
+    brand: '爱普生',
+    model: 'TM-L100',
+    kind: 'label_printer',
+    connection: 'network',
+    options: { labelLanguage: 'escpos', labelWidthMm: 58, labelHeightMm: 40 },
+    note: '',
+  },
+];
+
 export interface DeviceImportPreview {
   /** 会新建的设备 */
   create: { code: string; name: string; kind: DeviceKind; model: string; area: string; catalogKey: string }[];

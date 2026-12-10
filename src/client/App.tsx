@@ -99,6 +99,9 @@ const CashierKeysPrintPage = lazyPage(() => import('./features/print/CashierKeys
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
+const LocalPrintSetupPage = lazyPage(() => import('./features/print/LocalPrintSetupPage').then((m) => m.LocalPrintSetupPage));
+const TestReceiptPrintPage = lazyPage(() => import('./features/print/TestPrintPages').then((m) => m.TestReceiptPrintPage));
+const TestLabelPrintPage = lazyPage(() => import('./features/print/TestPrintPages').then((m) => m.TestLabelPrintPage));
 // ERP 工作区
 // 供应商在线对账确认（8.0.7 2.6）：供应商打开链接，不用登录
 const ReconPublicPage = lazyPage(() => import('./features/payables/ReconPublicPage').then((m) => m.ReconPublicPage));
@@ -449,6 +452,10 @@ const router = createBrowserRouter([
       { path: 'patrol-codes/:ids', element: <PatrolCodesPrintPage /> },
       // 资产标签（8.0.7）
       { path: 'asset-labels/:ids', element: <AssetLabelsPrintPage /> },
+      // 本机打印（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：这台电脑的标签纸、资产标签排版；试打小票与标签
+      { path: 'setup', element: <LocalPrintSetupPage /> },
+      { path: 'test-receipt', element: <TestReceiptPrintPage /> },
+      { path: 'test-label', element: <TestLabelPrintPage /> },
       // 合同（8.0.21）：A4，打印或存为 PDF
       { path: 'contract/:id', element: <ContractPrintPage /> },
     ],
