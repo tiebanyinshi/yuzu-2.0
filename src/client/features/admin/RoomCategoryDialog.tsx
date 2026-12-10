@@ -66,7 +66,8 @@ export function CategoryDialog({
   const order = /^\d{1,4}$/.test(sortOrder.trim()) ? Number(sortOrder.trim()) : null;
   // 别的在用房型已经管着的业态：点不了，写明归在哪
   const takenBy = new Map(admin.categories.filter((c) => c.active && c.id !== category?.id).flatMap((c) => c.businessTypes.map((t) => [t, c.name] as const)));
-  const choices = [...new Set([...admin.businessTypes.map((t) => t.type), ...types])];
+  // 台位（PS5、台球……休闲娱乐页「台位」里开台的）不是房间，不列来选（店主 2026-12-10）；已经选了的照列、能取消
+  const choices = [...new Set([...admin.businessTypes.map((t) => t.type).filter((t) => !admin.tableTypes.includes(t)), ...types])];
   const toggle = (t: string) => setTypes((list) => (list.includes(t) ? list.filter((x) => x !== t) : [...list, t]));
   const typed = extra.trim();
   const taken = active ? types.find((t) => takenBy.has(t)) : undefined;

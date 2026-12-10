@@ -146,13 +146,13 @@ export function LeisureDeskPage() {
   const board = boardQ.data ?? null;
   const types = useMemo(() => {
     if (!board) return [];
-    const list = board.leisureTypes?.length ? board.leisureTypes : board.businessTypes;
-    return list.filter((t) => board.spaces.some((s) => s.businessType === t));
+    // 店主 2026-12-10：台位只列后台选进台位的业态（PS5、台球、乒乓球……一键建时自动加上）；没设的不拿派对房、轰趴房顶——那些是房间，在「房间」那一页
+    return (board.leisureTypes ?? []).filter((t) => board.spaces.some((s) => s.businessType === t));
   }, [board]);
   const all = useMemo(() => (board?.spaces ?? []).filter((s) => types.includes(s.businessType)), [board, types]);
   const roomOf = useMemo(() => {
     const m = new Map<number, RoomCard>();
-    for (const r of rcQ.data?.rooms ?? []) if (r.spaceId !== null) m.set(r.spaceId, r);
+    for (const r of [...(rcQ.data?.tables ?? []), ...(rcQ.data?.rooms ?? [])]) if (r.spaceId !== null && !m.has(r.spaceId)) m.set(r.spaceId, r);
     return m;
   }, [rcQ.data]);
   const [type, setType] = useState('');

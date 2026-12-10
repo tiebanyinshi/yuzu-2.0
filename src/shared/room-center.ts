@@ -130,6 +130,8 @@ export interface RoomCategoriesAdmin {
   placement: { id: number; rooms: number; department: RoomDepartment | 'split'; home: RoomDepartment }[];
   /** 「按部门划分」里归休闲娱乐的业态（新建房型时板块的默认按它猜） */
   leisureTypes: string[];
+  /** 台位的业态（店主 2026-12-10：PS5、台球、乒乓球这些，休闲娱乐页「台位」里开台；后台「开单即占用」里选进台位的）：不是房间，不归房型、不进「还没归到房型」 */
+  tableTypes: string[];
 }
 
 export interface RoomCounts {
@@ -322,6 +324,9 @@ export interface RoomCenterBoard {
   /** 全部房型合起来的数量（总览用） */
   total: RoomCounts;
   rooms: RoomCard[];
+  /** 台位（店主 2026-12-10）：PS5、台球、乒乓球这些不是房间——不在 rooms 里（康美养生、休闲娱乐房间、项目安排都不列），
+   *  单独给休闲娱乐页「台位」看维修、待清与预订；哪些业态算台位是后台「开单即占用」里选进台位的（一键建时自动加上） */
+  tables: RoomCard[];
   /** 当天的预约单（8.1.44，《前台系统开发》「房态显示当天预约单」）：技师、派对房、客房三种，取消的不列；只为点单来看的为空 */
   todayBookings: RoomCenterBooking[];
   /** 福田店整改：后台设的三个时限（分钟）——换技师（FT-06）、撤房（FT-09）、下钟后免房费（FT-10） */
