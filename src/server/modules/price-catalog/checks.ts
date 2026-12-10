@@ -97,7 +97,9 @@ const MODE_TEXT: Record<PriceCatalogEntry['priceMode'], string> = { dual: '双�
 export async function exportPriceCatalog(db: Db, setId: number): Promise<Buffer> {
   const entries = await entriesOf(db, setId);
   const { byEntry } = priceCategoriesOf(entries);
+  // 项目编码（2026-12-09 需求 11）排第一列：板块前缀 + 顺序号，系统生成
   const head = [
+    '项目编码',
     '分类编码',
     '上一级',
     '分类名称',
@@ -122,7 +124,7 @@ export async function exportPriceCatalog(db: Db, setId: number): Promise<Buffer>
   ];
   const sheets: WbSheet[] = PRICE_SHEETS.map((sheet) => ({
     name: PRICE_SHEET_NAMES[sheet],
-    widths: [14, 12, 12, 8, 22, 8, 12, 10, 6, 6, 10, 12, 10, 8, 24, 14, 8, 30, 30, 8, 6],
+    widths: [10, 14, 12, 12, 8, 22, 8, 12, 10, 6, 6, 10, 12, 10, 8, 24, 14, 8, 30, 30, 8, 6],
     freezeRows: 1,
     rows: [
       { cells: head },
@@ -132,6 +134,7 @@ export async function exportPriceCatalog(db: Db, setId: number): Promise<Buffer>
           : [
               {
                 cells: [
+                  e.itemCode ?? '',
                   byEntry[i]!.code,
                   byEntry[i]!.group,
                   byEntry[i]!.name,

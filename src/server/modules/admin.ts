@@ -1206,7 +1206,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     pending: true,
     section: 'rules',
     href: '/erp/settings/inventory',
-    hint: '库存不够不拦结账与出品，欠着的列在「库存 → 用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设',
+    hint: '库存不够不拦结账与出品，欠着的列在「信息管理 → 用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设',
     current: [sur.enabled],
     dflt: [DEFAULT_STOCK_USAGE_RULES.enabled],
     metaKey: 'stock_usage_rules',
@@ -1405,7 +1405,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   tun('license_remind_days', 'inventory', '供应商证照到期提醒', (v: number) => `到期前 ${v} 天`, 'V3');
   tun('supplier_watch_score', 'inventory', '供应商观察名单', (v: number) => `季度分数低于 ${v} 分`, 'V5；权重准时 40、合格 40、价格 20（V4）');
   tun('consumption_purposes', 'inventory', '部门耗用的用途', (v: string[]) => v.join('、'), 'V6');
-  tun('slow_moving_days', 'inventory', '呆滞', (v: number) => `有结存、超过 ${v} 天没出库`, 'V7；只提醒（V8）');
+  tun('slow_moving_days', 'inventory', '待滞', (v: number) => `有结存、超过 ${v} 天没出库`, 'V7；只提醒（V8）');
   tun('acceptance_holds_payment', 'erp', '验收不合格挂起付款', (v: boolean) => (v ? '挂起，重新验收合格解除' : '不挂起'), 'V9');
   tun('recon_link_days', 'erp', '对账确认链接有效', n('天'), 'V10；供应商只能回一次');
   tun('ar_overdue_days', 'erp', '应收提醒', (v: number) => `超过 ${v} 天没回`, 'V14；协议单位挂账、平台回款');

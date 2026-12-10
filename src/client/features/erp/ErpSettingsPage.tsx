@@ -16,7 +16,6 @@ import { PaymentRulesCard } from '../payments/PaymentRulesCard';
 import { PurchaseRulesCard } from '../purchasing/PurchaseRulesCard';
 import { AutoReplenishCard } from '../purchasing/AutoReplenishCard';
 import { UsageRulesCard } from '../inventory/UsageTab';
-import { ErpModulesPanel } from './ErpModulesPage';
 import { erpSettingsTabs } from './settingsTabs';
 import { ERP_SETTINGS_PATH } from '@shared/erp';
 
@@ -29,17 +28,12 @@ export function ErpSettingsPage() {
   const header = (
     <div className="mb-3">
       <h1 className="text-[21px] font-bold tracking-tight text-ink">ERP 设置</h1>
-      <p className="mt-0.5 text-[13px] text-ink-3">ERP 的模块开关与各模块的规则都在这里；每个页签各自保存，只影响之后的单据。门店的规则（收款、交班、会员、价目……）在管理后台。</p>
+      <p className="mt-0.5 text-[13px] text-ink-3">ERP 各模块的规则都在这里；每个页签各自保存，只影响之后的单据。门店的规则（收款、交班、会员、价目……）在管理后台。</p>
     </div>
   );
   return (
     <div className="mx-auto w-full max-w-[1080px] px-4 py-5 md:px-7 md:py-6" data-testid="erp-settings">
       <SubTabPage tabs={tabs} base={ERP_SETTINGS_PATH} label="ERP 设置的页签" header={header}>
-        {has('modules') && (
-          <SubPane tab="modules" lazy>
-            <ErpModulesPanel />
-          </SubPane>
-        )}
         {has('purchase') && (
           <SubPane tab="purchase" lazy className="space-y-5">
             <PurchaseRulesCard />
@@ -50,7 +44,7 @@ export function ErpSettingsPage() {
         {has('inventory') && (
           <SubPane tab="inventory" lazy className="space-y-5">
             <InventoryRules />
-            {/* 8.0.20：按用料扣库存的开关（「库存 → 用料与扣料」顶上是同一张卡片） */}
+            {/* 8.0.20：按用料扣库存的开关（「信息管理 → 用料与扣料」顶上是同一张卡片） */}
             <UsageRulesCard />
           </SubPane>
         )}
@@ -98,8 +92,12 @@ function JumpCard({ to, title, text, testId }: { to: string; title: string; text
   );
 }
 
-/** 旧地址 /erp/modules：能改模块开关的到「ERP 设置 → 模块开关」，别人照旧回 ERP 首页 */
+/**
+ * 旧地址 /erp/modules：「模块开关」页店主 2026-12-09 移除（《ERP 供应链模块优化》需求 2，docs/ERP_SUPPLY_1209.md），
+ * 能进 ERP 设置的到 ERP 设置，别人照旧回 ERP 首页
+ */
 export function ErpModulesMoved() {
   const can = useCan();
-  return <Navigate to={can('settings.manage') ? `${ERP_SETTINGS_PATH}/modules` : '/erp'} replace />;
+  const session = useSession();
+  return <Navigate to={erpSettingsTabs(can, session.erpModules).length > 0 ? ERP_SETTINGS_PATH : '/erp'} replace />;
 }

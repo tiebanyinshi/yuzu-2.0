@@ -76,6 +76,23 @@ const asRequest = (o: OpenRequestLine): PoLineRequest => ({
   unit: o.unit,
 });
 
+/** 申请人在需求单上写的供应商（2026-12-09 需求 5）：转采购单时列出来，采购不用再去问 */
+function ApplicantSuppliers({ lines }: { lines: OpenRequestLine[] }) {
+  const rows = lines.filter((o) => o.supplier || o.supplierInfo);
+  if (rows.length === 0) return null;
+  return (
+    <Notice tone="info" title="申请人写的供应商" data-testid="po-applicant-suppliers">
+      <ul className="space-y-0.5">
+        {rows.map((o) => (
+          <li key={o.id}>
+            {o.requestNo} · {o.name}：{[o.supplier?.name, o.supplierInfo].filter(Boolean).join('；')}
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
 /** 需求行的数量换成采购单位：单位是采购单位或库存单位时能换，换不出来返回 null（由采购自己填） */
 function requestQtyInPurchase(o: { qtyMilli: number; unit: string }, m: Material): number | null {
   if (o.unit === m.purchaseUnit) return o.qtyMilli;
@@ -283,8 +300,9 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
     }
     setLines(next);
     setUnmatched(rest);
-    // 选定方案的供应商（8.1.51）：这次带来的行都定了同一家建过档的供应商、还没选供应商时，替采购选上
-    const planSuppliers = new Set(openLines.data.map((o) => o.plan?.supplierId ?? null));
+    // 选定方案的供应商（8.1.51）：这次带来的行都定了同一家建过档的供应商、还没选供应商时，替采购选上；
+    // 没有选定方案的按申请人在需求单上选的供应商（2026-12-09 需求 5），一样要都是同一家
+    const planSuppliers = new Set(openLines.data.map((o) => o.plan?.supplierId ?? o.supplier?.id ?? null));
     const only = planSuppliers.size === 1 ? [...planSuppliers][0] : null;
     if (only && !supplierId) setSupplierId(only);
     // 只在需求行第一次读回时并入一次（之后的修改由采购在明细里调整）
@@ -484,6 +502,7 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
             </Notice>
           )}
           <SupplierHints supplier={suppliers.data?.find((s) => s.id === supplierId) ?? null} />
+          <ApplicantSuppliers lines={openLines.data ?? []} />
 
           <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
             <Field label="采购方式" htmlFor="po-method" hint={hasReceipts ? '已有收货，不能更换' : undefined}>

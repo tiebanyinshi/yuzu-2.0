@@ -1,6 +1,6 @@
 // 8.0.20 浏览器验收：进销存做深 + 客房（docs/ERP_V8020.md，交接 docs/HANDOFF_V8020.md）。可重复执行；
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。物料、项目、品类的名字都带这一次的时间，跑几遍不撞。
-//   · 库存 → 用料与扣料：给一道菜设用料 → 出品完成 → 待扣料里看得到 → 「现在扣一次」开出耗用单；库存 → 成本看得到金额与理论毛利；
+//   · 信息管理 → 用料与扣料（2026-12-09 前在库存）：给一道菜设用料 → 出品完成 → 待扣料里看得到 → 「现在扣一次」开出耗用单；库存 → 成本看得到金额与理论毛利；
 //   · 采购 → 补货建议：顶上的自动补货一条，「现在跑一次」；
 //   · ERP → 布草洗涤：加品类 → 新增 → 送洗 → 收回（破损）→ 对账表有洗涤费；
 //   · 后台 → 客房 → 房型：填会员价、保存后还在；点餐页的找客人写着「手牌号或房号」。
@@ -61,7 +61,8 @@ test.describe('8.0.20 进销存做深与客房', () => {
     await send(page.request, 'put', '/api/inventory/usage/rules', { enabled: true });
 
     // 页面上设用料：0.2 千克、损耗 5%
-    await page.goto('/inventory/usage');
+    // 2026-12-09 起在「信息管理 → 用料与扣料」
+    await page.goto('/erp/info/usage');
     await expect(page.getByTestId('usage-tab')).toBeVisible();
     await page.getByTestId('usage-search').fill(dish);
     const row = page.getByTestId(`usage-item-${itemId}`);
