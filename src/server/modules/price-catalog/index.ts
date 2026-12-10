@@ -30,7 +30,6 @@ import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
 import type { Db, Tx } from '../../db';
 import { emenuImage, saveEmenuImage } from '../emenu';
-export { activePriceCatalog };
 // 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
 export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
 export { activePriceCatalog, backfillPriceItemCodes };
