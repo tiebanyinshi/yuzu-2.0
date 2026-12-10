@@ -13,8 +13,8 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { categoryProblem, isLobbyBusinessType, MAX_CATEGORY_GROUP, MAX_CATEGORY_NAME, type RoomCategoriesAdmin } from '@shared/room-center';
-import { isTechnicianBusinessType, MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, type SpaceLedger } from '@shared/spaces';
+import { categoryProblem, MAX_CATEGORY_GROUP, MAX_CATEGORY_NAME, type RoomCategoriesAdmin } from '@shared/room-center';
+import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, type SpaceLedger } from '@shared/spaces';
 import type { UsageRules } from '@shared/usages';
 import { isUniqueViolation } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -25,7 +25,8 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { lockCategories, roomCategoriesAdmin } from './room-center';
+import { roomCategoriesAdmin } from './room-center';
+import { assertNewTableTypes, assertTableTypeKind, lockCategories } from './table-types';
 import { lockLedger, SpaceCodeSchema, spaceLedger } from './spaces';
 import { loadUsageRules } from './usages';
 
@@ -209,37 +210,17 @@ const TableTypesInput = z.object({
 /** 设台位的业态（整份）：新加的先核对不在房型里、没有按房号直接归到房型的房间；不在开单即占用里的加进去 */
 export async function saveTableTypes(deps: Deps, raw: unknown, ctx: OpContext): Promise<RoomCategoriesAdmin> {
   const { types } = parse(TableTypesInput, raw);
-  for (const t of types) {
-    if (t === ROOM_BUSINESS_TYPE) throw unprocessable('TABLE_TYPE', '「客房」按入住单算占用，不能当台位');
-    if (isTechnicianBusinessType(t)) throw unprocessable('TABLE_TYPE', `「${t}」是技师服务类的业态，按钟单算占用，不能当台位`);
-    if (isLobbyBusinessType(t)) throw unprocessable('TABLE_TYPE', `「${t}」是休息大厅一类的床位，不能当台位`);
-  }
+  for (const t of types) assertTableTypeKind(t);
   await saveRuleSetting<UsageRules>(
     deps.sql,
     'usage_rules',
     loadUsageRules,
     async (cur, tx) => {
-      await lockCategories(tx);
       const before = cur.leisureTypes ?? [];
-      const added = types.filter((t) => !before.includes(t));
-      if (added.length) {
-        const cats = await tx<{ name: string; businessTypes: string[] }[]>`
-          SELECT name, business_types FROM room_categories WHERE store_id = ${currentStoreId()} AND active ORDER BY sort_order, id`;
-        for (const t of added) {
-          const c = cats.find((x) => x.businessTypes.includes(t));
-          if (c) throw conflict('TABLE_TYPE_IN_CATEGORY', `「${t}」还在房型「${c.name}」里：一种业态只能是房间或台位，先在房型「${c.name}」的修改里去掉它`);
-        }
-        const direct = await tx<{ code: string; businessType: string; category: string }[]>`
-          SELECT coalesce(s.bed_no, s.code) AS code, s.business_type, c.name AS category FROM spaces s JOIN room_categories c ON c.id = s.room_category_id
-          WHERE s.store_id = ${currentStoreId()} AND s.active AND c.active AND s.business_type IN ${tx(added)} ORDER BY 1 LIMIT 6`;
-        if (direct.length) {
-          const d = direct[0]!;
-          throw conflict(
-            'TABLE_TYPE_IN_CATEGORY',
-            `「${d.businessType}」有房间按房号直接归在房型「${d.category}」里（${direct.map((x) => x.code).join('、')}${direct.length > 5 ? ' 等' : ''}）：先在这些房间的详情里改成「按业态归」`,
-          );
-        }
-      }
+      await assertNewTableTypes(
+        tx,
+        types.filter((t) => !before.includes(t)),
+      );
       const businessTypes = [...cur.businessTypes];
       for (const t of types) if (!businessTypes.includes(t)) businessTypes.push(t);
       if (businessTypes.length > 20) throw conflict('USAGE_TYPES_FULL', '开单即占用的业态最多 20 个，请先到「客房 → 客房规则」去掉不用的');

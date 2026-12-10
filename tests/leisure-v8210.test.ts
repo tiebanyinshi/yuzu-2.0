@@ -89,6 +89,24 @@ describe('按价目表一键建', () => {
       ],
     };
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/leisure/setup', body)).status).toBe(403);
+    // 一种业态只能是房间或台位（店主 2026-12-10）：网吧还在一个在用的房型里时，一键建拒绝、什么都不建；停用那个房型以后照常
+    const cat = await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '网吧房', source: 'party', businessTypes: ['网吧'], sortOrder: 9000 });
+    expect(cat.status, JSON.stringify(cat.body)).toBe(200);
+    const blocked = await api(ctx.app, ctx.owner, 'POST', '/api/admin/leisure/setup', body);
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(409);
+    expect(blocked.body.error.code).toBe('TABLE_TYPE_IN_CATEGORY');
+    expect(blocked.body.error.message).toContain('网吧房');
+    expect((await ctx.sql`SELECT 1 FROM spaces WHERE code = 'NB01'`).length).toBe(0);
+    const c = (cat.body as RoomCategoriesAdmin).categories.find((x) => x.name === '网吧房')!;
+    const off = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${c.id}`, {
+      name: c.name,
+      source: c.source,
+      businessTypes: c.businessTypes,
+      sortOrder: c.sortOrder,
+      active: false,
+      version: c.version,
+    });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
     const r = await api<LeisureSetupResult>(ctx.app, ctx.owner, 'POST', '/api/admin/leisure/setup', body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.created).toHaveLength(22);

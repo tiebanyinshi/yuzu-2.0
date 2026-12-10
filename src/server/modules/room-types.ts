@@ -43,7 +43,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { erpOpAbandoned } from './erp-ops';
 import { businessDate } from './frontdesk';
 import { loadRoomFacts, statusOfFacts } from './room-center-core';
-import { lockCategories } from './room-center';
+import { lockCategories } from './table-types';
 import { lockLedger } from './spaces';
 import { loadUsageRules } from './usages';
 

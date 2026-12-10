@@ -54,7 +54,7 @@ import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { monthDayTime, readBookings } from './bookings';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
@@ -84,6 +84,7 @@ import {
 import { moveGuest } from './room-center-guest-move';
 import { loadRoomRules, roomsBoard } from './rooms';
 import { loadUsageRules, usageBoard } from './usages';
+import { lockCategories } from './table-types';
 import { effectiveOrderSwitches, ORDER_SWITCHES, type OrderSwitch, type RoomOrderSummary } from '@shared/room-orders';
 import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
@@ -107,9 +108,6 @@ async function loadCategories(db: Db): Promise<RoomCategory[]> {
 function categoryOfRoom<C extends Pick<RoomCategory, 'id' | 'businessTypes'>>(active: readonly C[], businessType: string, roomCategoryId: number | null): C | undefined {
   return (roomCategoryId === null ? undefined : active.find((x) => x.id === Number(roomCategoryId))) ?? active.find((x) => x.businessTypes.includes(businessType));
 }
-
-/** 房型的写入都串行（按门店一把锁）：同一种业态不会同时被两个在用的房型管上 */
-export const lockCategories = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${currentStoreId() === DEFAULT_STORE_ID ? 'room_categories' : `room_categories:${currentStoreId()}`}))`;
 
 export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> {
   const categories = await loadCategories(db);
