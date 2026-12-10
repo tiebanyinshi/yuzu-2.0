@@ -367,7 +367,7 @@
 - [`changelog/CHANGELOG-8.0.md`](changelog/CHANGELOG-8.0.md)：变更记录 · v8.0.x（v8.0.0 – v8.0.22）
 - [`changelog/README-0.x.md`](changelog/README-0.x.md)：首版时期的 README（v0.x，2026-10 – 2026-11 初）
 
-## 发版记录（每次发版一份 PR 记录，发版当时的快照）
+## 发版记录（每个 PR 一份，在 docs/releases/ 下按 PR 号找；这里只列说明，不逐份列）
 
 - [`releases/README.md`](releases/README.md)：发版记录（每个 PR 一份，合并前写进自己的 PR）
 - [`releases/pr-357.md`](releases/pr-357.md)：#357 · 房态卡片重排：房号在几人间左边、房态在右下角

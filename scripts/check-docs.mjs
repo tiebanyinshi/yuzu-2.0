@@ -35,7 +35,7 @@ export const DOC_GROUPS = [
   ['plan', '排期、规划与调研（当时的计划，写完不再更新）'],
   ['handoff', '交接说明（发版当时的快照，不随代码更新；与专题文档不一致时以专题文档为准）'],
   ['changelog', '更新记录分卷'],
-  ['releases', '发版记录（每次发版一份 PR 记录，发版当时的快照）'],
+  ['releases', '发版记录（每个 PR 一份，在 docs/releases/ 下按 PR 号找；这里只列说明，不逐份列）'],
 ];
 /** 现行规范这一组的文档与顺序 */
 const CORE_DOCS = [
@@ -67,6 +67,15 @@ export function classifyDoc(rel) {
   return 'module';
 }
 
+/**
+ * 这份文档列不列进索引。发版记录每个 PR 一份（docs/releases/pr-<PR 号>.md），只列说明那一份：逐份列的话每个带发版记录的 PR
+ * 都要改 docs/README.md 的同一段，两个 PR 各加一行就冲突，冲突解完又得在新的合并结果上重跑 CI（docs/MERGE_FLOW.md 第 3.3 节）。
+ * 不列进索引的文档照旧要有一级标题、链接照旧查。
+ */
+export function inIndex(rel) {
+  return !rel.startsWith('releases/') || rel === 'releases/README.md';
+}
+
 /** 文档的标题：第一个一级标题 */
 export function docTitle(markdown) {
   const m = /^# +(.+?)\s*$/m.exec(markdown);
@@ -77,7 +86,7 @@ export function docTitle(markdown) {
 export function buildIndex(docs) {
   const out = [];
   for (const [key, heading] of DOC_GROUPS) {
-    const list = docs.filter((d) => classifyDoc(d.rel) === key);
+    const list = docs.filter((d) => classifyDoc(d.rel) === key && inIndex(d.rel));
     if (!list.length) continue;
     if (key === 'core') list.sort((a, b) => CORE_DOCS.indexOf(a.rel) - CORE_DOCS.indexOf(b.rel));
     else list.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
@@ -274,7 +283,9 @@ function main() {
     process.exit(1);
   }
   const size = Buffer.byteLength(read('AGENTS.md') ?? '', 'utf8');
-  console.log(`✓ 文档检查通过：AGENTS.md ${size} 字节（预算 ${AGENTS_BUDGET_BYTES}）、相对链接与文档引用都指得到、索引里 ${result.docs.length} 份文档、开发约定小节齐全`);
+  console.log(
+    `✓ 文档检查通过：AGENTS.md ${size} 字节（预算 ${AGENTS_BUDGET_BYTES}）、相对链接与文档引用都指得到、索引里 ${result.docs.filter((d) => inIndex(d.rel)).length} 份文档（另有 ${result.docs.filter((d) => !inIndex(d.rel)).length} 份发版记录不逐份列）、开发约定小节齐全`,
+  );
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
