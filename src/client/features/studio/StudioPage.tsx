@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker, useNavigate, useParams } from 'react-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, Eye, History, Languages, LogOut, MessageSquare, Package, Redo2, Send, TriangleAlert, Undo2 } from 'lucide-react';
+import { CheckCircle2, Clock, Eye, History, ImagePlus, Languages, LogOut, MessageSquare, Package, Redo2, Send, TriangleAlert, Undo2 } from 'lucide-react';
 import { formatWindow, periodWindow, type EmenuMenu, type EmenuPeriodKey } from '@shared/emenu';
 import {
   checkStudioDoc,
@@ -24,13 +24,11 @@ import {
   type StudioDoc,
   type StudioIssue,
   type StudioNode,
-  type StudioPreviewCode,
   type StudioState,
   type StudioSurface,
   type StudioVersionView,
 } from '@shared/studio';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { QrCode } from '../../components/QrCode';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
@@ -41,7 +39,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Skeleton, Textarea } from '../../components/ui';
 import { StudioCanvas } from './Canvas';
 import { emenuEditorBlocks, flatPages } from './emenuBlocks';
-import { dropPages } from './menuSync';
+import { dropPages, fixPageImages } from './menuSync';
 import { MenuSyncBar, useMenuSync } from './MenuSyncBar';
 import { MoreMenu, ToolButton, useTargetDevice, Wide, ZoomControls } from './toolbar';
 import { useDocHistory } from './history';
@@ -71,7 +69,10 @@ import {
   updateNodes,
 } from './model';
 import { phoneEditorBlocks } from './phoneBlocks';
-import { AssetsPanel, ChecksPanel, InsertPanel, LayersPanel, PropsPanel, ThemePanel, type ComponentOps } from './panels';
+import { ChecksPanel, InsertPanel, LayersPanel, PropsPanel, ThemePanel, type ComponentOps } from './panels';
+import { AssetsPanel } from './imagePanels';
+import { useImageImport } from './imageImport';
+import { PreviewDialog } from './previewDialog';
 import { TemplateCanvas } from './TemplateCanvas';
 import { CommentPins, CommentsPanel, CopyDialog, PackDialog, PresenceChip, useComments, usePresence } from './collab';
 import { SHOWN_ON } from './shownOn';
@@ -270,8 +271,11 @@ export function StudioPage() {
   const sync = useMenuSync(isEmenu, periodView, menuQ);
   const { emptyHint } = sync;
   const blocks = useMemo(
-    () => (isEmenu ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates, pages: doc.pages, emptyHint }) : phoneEditorBlocks(def)),
-    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates, doc.pages, emptyHint],
+    () =>
+      isEmenu
+        ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates, pages: doc.pages, emptyHint, menuNodes: doc.screens.menu?.nodes })
+        : phoneEditorBlocks(def),
+    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates, doc.pages, emptyHint, doc.screens.menu?.nodes],
   );
   const flat = useMemo(() => flatPages(menuQ.data ?? null), [menuQ.data]);
   // 后台删了页、换了时段以后画布上的页少了：停在最后一页（不残留看不到的那一页）
@@ -331,6 +335,31 @@ export function StudioPage() {
     },
     [change, screen, selection, def, toast],
   );
+  // 导入图片（8.4.x，docs/STUDIO_IMAGES.md）：窗口、放进版面、换一张、这一页是哪一页
+  const img = useImageImport({
+    def,
+    isEmenu,
+    screen,
+    latest,
+    change,
+    insert,
+    onPlaced: (id) => {
+      setSelection([id]);
+      setLeft('layers');
+      setInlineId(null);
+      setRight('props');
+    },
+    flat,
+    pageIndex,
+    setPageIndex,
+    pageNames,
+    catalog: sync.catalog,
+    assets: assetsQ.data ?? [],
+    assetsLoading: assetsQ.isPending,
+    onUploaded: () => void qc.invalidateQueries({ queryKey: ['studio', 'assets'] }),
+    onPageHidden: () => toast({ tone: 'info', title: '那一页不在画布现在看的时段里', body: '上面「时段」换成「全部分类」再点一次。' }),
+    blocked: !!dialog,
+  });
   const deleteSelection = useCallback(() => {
     const removable = selection.filter((id) => {
       const f = findNode(latest.current, screen, id);
@@ -683,6 +712,7 @@ export function StudioPage() {
               value={pageIndex}
               onChange={(e) => setPageIndex(Number(e.target.value))}
               title="画布上显示哪一页菜单（只是预览）"
+              data-testid="studio-canvas-page"
             >
               {flat.map((f, i) => (
                 <option key={i} value={i}>
@@ -692,6 +722,10 @@ export function StudioPage() {
             </select>
           )
         )}
+        <div className="mx-1 h-5 w-px bg-line" />
+        <ToolButton title="导入图片：从电脑选一张图放进版面（也可以直接把图拖到画布上）" onClick={() => img.open()} testId="studio-import-image">
+          <ImagePlus className="size-4" /> <Wide>导入图片</Wide>
+        </ToolButton>
         <div className="mx-1 h-5 w-px bg-line" />
         <ToolButton title="看中文 / 英文的样子" onClick={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))} testId="studio-lang">
           {lang === 'zh' ? '中' : 'EN'}
@@ -800,6 +834,10 @@ export function StudioPage() {
           }
           onJump={(i) => (tplMode ? openPageInTemplates(i) : setPageIndex(i))}
           onDropStale={(keys) => change((d) => dropPages(d, keys))}
+          onFixImages={(ids, del) => {
+            change((d) => fixPageImages(d, ids, del));
+            if (del) setSelection((sel) => sel.filter((id) => !ids.includes(id)));
+          }}
         />
       )}
       <ErpPendingPanel types={['studio_publish']} className="mx-3 mt-2" onFound={() => void qc.invalidateQueries({ queryKey: ['studio'] })} />
@@ -830,13 +868,14 @@ export function StudioPage() {
             ))}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            {left === 'layers' && <LayersPanel doc={doc} screen={screen} surface={def} selection={selection} onSelect={setSelection} onChange={change} />}
-            {left === 'insert' && <InsertPanel doc={doc} screen={screen} surface={def} onInsert={insert} components={componentOps} />}
+            {left === 'layers' && <LayersPanel doc={doc} screen={screen} surface={def} selection={selection} onSelect={setSelection} onChange={change} pages={isEmenu ? img.ops : undefined} />}
+            {left === 'insert' && <InsertPanel doc={doc} screen={screen} surface={def} onInsert={insert} components={componentOps} onImportImage={() => img.open()} />}
             {left === 'assets' && (
               <AssetsPanel
                 assets={assetsQ.data ?? []}
                 loading={assetsQ.isPending}
                 disabled={false}
+                onImport={() => img.open()}
                 onUploaded={() => void qc.invalidateQueries({ queryKey: ['studio', 'assets'] })}
                 onUse={(a) => insert(makeImage(def.size.w / 2 - 150, def.size.h / 2 - 100, a.id, a.width, a.height))}
               />
@@ -877,6 +916,9 @@ export function StudioPage() {
             setSelection([]);
             tpl.select(null);
           }}
+          // 从电脑里把图拖到画布上：打开「导入图片」接着选放在哪（8.4.x）
+          {...img.drop}
+          data-testid="studio-canvas-area"
         >
           {tplMode ? (
             <TemplateCanvas
@@ -960,6 +1002,7 @@ export function StudioPage() {
               }
               bleed={bleed}
               device={isEmenu ? device : undefined}
+              pageKey={screen === 'menu' ? img.pageKey : null}
               overlay={
                 <CommentPins
                   comments={commentsQ.data ?? []}
@@ -1029,6 +1072,7 @@ export function StudioPage() {
                   textRef={textRef}
                   onOpenTemplates={isEmenu ? (l) => (l ? openTemplates(l) : openPageInTemplates(pageIndex)) : undefined}
                   components={componentOps}
+                  image={img.ops}
                 />
               )
             ) : right === 'comments' ? (
@@ -1123,6 +1167,7 @@ export function StudioPage() {
           }}
         />
       )}
+      {img.dialog}
       {dialog === 'preview' && <PreviewDialog surface={surface} doc={doc} onClose={() => setDialog(null)} />}
       {dialog === 'copy' && <CopyDialog doc={doc} onChange={change} onClose={() => setDialog(null)} />}
       {dialog === 'pack' && (
@@ -1390,77 +1435,6 @@ function VersionsDialog({
             </div>
           ))
         )}
-      </div>
-    </Dialog>
-  );
-}
-
-// ───────────────────────── 预览 ─────────────────────────
-
-function PreviewDialog({ surface, doc, onClose }: { surface: StudioSurface; doc: StudioDoc; onClose: () => void }) {
-  const toast = useToast();
-  const [code, setCode] = useState<StudioPreviewCode | null>(null);
-  const [busy, setBusy] = useState(false);
-  const make = useCallback(async () => {
-    setBusy(true);
-    try {
-      setCode(await api.post<StudioPreviewCode>(`/api/studio/${surface}/preview-code`, { doc }));
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  }, [surface, doc, toast]);
-  useEffect(() => {
-    void make();
-    // 打开时生成一次（之后改了再点「重新生成」）
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const phone = STUDIO_SURFACE_DEFS[surface].kind === 'phone';
-  // 平板菜单：点餐平板打开 /emenu?studio=<码>；手机界面：在手机大小的预览页上看（登录着工作台的账号）
-  const url = code ? (phone ? `${window.location.origin}/studio-preview/${surface}/${code.code}` : `${window.location.origin}/emenu?studio=${code.code}`) : '';
-  return (
-    <Dialog
-      open
-      title="预览（现在的草稿）"
-      description={phone ? '在手机大小的页面上点一点：按钮、入口点了会写出「会打开哪一页」，不真的跳' : '像客人一样点一点：翻分类、加菜、开订单；预览里不能下单'}
-      onClose={onClose}
-    >
-      <div className="space-y-3" data-testid="studio-preview">
-        {!code ? (
-          <Skeleton className="h-40" />
-        ) : (
-          <div className="flex gap-4">
-            <QrCode text={url} className="size-36 shrink-0 rounded border border-line" />
-            <div className="min-w-0 space-y-2 text-[12.5px] text-ink-2">
-              <p>
-                预览码{' '}
-                <span className="font-mono text-[15px] font-bold tracking-wider text-ink" data-testid="studio-preview-code">
-                  {code.code}
-                </span>
-                ，{new Date(code.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 前有效（30 分钟）。
-              </p>
-              {phone ? (
-                <p>
-                  在手机上看：手机浏览器登录着工作台的账号，扫左边的码，或打开 <span className="break-all font-mono text-[12px]">{url}</span>。小程序里的样子以小程序线照这份版面画的为准。
-                </p>
-              ) : (
-                <p>
-                  在真平板上看：平板登录着「点餐平板」账号，扫左边的码，或打开 <span className="break-all font-mono text-[12px]">{url}</span>
-                </p>
-              )}
-              <div className="flex gap-2">
-                <Button size="sm" variant="primary" onClick={() => window.open(url, '_blank', 'noopener')} data-testid="studio-preview-open">
-                  在这台电脑上打开
-                </Button>
-                <Button size="sm" variant="secondary" loading={busy} onClick={() => void make()}>
-                  照现在的改动重新生成
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-        <p className="text-[12px] text-ink-3">预览用的是生成那一刻的草稿；之后又改了，点「照现在的改动重新生成」。</p>
       </div>
     </Dialog>
   );

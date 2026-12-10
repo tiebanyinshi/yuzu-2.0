@@ -29,6 +29,8 @@ const num = (min: number, max: number) => z.number().finite().min(min).max(max);
 const Id = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '节点编号只能是字母、数字、- 与 _');
 /** 图片的裁切（8.4.x）：焦点（图上哪一点留在框里，百分比）与放大倍数（按框的比例裁，不拉伸） */
 export const FocusSchema = z.object({ x: num(0, 100), y: num(0, 100) });
+/** 菜单页的一页：「分类编号-第几页」（从 0 起；单独改过的页 pages、嵌在一页里的图都用它） */
+export const PageKeySchema = z.string().regex(/^[0-9]{1,10}-[0-9]{1,3}$/, '页的编号不对');
 
 const Base = {
   id: Id,
@@ -120,6 +122,12 @@ export const ImageSchema = z.object({
   /** 裁切（8.4.x）：铺满（cover）时图上哪一点留在框里、放大多少；没写是正中、不放大 */
   focus: FocusSchema.optional(),
   zoom: num(1, 4).optional(),
+  /**
+   * 嵌在菜单页的某一页里（8.4.x 图片导入，docs/STUDIO_IMAGES.md）：「分类编号-第几页」（与 pages 的编号一样）。
+   * 只有平板菜单「菜单页」这一屏最外层的图片能写；写了的只画在那一页里、跟着那一页左右翻，没写的照旧每一页都有。
+   * 退回旧版本时那边读到就忽略（每一页都画）
+   */
+  page: PageKeySchema.optional(),
 });
 
 /** 功能块的属性：只能是简单的值，按界面登记的格式再核对 */
@@ -309,7 +317,7 @@ export const DocSchema = z.object({
   templates: z.record(LayoutKey, z.record(SlotKey, SlotOverrideSchema)).optional(),
   /** 单独改过的页（8.4.x，元素自由编辑）：页的编号 → 那一页与版式不一样的几块 */
   pages: z
-    .record(z.string().regex(/^[0-9]{1,10}-[0-9]{1,3}$/), PageOverrideSchema)
+    .record(PageKeySchema, PageOverrideSchema)
     .refine((o) => Object.keys(o).length <= STUDIO_MAX_PAGES, `最多单独改 ${STUDIO_MAX_PAGES} 页`)
     .optional(),
   /** 组件（8.1.2）：编号 → 名字与样子；屏上的实例按编号找 */

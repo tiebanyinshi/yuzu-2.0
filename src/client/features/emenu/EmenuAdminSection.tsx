@@ -31,6 +31,7 @@ import {
   EMENU_MAX_PERIOD_NAME_EN,
   EMENU_PERIOD_SHORT,
   emenuEnglishGaps,
+  emenuFooterEn,
   emenuImageUrl,
   emenuNoteWorstCase,
   formatMinute,
@@ -213,7 +214,8 @@ function EnglishGaps({ gaps, onFix }: { gaps: EmenuEnglishGap[]; onFix: (g: Emen
       }
       data-testid="emenu-admin-english-gaps"
     >
-      外宾在平板上切到 EN 时，这些地方仍显示中文（不机翻）：{counts.map((c) => `${c.label} ${c.n}`).join('、')}。菜多的可以用「菜品图文」里的「英文对照表」一次补完。
+      外宾在平板上切到 EN 时，这些名字没有英文只能显示中文、没有英文的介绍与页小标题不显示（不机翻）：{counts.map((c) => `${c.label} ${c.n}`).join('、')}
+      。菜多的可以用「菜品图文」里的「英文对照表」一次补完。
       {open && (
         <ul className="mt-2 grid gap-1 sm:grid-cols-2" data-testid="emenu-admin-english-gap-list">
           {shown.map((g, i) => (
@@ -1713,8 +1715,22 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           <Input fullWidth={false} className="w-full max-w-[420px]" aria-label="版权行" value={draft.footerText} maxLength={EMENU_MAX_FOOTER} onChange={(e) => set({ footerText: e.target.value })} />,
         )}
         {row(
+          '版权行的英文',
+          `切到 EN 时显示（英文页面不留中文）。留空就用上面那一行去掉汉字、「汤崎」写成 TANGQI：${emenuFooterEn(draft.footerText, '') || '（空）'}`,
+          <Input
+            fullWidth={false}
+            className="w-full max-w-[420px]"
+            aria-label="版权行的英文"
+            value={draft.footerTextEn}
+            maxLength={EMENU_MAX_FOOTER}
+            placeholder={emenuFooterEn(draft.footerText, '')}
+            onChange={(e) => set({ footerTextEn: e.target.value })}
+            data-testid="emenu-admin-footer-en"
+          />,
+        )}
+        {row(
           '中英切换',
-          '开启后平板的起始页与顶栏有一个中英切换的图标（中文时显示 En、英文时显示中），外宾点一下整套页面换成英文（英文在「菜品图文」里录，没录的显示中文）。关闭后页面只有中文。',
+          '开启后平板的起始页与顶栏有一个中英切换的图标（中文时显示 En、英文时显示中），外宾点一下整套页面换成英文，页面上不留中文（英文在「菜品图文」里录；没录英文的菜名、分类仍显示中文，没录英文的介绍、小标题不显示）。关闭后页面只有中文。',
           <Segmented
             ariaLabel="中英切换"
             value={draft.langSwitch ? 'on' : 'off'}

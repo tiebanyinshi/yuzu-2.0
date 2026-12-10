@@ -1,16 +1,18 @@
 // 平板点餐页的「中 / EN」（8.0.13，docs/EMENU.md 第 11.1 节）：界面上的字两种语言各一份，菜品、分类的内容按语言取。
 //
-// 规则（PENDING_DECISIONS「8.0.13」EN2–EN7）：
-//   · 切到英文：英文为主，中文菜名缩成下面一行小字；介绍、单位、规格、选项只显示英文；
-//   · 没录英文的地方显示中文，不留空白；单位、规格、常见的忌口内置了英文（@shared/emenu），后台填了的以后台的为准；
-//   · 给服务员看的几处（确认下单时门店系统的拒绝原因、「结果待确认」、退出登录）8.1.6 起也有英文（QZ6）：切到英文时英文在上、
-//     中文小字在下一行（服务员也看得懂），用 bothText 拼；门店系统的拒绝按拒绝码给英文（errorEn）；
+// 规则（PENDING_DECISIONS「8.0.13」EN2–EN7；8.4.x 起按「英文页面不留中文」EE1–EE7，docs/EMENU.md 第 23 节）：
+//   · 切到英文：只显示英文——菜名、分类、售罄这些下面不再带中文小字（原来的 EN2），给服务员看的几处也只有英文（原来的 QZ6）；
+//   · 没录英文时：菜名、分类、规格、选项、时段这几样名字照旧显示中文（不然客人分不清是哪道，后台顶上列出来补）；
+//     小字、介绍、属性、单位、竖排小标题这些可有可无的不显示（原来的 EN4 显示中文）；本来就没有汉字的（如「BBQ」）照样显示；
+//   · 单位、规格、常见的忌口内置了英文（@shared/emenu），后台填了的以后台的为准；
+//   · 门店系统的拒绝按拒绝码给英文（errorEn），没有对应英文的写「门店系统拒绝了（拒绝码）」；
 //   · 进厨房的备注仍是中文选项：这里只管显示。
 // 后台的版面预览也用这一份（不包 LangProvider 时是中文）。
 
 import { createContext, useContext } from 'react';
 import {
   EMENU_BLOCK_LABELS,
+  emenuHasZh,
   EMENU_MAX_CUSTOM_NOTE,
   EMENU_MAX_GUESTS,
   EMENU_MAX_LINES,
@@ -448,15 +450,18 @@ export const uncertainEn = (reason: 'timeout' | 'network' | 'server' | 'offline'
 /** 输入手牌、桌号那一步（给客人看）：有英文的换成英文 */
 export const guestErrorEn = errorEn;
 
-/** 一段两种语言都备好的字（8.1.6）：服务员那一步切到英文时两行都显示 */
+/** 一段两种语言都备好的字（8.1.6）：中文时显示中文、英文时显示英文 */
 export interface Both {
   zh: string;
   en: string;
 }
 /** 用两份词表各取一次（pick 里按语言取别的字，例如拒绝原因） */
 export const both = (pick: (m: Messages, lang: Lang) => string): Both => ({ zh: pick(ZH, 'zh'), en: pick(EN, 'en') });
-/** 显示用：中文时只有中文；英文时「英文\n中文」——显示的地方（BiText）把第二行排成小一号的一行 */
-export const bothText = (t: Both, lang: Lang): string => (lang === 'en' && t.en !== t.zh ? `${t.en}\n${t.zh}` : t.zh);
+/**
+ * 显示用：中文时只有中文，英文时只有英文（8.4.x EE4：英文页面不留中文；8.1.6 起原来是「英文\n中文」两行）。
+ * 显示的地方（BiText）照旧认「\n」：有第二行时排成小一号的一行。
+ */
+export const bothText = (t: Both, lang: Lang): string => (lang === 'en' ? t.en : t.zh);
 
 // ───────────────────────── 菜品、分类的内容 ─────────────────────────
 
@@ -467,9 +472,20 @@ export interface NamePair {
   mainEn: boolean;
 }
 
-/** 中文、英文一对名称按语言排主次：切到英文而且有英文时英文为主、中文为辅；否则照原来（中文为主、英文小字） */
+/**
+ * 中文、英文一对名称按语言排：中文时中文为主、英文小字；切到英文时只有一行英文，不带中文小字（8.4.x EE1）。
+ * 没录英文的名字切到英文时照旧显示中文（EE2：名字不能空着，后台顶上列出来补）。
+ */
 export function namePair(zh: string, en: string, lang: Lang): NamePair {
-  return lang === 'en' && en.trim() ? { main: en, sub: zh, mainEn: true } : { main: zh, sub: en, mainEn: false };
+  if (lang !== 'en') return { main: zh, sub: en, mainEn: false };
+  return en.trim() ? { main: en, sub: '', mainEn: true } : { main: zh, sub: '', mainEn: !emenuHasZh(zh) };
+}
+
+/** 切到英文时可有可无的一段字（小字、介绍、属性、单位、竖排小标题）：录了英文用英文；没录、而中文里有汉字的不显示（EE3） */
+export function optionalText(zh: string, en: string, lang: Lang): { text: string; en: boolean } {
+  if (lang !== 'en') return { text: zh, en: false };
+  if (en.trim()) return { text: en, en: true };
+  return emenuHasZh(zh) ? { text: '', en: true } : { text: zh, en: true };
 }
 
 /**
@@ -486,21 +502,26 @@ type DishText = Pick<EmenuDishView, 'name' | 'nameEn' | 'tagline' | 'taglineEn' 
 
 export const dishNames = (d: Pick<DishText, 'name' | 'nameEn'>, lang: Lang): NamePair => namePair(d.name, d.nameEn, lang);
 
-/** 名称后的小字、介绍、属性行：切到英文而且录了英文的用英文，否则中文（en 说明取到的是不是英文，决定用哪种字体） */
+/**
+ * 名称后的小字、介绍、属性行：切到英文而且录了英文的用英文；没录的不显示（EE3，原来显示中文）。
+ * en 说明取到的是不是英文，决定用哪种字体；text 为空时调用的地方整行不画。
+ */
 export function dishTagline(d: Pick<DishText, 'tagline' | 'taglineEn'>, lang: Lang): { text: string; en: boolean } {
-  return lang === 'en' && d.taglineEn.trim() ? { text: d.taglineEn, en: true } : { text: d.tagline, en: false };
+  return optionalText(d.tagline, d.taglineEn, lang);
 }
 export function dishDescription(d: Pick<DishText, 'description' | 'descriptionEn'>, lang: Lang): { text: string; en: boolean } {
-  return lang === 'en' && d.descriptionEn.trim() ? { text: d.descriptionEn, en: true } : { text: d.description, en: false };
+  return optionalText(d.description, d.descriptionEn, lang);
 }
 export function dishAttrs(d: Pick<DishText, 'attrs' | 'attrsEn'>, lang: Lang): { list: string[]; en: boolean } {
-  return lang === 'en' && d.attrsEn.length > 0 ? { list: d.attrsEn, en: true } : { list: d.attrs, en: false };
+  if (lang !== 'en') return { list: d.attrs, en: false };
+  if (d.attrsEn.length > 0) return { list: d.attrsEn, en: true };
+  return { list: d.attrs.filter((a) => !emenuHasZh(a)), en: true };
 }
-/** 价格后面的单位：英文是后台填的 → 内置的（份 portion）→ 中文 */
+/** 价格后面的单位：英文是后台填的 → 内置的（份 portion）；都没有、中文里有汉字的不显示（EE3） */
 export function dishUnit(d: Pick<DishText, 'unit' | 'unitEn'>, lang: Lang): { text: string; en: boolean } {
   if (lang !== 'en') return { text: d.unit, en: false };
   const text = emenuUnitEn(d.unit, d.unitEn);
-  return { text, en: text !== d.unit };
+  return emenuHasZh(text) ? { text: '', en: true } : { text, en: true };
 }
 export const specLabel = (s: Pick<EmenuSpecView, 'label' | 'labelEn'>, lang: Lang): string => (lang === 'en' ? emenuSpecLabelEn(s.label, s.labelEn) : s.label);
 export const optionLabel = (option: string, lang: Lang, optionsEn: Readonly<Record<string, string>>): string => (lang === 'en' ? emenuOptionEn(option, optionsEn) : option);

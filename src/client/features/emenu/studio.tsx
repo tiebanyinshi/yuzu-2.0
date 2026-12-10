@@ -8,12 +8,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { colorValue, defaultStudioDoc, DocSchema, EMENU_SURFACE, themeVars, upgradeStudioDoc, type StudioBlockNode, type StudioDoc } from '@shared/studio';
+import { colorValue, defaultStudioDoc, DocSchema, EMENU_SURFACE, isPageImage, pageImagesOf, themeVars, upgradeStudioDoc, type StudioBlockNode, type StudioDoc, type StudioNode } from '@shared/studio';
 import type { EmenuMenu } from '@shared/emenu';
 import { api } from '../../lib/api';
-import { blockScale, imageCrop } from '../../studio-render/StudioNodes';
+import { blockScale, imageCrop, StudioNodes } from '../../studio-render/StudioNodes';
 import { LANG_ICON, LangToggle } from './header';
-import type { Lang } from './i18n';
+import { useLang, type Lang } from './i18n';
 import { LogoRow, LogoStacked } from './logo';
 import { BIG, box, STAGE_H, STAGE_W, useBig, useBleed } from './stage';
 
@@ -155,11 +155,13 @@ export function LogoRowBlock({ node, tone }: { node: StudioBlockNode; tone: stri
 /** 有一单结果待确认时的提示（居中在块里） */
 export function StartPendingBlock({ node, tone, show }: { node: StudioBlockNode; tone: string; show: boolean }) {
   const large = useBig();
+  const en = useLang() === 'en';
   if (!show) return null;
   const size = num(node.props.size, 12);
   return (
     <div style={{ ...box(0, 0, node.w), textAlign: 'center', fontSize: large ? (size * 4) / 3 : size, color: blockColor(node.props.color, tone) }} data-testid="emenu-start-pending">
-      有一单结果待确认，请服务员输入手牌后在订单里处理
+      {/* 英文页面不留中文（8.4.x EE4）：服务员也看英文；切回中文照旧 */}
+      {en ? 'An order is waiting to be confirmed — staff: enter the tag number and check it under Orders' : '有一单结果待确认，请服务员输入手牌后在订单里处理'}
     </div>
   );
 }
@@ -235,7 +237,17 @@ export function StudioVersionMark({ version, tone }: { version: number | null; t
 
 /** 预览码打开的草稿：顶上一条提示（不能下单） */
 export function StudioPreviewBand({ preview, error }: { preview: EmenuLayout['preview']; error: string | null }): ReactNode {
+  const en = useLang() === 'en';
   if (!preview && !error) return null;
+  const until = preview ? new Date(preview.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+  // 切到英文时这一条也是英文（8.4.x EE4：预览里看到的就是平板上的样子，不留中文）
+  const text = error
+    ? en
+      ? 'This preview code is wrong or has expired (valid for 30 minutes) — make a new one in the studio'
+      : error
+    : en
+      ? `Studio preview (code ${preview!.code}) · draft, ordering is off · valid until ${until}`
+      : `工作台预览（码 ${preview!.code}）· 这是草稿，不能下单 · ${until} 前有效`;
   return (
     <div
       style={{
@@ -252,7 +264,50 @@ export function StudioPreviewBand({ preview, error }: { preview: EmenuLayout['pr
       }}
       data-testid="emenu-studio-preview"
     >
-      {error ?? `工作台预览（码 ${preview!.code}）· 这是草稿，不能下单 · ${new Date(preview!.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 前有效`}
+      {text}
+    </div>
+  );
+}
+
+// ───────────────────────── 嵌在某一页里的图（8.4.x 图片导入，docs/STUDIO_IMAGES.md） ─────────────────────────
+
+/** 菜单页这一屏的装饰层里不画嵌在某一页里的图：它们画在那一页里面（PageWithImages） */
+export const skipPageImages = (n: StudioNode) => isPageImage(n);
+
+/** 这一页上的一层图（只在设计稿那一块里，翻页时两边不露出相邻的页）；不接点按，点下去落到菜上 */
+function PageImageLayer({ nodes, lang, editor }: { nodes: readonly StudioNode[]; lang: 'zh' | 'en'; editor?: boolean }) {
+  if (nodes.length === 0) return null;
+  return (
+    <div style={{ ...box(0, 0, STAGE_W, STAGE_H), overflow: 'hidden', pointerEvents: 'none' }} data-testid="emenu-page-images">
+      <StudioNodes nodes={nodes} ctx={{ surface: EMENU_SURFACE, lang, assetUrl: studioAssetUrl, blocks: {}, editor }} />
+    </div>
+  );
+}
+
+/**
+ * 一页菜单连同嵌在这一页里的图：图层里排在「菜单页」前面的垫在菜下面，后面的盖在菜上面（顶栏、翻页圆点、每页都有的装饰
+ * 照旧在这一页外面、更上面）。没有嵌图的页只多一层不画东西的框。平板、工作台的画布、版式画布都用这一个
+ */
+export function PageWithImages({
+  screenNodes,
+  pageKey,
+  lang,
+  editor,
+  children,
+}: {
+  screenNodes: readonly StudioNode[];
+  pageKey: string | null | undefined;
+  lang: 'zh' | 'en';
+  editor?: boolean;
+  children: ReactNode;
+}) {
+  const { under, over } = pageImagesOf(screenNodes, pageKey);
+  if (under.length === 0 && over.length === 0) return <>{children}</>;
+  return (
+    <div style={{ position: 'relative', width: STAGE_W, height: STAGE_H }} data-page-images={pageKey ?? undefined}>
+      <PageImageLayer nodes={under} lang={lang} editor={editor} />
+      {children}
+      <PageImageLayer nodes={over} lang={lang} editor={editor} />
     </div>
   );
 }

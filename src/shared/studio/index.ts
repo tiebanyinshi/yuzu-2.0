@@ -9,3 +9,4 @@ export * from './emenu-check';
 export * from './components';
 export * from './copy';
 export * from './devices';
+export * from './emenu-images';

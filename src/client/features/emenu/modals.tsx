@@ -43,15 +43,29 @@ export function Backdrop({
   );
 }
 
-/** 弹窗的标题两行：中文大、英文小；切到英文时对调（英文大、中文小）。w 是弹窗的宽，y 是两行文字框的上沿 */
+/**
+ * 弹窗的标题两行：中文大、英文小；切到英文时只有英文一行（8.4.x EE1，原来下面还有中文小字），放在两行原来占的那一段的正中。
+ * w 是弹窗的宽，y 是两行文字框的上沿
+ */
 export function Titles({ title, subtitle, w, y, size }: { title: string; subtitle: string; w: number; y: [number, number]; size: [number, number] }) {
   const t = namePair(title, subtitle, useLang());
+  const enSize = size[0] * 0.78;
   return t.mainEn ? (
     <>
-      <div className="em-en" style={{ ...box(0, y[0] + 3, w), textAlign: 'center', fontSize: size[0] * 0.78, lineHeight: `${size[0] * 0.78}px`, letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>
+      <div
+        className="em-en"
+        style={{
+          ...box(0, t.sub ? y[0] + 3 : (y[0] + y[1] + size[1] - enSize) / 2, w),
+          textAlign: 'center',
+          fontSize: enSize,
+          lineHeight: `${enSize}px`,
+          letterSpacing: '0.06em',
+          whiteSpace: 'nowrap',
+        }}
+      >
         {t.main}
       </div>
-      <div style={{ ...box(0, y[1] - 0.5, w), textAlign: 'center', fontSize: size[1] + 1, lineHeight: `${size[1] + 1}px`, color: 'var(--em-mute)', whiteSpace: 'nowrap' }}>{t.sub}</div>
+      {t.sub && <div style={{ ...box(0, y[1] - 0.5, w), textAlign: 'center', fontSize: size[1] + 1, lineHeight: `${size[1] + 1}px`, color: 'var(--em-mute)', whiteSpace: 'nowrap' }}>{t.sub}</div>}
     </>
   ) : (
     <>
@@ -395,8 +409,8 @@ export function ModalNote({
 }
 
 /**
- * 一段可能是两种语言的字（8.1.6，QZ6）：服务员那一步切到英文时是「英文\n中文」（i18n 的 bothText）——
- * 第一行照常，下面的中文小一号、淡一点；只有一行时与原来一样
+ * 一段可能分两行的字（8.1.6，QZ6）：有「\n」时第一行照常，下面那一行小一号、淡一点；只有一行时与原来一样。
+ * 8.4.x 起（EE4）切到英文时 bothText 只给英文，不再有下面那一行中文
  */
 export function BiText({ text }: { text: string }) {
   const nl = text.indexOf('\n');

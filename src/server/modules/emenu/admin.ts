@@ -22,6 +22,7 @@ import {
   EMENU_ATTR_SEPARATOR,
   EMENU_ENGLISH_COLUMNS,
   EMENU_ENGLISH_MAX_ROWS,
+  emenuHasZh,
   emenuSheetCellOut,
   EMENU_MAX_AVOID_OPTIONS,
   EMENU_MAX_BUFFET_AREAS,
@@ -191,6 +192,12 @@ const RulesInput = z.object({
   enabled: z.boolean(),
   coverImageId: z.number().int().positive().nullable(),
   footerText: z.string().trim().max(EMENU_MAX_FOOTER, `版权行最多 ${EMENU_MAX_FOOTER} 个字`),
+  // 8.4.x（EE5）：切到 EN 时的版权行；空着按中文那一行去掉汉字。不能写汉字（英文页面不留中文）
+  footerTextEn: z
+    .string()
+    .trim()
+    .max(EMENU_MAX_FOOTER, `版权行的英文最多 ${EMENU_MAX_FOOTER} 个字符`)
+    .refine((t) => !emenuHasZh(t), '版权行的英文里不要写中文：切到 EN 时页面上不能有中文'),
   avoidOptions: optionList('忌口', EMENU_MAX_AVOID_OPTIONS),
   serveOptions: optionList('起菜方式', EMENU_MAX_SERVE_OPTIONS),
   idleMinutes: z.number('分钟数必须是整数').int('分钟数必须是整数').min(0, '不能小于 0').max(EMENU_MAX_IDLE_MINUTES, `最多 ${EMENU_MAX_IDLE_MINUTES} 分钟`),

@@ -2,7 +2,7 @@
 // 傻瓜：每一项都写中文、给默认值；颜色可以点主题色，也可以填 #RRGGBB；功能块的属性按界面登记自动出表单。
 // 8.1.2：自动排列（横排、竖排、换行、间距、内边距、对齐）、尺寸规则（固定 / 撑满 / 跟内容）、按钮、数据字段、点了做什么。
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -31,7 +31,6 @@ import {
   SHADOWS,
   themeColor,
   type StudioAction,
-  type StudioAssetView,
   type StudioBlockDef,
   type StudioDoc,
   type StudioIssue,
@@ -40,11 +39,10 @@ import {
   type StudioPropDef,
   type StudioSurfaceDef,
 } from '@shared/studio';
-import { api, errorMessage } from '../../lib/api';
-import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { CanvasImageFocus, FocusField } from './focusField';
+import { ImagePlacement, type ImageOps } from './imagePanels';
 import {
   canAddNode,
   componentIdOf,
@@ -217,6 +215,7 @@ export function LayersPanel({
   selection,
   onSelect,
   onChange,
+  pages,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -224,6 +223,8 @@ export function LayersPanel({
   selection: string[];
   onSelect: (ids: string[]) => void;
   onChange: (fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => void;
+  /** 嵌在某一页里的图标出是哪一页（8.4.x 导入图片） */
+  pages?: Pick<ImageOps, 'page' | 'pageLabel'>;
 }) {
   const nodes = screenOf(doc, screen).nodes;
   const toggle = (id: string, key: 'hidden' | 'locked') =>
@@ -265,6 +266,15 @@ export function LayersPanel({
           </span>
           <span className={cn('min-w-0 flex-1 truncate', n.hidden && 'text-ink-4 line-through')}>{nodeLabel(n, surface, doc)}</span>
           {required && <span className="shrink-0 rounded bg-yuzu-soft px-1 text-[12px] text-yuzu-deep">必需</span>}
+          {n.type === 'image' && n.page && (
+            <span
+              className={cn('shrink-0 rounded px-1 text-[12px]', n.page === pages?.page?.key ? 'bg-pine-tint text-pine' : 'bg-paper-2 text-ink-3')}
+              title={`只在「${pages?.pageLabel(n.page) ?? '后台已经没有的一页'}」`}
+              data-testid={`studio-layer-page-${n.id}`}
+            >
+              {n.page === pages?.page?.key ? '这一页' : '别的页'}
+            </span>
+          )}
           <button
             type="button"
             title={n.hidden ? '显示' : required ? '必需的块不能隐藏' : '隐藏'}
@@ -326,6 +336,7 @@ export function InsertPanel({
   surface,
   onInsert,
   components,
+  onImportImage,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -333,6 +344,8 @@ export function InsertPanel({
   /** edit：加上以后马上在画布上打开改字的小窗（8.4.x） */
   onInsert: (node: StudioNode, opts?: { edit?: boolean }) => void;
   components?: ComponentOps;
+  /** 打开「导入图片」（8.4.x，docs/STUDIO_IMAGES.md） */
+  onImportImage?: () => void;
 }) {
   const [quickZh, setQuickZh] = useState('');
   const [quickEn, setQuickEn] = useState('');
@@ -434,6 +447,18 @@ export function InsertPanel({
               {b.label}
             </button>
           ))}
+          {onImportImage && (
+            <button
+              type="button"
+              disabled={full}
+              className="flex h-14 flex-col items-center justify-center gap-1 rounded-md border border-line bg-card text-[12px] text-ink-2 hover:border-pine hover:text-pine disabled:opacity-40"
+              onClick={onImportImage}
+              data-testid="studio-insert-image"
+            >
+              <ImagePlus className="size-4" />
+              图片（导入）
+            </button>
+          )}
         </div>
         {full && <p className="mt-1 text-[12px] text-clay">这一屏的图层到上限了，删掉一些再加</p>}
         <p className="mt-1.5 text-[12px] leading-snug text-ink-3">先选中一个框再点，就插在这个框里；框可以「竖排 / 横排」自动排好里面的东西。</p>
@@ -533,89 +558,6 @@ export function InsertPanel({
           })}
         </div>
       </div>
-    </div>
-  );
-}
-
-// ───────────────────────── 素材 ─────────────────────────
-
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error ?? new Error('读不了这个文件'));
-    r.readAsDataURL(file);
-  });
-
-export function AssetsPanel({
-  assets,
-  loading,
-  onUploaded,
-  onUse,
-  disabled,
-}: {
-  assets: StudioAssetView[];
-  loading: boolean;
-  onUploaded: () => void;
-  onUse: (a: StudioAssetView) => void;
-  disabled: boolean;
-}) {
-  const toast = useToast();
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return;
-    setBusy(true);
-    try {
-      for (const file of Array.from(files)) {
-        if (file.size > 5 * 1024 * 1024) {
-          toast({ tone: 'error', title: `「${file.name}」大于 5 MB：压缩一下再传` });
-          continue;
-        }
-        const a = await api.post<StudioAssetView>('/api/studio/assets', { name: file.name.slice(0, 80), data: await toBase64(file) });
-        onUploaded();
-        onUse(a);
-      }
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      if (input.current) input.current.value = '';
-    }
-  };
-  return (
-    <div data-testid="studio-assets">
-      <PanelTitle>素材库（PNG、JPG、WebP、SVG，单张最大 5 MB）</PanelTitle>
-      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple className="hidden" onChange={(e) => void upload(e.target.files)} data-testid="studio-asset-file" />
-      <button
-        type="button"
-        disabled={busy || disabled}
-        className="tap relative mb-3 flex h-10 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-line-strong text-[12.5px] text-ink-2 hover:border-pine hover:text-pine disabled:opacity-50"
-        onClick={() => input.current?.click()}
-      >
-        <ImagePlus className="size-4" />
-        {busy ? '正在上传…' : '传图片（传完直接放到画布上）'}
-      </button>
-      {loading ? (
-        <p className="text-[12px] text-ink-3">正在取素材…</p>
-      ) : assets.length === 0 ? (
-        <p className="text-[12px] text-ink-3">还没有素材。Figma 里做好的图标、海报导出成 PNG 或 SVG 传进来。</p>
-      ) : (
-        <div className="grid grid-cols-3 gap-1.5">
-          {assets.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              disabled={disabled}
-              title={`${a.name} · ${a.width ?? '?'}×${a.height ?? '?'} · ${Math.round(a.size / 1024)} KB`}
-              className="aspect-square overflow-hidden rounded-md border border-line bg-paper-2 hover:border-pine disabled:opacity-50"
-              onClick={() => onUse(a)}
-            >
-              <img src={`/api/studio/assets/${a.id}`} alt={a.name} className="size-full object-contain" loading="lazy" />
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -942,6 +884,7 @@ export function PropsPanel({
   textRef,
   onOpenTemplates,
   components,
+  image,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -958,6 +901,8 @@ export function PropsPanel({
   onOpenTemplates?: (layout?: 'header') => void;
   /** 组件的几个操作（8.1.2） */
   components?: ComponentOps;
+  /** 图片的几个操作（8.4.x 导入图片，docs/STUDIO_IMAGES.md） */
+  image?: ImageOps;
 }) {
   const screenDef = surface.screens.find((s) => s.key === screen);
   const s = screenOf(doc, screen);
@@ -1333,7 +1278,18 @@ export function PropsPanel({
 
       {n.type === 'image' && (
         <div className="space-y-1.5">
-          <PanelTitle>图片</PanelTitle>
+          <PanelTitle
+            aside={
+              image && (
+                <button type="button" className="text-[12px] text-pine hover:underline" onClick={() => image.replace(n.id)} data-testid="studio-image-replace">
+                  换一张图…
+                </button>
+              )
+            }
+          >
+            图片
+          </PanelTitle>
+          {image && <ImagePlacement node={n} doc={doc} screen={screen} surface={surface} parent={!!f.parent || !!f.flow} ops={image} onChange={onChange} set={set} />}
           <Row label="填充方式">
             <select className={inputCls} value={n.fit} onChange={(e) => set({ fit: e.target.value as 'cover' }, 'fit')}>
               <option value="cover">铺满（多出来的裁掉）</option>

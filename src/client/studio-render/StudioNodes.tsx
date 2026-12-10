@@ -32,6 +32,11 @@ export interface StudioRenderCtx {
   components?: StudioDoc['components'];
   /** 实例套了几层（防止组件里又放了自己：核对拦着，这里再兜一下） */
   depth?: number;
+  /**
+   * 这一列里不在这里画的（8.4.x 图片导入）：平板菜单「菜单页」上嵌在某一页里的图画在那一页里面（跟着翻页），
+   * 不在这一屏的装饰层里画
+   */
+  skip?: (node: StudioNode) => boolean;
 }
 
 type Flow = StudioLayout | null;
@@ -115,7 +120,13 @@ function textStyle(n: Extract<StudioNode, { type: 'text' | 'button' | 'field' }>
   };
 }
 
-const pick = (t: { zh: string; en: string }, lang: 'zh' | 'en') => (lang === 'en' && t.en.trim() ? t.en : t.zh);
+/** 汉字（连同中文标点、全角字符）：与 @shared/emenu 的 emenuHasZh 同一套（这里不引那个大文件，平板与小程序的渲染都轻） */
+const ZH = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60]/;
+/**
+ * 按语言取字：英文没填时显示中文；只显示英文的界面（平板菜单，8.4.x）切到英文时没填英文的不显示（英文页面不留中文）。
+ * 中文那一份本来就没有汉字的（「¥」「BBQ」）照常显示
+ */
+const pick = (t: { zh: string; en: string }, lang: 'zh' | 'en', enOnly = false) => (lang === 'en' && t.en.trim() ? t.en : lang === 'en' && enOnly && ZH.test(t.zh) ? '' : t.zh);
 
 /** 数据字段现在显示什么：给了数据用数据，没给用界面登记的样例 */
 function fieldText(ctx: StudioRenderCtx, field: string): string {
@@ -193,16 +204,16 @@ function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderC
     case 'text':
       return (
         <div style={{ ...place, ...textStyle(n, ctx, color), background: color(n.fill) }} {...tag}>
-          <span data-studio-text>{pick(n.text, ctx.lang)}</span>
+          <span data-studio-text>{pick(n.text, ctx.lang, ctx.surface.enOnly)}</span>
         </div>
       );
     case 'field':
       return (
         <div style={{ ...place, ...textStyle(n, ctx, color), background: color(n.fill) }} data-studio-field={n.field} {...tag}>
           <span data-studio-text>
-            {pick(n.prefix, ctx.lang)}
+            {pick(n.prefix, ctx.lang, ctx.surface.enOnly)}
             {fieldText(ctx, n.field)}
-            {pick(n.suffix, ctx.lang)}
+            {pick(n.suffix, ctx.lang, ctx.surface.enOnly)}
           </span>
         </div>
       );
@@ -216,7 +227,7 @@ function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderC
       const tap = tapProps(n.action, ctx, `studio-tap-${n.id}`);
       return (
         <div style={{ ...place, ...boxStyle(n, color), ...textStyle(n, ctx, color), paddingLeft: 12, paddingRight: 12, ...tap.style }} {...tap.props} {...tag}>
-          <span data-studio-text>{pick(n.text, ctx.lang)}</span>
+          <span data-studio-text>{pick(n.text, ctx.lang, ctx.surface.enOnly)}</span>
         </div>
       );
     }
@@ -232,7 +243,7 @@ export function StudioNodes({ nodes, ctx, layer, flow = null }: { nodes: readonl
   return (
     <>
       {nodes.map((n) => {
-        if (n.hidden) return null;
+        if (n.hidden || ctx.skip?.(n)) return null;
         if (layer === 'content' && isTop(n)) return null;
         if (layer === 'top' && !isTop(n)) return null;
         return <NodeView key={n.id} node={n} ctx={ctx} flow={flow} />;

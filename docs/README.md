@@ -171,6 +171,7 @@
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
 - [`STUDIO_DEVICE.md`](STUDIO_DEVICE.md)：工作台：11 寸目标设备、文字入口、后台菜单同步（8.4.x）
 - [`STUDIO_FREE_EDIT.md`](STUDIO_FREE_EDIT.md)：工作台元素自由编辑（8.4.x）
+- [`STUDIO_IMAGES.md`](STUDIO_IMAGES.md)：工作台：导入图片嵌进版面、英文页面不留中文（8.4.x）
 - [`STUDIO_MP.md`](STUDIO_MP.md)：工作台 · 小程序的版面格式（8.1.2，给小程序线）
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理

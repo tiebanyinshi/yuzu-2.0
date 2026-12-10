@@ -28,6 +28,7 @@ import {
   EMENU_HEADER_MID,
   findPartDef,
   headerSlotRatio,
+  isPageImage,
   scalableSize,
   slotRatio,
   slotScalable,
@@ -49,6 +50,7 @@ import { EmbeddedStage } from '../emenu/stage';
 import { LangProvider, type Lang } from '../emenu/i18n';
 import { PageCanvas } from '../emenu/pages';
 import { EmenuTemplatesProvider } from '../emenu/templates';
+import { PageWithImages } from '../emenu/studio';
 import { StudioNodes } from '../../studio-render/StudioNodes';
 import { cn } from '../../lib/utils';
 import { frameBatcher, round1, screenOf, snapBox, type Box, type Guide } from './model';
@@ -185,11 +187,14 @@ export function TemplateCanvas({
       ...blocks,
       'menu.pages': () => (
         <EmenuTemplatesProvider templates={doc.templates} dishStates={doc.dishStates} pages={doc.pages}>
-          <PageCanvas page={pageInState(page, previewState ?? null)} ctx={{ categoryName, categoryNameEn, open: previewState !== 'closed', preview: true, pageKey: scope.page ?? undefined }} />
+          {/* 只改这一页时：嵌在这一页里的图（8.4.x 图片导入）照平板的样子画，好对着它排 */}
+          <PageWithImages screenNodes={menuScreen.nodes} pageKey={scope.page} lang={lang}>
+            <PageCanvas page={pageInState(page, previewState ?? null)} ctx={{ categoryName, categoryNameEn, open: previewState !== 'closed', preview: true, pageKey: scope.page ?? undefined }} />
+          </PageWithImages>
         </EmenuTemplatesProvider>
       ),
     }),
-    [blocks, doc.templates, doc.dishStates, doc.pages, page, categoryName, categoryNameEn, previewState, scope.page],
+    [blocks, doc.templates, doc.dishStates, doc.pages, page, categoryName, categoryNameEn, previewState, scope.page, menuScreen.nodes, lang],
   );
 
   // ── 量：每一块在画布上看到的框（每次画完量一遍；字体晚到时再量一遍）；选中的那一块里每个元素的框与字样子 ──
@@ -540,7 +545,7 @@ export function TemplateCanvas({
   const dragging = !!drag.current?.moved;
   const background = colorValue(menuScreen.background, surface.cssVar);
   const framed = !!bleed && (bleed.x > 0 || bleed.y > 0);
-  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components };
+  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components, skip: isPageImage };
 
   return (
     <div

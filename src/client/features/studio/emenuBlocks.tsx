@@ -2,15 +2,15 @@
 // 按钮不接事件（编辑器的画布上点一下是选中，不是点菜）。
 
 import type { ReactNode } from 'react';
-import type { EmenuCategoryView, EmenuMenu, EmenuPageView } from '@shared/emenu';
-import { EMENU_HEADER_H, pageKeyOf, type StudioBlockNode, type StudioDoc } from '@shared/studio';
+import { DEFAULT_EMENU_RULES, emenuFooterEn, type EmenuCategoryView, type EmenuMenu, type EmenuPageView } from '@shared/emenu';
+import { EMENU_HEADER_H, pageKeyOf, type StudioBlockNode, type StudioDoc, type StudioNode } from '@shared/studio';
 import { Header } from '../emenu/header';
 import type { Lang } from '../emenu/i18n';
 import { PageCanvas } from '../emenu/pages';
 import { EmenuTemplatesProvider } from '../emenu/templates';
 import { box } from '../emenu/stage';
 import { dotsScale } from '../emenu/dots';
-import { LangBlock, LogoBlock, LogoRowBlock, StartCoverBlock, StartFooterBlock, StartPendingBlock } from '../emenu/studio';
+import { LangBlock, LogoBlock, LogoRowBlock, PageWithImages, StartCoverBlock, StartFooterBlock, StartPendingBlock } from '../emenu/studio';
 
 const noop = () => undefined;
 
@@ -42,6 +42,8 @@ export function emenuEditorBlocks(
     pages?: StudioDoc['pages'];
     /** 菜单页空着、但后台其实排了（不在这个时段）时的说明（8.4.x）；不给是「还没有排菜」 */
     emptyHint?: string;
+    /** 菜单页这一屏的节点（8.4.x 图片导入）：嵌在画布上这一页里的图画在这一页里面（与平板一样） */
+    menuNodes?: readonly StudioNode[];
   },
 ): Record<string, (n: StudioBlockNode) => ReactNode> {
   const cover = menu?.rules.coverUrl ?? null;
@@ -54,12 +56,17 @@ export function emenuEditorBlocks(
     'brand.logoRow': (n) => <LogoRowBlock node={n} tone={tone} />,
     // 编辑器里一直显示，好摆位置（平板上只在有一单结果待确认时出现）
     'start.pending': (n) => <StartPendingBlock node={n} tone={tone} show />,
-    'start.footer': (n) => <StartFooterBlock node={n} tone={tone} text={menu?.rules.footerText ?? 'COPYRIGHT©2026 汤崎 ALL RIGHTS RESERVED'} />,
+    'start.footer': (n) => {
+      const zh = menu?.rules.footerText ?? DEFAULT_EMENU_RULES.footerText;
+      return <StartFooterBlock node={n} tone={tone} text={opts.lang === 'en' ? emenuFooterEn(zh, menu?.rules.footerTextEn ?? '') : zh} />;
+    },
     lang: (n) => <LangBlock node={n} lang={opts.lang} onToggle={noop} autoLight={!!cover} />,
     'menu.pages': (n) =>
       at ? (
         <EmenuTemplatesProvider templates={opts.templates} dishStates={opts.dishStates} pages={opts.pages}>
-          <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true, pageKey: pageKeyOf(at.category.id, at.pageNo) }} />
+          <PageWithImages screenNodes={opts.menuNodes ?? []} pageKey={pageKeyOf(at.category.id, at.pageNo)} lang={opts.lang} editor>
+            <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true, pageKey: pageKeyOf(at.category.id, at.pageNo) }} />
+          </PageWithImages>
         </EmenuTemplatesProvider>
       ) : (
         <Placeholder w={n.w} h={n.h} text={opts.emptyHint ?? '菜单页（后台「电子菜单 → 分类与版面」里还没有排菜：排好以后点上面的「重新同步」）'} top={EMENU_HEADER_H + 16} />

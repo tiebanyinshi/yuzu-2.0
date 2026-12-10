@@ -426,6 +426,7 @@ export async function emenuMenu(db: Db, deps: Deps, view?: EmenuMenuView, actor?
     nextChangeAt: next ? next.toISOString() : null,
     rules: {
       footerText: rules.footerText,
+      footerTextEn: rules.footerTextEn,
       avoidOptions: rules.avoidOptions,
       serveOptions: rules.serveOptions,
       idleMinutes: rules.idleMinutes,

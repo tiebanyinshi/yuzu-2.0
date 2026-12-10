@@ -119,6 +119,11 @@ export interface StudioSurfaceDef {
   templates?: Readonly<Record<string, EmenuTemplateDef>>;
   /** 图片一律直角（8.1.8，品牌部：平板菜单的图片不要圆角）：图片块的圆角不生效、工作台里不给改 */
   squareImages?: boolean;
+  /**
+   * 切到英文时只显示英文（8.4.x，品牌部《电子菜单工作台需求汇总》4 第 2 条，docs/EMENU.md 第 23 节）：没填英文的字不画，
+   * 不再拿中文顶上（平板菜单的英文页面不留中文）。没设的界面照旧「英文没填时显示中文」
+   */
+  enOnly?: boolean;
 }
 
 const AUTO_COLOR = { kind: 'color', auto: true, default: 'auto' } as const;
@@ -315,6 +320,7 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
   tokens: { text: '$ink', fill: '$tan', panel: '$modal', line: '$mute', button: '$ink' },
   cssVar: (token) => `var(--em-${token === 'key2' ? 'key-2' : token})`,
   squareImages: true,
+  enOnly: true,
   fontVars: { zh: '--em-zh', en: '--em-en' },
   inlineAllVars: false,
   // 菜单页 11 种版式的卡片模板，加上顶栏（8.1.6）
