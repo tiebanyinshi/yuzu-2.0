@@ -22,6 +22,7 @@ import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
 import { readXlsx, XlsxReadError } from '../../lib/xlsx-read';
 import { exportPriceCatalog, priceCategoryChecks } from './checks';
+import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
@@ -29,7 +30,9 @@ import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
 import type { Db, Tx } from '../../db';
 import { emenuImage, saveEmenuImage } from '../emenu';
-export { activePriceCatalog };
+// 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
+export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
+export { activePriceCatalog, backfillPriceItemCodes };
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;
@@ -186,8 +189,9 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json({ ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
-    // 只用来对图的路径不进库
-    const rows = [...kept, ...p.entries.map(({ imageRef: _ref, ...e }) => e)];
+    // 只用来对图的路径不进库。项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
+    const coded = await assignItemCodes(tx, [...kept, ...p.entries.map(({ imageRef: _ref, ...e }) => e)], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
+    const rows = coded.entries;
     for (let i = 0; i < rows.length; i += 100) {
       await tx`INSERT INTO price_catalog_entries ${tx(rows.slice(i, i + 100).map((e) => rowOf(setId, e)) as never[])}`;
     }
@@ -204,6 +208,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
         total: p.total.actual,
         ...(f.sheet ? { sheet: f.sheet } : {}),
         replacedDraft: old ? Number(old.id) : null,
+        newItemCodes: coded.created.length,
         ...(f.replaceDishes ? { replaceDishes: true } : {}),
         images: p.entries.filter((e) => e.imageId).length,
       },

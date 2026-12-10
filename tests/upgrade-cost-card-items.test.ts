@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
+import { COSTCARD_DAILY_DEPARTMENTS } from '../src/shared/positions';
 import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
 
 const FILE = '883_cost_card_items.sql';
@@ -61,10 +62,12 @@ describe('迁移 883 / 884 · 成本卡权限按板块', () => {
     expect(of('costcard.dining')).toEqual(['dining.lead', 'dining.staff', 'gmo', 'kitchen.lead', 'kitchen.staff']);
     expect(of('costcard.ent')).toEqual(['ent.lead', 'ent.staff', 'gmo']);
     expect(of('costcard.kangmei')).toEqual(['gmo', 'kangmei.lead', 'kangmei.staff']);
-    expect(of('costcard.daily')).toEqual(['gmo']);
+    // 885（升级时一起跑）把每日用品给了除外联部以外 12 个部门的负责人与员工
+    const daily = COSTCARD_DAILY_DEPARTMENTS.flatMap((d) => [`${d}.lead`, `${d}.staff`]).sort();
+    expect(of('costcard.daily')).toEqual(['gmo', ...daily].sort());
     expect(of('costcard.price')).toEqual(['gmo', 'outreach.lead', 'outreach.staff']);
     expect(of('costcard.all')).toEqual(['gmo']);
-    // 配置日志：换板块的 9 个岗位、加填单换价的 3 个岗位各一条
+    // 配置日志：换板块的 9 个岗位、加填单换价的 3 个岗位各一条（后面是 885 加每日用品的 24 条）
     const log = await sql<{ positionKey: string; detail: { added: string[]; removed: string[] } }[]>`
       SELECT position_key, detail FROM position_config_log ORDER BY id OFFSET ${log0!.n}`;
     expect(log.map((l) => l.positionKey)).toEqual([
@@ -80,6 +83,7 @@ describe('迁移 883 / 884 · 成本卡权限按板块', () => {
       'gmo',
       'outreach.lead',
       'outreach.staff',
+      ...daily,
     ]);
     expect(log[0]!.detail).toMatchObject({ added: ['costcard.dining'], removed: ['costcard.all', 'costcard.create'] });
     expect(log[4]!.detail).toMatchObject({ added: BOARDS, removed: ['costcard.create'] });

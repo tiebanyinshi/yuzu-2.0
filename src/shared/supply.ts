@@ -1,5 +1,5 @@
 // 8.0.7 供应链收尾（docs/ERP_V807.md 第 2 节）：供应商准入与证照、季度评分与观察名单、部门耗用的用途与经办人、
-// 呆滞与周转、批次与效期。数值与开关在「门店基本规则 → 可调的数值」里改（@shared/tunables）。
+// 待滞与周转、批次与效期。数值与开关在「门店基本规则 → 可调的数值」里改（@shared/tunables）。
 
 export const SUPPLIER_ADMISSIONS = ['pending', 'approved', 'suspended'] as const;
 export type SupplierAdmission = (typeof SUPPLIER_ADMISSIONS)[number];
@@ -164,7 +164,7 @@ export interface ConsumptionRecord {
   status: string;
 }
 
-// ───────────────────────── 呆滞与周转（2.4） ─────────────────────────
+// ───────────────────────── 待滞与周转（2.4） ─────────────────────────
 
 export interface SlowMovingRow {
   materialId: number;
@@ -222,7 +222,7 @@ export interface SupplyTodo {
   /** 到期前 N 天以内的证照（含已过期） */
   licensesDue: number;
   licensesExpired: number;
-  /** 呆滞的物料行（按仓） */
+  /** 待滞的物料行（按仓） */
   slowMoving: number;
   /** 临期与过期的批次 */
   expiringLots: number;

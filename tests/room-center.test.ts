@@ -1,5 +1,5 @@
 // 8.1.15 · 房态中心（《浴族系统需求汇总》房态中心 1–4，docs/ROOM_CENTER_V8115.md）：
-// 房型与各状态的数量（没归类的进「其他」）、五种状态的口径与先后、卡片式登记（挂账 + 派钟 + 占房一步做完，缺一样都不生效）、
+// 房型与各状态的数量（没归类的只在「全部」里，店主 2026-12-10 起不出「其他」页签）、五种状态的口径与先后、卡片式登记（挂账 + 派钟 + 占房一步做完，缺一样都不生效）、
 // 续钟、换房（钟单与计时不变）、退房 → 待清 → 清洁完成、客人结账离店自动腾房、维修（原因 + 预计完成时间，钟房与使用单也拦）、
 // 并房、派对房从房态中心开单、客房沿用房态看板、房间历史、权限、操作编号重提、给餐饮的 currentGuestOfSpace 与「只填房号」找客人；
 // 8.1.16：换房、退房、并房、维修、改房态带操作编号（迁移 193）——原样重提只做一次、查回、确认作废以后原请求再到被拒、没有原业务权限的不能作废。
@@ -12,6 +12,7 @@ import {
   categoryProblem,
   isLobbyBusinessType,
   matchesRoomSearch,
+  ROOM_COUNT_KEY,
   roomKindOf,
   roomStatusOf,
   type RoomCard,
@@ -169,9 +170,9 @@ describe('房型与数量', () => {
     expect(categoryProblem('hall', [])).toContain('至少');
   });
 
-  it('迁移建好默认的房型；看板按房型分页签、带总数与各状态的数量，没归到房型的空间在「其他」', async () => {
+  it('迁移建好默认的房型；看板按房型分页签、带总数与各状态的数量，没归到房型的空间不出页签、照样在「全部」里', async () => {
     const b = await board();
-    expect(b.categories.map((c) => c.name)).toEqual(['按摩房', '足浴房', 'SPA 房', '休息大厅', '宠物轰趴房', '派对房', '客房', '其他']);
+    expect(b.categories.map((c) => c.name)).toEqual(['按摩房', '足浴房', 'SPA 房', '休息大厅', '宠物轰趴房', '派对房', '客房']);
     const of = (name: string) => b.categories.find((c) => c.name === name)!;
     expect(of('SPA 房').counts).toEqual({ total: 6, free: 6, inUse: 0, dirty: 0, maintenance: 0, booked: 0 });
     expect([of('按摩房').counts.total, of('足浴房').counts.total, of('休息大厅').counts.total, of('宠物轰趴房').counts.total, of('派对房').counts.total]).toEqual([2, 1, 1, 0, 2]);
@@ -179,14 +180,15 @@ describe('房型与数量', () => {
     expect(of('客房').counts.total).toBe(0);
     expect(of('客房').hint).toContain('客房功能没有开启');
     expect(b.rooms.some((r) => r.code === 'G301')).toBe(false);
-    expect(of('其他').counts.total).toBe(1);
+    // 店主 2026-12-10：不出「其他」页签；没归到房型的 Z201 在看板的房间里（「全部」），各页签加起来比总数少它一间
     expect(b.rooms.find((r) => r.code === 'Z201')).toMatchObject({ categoryKey: 'other', kind: 'hall', status: 'free' });
+    expect(b.categories.reduce((n, c) => n + c.counts.total, 0)).toBe(b.total.total - 1);
     expect(b.total).toEqual({ total: 13, free: 13, inUse: 0, dirty: 0, maintenance: 0, booked: 0 });
     expect(b.rooms.find((r) => r.code === 'S301')).toMatchObject({ kind: 'service', status: 'free', version: 0, guests: [], guestText: null, amount: null });
     expect(b.rooms.find((r) => r.code === 'P201')).toMatchObject({ kind: 'party', status: 'free' });
   });
 
-  it('后台改房型：来源与业态对不上、业态已经归了别的房型、名称重复、版本号对不上都拒绝；归好类的离开「其他」；店员不能改', async () => {
+  it('后台改房型：来源与业态对不上、业态已经归了别的房型、名称重复、版本号对不上都拒绝；归好类的进它的页签、后台不再列为没归类；店员不能改', async () => {
     const admin = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin;
     const before = await admin();
     expect(before.unmapped).toEqual(['茶室']);
@@ -208,7 +210,7 @@ describe('房型与数量', () => {
     const put = (body: Record<string, unknown>) =>
       api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${tea.id}`, { name: '茶室', source: 'hall', businessTypes: ['茶室'], sortOrder: 80, active: true, ...body });
     expect((await put({ version: tea.version + 5 })).body.error.code).toBe('CATEGORY_STALE');
-    // 停用以后它管的业态回到「其他」；停用的房型不占着业态
+    // 停用以后它管的业态回到没归类（只在「全部」里）；停用的房型不占着业态
     expect((await put({ version: tea.version, active: false })).status).toBe(200);
     expect((await room('Z201')).categoryKey).toBe('other');
     expect((await create({ name: '另一个茶室', source: 'hall', businessTypes: ['茶室'], active: false })).status).toBe(200);
@@ -888,7 +890,11 @@ describe('权限、看得到什么、给别的模块的入口', () => {
   it('两间房一起数：各房型的数量加起来等于总数，五种状态都数得到', async () => {
     const b = await board();
     const sum = (k: keyof RoomCenterBoard['total']) => b.categories.reduce((n, c) => n + c.counts[k], 0);
-    for (const k of ['total', 'free', 'inUse', 'dirty', 'maintenance', 'booked'] as const) expect(sum(k), k).toBe(b.total[k]);
+    // 店主 2026-12-10：没归到房型的房间不出页签（只在「全部」里）：各页签加上它们才等于总数，一间不多一间不少
+    const loose = b.rooms.filter((r) => r.categoryKey === 'other');
+    const looseN = (k: keyof RoomCenterBoard['total']) => (k === 'total' ? loose.length : loose.filter((r) => ROOM_COUNT_KEY[r.status] === k).length);
+    expect(loose.length).toBeGreaterThan(0);
+    for (const k of ['total', 'free', 'inUse', 'dirty', 'maintenance', 'booked'] as const) expect(sum(k) + looseN(k), k).toBe(b.total[k]);
     expect(b.total.total).toBe(b.rooms.length);
     for (const c of b.categories) expect(c.counts.free + c.counts.inUse + c.counts.dirty + c.counts.maintenance + c.counts.booked).toBe(c.counts.total);
   });

@@ -10,6 +10,7 @@ import { readXlsx } from '../src/server/lib/xlsx-read';
 import { parsePriceCatalog, splitZhEn } from '../src/server/modules/price-catalog/parse';
 import type { PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { DishesBoard } from '../src/shared/dishes';
+import type { EmenuReplaceResult } from '../src/shared/emenu';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -225,5 +226,97 @@ describe('品牌部新菜单：中英、单元格图片、覆盖原有的菜', (
     });
     const cats = await ctx.sql<{ name: string }[]>`SELECT name FROM emenu_categories ORDER BY sort_order, id`;
     expect(cats.map((c) => c.name)).toEqual(expect.arrayContaining(['早餐·粥品', '午餐·中式零点', '晚餐·中式零点']));
+  });
+
+  it('电子菜单按价目表覆盖：表里每道菜一一对应（名称、英文、图片照表，表里没图的清掉），按餐段·分类带图排；表外的餐厅菜撤下、酒水不动；再点一次什么都不变', async () => {
+    const itemOf = async (name: string) => Number((await ctx.sql<{ id: number }[]>`SELECT id FROM service_items WHERE name = ${name} AND active ORDER BY id DESC LIMIT 1`)[0]!.id);
+    const dishOfItem = async (itemId: number) =>
+      (
+        await ctx.sql<{ id: number; name: string; nameEn: string; unit: string; imageId: number | null; active: boolean }[]>`
+        SELECT d.id, d.name, d.name_en, d.unit, d.image_id, d.active FROM emenu_dishes d JOIN emenu_dish_specs sp ON sp.dish_id = d.id WHERE sp.item_id = ${itemId}`
+      )[0];
+    const noodle = await itemOf('红烧肥肠面');
+    const congee = await itemOf('生滚牛肉粥');
+    const pea = await itemOf('有机豌豆苗');
+    const [station] = await ctx.sql<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE name = '合成热菜'`;
+    const wine = await itemOf('合成红酒');
+    const [staff] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff ORDER BY id LIMIT 1`;
+    const by = staff!.id;
+    // 电子菜单里被改过的样子：肥肠面换了名字、英文、图；豌豆苗配了一张表里没有的图
+    const [stray] = await ctx.sql<{ id: number }[]>`SELECT id FROM emenu_images ORDER BY id LIMIT 1`;
+    const noodleDish = (await dishOfItem(noodle))!;
+    await ctx.sql`UPDATE emenu_dishes SET name = '旧名字', name_en = 'Old Name', image_id = ${stray!.id} WHERE id = ${noodleDish.id}`;
+    const peaDish = (await dishOfItem(pea))!;
+    await ctx.sql`UPDATE emenu_dishes SET image_id = ${stray!.id} WHERE id = ${peaDish.id}`;
+    // 粥和一个「小份」并成一道菜（大小份）：粥要拆出来另成一道，剩下的小份不在表里、撤下
+    const [small] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO service_items (name, category, price, station_id, dining_outlet, dining_group) VALUES ('合成小份粥', '餐饮', 1800, ${station!.id}, 'restaurant', '餐饮') RETURNING id`;
+    await ctx.sql`DELETE FROM emenu_dish_specs WHERE item_id = ${congee}`;
+    const [combo] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_dishes (name, created_by, updated_by) VALUES ('合成粥（大小份）', ${by}, ${by}) RETURNING id`;
+    await ctx.sql`INSERT INTO emenu_dish_specs (dish_id, item_id, label, sort_no) VALUES (${combo!.id}, ${congee}, '大份', 0), (${combo!.id}, ${small!.id}, '小份', 1)`;
+    // 原来的「餐饮」分类里的旧菜（不在表里）、「酒水」分类里的红酒
+    const [oldCat] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_categories (name, created_by, updated_by) VALUES ('合成餐饮', ${by}, ${by}) RETURNING id`;
+    const [oldDish] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_dishes (name, created_by, updated_by) VALUES ('合成旧菜', ${by}, ${by}) RETURNING id`;
+    const [oldItem] = await ctx.sql<{ id: number }[]>`SELECT id FROM service_items WHERE name = '合成旧菜·干炒牛河'`;
+    await ctx.sql`INSERT INTO emenu_dish_specs (dish_id, item_id) VALUES (${oldDish!.id}, ${oldItem!.id})`;
+    const [oldPage] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_pages (category_id, sort_no, layout) VALUES (${oldCat!.id}, 0, 'list_text') RETURNING id`;
+    await ctx.sql`INSERT INTO emenu_page_dishes (page_id, slot_no, dish_id) VALUES (${oldPage!.id}, 0, ${oldDish!.id}), (${oldPage!.id}, 1, ${combo!.id})`;
+    let wineDish = await dishOfItem(wine);
+    if (!wineDish) {
+      const [d] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_dishes (name, created_by, updated_by) VALUES ('合成红酒', ${by}, ${by}) RETURNING id`;
+      await ctx.sql`INSERT INTO emenu_dish_specs (dish_id, item_id) VALUES (${d!.id}, ${wine})`;
+      wineDish = (await dishOfItem(wine))!;
+    }
+    const [wineCat] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_categories (name, created_by, updated_by) VALUES ('合成酒水', ${by}, ${by}) RETURNING id`;
+    const [winePage] = await ctx.sql<{ id: number }[]>`INSERT INTO emenu_pages (category_id, sort_no, layout) VALUES (${wineCat!.id}, 0, 'list_text') RETURNING id`;
+    await ctx.sql`INSERT INTO emenu_page_dishes (page_id, slot_no, dish_id) VALUES (${winePage!.id}, 0, ${wineDish.id})`;
+
+    // 没有「维护电子菜单」的不能覆盖
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/emenu/replace')).status).toBe(403);
+    const imageIdOf = async (file: string) => Number((await ctx.sql<{ id: number }[]>`SELECT image_id AS id FROM price_catalog_entries WHERE image_id IS NOT NULL AND name = ${file}`)[0]!.id);
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/replace');
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const res = (r.body as { replaced: EmenuReplaceResult }).replaced;
+    // 能点的 5 道（2 楼那道待定价，进不了）
+    expect(res).toMatchObject({ dishes: 5, pendingPrice: 1, notBuilt: [] });
+    expect(res.created).toBe(1);
+
+    // 名称、英文、图片照表；表里没图的清掉
+    expect(await dishOfItem(noodle)).toMatchObject({ id: noodleDish.id, name: '红烧肥肠面', nameEn: 'Braised Pork Intestine Noodles', unit: '碗', active: true });
+    expect(Number((await dishOfItem(noodle))!.imageId)).toBe(await imageIdOf('红烧肥肠面'));
+    expect(await dishOfItem(pea)).toMatchObject({ name: '有机豌豆苗', nameEn: 'Organic Pea Shoots', imageId: null, active: true });
+    const congeeDish = (await dishOfItem(congee))!;
+    expect(congeeDish).toMatchObject({ name: '生滚牛肉粥', nameEn: 'Beef Congee', active: true });
+    expect(congeeDish.id).not.toBe(combo!.id);
+    // 表外的：旧菜、剩下小份的那道停用并撤出菜单页，「合成餐饮」一页不剩、停用；红酒不动
+    const state = async (id: number) =>
+      (
+        await ctx.sql<{ active: boolean; placed: boolean }[]>`
+      SELECT active, EXISTS (SELECT 1 FROM emenu_page_dishes WHERE dish_id = ${id}) AS placed FROM emenu_dishes WHERE id = ${id}`
+      )[0];
+    expect(await state(oldDish!.id)).toEqual({ active: false, placed: false });
+    expect(await state(combo!.id)).toEqual({ active: false, placed: false });
+    expect(await state(wineDish.id)).toEqual({ active: true, placed: true });
+    expect((await ctx.sql<{ active: boolean }[]>`SELECT active FROM emenu_categories WHERE id = ${oldCat!.id}`)[0]!.active).toBe(false);
+    expect((await ctx.sql<{ active: boolean }[]>`SELECT active FROM emenu_categories WHERE id = ${wineCat!.id}`)[0]!.active).toBe(true);
+
+    // 版面：表里的分类在最前面、照表的先后，「三菜 · 等宽」每道带图，早午晚带供应时段；表里的每道菜只出现一次
+    const placed = await ctx.sql<{ category: string; periods: string[]; layout: string; sortNo: number; slotNo: number; name: string }[]>`
+      SELECT c.name AS category, c.periods, p.layout, p.sort_no, pd.slot_no, d.name
+      FROM emenu_categories c JOIN emenu_pages p ON p.category_id = c.id JOIN emenu_page_dishes pd ON pd.page_id = p.id JOIN emenu_dishes d ON d.id = pd.dish_id
+      WHERE c.active AND c.name LIKE '%·%' ORDER BY c.sort_order, c.id, p.sort_no, pd.slot_no`;
+    expect(placed.map((x) => [x.category, x.periods, x.layout, x.name])).toEqual([
+      ['早餐·粥品', ['breakfast'], 'trio_row', '生滚牛肉粥'],
+      ['早餐·粥品', ['breakfast'], 'trio_row', '有机豌豆苗'],
+      ['午餐·中式零点', ['lunch'], 'trio_row', '玻璃脆皮妙龄乳鸽'],
+      ['晚餐·中式零点', ['dinner'], 'trio_row', '蚝皇扣鲍鱼'],
+      ['晚餐·中式零点', ['dinner'], 'trio_row', '红烧肥肠面'],
+    ]);
+    const firstCats = await ctx.sql<{ name: string }[]>`SELECT name FROM emenu_categories WHERE active ORDER BY sort_order, id LIMIT 3`;
+    expect(firstCats.map((c) => c.name)).toEqual(['早餐·粥品', '午餐·中式零点', '晚餐·中式零点']);
+
+    // 再点一次：结果一样，什么都不改
+    const again = (await api(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/replace')).body as { replaced: EmenuReplaceResult };
+    expect(again.replaced).toMatchObject({ dishes: 5, created: 0, updated: 0, retired: 0 });
   });
 });

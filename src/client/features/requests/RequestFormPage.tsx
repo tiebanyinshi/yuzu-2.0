@@ -49,6 +49,9 @@ interface FormLine {
   details: string;
   note: string;
   images: ImageRef[];
+  /** 供应商（2026-12-09 需求 5）：档案里的选这一项，档案里没有的写供应商信息 */
+  supplierId: number | null;
+  supplierInfo: string;
 }
 
 const blankLine = (): FormLine => ({
@@ -64,6 +67,8 @@ const blankLine = (): FormLine => ({
   details: '',
   note: '',
   images: [],
+  supplierId: null,
+  supplierInfo: '',
 });
 
 const LINK = /^https?:\/\/\S+$/i;
@@ -237,12 +242,15 @@ function linesFrom(r: PurchaseRequest): FormLine[] {
     details: l.details,
     note: l.note,
     images: l.images,
+    supplierId: l.supplier?.id ?? null,
+    supplierInfo: l.supplierInfo ?? '',
   }));
 }
 
 /** 草稿填回页面：用途、物料已经不在选项里的清掉，让人重新选 */
 function linesFromDraft(body: RequestDraftBody, meta: RequestMeta): FormLine[] {
   const materialIds = new Set(meta.materials.map((m) => m.id));
+  const supplierIds = new Set(meta.suppliers.map((x) => x.id));
   const rows = body.lines.map((l) => ({
     key: uuid(),
     kind: l.kind,
@@ -256,11 +264,15 @@ function linesFromDraft(body: RequestDraftBody, meta: RequestMeta): FormLine[] {
     details: l.details,
     note: l.note,
     images: l.images,
+    // 供应商已经停用、不在选项里的清掉（升级前的草稿没有这两项）
+    supplierId: l.supplierId != null && supplierIds.has(l.supplierId) ? l.supplierId : null,
+    supplierInfo: l.supplierInfo ?? '',
   }));
   return rows.length ? rows : [blankLine()];
 }
 
-const lineBlank = (l: FormLine) => l.materialId === null && l.images.length === 0 && ![l.name, l.purpose, l.qty, l.unit, l.refPrice, l.link, l.details, l.note].some((s) => s.trim());
+const lineBlank = (l: FormLine) =>
+  l.materialId === null && l.supplierId === null && l.images.length === 0 && ![l.name, l.purpose, l.qty, l.unit, l.refPrice, l.link, l.details, l.note, l.supplierInfo].some((s) => s.trim());
 
 function RequestForm({
   meta,
@@ -369,6 +381,9 @@ function RequestForm({
       refPriceCents: price,
       note: l.note.trim(),
       imageIds: l.images.map((i) => i.id),
+      // 供应商（2026-12-09 需求 5）：没选、没写的不带（与升级前的请求一样）
+      ...(l.supplierId ? { supplierId: l.supplierId } : {}),
+      ...(l.supplierInfo.trim() ? { supplierInfo: l.supplierInfo.trim() } : {}),
     }));
 
   // ── 草稿：页面上填到哪存到哪（不按提交的规则核对），各栏只按草稿的长度上限截一下 ──
@@ -390,6 +405,8 @@ function RequestForm({
         details: l.details.slice(0, DRAFT_LIMITS.details),
         note: l.note.slice(0, DRAFT_LIMITS.lineNote),
         imageIds: l.images.map((i) => i.id),
+        supplierId: l.supplierId,
+        supplierInfo: l.supplierInfo.slice(0, DRAFT_LIMITS.supplierInfo),
       })),
     },
     // 新提的单一个字都没填：不存草稿（只改了优先级、部门不算）
@@ -731,6 +748,35 @@ function RequestForm({
                       onChange={(e) => setLine(l.key, { note: e.target.value })}
                       placeholder="可选"
                       className="h-10"
+                    />
+                  </Field>
+                  {/* 供应商由申请人写（2026-12-09 需求 5）：随需求单走到审核、询价、转采购单，后面的环节直接看，不用再问 */}
+                  <Field label="供应商" hint="选填；档案里有的从这里选" className="sm:col-span-2">
+                    <Select
+                      aria-label={`第 ${i + 1} 行供应商`}
+                      value={l.supplierId ?? ''}
+                      disabled={busy}
+                      onChange={(e) => setLine(l.key, { supplierId: Number(e.target.value) || null })}
+                      data-testid={`rq-supplier-${i}`}
+                    >
+                      <option value="">不选</option>
+                      {meta.suppliers.map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.code} · {x.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="供应商信息" hint="选填；档案里没有的写名称、联系人、电话" className="sm:col-span-4">
+                    <Input
+                      aria-label={`第 ${i + 1} 行供应商信息`}
+                      value={l.supplierInfo}
+                      maxLength={100}
+                      disabled={busy}
+                      onChange={(e) => setLine(l.key, { supplierInfo: e.target.value })}
+                      placeholder="如：东门菜市场 王老板 138xxxx0000"
+                      className="h-10"
+                      data-testid={`rq-supplier-info-${i}`}
                     />
                   </Field>
                   <Field label="图片" hint={`${l.kind === 'new' ? '新产品至少一张；' : ''}最多 ${MAX_LINE_IMAGES} 张，上传前自动压缩`} className="sm:col-span-6">

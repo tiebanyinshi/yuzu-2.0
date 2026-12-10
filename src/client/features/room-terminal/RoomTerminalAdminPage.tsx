@@ -432,7 +432,7 @@ function BindDialog({
           </Select>
         </Field>
         <Field label="备注（选填）" htmlFor="rta-note">
-          <Input id="rta-note" value={note} maxLength={40} onChange={(e) => setNote(e.target.value)} placeholder="例如：小米平板 #3" />
+          <Input id="rta-note" value={note} maxLength={40} onChange={(e) => setNote(e.target.value)} placeholder="例如：小维面板 #3" />
         </Field>
         {error && <Notice tone="error">{error}</Notice>}
       </div>

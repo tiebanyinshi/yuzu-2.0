@@ -41,7 +41,7 @@ test.describe('空间台账：房型台账导入预览', () => {
 test.describe('空间台账：房型台账写入', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
 
-  test('覆盖：新房型确认后建好、导入记录里有一条；更替：二次确认写明删几个房型几间、勾选以后才能确认（这里取消，不动演示库）', async ({ page }) => {
+  test('覆盖：新房型确认后建好、导入记录里有一条，后台能改它的大类与板块；更替：二次确认写明删几个房型几间、勾选以后才能确认（这里取消，不动演示库）', async ({ page }) => {
     const stamp = String(Date.now()).slice(-5);
     const name = `E2E房${stamp.slice(-3)}`;
     const a = `Q3${stamp}`;
@@ -76,6 +76,18 @@ test.describe('空间台账：房型台账写入', () => {
     await expect(page.getByTestId('room-type-history')).toContainText(`e2e-${stamp}.csv`);
     const spaces = (await (await page.request.get('/api/admin/spaces')).json()) as { spaces: { code: string; active: boolean }[] };
     expect(spaces.spaces.find((s) => s.code === a)?.active).toBe(true);
+
+    // 店主 2026-12-10：后台「房态房型」里改这个导入的房型（按房号直接管房间、没选业态）的大类与板块，能保存
+    await page.goto('/admin/spaces/room-categories');
+    await expect(page.getByTestId(`room-category-n-${name}`)).toHaveText('1 间');
+    await page.getByTestId(`room-category-edit-${name}`).click();
+    const edit = page.getByTestId('room-category-dialog');
+    await expect(edit).toContainText('这个房型按房号直接管 1 间');
+    await edit.getByTestId('room-category-group').fill(`E2E大类${stamp.slice(-3)}`);
+    await edit.getByTestId('room-category-dept-leisure').click();
+    await page.getByTestId('room-category-save').click();
+    await expect(edit).toHaveCount(0);
+    await expect(page.getByTestId('room-category-section-leisure').getByTestId(`room-category-${name}`)).toBeVisible();
   });
 });
 

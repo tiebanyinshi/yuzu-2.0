@@ -50,7 +50,7 @@ import { RoomCenterRulesCard } from './RoomCenterRulesCard';
 import { HallZonesCard } from './HallZonesCard';
 import { useActiveSubTab, useGoSubTab } from '../../components/SubNav';
 
-type Tab = 'spaces' | 'zones' | 'room-categories' | 'import' | 'plans' | 'locations';
+type Tab = 'spaces' | 'zones' | 'room-categories' | 'room-rules' | 'import' | 'plans' | 'locations';
 type VerifyFilter = '' | SpaceVerifyStatus | 'unverified';
 interface Filters {
   floorId: number;
@@ -70,8 +70,9 @@ const SPACE_BASE = '/admin/spaces';
 const SPACE_TABS = [
   { key: 'spaces', label: '空间' },
   { key: 'zones', label: '楼层与区域' },
-  // 房态中心按房型分页签（8.1.16，docs/ROOM_CENTER_V8115.md 第 7.4 节）
-  { key: 'room-categories', label: '房态中心房型' },
+  // 房态页按房型分页签（8.1.16，docs/ROOM_CENTER_V8115.md 第 7.4 节）；店主 2026-12-10「空间台账有点乱」：房型与规则分成两个页签
+  { key: 'room-categories', label: '房态房型' },
+  { key: 'room-rules', label: '房态规则' },
   { key: 'plans', label: '底图' },
   { key: 'locations', label: '实时位置' },
   { key: 'import', label: '导入' },
@@ -79,12 +80,7 @@ const SPACE_TABS = [
 
 export function SpacesSection() {
   return (
-    <AdminPage
-      section="spaces"
-      wide
-      tabs={SPACE_TABS}
-      description="楼层、区域与空间（编码图的编码，建好后不能改）、别名与核对状态；空间清单、区域清单的导入与导出；编码图转换成每层底图与房间轮廓；实时位置的开关、刷卡点与项目所在区域；房态中心按哪几个房型分页签。客房房间在「客房」里挂接空间。"
-    >
+    <AdminPage section="spaces" wide tabs={SPACE_TABS} description="门店的每个房间（空间）与楼层区域，房态页的房型、板块与规则。客房房间在「客房」里挂接。">
       <SpacesBody />
     </AdminPage>
   );
@@ -102,7 +98,8 @@ function SpacesBody() {
     <div className="space-y-4">
       {/* 导入与模拟刷卡的「结果待确认」：关掉对话框、刷新后在这里查回、按原内容重新提交或作废 */}
       <ErpPendingPanel types={['space_import', 'location_report']} className="space-y-2" onFound={(op) => (op.type === 'location_report' ? invalidateLocations() : void invalidate())} />
-      {!ledger.data ? (
+      {/* 台账总数只在「空间」页签上（店主 2026-12-10：每个页签都顶着一张一样的卡片，乱） */}
+      {tab !== 'spaces' ? null : !ledger.data ? (
         <Skeleton className="h-28" />
       ) : (
         <Summary
@@ -118,8 +115,9 @@ function SpacesBody() {
         />
       )}
       {tab === 'room-categories' ? (
+        <RoomCategoriesCard />
+      ) : tab === 'room-rules' ? (
         <>
-          <RoomCategoriesCard />
           <RoomCenterRulesCard />
           <HallZonesCard />
         </>
@@ -328,7 +326,8 @@ function SpacesCard({ ledger, filters, setFilters }: { ledger: SpaceLedger; filt
                 <input type="checkbox" aria-label={`选中 ${s.code}`} checked={selected.has(s.id)} onChange={() => toggle(s.id)} className="size-4" />
                 <span className="num min-w-[56px] text-[14.5px] font-bold">{s.code}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13.5px] font-semibold">{s.displayName}</span>
+                  {/* 显示名与编码一样的不再写一遍（店主 2026-12-10「空间台账有点乱」） */}
+                  {s.displayName !== s.code && <span className="block truncate text-[13.5px] font-semibold">{s.displayName}</span>}
                   <span className="block truncate text-[12px] text-ink-3">
                     {floorOf.get(s.floorId)?.code} · {zone ? zone.name : '不分区域'} · {s.businessType}
                     {s.capacity ? ` · ${s.capacity} 人` : ''}

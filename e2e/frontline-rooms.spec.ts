@@ -268,6 +268,14 @@ test.describe('前端线 · 房态（新版）', () => {
       await typeEnter(page, tag);
       const order = page.getByTestId('room-order');
       await expect(order).toContainText(tag);
+      // 店主 2026-12-10：手牌、入场、这次的消费、前台备注合成一块在最上面；刚入场没消费写「0 件」「0 项」，没有备注写「无」
+      const guestBlock = order.getByTestId('room-order-guest');
+      await expect(guestBlock.getByTestId('room-order-手牌')).toContainText(tag);
+      await expect(guestBlock.getByTestId('room-order-入场')).toContainText('在场');
+      await expect(guestBlock.getByTestId('room-guest-spend-餐饮娱乐')).toContainText('0 件');
+      await expect(guestBlock.getByTestId('room-guest-spend-按摩项目')).toContainText('0 项');
+      await expect(guestBlock.getByTestId('room-guest-remark')).toHaveText('无');
+      await expect(order).not.toContainText('暂无消费');
       await typeEnter(page, '前端线房态');
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
       await typeEnter(page, ROOM);
@@ -606,10 +614,11 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
       const ask = page.getByTestId('room-ask');
       const recent = page.getByTestId('room-recent');
-      // R-2：这一单里看得到客人的前台备注
+      // R-2：这一单里看得到客人的前台备注（店主 2026-12-10 起写在最上面客人信息块的「备注」一行，偏好那一条不再重复写备注）
       await typeEnter(page, tag);
       const order = page.getByTestId('room-order');
-      await expect(order.getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+      await expect(order.getByTestId('room-order-guest').getByTestId('room-guest-remark')).toContainText('E2E 前端线：力度轻');
+      await expect(order.getByText('E2E 前端线：力度轻')).toHaveCount(1);
       await typeEnter(page, '前端线房态');
       await expect(ask).toContainText('选房间');
       await typeEnter(page, ROOM);
@@ -856,9 +865,10 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
     await expect(page).not.toHaveURL(/status=/);
     const party = board.categories.find((c) => c.source === 'party');
     if (party) {
-      // 第二份文档需求 3：派对房归休闲娱乐，那个房型有房间的，旧链接带着页签跳到那一页（空的房型照旧在康美养生列）
+      // 第二份文档需求 3：派对房归休闲娱乐，旧链接带着页签跳到那一页（店主 2026-12-10：空的房型按它的板块，也在休闲娱乐）
       await page.goto(`${NEW_URL}?tab=party`);
-      if (board.rooms.some((r) => r.categoryKey === party.key)) await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
+      const partyRooms = board.rooms.filter((r) => r.categoryKey === party.key);
+      if (partyRooms.length ? partyRooms.every((r) => r.department === 'leisure') : party.department === 'leisure') await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
       await expect(page.getByTestId('room-tabs').getByRole('tab', { selected: true })).toContainText(party.name);
       await expect(page).toHaveURL(new RegExp(`tab=${party.key}`));
     }
@@ -1113,7 +1123,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
     const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
     // 选中一间、滴卡以后还是那一间；这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）不选，照样核对不开单、不留卡号
-    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel');
+    // 只挑康美养生这一页上的（CRM 房态 P02 需求 11 起，派对房、轰趴房在「休闲娱乐」那一页，这一页点不到）
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel' && r.department === 'kangmei');
     const input = page.getByTestId('room-input');
     const message = page.getByTestId('reader-message');
     const h2 = page.getByTestId('room-detail').locator('h2');
@@ -1502,11 +1513,48 @@ async function checkSize(browser: Browser, viewport: { width: number; height: nu
   const page = await ctx.newPage();
   try {
     await login(page, 'linlan');
+    await ensureRoom(page);
     await page.goto(NEW_URL);
     await expect(page.getByTestId('room-desk')).toBeVisible();
     await expect(page.getByTestId('room-input')).toBeVisible();
     await expectFits(page);
+    await expectCodesVisible(page);
   } finally {
     await ctx.close();
   }
+}
+
+/**
+ * 第二份文档需求 2：每张卡片的房号整个看得到——不被外面截掉的框挡住、不被压窄（v8.4.63 卡片 160px 宽时房号、人数、状态挤一行，
+ * 房号被截没了；改前改后预览图对比与店主试用截图发现，docs/VERIFICATION.md 第 6 节）
+ */
+async function expectCodesVisible(page: Page) {
+  await expect(page.getByTestId(`room-${ROOM}`).getByTestId('rc-code')).toHaveText(ROOM);
+  const clipped = await page.$$eval('[data-testid="rc-code"]', (els) =>
+    els.flatMap((e) => {
+      const r = e.getBoundingClientRect();
+      let cut = e.scrollWidth > Math.ceil(r.width);
+      for (let a = e.parentElement; a && !cut && !a.matches('[data-testid^="rc-room-"]'); a = a.parentElement) {
+        const st = getComputedStyle(a);
+        const box = a.getBoundingClientRect();
+        if ((st.overflowX !== 'visible' || st.overflow !== 'visible') && (r.left < box.left - 0.5 || r.right > box.right + 0.5)) cut = true;
+      }
+      const card = e.closest('[data-testid^="rc-room-"]')!.getBoundingClientRect();
+      if (r.right > card.right + 0.5) cut = true;
+      return cut ? [`${e.textContent}（${Math.round(r.width)}px）`] : [];
+    }),
+  );
+  expect(clipped, `房号被截：${clipped.join('、')}`).toEqual([]);
+  // 店主 2026-12-10：房号在「几人间」左边（同一行，房号字号大一点），房态标签在卡片右下角
+  const card = page.getByTestId(`rc-room-${ROOM}`);
+  const boxOf = async (id?: string) => (await (id ? card.getByTestId(id) : card).boundingBox())!;
+  const box = await boxOf();
+  const code = await boxOf('rc-code');
+  const occ = await boxOf('rc-occupancy');
+  const chip = await boxOf('rc-status');
+  expect(code.x + code.width).toBeLessThanOrEqual(occ.x);
+  expect(Math.abs(code.y + code.height - (occ.y + occ.height))).toBeLessThan(8);
+  expect(code.height).toBeGreaterThan(occ.height);
+  expect(box.x + box.width - (chip.x + chip.width)).toBeLessThan(20);
+  expect(box.y + box.height - (chip.y + chip.height)).toBeLessThan(20);
 }

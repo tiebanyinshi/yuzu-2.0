@@ -1,51 +1,46 @@
 /**
  * CRM 房态流程优化 P03 需求 4（店主 2026-12-08）：刷了手牌，安排这一单的框里多一块客人信息（只读）——
- * ① 手牌、姓名、性别、联系方式（会员手机号打码）；② 这次在店的消费分「餐饮娱乐」「按摩项目」两类（金额、件数、最近一笔的时刻），没有写「暂无消费」；
- * ③ 前台登记的备注原样，没有写「无备注」。数据只是这一次来访的（服务端 lookupGuest 的 profile）。
+ * ① 手牌、姓名、性别、联系方式（会员手机号打码）；② 这次在店的消费分「餐饮娱乐」「按摩项目」两类（金额、件数、最近一笔的时刻）；
+ * ③ 前台登记的备注原样。数据只是这一次来访的（服务端 lookupGuest 的 profile）。
  * 第二份文档需求 7（店主 2026-12-09）：①手牌、姓名、性别、联系方式只在「这一单」最上面的手牌一行写一次，这一块不再重复，只留消费与备注。
+ * 店主 2026-12-10：手牌、入场与这几行合成一块放在「这一单」最上面（OrderBox 的客人信息块，另一个底色）；
+ * 没有消费的照样两行写「¥0.00 0 件」「¥0.00 0 项」，没有备注写「无」（不再写「暂无消费」「无备注」）。
  */
 import { formatYuan } from '@shared/money';
 import type { RoomGuestLookup, RoomGuestSpend } from '@shared/room-center';
 import { formatTime } from '../../lib/utils';
 
-function SpendLine({ label, s, showMoney }: { label: string; s: RoomGuestSpend; showMoney: boolean }) {
+/** 客人信息块里每一行左边的名目（「餐饮娱乐」四个字放得下） */
+export const GUEST_LABEL = 'w-16 shrink-0 text-ink-3';
+
+function SpendLine({ label, unit, s, showMoney }: { label: string; unit: string; s: RoomGuestSpend; showMoney: boolean }) {
   return (
     <p className="flex items-baseline gap-2" data-testid={`room-guest-spend-${label}`}>
-      <span className="w-16 shrink-0 text-ink-3">{label}</span>
-      {s.count > 0 ? (
-        <span className="num">
-          {showMoney ? <b className="text-ink">{formatYuan(s.amount)}</b> : null}
-          {showMoney ? ' · ' : ''}
-          {s.count} 件{s.lastAt ? ` · 最近 ${formatTime(s.lastAt)}` : ''}
+      <span className={GUEST_LABEL}>{label}</span>
+      <span className="num flex min-w-0 flex-1 flex-wrap gap-x-4 text-ink">
+        {showMoney && <b>{formatYuan(s.amount)}</b>}
+        <span>
+          {s.count} {unit}
         </span>
-      ) : (
-        <span className="text-ink-3">—</span>
-      )}
+        {s.lastAt && <span className="text-ink-3">最近 {formatTime(s.lastAt)}</span>}
+      </span>
     </p>
   );
 }
 
+/** 这次的消费与前台备注（放进「这一单」最上面的客人信息块里） */
 export function GuestProfileBox({ guest, showMoney }: { guest: RoomGuestLookup; showMoney: boolean }) {
   const p = guest.profile;
-  const none = p.dining.count === 0 && p.massage.count === 0;
   return (
-    <section className="mt-2 space-y-1 rounded-lg border border-line bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2" aria-label="客人信息" data-testid="room-guest-profile">
-      {none ? (
-        <p className="text-ink-3" data-testid="room-guest-nospend">
-          暂无消费
-        </p>
-      ) : (
-        <>
-          <SpendLine label="餐饮娱乐" s={p.dining} showMoney={showMoney} />
-          <SpendLine label="按摩项目" s={p.massage} showMoney={showMoney} />
-        </>
-      )}
+    <div className="contents" data-testid="room-guest-profile">
+      <SpendLine label="餐饮娱乐" unit="件" s={p.dining} showMoney={showMoney} />
+      <SpendLine label="按摩项目" unit="项" s={p.massage} showMoney={showMoney} />
       <p className="flex items-baseline gap-2">
-        <span className="w-16 shrink-0 text-ink-3">备注</span>
-        <span className="min-w-0 break-words whitespace-pre-wrap" data-testid="room-guest-remark">
-          {p.remark || '无备注'}
+        <span className={GUEST_LABEL}>备注</span>
+        <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink" data-testid="room-guest-remark">
+          {p.remark || '无'}
         </span>
       </p>
-    </section>
+    </div>
   );
 }
