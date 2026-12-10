@@ -56,7 +56,7 @@ export const HIGH_RISK = [
 ];
 
 /** 只改这些不跑集成测试与浏览器验收（静态检查照跑：文档检查、排版、治理基线都在里面） */
-export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', '.env.example', 'LICENSE', '.claude/**', '.gemini/**', '.github/pull_request_template.md'];
+export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', 'changelog.d/**', '.env.example', 'LICENSE', '.claude/**', '.gemini/**', '.github/pull_request_template.md'];
 
 /** 小程序线自己的包：只跑「小程序」那个 job（它每次都跑），主线的用例不受影响 */
 export const MP_PACKAGE = ['miniprogram/**'];
