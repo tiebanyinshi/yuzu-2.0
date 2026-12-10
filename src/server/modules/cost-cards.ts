@@ -1,50 +1,65 @@
-// 成本卡系统第一批（店主 2026-12-06，docs/COST_CARDS.md，PENDING_DECISIONS「成本卡系统」CC1–CC10）：ERP「供应链 → 成本卡」。
+// 成本卡系统（店主 2026-12-06 第一批；2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节，PENDING_DECISIONS「成本卡系统」CC15–CC22）。
 //
-// · 原料货架 = ERP 物料（materials），单价用 effectiveCost()：移动平均成本，没入库过的按参考价起算——与库存成本、毛利看板同一口径（CC1）。
-// · 建卡：从货架点物料填用量（也可从价目项目的配方带入，或不挂价目项目），服务端按此刻的单价算每行与合计，存成快照；前端传的金额不用。
-// · 一键出单：勾选的卡（可跨板块，CC7）一起出，出单号 RCyyyymmdd-NNNN；只记成本、不扣库存（CC2）。出过单的卡不能作废（CC8）。
-// · 写入带操作编号（记在卡、出单上），查回、确认作废走 ERP 那一套（业务类型 cost_card、cost_card_issue、cost_card_void，迁移 880）。
+// · 原料是成本卡自己的（cost_items）：四个板块各一份，外联部（costcard.price）新增、删除、改采购价；改价记一条换价流水（cost_item_prices）。
+// · 建单：从自己板块的原料里点、填用量，服务端按此刻的采购价算每行与合计（建单时的合计记在卡上）；前端传的金额不用。
+//   卡的「成本合计」按原料现在的采购价重算（改价后自动更新），迁移 883 以前按 ERP 物料建的旧卡不重算。
+// · 一键出单：勾选的卡一起出，出单号 RCyyyymmdd-NNNN，记每张卡出单时按现价的成本（cost_card_issue_cards）；出过单的卡还能再出（样稿如此）。
+// · 删除：作废那张卡（原因记「删除」）；只管自己板块的人只能删自己建的，「成本卡：全部」能删别人建的。
+// · 转交：记一条转交记录（cost_card_sends），卡上显示「已发送」；邮件与微信由页面打开本机的邮件、分享（服务端不代发）。
+// · 写入带操作编号，查回、确认作废走 ERP 那一套（cost_card、cost_card_issue、cost_card_void、cost_item、cost_item_price、cost_item_delete、cost_card_send）。
 //
 // 锁（docs/LOCKING.md「成本卡」）：
-//   · 建卡：操作编号（咨询锁）→ 插入卡与行；不锁物料、不锁别的卡（单价是此刻读到的快照）。
-//   · 出单：操作编号（咨询锁）→ 所选的卡按 id 升序 FOR UPDATE → 插入出单 → 回写卡的 issue_id。
-//   · 作废：操作编号（咨询锁）→ 那张卡 FOR UPDATE（出过单的拒绝）。
+//   · 建卡：操作编号（咨询锁）→ 用到的原料按 id 升序 FOR SHARE（与删除、改价串行）→ 单号计数 → 插入卡与行。
+//   · 改价、删除原料：操作编号（咨询锁）→ 那样原料一行 FOR UPDATE。
+//   · 出单：操作编号（咨询锁）→ 所选的卡按 id 升序 FOR UPDATE → 读原料现价（不加锁）→ 单号计数 → 插入出单与明细。
+//   · 删除卡：操作编号（咨询锁）→ 那张卡一行 FOR UPDATE。
+//   · 转交：操作编号（咨询锁）→ 插入一条记录，不锁别的行。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  BOARD_OF_DEPARTMENT,
   COST_BOARD_LABELS,
+  COST_BOARD_PERMISSION,
   COST_BOARDS,
+  COST_UNITS,
   MAX_CARD_LINES,
   MAX_CARD_NAME,
-  MAX_CARD_NOTE,
   MAX_ISSUE_CARDS,
-  MAX_VOID_REASON,
-  lineCostCents,
+  MAX_ITEM_NAME,
+  MAX_PACK,
+  MAX_PC_LABEL,
+  MAX_PRICE_CENTS,
+  MAX_QTY_MILLI,
+  MAX_RECIPIENT,
+  MAX_SIZE_MILLI,
+  baseUnitOf,
+  costBoardsOf,
+  itemLineCents,
+  itemRefCents,
+  refUnitOf,
   totalChangeBp,
   type BoardCell,
   type CostBoard,
   type CostBoardReport,
   type CostCard,
   type CostCardDay,
-  type CostCardHistory,
   type CostCardIssue,
+  type CostCardLine,
   type CostCardOptions,
-  type PriceChangeKind,
-  type PriceHistory,
-  type PriceRow,
+  type CostItem,
+  type CostPriceChange,
+  type CostPriceResult,
+  type CostUnit,
 } from '@shared/cost-cards';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
-import { formatQty } from '@shared/quantity';
 import { guardAny } from '../auth/guard';
 import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { checkDateRange } from '../lib/dates';
-import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { currentStoreId } from '../lib/store-context';
@@ -54,226 +69,348 @@ import { erpOpAbandoned } from './erp-ops';
 import { businessDate } from './frontdesk/index';
 import { effectiveCost } from './inventory/index';
 
-const PERMS = ['costcard.create', 'costcard.all'] as const;
+const CARD_PERMS = ['costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily', 'costcard.all'] as const;
+const PRICE_PERMS = ['costcard.price', 'costcard.all'] as const;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const idOf = (params: unknown) => parse(z.object({ id: z.coerce.number().int().positive() }), params).id;
 
-/** 物料还有没有成本：平均成本大于 0、按进价收过货（真的是 0），或有参考价可以起算（与 effectiveCost 同一判断） */
+/** 能建单、能看卡的板块 */
+const boardsOf = (actor: Actor): CostBoard[] => costBoardsOf((p) => can(actor, p));
+/** 看得到的原料：填单换价、管理者看四个板块，别的人看自己的板块 */
+const itemBoardsOf = (actor: Actor): CostBoard[] => (can(actor, 'costcard.price') || can(actor, 'costcard.all') ? [...COST_BOARDS] : boardsOf(actor));
+
+/** 旧卡（迁移 883 以前按 ERP 物料建的）的物料现在有没有成本（与 effectiveCost 同一判断）；只给管理者看板用 */
 const costKnown = (db: Db) => db`(m.avg_cost_e4 > 0 OR NOT m.cost_estimated OR (m.ref_price_cents IS NOT NULL AND m.purchase_factor_milli > 0))`;
+/** 一行按原料现在的采购价的成本（分），与 itemLineCents 同一算法（整数，四舍五入；用量、采购价都有上限，乘积在 bigint 以内） */
+const curLineSql = (db: Db) => db`((l.qty_milli * i.price_cents * 2 + i.size_milli) / (2 * i.size_milli))`;
 
 // ───────────────────────── 读 ─────────────────────────
 
-async function boardOfActor(db: Db, actor: Actor): Promise<CostBoard | null> {
-  if (!actor.position) return null;
-  const [row] = await db<{ department: string }[]>`SELECT department FROM position_catalog WHERE key = ${actor.position}`;
-  return row ? (BOARD_OF_DEPARTMENT[row.department] ?? null) : null;
-}
+type ItemRow = { id: number; board: CostBoard; name: string; unit: CostUnit; pack: string; sizeMilli: number; pcLabel: string; priceCents: number; priceChangedAt: string };
+const itemColumns = (db: Db) => db`i.id, i.board, i.name, i.unit, i.pack, i.size_milli, i.pc_label, i.price_cents, i.price_changed_at`;
+const itemOf = (r: ItemRow): CostItem => ({
+  id: Number(r.id),
+  board: r.board,
+  name: r.name,
+  unit: r.unit,
+  pack: r.pack,
+  sizeMilli: Number(r.sizeMilli),
+  pcLabel: r.pcLabel,
+  priceCents: Number(r.priceCents),
+  priceChangedAt: new Date(r.priceChangedAt).toISOString(),
+});
 
-export async function costCardOptions(db: Db, actor: Actor): Promise<CostCardOptions> {
-  const materials = await db<{ id: number; code: string; name: string; category: string; unit: string; decimals: number; cost: number; known: boolean }[]>`
-    SELECT m.id, m.code, m.name, m.category, m.inventory_unit AS unit, m.decimals, ${effectiveCost(db)} AS cost, ${costKnown(db)} AS known
-    FROM materials m WHERE m.active ORDER BY m.category, m.code`;
-  const recipes = await db<{ itemId: number; itemName: string; category: string; recipeId: number }[]>`
-    SELECT i.id AS item_id, i.name AS item_name, i.category, r.id AS recipe_id
-    FROM item_recipes r JOIN service_items i ON i.id = r.item_id
-    WHERE r.status = 'active' AND i.active
-    ORDER BY i.category, i.sort_order, i.id`;
-  const lines = recipes.length
-    ? await db<{ recipeId: number; materialId: number; qtyMilli: number; lossBp: number }[]>`
-        SELECT recipe_id, material_id, qty_milli, loss_bp FROM item_recipe_lines WHERE recipe_id IN ${db(recipes.map((r) => Number(r.recipeId)))} ORDER BY id`
+export async function costCardOptions(deps: Deps, actor: Actor): Promise<CostCardOptions> {
+  const { sql } = deps;
+  const boards = itemBoardsOf(actor);
+  const items = boards.length
+    ? await sql<ItemRow[]>`
+        SELECT ${itemColumns(sql)} FROM cost_items i
+        WHERE i.store_id = ${currentStoreId()} AND i.deleted_at IS NULL AND i.board IN ${sql(boards)}
+        ORDER BY i.board, i.id`
     : [];
-  const people = await db<{ id: number; name: string; department: string }[]>`
-    SELECT st.id, st.display_name AS name, pc.department
-    FROM staff st JOIN position_catalog pc ON pc.key = st.position
-    WHERE st.active AND NOT st.system AND pc.department IN ${db(Object.keys(BOARD_OF_DEPARTMENT))}
-    ORDER BY st.display_name, st.id`;
-  const byBoard = Object.fromEntries(COST_BOARDS.map((b) => [b, [] as { id: number; name: string }[]])) as CostCardOptions['people'];
-  for (const p of people) {
-    const board = BOARD_OF_DEPARTMENT[p.department];
-    if (board) byBoard[board].push({ id: Number(p.id), name: p.name });
-  }
-  return {
-    materials: materials.map((m) => ({
-      id: Number(m.id),
-      code: m.code,
-      name: m.name,
-      category: m.category,
-      unit: m.unit,
-      decimals: m.decimals,
-      unitCostE4: m.known ? Number(m.cost) : null,
-    })),
-    recipes: recipes.map((r) => ({
-      itemId: Number(r.itemId),
-      itemName: r.itemName,
-      category: r.category,
-      recipeId: Number(r.recipeId),
-      lines: lines.filter((l) => Number(l.recipeId) === Number(r.recipeId)).map((l) => ({ materialId: Number(l.materialId), qtyMilli: Number(l.qtyMilli), lossBp: l.lossBp })),
-    })),
-    people: byBoard,
-    myBoard: await boardOfActor(db, actor),
-    canAll: can(actor, 'costcard.all'),
-    canEditPrice: can(actor, 'inventory.master'),
-  };
+  return { today: await businessDate(sql, deps, new Date()), items: items.map(itemOf) };
 }
 
-async function loadCards(db: Db, where: ReturnType<Db>): Promise<CostCard[]> {
+type ChangeRow = { id: number; itemId: number; fromCents: number; toCents: number; at: string; by: string };
+const changeOf = (r: ChangeRow): CostPriceChange => ({
+  id: Number(r.id),
+  itemId: Number(r.itemId),
+  fromCents: Number(r.fromCents),
+  toCents: Number(r.toCents),
+  at: new Date(r.at).toISOString(),
+  by: r.by,
+});
+
+/** 换价流水（填单换价、价格浮动用）：在用的原料的每一次改价，按时间先后 */
+export async function costPriceChanges(db: Db): Promise<CostPriceChange[]> {
+  const rows = await db<ChangeRow[]>`
+    SELECT p.id, p.item_id, p.from_cents, p.to_cents, p.changed_at AS at, st.display_name AS by
+    FROM cost_item_prices p JOIN cost_items i ON i.id = p.item_id JOIN staff st ON st.id = p.changed_by
+    WHERE i.store_id = ${currentStoreId()} AND i.deleted_at IS NULL
+    ORDER BY p.changed_at, p.id`;
+  return rows.map(changeOf);
+}
+
+/** 成本卡（给定板块里、没删的），按建单时间倒序；每行按原料现在的采购价重算 */
+async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType<Db>): Promise<CostCard[]> {
+  if (!boards.length) return [];
   const rows = await db<
     {
       id: number;
       cardNo: string;
       board: CostBoard;
       name: string;
-      itemId: number | null;
-      itemName: string | null;
-      madeByName: string;
-      note: string;
       businessDate: string;
-      baseTotalCents: number;
-      costIncomplete: boolean;
       createdById: number;
       createdBy: string;
       createdAt: string;
-      issueId: number | null;
-      issueNo: string | null;
-      issuedAt: string | null;
-      voidedAt: string | null;
-      voidedBy: string | null;
-      voidReason: string | null;
+      baseTotalCents: number;
+      oldIssuedAt: string | null;
+      newIssuedAt: string | null;
+      sentTo: string | null;
     }[]
   >`
-    SELECT c.id, c.card_no, c.board, c.name, c.item_id, i.name AS item_name, c.made_by_name, c.note, c.business_date::text AS business_date,
-           c.base_total_cents, c.cost_incomplete, c.created_by AS created_by_id, st.display_name AS created_by, c.created_at,
-           c.issue_id, iss.issue_no, iss.issued_at, c.voided_at, vs.display_name AS voided_by, c.void_reason
+    SELECT c.id, c.card_no, c.board, c.name, c.business_date::text AS business_date, c.created_by AS created_by_id, st.display_name AS created_by,
+           c.created_at, c.base_total_cents, iss.issued_at AS old_issued_at,
+           (SELECT max(s.issued_at) FROM cost_card_issue_cards ic JOIN cost_card_issues s ON s.id = ic.issue_id WHERE ic.card_id = c.id) AS new_issued_at,
+           (SELECT d.recipient FROM cost_card_sends d WHERE d.card_id = c.id ORDER BY d.id DESC LIMIT 1) AS sent_to
     FROM cost_cards c
     JOIN staff st ON st.id = c.created_by
-    LEFT JOIN service_items i ON i.id = c.item_id
     LEFT JOIN cost_card_issues iss ON iss.id = c.issue_id
-    LEFT JOIN staff vs ON vs.id = c.voided_by
-    WHERE c.store_id = ${currentStoreId()} AND ${where}
-    ORDER BY c.id DESC`;
+    WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.board IN ${db(boards)} AND ${where}
+    ORDER BY c.created_at DESC, c.id DESC`;
   const ids = rows.map((r) => Number(r.id));
-  const lines = ids.length
-    ? await db<
-        {
-          cardId: number;
-          materialId: number;
-          materialName: string;
-          unit: string;
-          qtyMilli: number;
-          lossBp: number;
-          unitCostE4: number;
-          costKnown: boolean;
-          lineCents: number;
-          cur: number;
-          curKnown: boolean;
-        }[]
-      >`
-        -- 第二批：同时按物料现在的单价重算（与建单同一口径），卡上存的快照不动
-        SELECT l.card_id, l.material_id, l.material_name, l.unit, l.qty_milli, l.loss_bp, l.unit_cost_e4, l.cost_known, l.line_cents,
-               ${effectiveCost(db)} AS cur, ${costKnown(db)} AS cur_known
-        FROM cost_card_lines l JOIN materials m ON m.id = l.material_id WHERE l.card_id IN ${db(ids)} ORDER BY l.id`
+  const itemLines = ids.length
+    ? await db<(ItemRow & { cardId: number; qtyMilli: number; deleted: boolean })[]>`
+        SELECT l.card_id, l.qty_milli, ${itemColumns(db)}, i.deleted_at IS NOT NULL AS deleted
+        FROM cost_card_item_lines l JOIN cost_items i ON i.id = l.item_id
+        WHERE l.card_id IN ${db(ids)} ORDER BY l.id`
     : [];
-  const lineRows = lines.map((l) => {
-    const cur = l.curKnown ? Number(l.cur) : null;
-    return {
-      cardId: Number(l.cardId),
-      line: {
-        materialId: Number(l.materialId),
-        materialName: l.materialName,
-        unit: l.unit,
-        qtyMilli: Number(l.qtyMilli),
-        lossBp: l.lossBp,
-        unitCostE4: Number(l.unitCostE4),
-        costKnown: l.costKnown,
-        lineCents: Number(l.lineCents),
-        currentUnitCostE4: cur,
-        currentLineCents: lineCostCents(Number(l.qtyMilli), l.lossBp, cur ?? 0),
-      },
-    };
-  });
+  const oldLines = ids.length
+    ? await db<{ cardId: number; name: string; unit: string; qtyMilli: number; unitCostE4: number; lineCents: number }[]>`
+        SELECT card_id, material_name AS name, unit, qty_milli, unit_cost_e4, line_cents FROM cost_card_lines WHERE card_id IN ${db(ids)} ORDER BY id`
+    : [];
+  const linesOf = new Map<number, CostCardLine[]>();
+  const newCards = new Set<number>();
+  const push = (cardId: number, line: CostCardLine) => linesOf.set(cardId, [...(linesOf.get(cardId) ?? []), line]);
+  for (const l of itemLines) {
+    const item = itemOf(l);
+    const qtyMilli = Number(l.qtyMilli);
+    newCards.add(Number(l.cardId));
+    push(Number(l.cardId), {
+      itemId: item.id,
+      name: item.name,
+      qtyMilli,
+      qtyUnit: baseUnitOf(item),
+      refCents: itemRefCents(item),
+      refUnit: refUnitOf(item),
+      subCents: itemLineCents(qtyMilli, item.priceCents, item.sizeMilli),
+      deleted: l.deleted,
+    });
+  }
+  for (const l of oldLines) {
+    push(Number(l.cardId), {
+      itemId: null,
+      name: l.name,
+      qtyMilli: Number(l.qtyMilli),
+      qtyUnit: l.unit,
+      // 每库存单位 1/10000 分 → 分，四舍五入
+      refCents: Math.floor((Number(l.unitCostE4) * 2 + 10_000) / 20_000),
+      refUnit: l.unit,
+      subCents: Number(l.lineCents),
+      deleted: false,
+    });
+  }
+  const latest = (a: string | null, b: string | null) => (a && b ? (new Date(a) > new Date(b) ? a : b) : (a ?? b));
   return rows.map((r) => {
-    const own = lineRows.filter((l) => l.cardId === Number(r.id)).map((l) => l.line);
+    const legacy = !newCards.has(Number(r.id));
+    const lines = linesOf.get(Number(r.id)) ?? [];
+    const billed = latest(r.oldIssuedAt, r.newIssuedAt);
     return {
       id: Number(r.id),
       cardNo: r.cardNo,
       board: r.board,
       name: r.name,
-      itemId: r.itemId === null ? null : Number(r.itemId),
-      itemName: r.itemName,
-      madeByName: r.madeByName,
-      note: r.note,
       businessDate: r.businessDate,
-      baseTotalCents: Number(r.baseTotalCents),
-      costIncomplete: r.costIncomplete,
       createdById: Number(r.createdById),
       createdBy: r.createdBy,
       createdAt: new Date(r.createdAt).toISOString(),
-      issue: r.issueId === null ? null : { id: Number(r.issueId), issueNo: r.issueNo ?? '', issuedAt: new Date(r.issuedAt!).toISOString() },
-      voided: r.voidedAt ? { at: new Date(r.voidedAt).toISOString(), by: r.voidedBy ?? '', reason: r.voidReason ?? '' } : null,
-      currentTotalCents: own.reduce((n, l) => n + l.currentLineCents, 0),
-      lines: own,
+      baseTotalCents: Number(r.baseTotalCents),
+      totalCents: legacy ? Number(r.baseTotalCents) : lines.reduce((n, l) => n + l.subCents, 0),
+      legacy,
+      lines,
+      billedAt: billed ? new Date(billed).toISOString() : null,
+      sentTo: r.sentTo,
     };
   });
 }
 
-async function loadIssues(db: Db, where: ReturnType<Db>): Promise<CostCardIssue[]> {
-  const rows = await db<{ id: number; issueNo: string; businessDate: string; cardCount: number; totalCents: number; issuedBy: string; issuedAt: string; boards: CostBoard[] | null }[]>`
-    SELECT s.id, s.issue_no, s.business_date::text AS business_date, s.card_count, s.total_cents, st.display_name AS issued_by, s.issued_at,
-           (SELECT array_agg(DISTINCT c.board) FROM cost_cards c WHERE c.issue_id = s.id) AS boards
-    FROM cost_card_issues s JOIN staff st ON st.id = s.issued_by
-    WHERE s.store_id = ${currentStoreId()} AND ${where}
-    ORDER BY s.id DESC`;
-  return rows.map((r) => ({
-    id: Number(r.id),
-    issueNo: r.issueNo,
-    businessDate: r.businessDate,
-    cardCount: r.cardCount,
-    totalCents: Number(r.totalCents),
-    issuedBy: r.issuedBy,
-    issuedAt: new Date(r.issuedAt).toISOString(),
-    boards: COST_BOARDS.filter((b) => r.boards?.includes(b)),
-  }));
-}
+/** 某一天（营业日）的卡（看得到的板块） */
+export const costCardsOfDay = (db: Db, actor: Actor, date: string) => loadCards(db, boardsOf(actor), db`c.business_date = ${date}`);
 
-export async function costCardDay(db: Db, date: string): Promise<CostCardDay> {
-  return { date, cards: await loadCards(db, db`c.business_date = ${date}`), issues: await loadIssues(db, db`s.business_date = ${date}`) };
-}
-
-export async function costCardHistory(db: Db, from: string, to: string): Promise<CostCardHistory> {
+/** 一段日期（营业日，最多 366 天）的卡（看得到的板块）：历史记录「导出表格」用 */
+export function costCardsOfRange(db: Db, actor: Actor, from: string, to: string) {
   checkDateRange(from, to);
-  const days = await db<{ date: string; count: number; totalCents: number }[]>`
-    SELECT business_date::text AS date, count(*)::int AS count, sum(base_total_cents)::bigint AS total_cents
-    FROM cost_cards WHERE store_id = ${currentStoreId()} AND voided_at IS NULL AND business_date BETWEEN ${from} AND ${to}
-    GROUP BY business_date ORDER BY business_date DESC`;
-  return { from, to, days: days.map((d) => ({ date: d.date, count: d.count, totalCents: Number(d.totalCents) })) };
+  return loadCards(db, boardsOf(actor), db`c.business_date BETWEEN ${from} AND ${to}`);
 }
 
-// ───────────────────────── 写 ─────────────────────────
+/** 历史记录的日期栏：有卡的每一天，自己建的、别人建的各几张与现价合计 */
+export async function costCardDays(db: Db, actor: Actor): Promise<CostCardDay[]> {
+  const boards = boardsOf(actor);
+  if (!boards.length) return [];
+  const rows = await db<{ date: string; mine: boolean; n: number; cents: number }[]>`
+    SELECT c.business_date::text AS date, c.created_by = ${actor.id} AS mine, count(*)::int AS n,
+           sum(CASE WHEN x.n > 0 THEN x.cents ELSE c.base_total_cents END)::bigint AS cents
+    FROM cost_cards c
+    LEFT JOIN LATERAL (
+      SELECT count(*) AS n, coalesce(sum(${curLineSql(db)}), 0) AS cents
+      FROM cost_card_item_lines l JOIN cost_items i ON i.id = l.item_id WHERE l.card_id = c.id
+    ) x ON true
+    WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.board IN ${db(boards)}
+    GROUP BY 1, 2 ORDER BY 1 DESC`;
+  const byDate = new Map<string, CostCardDay>();
+  for (const r of rows) {
+    const d = byDate.get(r.date) ?? { date: r.date, mineCount: 0, mineCents: 0, othersCount: 0, othersCents: 0 };
+    if (r.mine) {
+      d.mineCount += r.n;
+      d.mineCents += Number(r.cents);
+    } else {
+      d.othersCount += r.n;
+      d.othersCents += Number(r.cents);
+    }
+    byDate.set(r.date, d);
+  }
+  return [...byDate.values()];
+}
+
+// ───────────────────────── 原料：新增、换价、删除（填单换价） ─────────────────────────
+
+const ItemInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
+  board: z.enum(COST_BOARDS, '请选所属板块'),
+  name: z.string().trim().min(1, '请填写原料名称').max(MAX_ITEM_NAME, `原料名称最多 ${MAX_ITEM_NAME} 个字`),
+  unit: z.enum(COST_UNITS, '请选计量单位'),
+  pack: z.string().trim().min(1, '请填写采购单位').max(MAX_PACK, `采购单位最多 ${MAX_PACK} 个字`),
+  sizeMilli: z.number().int().min(1, '请填写每采购单位含量').max(MAX_SIZE_MILLI, '每采购单位含量太大了'),
+  priceCents: z.number().int().min(0, '请填写正确的采购价').max(MAX_PRICE_CENTS, '采购价太大了'),
+  pcLabel: z.string().trim().max(MAX_PC_LABEL, `称呼最多 ${MAX_PC_LABEL} 个字`).default(''),
+});
+
+const nameTaken = (e: unknown) => {
+  const err = e as { code?: string; constraint_name?: string };
+  return err.code === '23505' && err.constraint_name === 'cost_items_name_uq';
+};
+
+/** 新增原料：操作编号（咨询锁）→ 同编号建过的原样返回 → 确认作废过的拒绝 → 插入（同板块重名由唯一索引兜底） */
+export async function createCostItem(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ item: CostItem; replayed: boolean }> {
+  const input = parse(ItemInput, raw);
+  const { clientKey, ...rest } = input;
+  const body = { ...rest, pcLabel: rest.unit === 'pc' ? rest.pcLabel || '个' : '' };
+  const requestHash = hashRequest(body);
+  try {
+    return await deps.sql.begin(async (tx) => {
+      await setTxTimeouts(tx);
+      await lockOpKey(tx, clientKey);
+      const [done] = await tx<(ItemRow & { requestHash: string })[]>`SELECT ${itemColumns(tx)}, i.request_hash FROM cost_items i WHERE i.client_key = ${clientKey}`;
+      if (done) {
+        if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一样原料上了，请刷新页面后重新填写');
+        return { item: itemOf(done), replayed: true };
+      }
+      await assertNotFenced(tx, clientKey, 'cost_item', erpOpAbandoned);
+      const [row] = await tx<ItemRow[]>`
+        INSERT INTO cost_items AS i (board, name, unit, pack, size_milli, pc_label, price_cents, client_key, request_hash, created_by)
+        VALUES (${body.board}, ${body.name}, ${body.unit}, ${body.pack}, ${body.sizeMilli}, ${body.pcLabel}, ${body.priceCents}, ${clientKey}, ${requestHash}, ${ctx.actor.id})
+        RETURNING ${itemColumns(tx)}`;
+      await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_item', targetType: 'cost_item', targetId: row!.id, detail: body, ip: ctx.ip });
+      return { item: itemOf(row!), replayed: false };
+    });
+  } catch (e) {
+    if (nameTaken(e)) throw conflict('ITEM_NAME_TAKEN', `「${COST_BOARD_LABELS[input.board]}」板块已经有「${input.name}」了`);
+    throw e;
+  }
+}
+
+const PriceInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
+  priceCents: z.number().int().min(0, '请输入正确的价格').max(MAX_PRICE_CENTS, '采购价太大了'),
+  /** 改的人看到的原价：别人刚改过就拒绝，免得盖掉 */
+  expectedPriceCents: z.number().int().min(0).max(MAX_PRICE_CENTS),
+});
+
+/** 改采购价：操作编号（咨询锁）→ 同编号改过的原样返回 → 那样原料 FOR UPDATE → 核对原价 → 追加换价流水、改原料 */
+export async function changeCostItemPrice(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<CostPriceResult & { replayed: boolean }> {
+  const input = parse(PriceInput, raw);
+  const requestHash = hashRequest({ itemId: id, priceCents: input.priceCents, expectedPriceCents: input.expectedPriceCents });
+  return deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockOpKey(tx, input.clientKey);
+    const result = async (changeId: number, replayed: boolean) => {
+      const [item] = await tx<ItemRow[]>`SELECT ${itemColumns(tx)} FROM cost_items i WHERE i.id = ${id}`;
+      const [change] = await tx<ChangeRow[]>`
+        SELECT p.id, p.item_id, p.from_cents, p.to_cents, p.changed_at AS at, st.display_name AS by
+        FROM cost_item_prices p JOIN staff st ON st.id = p.changed_by WHERE p.id = ${changeId}`;
+      const boards = boardsOf(ctx.actor);
+      const [n] = boards.length
+        ? await tx<{ n: number }[]>`
+            SELECT count(DISTINCT c.id)::int AS n FROM cost_card_item_lines l JOIN cost_cards c ON c.id = l.card_id
+            WHERE l.item_id = ${id} AND c.voided_at IS NULL AND c.board IN ${tx(boards)}`
+        : [{ n: 0 }];
+      return { item: itemOf(item!), change: changeOf(change!), cards: n!.n, replayed };
+    };
+    const [done] = await tx<{ id: number; itemId: number; requestHash: string }[]>`SELECT id, item_id, request_hash FROM cost_item_prices WHERE client_key = ${input.clientKey}`;
+    if (done) {
+      if (done.requestHash !== requestHash || Number(done.itemId) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次换价上了，请刷新页面后重新填写');
+      return result(Number(done.id), true);
+    }
+    await assertNotFenced(tx, input.clientKey, 'cost_item_price', erpOpAbandoned);
+    const [it] = await tx<{ name: string; priceCents: number; deletedAt: string | null }[]>`
+      SELECT name, price_cents, deleted_at FROM cost_items WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    if (!it || it.deletedAt) throw notFound('这样原料不在了，请刷新');
+    if (Number(it.priceCents) !== input.expectedPriceCents) throw conflict('PRICE_CHANGED', `「${it.name}」的价格刚被别人改成 ${formatYuan(Number(it.priceCents))} 了，请刷新后再改`);
+    if (input.priceCents === input.expectedPriceCents) throw unprocessable('PRICE_SAME', '价格没有变');
+    const [change] = await tx<{ id: number }[]>`
+      INSERT INTO cost_item_prices (item_id, from_cents, to_cents, client_key, request_hash, changed_by)
+      VALUES (${id}, ${input.expectedPriceCents}, ${input.priceCents}, ${input.clientKey}, ${requestHash}, ${ctx.actor.id}) RETURNING id`;
+    await tx`UPDATE cost_items SET price_cents = ${input.priceCents}, price_changed_at = now() WHERE id = ${id}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'cost_item_price',
+      targetType: 'cost_item',
+      targetId: id,
+      detail: { name: it.name, fromCents: input.expectedPriceCents, toCents: input.priceCents },
+      ip: ctx.ip,
+    });
+    return result(Number(change!.id), false);
+  });
+}
+
+const KeyInput = z.object({ clientKey: z.uuid('操作编号不正确') });
+
+/** 删除原料（标记）：操作编号（咨询锁）→ 同编号删过的原样返回 → 那样原料 FOR UPDATE → 标记删除；引用它的卡照旧按删除前的采购价算 */
+export async function deleteCostItem(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
+  const { clientKey } = parse(KeyInput, raw);
+  return deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockOpKey(tx, clientKey);
+    const [done] = await tx<{ id: number }[]>`SELECT id FROM cost_items WHERE delete_key = ${clientKey}`;
+    if (done) {
+      if (Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在删除另一样原料上了，请刷新页面后重新操作');
+      return { id, replayed: true };
+    }
+    await assertNotFenced(tx, clientKey, 'cost_item_delete', erpOpAbandoned);
+    const [it] = await tx<{ name: string; deletedAt: string | null }[]>`SELECT name, deleted_at FROM cost_items WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    if (!it) throw notFound('没有这样原料');
+    if (it.deletedAt) throw conflict('ITEM_DELETED', `「${it.name}」已经删除了`);
+    await tx`UPDATE cost_items SET deleted_at = now(), deleted_by = ${ctx.actor.id}, delete_key = ${clientKey} WHERE id = ${id}`;
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_item_delete', targetType: 'cost_item', targetId: id, detail: { name: it.name }, ip: ctx.ip });
+    return { id, replayed: false };
+  });
+}
+
+// ───────────────────────── 成本卡：建单、出单、删除、转交 ─────────────────────────
 
 const CardInput = z.object({
   clientKey: z.uuid('操作编号不正确'),
   board: z.enum(COST_BOARDS, '请选板块'),
-  name: z.string().trim().min(1, '请填品名').max(MAX_CARD_NAME, `品名最多 ${MAX_CARD_NAME} 个字`),
-  itemId: z.number().int().positive().nullable().default(null),
-  sourceRecipeId: z.number().int().positive().nullable().default(null),
-  madeByStaffId: z.number().int().positive().nullable().default(null),
-  note: z.string().trim().max(MAX_CARD_NOTE, `备注最多 ${MAX_CARD_NOTE} 个字`).default(''),
+  name: z.string().trim().min(1, '请填写品名').max(MAX_CARD_NAME, `品名最多 ${MAX_CARD_NAME} 个字`),
   lines: z
-    .array(
-      z.object({
-        materialId: z.number().int().positive(),
-        qtyMilli: z.number().int().min(1, '用量要大于 0').max(1_000_000_000),
-        lossBp: z.number().int().min(0).max(5000, '损耗率最多 50%').default(0),
-      }),
-    )
-    .min(1, '请至少从货架上点一样原料')
+    .array(z.object({ itemId: z.number().int().positive(), qtyMilli: z.number().int().min(0, '用量不对').max(MAX_QTY_MILLI, '用量太大了') }))
+    .min(1, '还没选原料')
     .max(MAX_CARD_LINES, `一张卡最多 ${MAX_CARD_LINES} 样原料`),
 });
 
+function assertBoard(actor: Actor, board: CostBoard) {
+  if (!can(actor, 'costcard.all') && !can(actor, COST_BOARD_PERMISSION[board])) throw forbidden(`没有「${COST_BOARD_LABELS[board]}」板块的成本卡权限`);
+}
+
+const reloadCard = async (db: Db, cardId: number) => (await loadCards(db, COST_BOARDS, db`c.id = ${cardId}`))[0]!;
+
 export async function createCostCard(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ card: CostCard; replayed: boolean }> {
   const input = parse(CardInput, raw);
-  const ids = input.lines.map((l) => l.materialId);
-  if (new Set(ids).size !== ids.length) throw badRequest('同一样原料在一张卡里只能出现一次');
+  const ids = input.lines.map((l) => l.itemId);
+  if (new Set(ids).size !== ids.length) throw unprocessable('DUPLICATE_ITEM', '同一样原料在一张卡里只能出现一次');
+  assertBoard(ctx.actor, input.board);
   const { clientKey, ...body } = input;
   const requestHash = hashRequest(body);
   return deps.sql.begin(async (tx) => {
@@ -282,97 +419,90 @@ export async function createCostCard(deps: Deps, raw: unknown, ctx: OpContext): 
     const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_cards WHERE client_key = ${clientKey}`;
     if (done) {
       if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一张成本卡上了，请刷新页面后重新填写');
-      return { card: (await loadCards(tx, tx`c.id = ${done.id}`))[0]!, replayed: true };
+      return { card: await reloadCard(tx, Number(done.id)), replayed: true };
     }
     await assertNotFenced(tx, clientKey, 'cost_card', erpOpAbandoned);
-    if (input.itemId !== null) {
-      const [item] = await tx<{ id: number }[]>`SELECT id FROM service_items WHERE id = ${input.itemId}`;
-      if (!item) throw unprocessable('ITEM_NOT_FOUND', '挂的价目项目不存在，请刷新后重试');
-    }
-    if (input.sourceRecipeId !== null) {
-      const [r] = await tx<{ itemId: number }[]>`SELECT item_id FROM item_recipes WHERE id = ${input.sourceRecipeId}`;
-      if (!r) throw unprocessable('RECIPE_NOT_FOUND', '带入的配方不存在，请刷新后重试');
-    }
-    let madeByName = '';
-    if (input.madeByStaffId !== null) {
-      const [s] = await tx<{ name: string }[]>`SELECT display_name AS name FROM staff WHERE id = ${input.madeByStaffId}`;
-      if (!s) throw unprocessable('STAFF_NOT_FOUND', '选的人不存在，请刷新后重试');
-      madeByName = s.name;
-    }
-    const mats = await tx<{ id: number; name: string; unit: string; active: boolean; cost: number; known: boolean }[]>`
-      SELECT m.id, m.name, m.inventory_unit AS unit, m.active, ${effectiveCost(tx)} AS cost, ${costKnown(tx)} AS known
-      FROM materials m WHERE m.id IN ${tx(ids)}`;
-    const byId = new Map(mats.map((m) => [Number(m.id), m]));
+    const items = await tx<{ id: number; board: CostBoard; name: string; priceCents: number; sizeMilli: number; deletedAt: string | null }[]>`
+      SELECT id, board, name, price_cents, size_milli, deleted_at FROM cost_items
+      WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR SHARE`;
+    const byId = new Map(items.map((i) => [Number(i.id), i]));
     const lines = input.lines.map((l) => {
-      const m = byId.get(l.materialId);
-      if (!m) throw unprocessable('MATERIAL_NOT_FOUND', '有原料已经不在货架上了，请刷新后重试');
-      if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用`);
-      const unitCostE4 = Number(m.cost);
-      return { ...l, name: m.name, unit: m.unit, unitCostE4, known: m.known, cents: lineCostCents(l.qtyMilli, l.lossBp, unitCostE4) };
+      const it = byId.get(l.itemId);
+      if (!it || it.deletedAt) throw unprocessable('ITEM_NOT_FOUND', `${it ? `「${it.name}」` : '有原料'}已经删除了，请刷新后重新点选`);
+      if (it.board !== input.board) throw unprocessable('ITEM_BOARD', `「${it.name}」不是${COST_BOARD_LABELS[input.board]}板块的原料`);
+      const priceCents = Number(it.priceCents);
+      return { ...l, priceCents, cents: itemLineCents(l.qtyMilli, priceCents, Number(it.sizeMilli)) };
     });
     const total = lines.reduce((n, l) => n + l.cents, 0);
     const date = await businessDate(tx, deps, ctx.at ?? new Date());
     const cardNo = await nextDocNo(tx, 'cost_card', 'CB', date);
     const [card] = await tx<{ id: number }[]>`
-      INSERT INTO cost_cards (card_no, board, name, item_id, source_recipe_id, made_by_staff_id, made_by_name, note, business_date,
-                              base_total_cents, cost_incomplete, client_key, request_hash, created_by)
-      VALUES (${cardNo}, ${input.board}, ${input.name}, ${input.itemId}, ${input.sourceRecipeId}, ${input.madeByStaffId}, ${madeByName}, ${input.note}, ${date},
-              ${total}, ${lines.some((l) => !l.known)}, ${clientKey}, ${requestHash}, ${ctx.actor.id})
+      INSERT INTO cost_cards (card_no, board, name, business_date, base_total_cents, client_key, request_hash, created_by)
+      VALUES (${cardNo}, ${input.board}, ${input.name}, ${date}, ${total}, ${clientKey}, ${requestHash}, ${ctx.actor.id})
       RETURNING id`;
     for (const l of lines) {
       await tx`
-        INSERT INTO cost_card_lines (card_id, material_id, material_name, unit, qty_milli, loss_bp, unit_cost_e4, cost_known, line_cents)
-        VALUES (${card!.id}, ${l.materialId}, ${l.name}, ${l.unit}, ${l.qtyMilli}, ${l.lossBp}, ${l.unitCostE4}, ${l.known}, ${l.cents})`;
+        INSERT INTO cost_card_item_lines (card_id, item_id, qty_milli, price_cents, line_cents)
+        VALUES (${card!.id}, ${l.itemId}, ${l.qtyMilli}, ${l.priceCents}, ${l.cents})`;
     }
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'cost_card',
       targetType: 'cost_card',
       targetId: card!.id,
-      detail: { cardNo, board: input.board, name: input.name, totalCents: total, lines: input.lines.length },
+      detail: { cardNo, board: input.board, name: input.name, totalCents: total, lines: lines.length },
       ip: ctx.ip,
     });
-    return { card: (await loadCards(tx, tx`c.id = ${card!.id}`))[0]!, replayed: false };
+    return { card: await reloadCard(tx, Number(card!.id)), replayed: false };
   });
 }
 
-const VoidInput = z.object({
-  clientKey: z.uuid('操作编号不正确'),
-  reason: z.string().trim().min(1, '请写作废原因').max(MAX_VOID_REASON, `原因最多 ${MAX_VOID_REASON} 个字`),
-});
-
-/**
- * 作废没出单的卡（带操作编号，Codex 审查 #266：回复丢了也能查回、原样重提或确认作废）：
- * 操作编号（咨询锁）→ 同编号已作废过的原样返回（换了卡或原因拒绝）→ 确认作废过的拒绝 → 那张卡 FOR UPDATE → 核对 → 写作废。
- */
-export async function voidCostCard(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ card: CostCard; replayed: boolean }> {
-  const { clientKey, reason } = parse(VoidInput, raw);
+/** 删除成本卡（作废，原因记「删除」）：操作编号（咨询锁）→ 同编号删过的原样返回 → 那张卡 FOR UPDATE → 核对板块与经办人 → 写作废 */
+export async function deleteCostCard(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
+  const { clientKey } = parse(KeyInput, raw);
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number; reason: string }[]>`SELECT id, void_reason AS reason FROM cost_cards WHERE void_key = ${clientKey}`;
+    const [done] = await tx<{ id: number }[]>`SELECT id FROM cost_cards WHERE void_key = ${clientKey}`;
     if (done) {
-      if (Number(done.id) !== id || done.reason !== reason) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次作废上了，请刷新页面后重新操作');
-      return { card: (await loadCards(tx, tx`c.id = ${id}`))[0]!, replayed: true };
+      if (Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在删除另一张卡上了，请刷新页面后重新操作');
+      return { id, replayed: true };
     }
     await assertNotFenced(tx, clientKey, 'cost_card_void', erpOpAbandoned);
-    const [c] = await tx<{ createdBy: number; issueId: number | null; voidedAt: string | null; cardNo: string }[]>`
-      SELECT created_by, issue_id, voided_at, card_no FROM cost_cards WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    const [c] = await tx<{ board: CostBoard; createdBy: number; issueId: number | null; voidedAt: string | null; cardNo: string; name: string }[]>`
+      SELECT board, created_by, issue_id, voided_at, card_no, name FROM cost_cards WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!c) throw notFound('没有这张成本卡');
-    if (Number(c.createdBy) !== ctx.actor.id && !can(ctx.actor, 'costcard.all')) throw forbidden('只能作废自己建的卡；别人建的请管理者作废');
-    if (c.voidedAt) throw conflict('CARD_VOIDED', '这张卡已经作废了');
-    if (c.issueId !== null) throw conflict('CARD_ISSUED', '这张卡已经出单，不能作废');
-    await tx`UPDATE cost_cards SET voided_at = now(), voided_by = ${ctx.actor.id}, void_reason = ${reason}, void_key = ${clientKey} WHERE id = ${id}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_card_void', targetType: 'cost_card', targetId: id, detail: { cardNo: c.cardNo, reason }, ip: ctx.ip });
-    return { card: (await loadCards(tx, tx`c.id = ${id}`))[0]!, replayed: false };
+    assertBoard(ctx.actor, c.board);
+    if (Number(c.createdBy) !== ctx.actor.id && !can(ctx.actor, 'costcard.all')) throw forbidden('只能删除自己建的成本卡');
+    if (c.voidedAt) throw conflict('CARD_VOIDED', '这张卡已经删除了');
+    // 迁移 883 以前那一版出过单的旧卡：出单回写在卡上，不能删
+    if (c.issueId !== null) throw conflict('CARD_ISSUED', '这张旧卡已经出过单，不能删除');
+    await tx`UPDATE cost_cards SET voided_at = now(), voided_by = ${ctx.actor.id}, void_reason = '删除', void_key = ${clientKey} WHERE id = ${id}`;
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_card_void', targetType: 'cost_card', targetId: id, detail: { cardNo: c.cardNo, name: c.name, reason: '删除' }, ip: ctx.ip });
+    return { id, replayed: false };
   });
 }
 
 const IssueInput = z.object({
   clientKey: z.uuid('操作编号不正确'),
-  cardIds: z.array(z.number().int().positive()).min(1, '请先勾选要出单的卡').max(MAX_ISSUE_CARDS, `一次最多出 ${MAX_ISSUE_CARDS} 张`),
+  cardIds: z.array(z.number().int().positive()).min(1, '先勾选要出单的成本卡').max(MAX_ISSUE_CARDS, `一次最多出 ${MAX_ISSUE_CARDS} 张`),
 });
 
+async function loadIssue(db: Db, issueId: number): Promise<CostCardIssue> {
+  const [s] = await db<{ id: number; issueNo: string; issuedAt: string; totalCents: number }[]>`
+    SELECT id, issue_no, issued_at, total_cents FROM cost_card_issues WHERE id = ${issueId}`;
+  const cards = await db<{ cardId: number; cents: number; lineCount: number }[]>`
+    SELECT card_id, cents, line_count FROM cost_card_issue_cards WHERE issue_id = ${issueId} ORDER BY card_id`;
+  return {
+    id: Number(s!.id),
+    issueNo: s!.issueNo,
+    issuedAt: new Date(s!.issuedAt).toISOString(),
+    totalCents: Number(s!.totalCents),
+    cards: cards.map((c) => ({ cardId: Number(c.cardId), cents: Number(c.cents), lineCount: c.lineCount })),
+  };
+}
+
+/** 一键出单：操作编号（咨询锁）→ 同编号出过的原样返回 → 所选的卡按 id 升序 FOR UPDATE → 按现价算每张卡 → 单号计数 → 插入出单与明细 */
 export async function issueCostCards(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ issue: CostCardIssue; replayed: boolean }> {
   const input = parse(IssueInput, raw);
   const ids = [...new Set(input.cardIds)].sort((a, b) => a - b);
@@ -383,24 +513,26 @@ export async function issueCostCards(deps: Deps, raw: unknown, ctx: OpContext): 
     const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_card_issues WHERE client_key = ${input.clientKey}`;
     if (done) {
       if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次出单上了，请刷新页面后重新勾选');
-      return { issue: (await loadIssues(tx, tx`s.id = ${done.id}`))[0]!, replayed: true };
+      return { issue: await loadIssue(tx, Number(done.id)), replayed: true };
     }
     await assertNotFenced(tx, input.clientKey, 'cost_card_issue', erpOpAbandoned);
-    const cards = await tx<{ id: number; cardNo: string; total: number; issueId: number | null; voidedAt: string | null }[]>`
-      SELECT id, card_no, base_total_cents AS total, issue_id, voided_at FROM cost_cards
-      WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
-    if (cards.length !== ids.length) throw unprocessable('CARD_NOT_FOUND', '有卡已经不在了，请刷新后重新勾选');
-    for (const c of cards) {
-      if (c.voidedAt) throw conflict('CARD_CHANGED', `${c.cardNo} 已经作废，请刷新后重新勾选`);
-      if (c.issueId !== null) throw conflict('CARD_CHANGED', `${c.cardNo} 已经出过单了，请刷新后重新勾选`);
+    const locked = await tx<{ id: number; board: CostBoard; name: string; voidedAt: string | null }[]>`
+      SELECT id, board, name, voided_at FROM cost_cards WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
+    if (locked.length !== ids.length) throw unprocessable('CARD_NOT_FOUND', '有卡已经不在了，请刷新后重新勾选');
+    for (const c of locked) {
+      assertBoard(ctx.actor, c.board);
+      if (c.voidedAt) throw conflict('CARD_CHANGED', `「${c.name}」已经删除了，请刷新后重新勾选`);
     }
-    const total = cards.reduce((n, c) => n + Number(c.total), 0);
+    const cards = (await loadCards(tx, COST_BOARDS, tx`c.id IN ${tx(ids)}`)).sort((a, b) => a.id - b.id);
+    const total = cards.reduce((n, c) => n + c.totalCents, 0);
     const date = await businessDate(tx, deps, ctx.at ?? new Date());
     const issueNo = await nextDocNo(tx, 'cost_card_issue', 'RC', date);
     const [issue] = await tx<{ id: number }[]>`
       INSERT INTO cost_card_issues (issue_no, business_date, card_count, total_cents, client_key, request_hash, issued_by)
       VALUES (${issueNo}, ${date}, ${cards.length}, ${total}, ${input.clientKey}, ${requestHash}, ${ctx.actor.id}) RETURNING id`;
-    await tx`UPDATE cost_cards SET issue_id = ${issue!.id} WHERE id IN ${tx(ids)}`;
+    for (const c of cards) {
+      await tx`INSERT INTO cost_card_issue_cards (issue_id, card_id, cents, line_count) VALUES (${issue!.id}, ${c.id}, ${c.totalCents}, ${c.lines.length})`;
+    }
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'cost_card_issue',
@@ -409,131 +541,50 @@ export async function issueCostCards(deps: Deps, raw: unknown, ctx: OpContext): 
       detail: { issueNo, cardIds: ids, totalCents: total },
       ip: ctx.ip,
     });
-    return { issue: (await loadIssues(tx, tx`s.id = ${issue!.id}`))[0]!, replayed: false };
+    return { issue: await loadIssue(tx, Number(issue!.id)), replayed: false };
   });
 }
 
-// ───────────────────────── 第二批：价格浮动与换价 ─────────────────────────
+const SendInput = z
+  .object({
+    clientKey: z.uuid('操作编号不正确'),
+    cardId: z.number().int().positive().nullable().default(null),
+    issueId: z.number().int().positive().nullable().default(null),
+    channel: z.enum(['mail', 'wx'], '请选发送方式'),
+    recipient: z.string().trim().min(1, '请填写收件人').max(MAX_RECIPIENT, `收件人最多 ${MAX_RECIPIENT} 个字`),
+  })
+  .refine((v) => (v.cardId === null) !== (v.issueId === null), '要转交哪一张卡或哪一次出单');
 
-type PriceRowDb = {
-  materialId: number;
-  code: string;
-  name: string;
-  category: string;
-  unit: string;
-  purchaseUnit: string;
-  purchaseFactorMilli: number;
-  refPriceCents: number | null;
-  cost: number;
-  known: boolean;
-  lastAt: string | null;
-  lastOld: number | null;
-  lastNew: number | null;
-  changes30d: number;
-};
-
-function priceRow(r: PriceRowDb): PriceRow {
-  return {
-    materialId: Number(r.materialId),
-    code: r.code,
-    name: r.name,
-    category: r.category,
-    unit: r.unit,
-    purchaseUnit: r.purchaseUnit,
-    purchaseFactorMilli: Number(r.purchaseFactorMilli),
-    refPriceCents: r.refPriceCents === null ? null : Number(r.refPriceCents),
-    unitCostE4: r.known ? Number(r.cost) : null,
-    lastChange: r.lastAt ? { at: new Date(r.lastAt).toISOString(), oldCostE4: r.lastOld === null ? null : Number(r.lastOld), newCostE4: r.lastNew === null ? null : Number(r.lastNew) } : null,
-    changes30d: r.changes30d,
-  };
-}
-
-/** 原料价格表：在用的物料、现在的单价、最近一次变价、近 30 天变了几次（变价 = 改参考价，或入库让单价变了；不含起点） */
-export async function listPrices(db: Db, materialId?: number): Promise<PriceRow[]> {
-  const rows = await db<PriceRowDb[]>`
-    SELECT m.id AS material_id, m.code, m.name, m.category, m.inventory_unit AS unit, m.purchase_unit, m.purchase_factor_milli, m.ref_price_cents,
-           ${effectiveCost(db)} AS cost, ${costKnown(db)} AS known,
-           last.changed_at AS last_at, last.old_cost_e4 AS last_old, last.new_cost_e4 AS last_new,
-           (SELECT count(*)::int FROM material_price_changes c
-             WHERE c.material_id = m.id AND c.kind <> 'initial' AND (c.kind = 'ref_price' OR c.old_cost_e4 IS DISTINCT FROM c.new_cost_e4) AND c.changed_at > now() - interval '30 days') AS changes30d
-    FROM materials m
-    LEFT JOIN LATERAL (SELECT changed_at, old_cost_e4, new_cost_e4 FROM material_price_changes c
-                       WHERE c.material_id = m.id AND c.kind <> 'initial' AND (c.kind = 'ref_price' OR c.old_cost_e4 IS DISTINCT FROM c.new_cost_e4)
-                       ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) last ON true
-    WHERE ${materialId === undefined ? db`m.active` : db`m.id = ${materialId}`}
-    ORDER BY m.category, m.code`;
-  return rows.map(priceRow);
-}
-
-export async function priceHistory(db: Db, materialId: number): Promise<PriceHistory> {
-  const [material] = await listPrices(db, materialId);
-  if (!material) throw notFound('没有这样原料');
-  const points = await db<{ at: string; kind: PriceChangeKind; costE4: number | null; oldCostE4: number | null; refCents: number | null; by: string | null }[]>`
-    SELECT c.changed_at AS at, c.kind, c.new_cost_e4 AS cost_e4, c.old_cost_e4, c.new_ref_cents AS ref_cents, s.display_name AS by
-    FROM material_price_changes c LEFT JOIN staff s ON s.id = c.changed_by
-    WHERE c.material_id = ${materialId} ORDER BY c.changed_at, c.id LIMIT 500`;
-  return {
-    material,
-    points: points.map((p) => ({
-      at: new Date(p.at).toISOString(),
-      kind: p.kind,
-      costE4: p.costE4 === null ? null : Number(p.costE4),
-      oldCostE4: p.oldCostE4 === null ? null : Number(p.oldCostE4),
-      refCents: p.refCents === null ? null : Number(p.refCents),
-      by: p.by,
-    })),
-  };
-}
-
-const PriceInput = z.object({
-  clientKey: z.uuid('操作编号不正确'),
-  /** 新的参考价（分，每采购单位）；空 = 去掉参考价 */
-  refPriceCents: z.number().int().min(0).max(100_000_000_00).nullable(),
-  /** 页面看到的参考价：对不上（别人先改了）拒绝 */
-  expectedRefPriceCents: z.number().int().min(0).nullable(),
-});
-
-/**
- * 供应链改参考价（CC1：改参考价也记一条价格浮动——由物料表上的触发器记，这里 SET LOCAL 经办人与操作编号）。
- * 操作编号（咨询锁）→ 同编号改过的原样返回 → 物料一行（与物料档案的修改、收发同一把）。带页面看到的原价：
- * 现在已经是要改成的价按改好了算；不是原价也不是新价的拒绝（PRICE_CHANGED）。
- */
-export async function setRefPrice(deps: Deps, materialId: number, raw: unknown, ctx: OpContext): Promise<PriceRow> {
-  const b = parse(PriceInput, raw);
-  await deps.sql.begin(async (tx) => {
+/** 记一条转交：操作编号（咨询锁）→ 同编号记过的原样返回 → 没被确认作废 → 核对看得到 → 插入 */
+export async function recordCostCardSend(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
+  const { clientKey, ...body } = parse(SendInput, raw);
+  const requestHash = hashRequest(body);
+  return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    // 操作编号在前（Codex 审查 #278）：同一编号改过一次的原样返回，不再拿「现在的价」判断——
-    // 否则 150 → 200 生效、回复丢了，别人又改回 150，重提会再写一次 200、盖掉别人后来的决定
-    await lockOpKey(tx, b.clientKey);
-    const [done] = await tx<{ materialId: number; ref: number | null }[]>`
-      SELECT material_id, new_ref_cents AS ref FROM material_price_changes WHERE op_key = ${b.clientKey}`;
+    await lockOpKey(tx, clientKey);
+    const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_card_sends WHERE client_key = ${clientKey}`;
     if (done) {
-      if (Number(done.materialId) !== materialId || (done.ref === null ? null : Number(done.ref)) !== b.refPriceCents)
-        throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次改价上了，请刷新页面后重新改');
-      return;
+      if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次转交上了，请刷新页面后重新发送');
+      return { id: Number(done.id), replayed: true };
     }
-    await tx`SELECT set_config('yuzu.staff_id', ${String(ctx.actor.id)}, true), set_config('yuzu.op_key', ${b.clientKey}, true)`;
-    const [m] = await tx<{ name: string; ref: number | null; active: boolean }[]>`
-      SELECT name, ref_price_cents AS ref, active FROM materials WHERE id = ${materialId} FOR UPDATE`;
-    if (!m) throw notFound('没有这样原料');
-    const cur = m.ref === null ? null : Number(m.ref);
-    if (cur === b.refPriceCents) return;
-    if (cur !== b.expectedRefPriceCents) throw conflict('PRICE_CHANGED', `「${m.name}」的参考价刚被别人改过，请刷新后再改`);
-    if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用`);
-    await tx`UPDATE materials SET ref_price_cents = ${b.refPriceCents}, updated_at = now() WHERE id = ${materialId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
-      action: 'material_ref_price',
-      targetType: 'material',
-      targetId: materialId,
-      detail: { name: m.name, from: cur, to: b.refPriceCents },
-      ip: ctx.ip,
-    });
+    await assertNotFenced(tx, clientKey, 'cost_card_send', erpOpAbandoned);
+    if (body.cardId !== null) {
+      const [c] = await tx<{ board: CostBoard; voidedAt: string | null }[]>`SELECT board, voided_at FROM cost_cards WHERE id = ${body.cardId} AND store_id = ${currentStoreId()}`;
+      if (!c || c.voidedAt) throw notFound('这张成本卡不在了，请刷新');
+      assertBoard(ctx.actor, c.board);
+    } else {
+      const [s] = await tx<{ issuedBy: number }[]>`SELECT issued_by FROM cost_card_issues WHERE id = ${body.issueId} AND store_id = ${currentStoreId()}`;
+      if (!s) throw notFound('没有这次出单');
+      if (Number(s.issuedBy) !== ctx.actor.id && !can(ctx.actor, 'costcard.all')) throw forbidden('只能转交自己出的单');
+    }
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO cost_card_sends (card_id, issue_id, channel, recipient, client_key, request_hash, sent_by)
+      VALUES (${body.cardId}, ${body.issueId}, ${body.channel}, ${body.recipient}, ${clientKey}, ${requestHash}, ${ctx.actor.id}) RETURNING id`;
+    return { id: Number(row!.id), replayed: false };
   });
-  return (await listPrices(deps.sql, materialId))[0]!;
 }
 
-// ───────────────────────── 第三批：管理者看板 ─────────────────────────
+// ───────────────────────── 管理者看板（ERP「库存 → 成本」用） ─────────────────────────
 
 const emptyCells = () => Object.fromEntries(COST_BOARDS.map((b) => [b, { count: 0, cents: 0 }])) as Record<CostBoard, BoardCell>;
 
@@ -545,8 +596,8 @@ function eachDay(from: string, to: string): string[] {
 }
 
 /**
- * 管理者看板（第三批，docs/COST_CARDS.md 第 9 节）：日期段内每天、每个板块的成本卡张数与成本（建单时的快照，作废的不算），
- * 环比前一天；已出单的成本；这段时间的卡按原料现价重算的合计。只读、不加锁。
+ * 管理者看板：日期段内每天、每个板块的成本卡张数与成本（建单时的合计，删除的不算），环比前一天；已出单的成本；
+ * 这段时间的卡按原料现价重算的合计（新卡按成本卡原料的采购价，旧卡按 ERP 物料现在的单价）。只读、不加锁。
  */
 export async function costCardBoard(db: Db, from: string, to: string): Promise<CostBoardReport> {
   checkDateRange(from, to);
@@ -556,10 +607,16 @@ export async function costCardBoard(db: Db, from: string, to: string): Promise<C
     GROUP BY business_date, board`;
   const [issued] = await db<{ cents: number | null }[]>`
     SELECT sum(total_cents)::bigint AS cents FROM cost_card_issues WHERE store_id = ${currentStoreId()} AND business_date BETWEEN ${from} AND ${to}`;
-  const lines = await db<{ qtyMilli: number; lossBp: number; cur: number; known: boolean }[]>`
-    SELECT l.qty_milli, l.loss_bp, ${effectiveCost(db)} AS cur, ${costKnown(db)} AS known
-    FROM cost_card_lines l JOIN cost_cards c ON c.id = l.card_id JOIN materials m ON m.id = l.material_id
-    WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.business_date BETWEEN ${from} AND ${to}`;
+  // 旧卡一行：用量含损耗（向上取整到千分之一）× 每库存单位 1/10000 分 → 分，四舍五入（与第一批建卡同一算法；numeric 乘、除以 10 的幂都是精确的）
+  const [cur] = await db<{ newCents: number; oldCents: number }[]>`
+    SELECT
+      (SELECT coalesce(sum(${curLineSql(db)}), 0) FROM cost_card_item_lines l JOIN cost_items i ON i.id = l.item_id JOIN cost_cards c ON c.id = l.card_id
+        WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.business_date BETWEEN ${from} AND ${to})::bigint AS new_cents,
+      (SELECT coalesce(sum(CASE WHEN ${costKnown(db)}
+                                THEN floor(((l.qty_milli * (10000 + l.loss_bp) + 9999) / 10000)::numeric * ${effectiveCost(db)} / 10000000 + 0.5)
+                                ELSE 0 END), 0)
+        FROM cost_card_lines l JOIN cost_cards c ON c.id = l.card_id JOIN materials m ON m.id = l.material_id
+        WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.business_date BETWEEN ${from} AND ${to})::bigint AS old_cents`;
   const byDate = new Map<string, Record<CostBoard, BoardCell>>();
   for (const r of rows) {
     const cells = byDate.get(r.date) ?? emptyCells();
@@ -585,7 +642,7 @@ export async function costCardBoard(db: Db, from: string, to: string): Promise<C
     totalCents: days.reduce((n, d) => n + d.totalCents, 0),
     count: days.reduce((n, d) => n + d.count, 0),
     issuedCents: Number(issued?.cents ?? 0),
-    currentCents: lines.reduce((n, l) => n + lineCostCents(Number(l.qtyMilli), l.lossBp, l.known ? Number(l.cur) : 0), 0),
+    currentCents: Number(cur?.newCents ?? 0) + Number(cur?.oldCents ?? 0),
   };
 }
 
@@ -604,63 +661,35 @@ function boardCsv(r: CostBoardReport): string {
   return toCsv(rows);
 }
 
-// ───────────────────────── 导出 ─────────────────────────
-
-function cardsCsv(cards: CostCard[]): string {
-  const rows: (string | number)[][] = [
-    ['卡号', '日期', '板块', '品名', '价目项目', '做的人', '原料', '用量', '单位', '损耗%', '单价（元/单位）', '金额（元）', '卡合计（元）', '状态', '出单号', '建单人'],
-  ];
-  for (const c of cards) {
-    const status = c.voided ? '已作废' : c.issue ? '已出单' : '未出单';
-    for (const l of c.lines) {
-      rows.push([
-        c.cardNo,
-        c.businessDate,
-        COST_BOARD_LABELS[c.board],
-        c.name,
-        c.itemName ?? '',
-        c.madeByName,
-        l.materialName,
-        formatQty(l.qtyMilli),
-        l.unit,
-        (l.lossBp / 100).toFixed(2),
-        l.costKnown ? (l.unitCostE4 / 1_000_000).toFixed(4) : '未知',
-        formatYuan(l.lineCents),
-        formatYuan(c.baseTotalCents),
-        status,
-        c.issue?.issueNo ?? '',
-        c.createdBy,
-      ]);
-    }
-  }
-  return toCsv(rows);
-}
-
 // ───────────────────────── 路由 ─────────────────────────
 
-const DateQuery = z.object({ date: z.string().regex(ISO_DATE, '日期格式不对').optional() });
+const CardsQuery = z.union([
+  z.object({ date: z.string().regex(ISO_DATE, '日期格式不对') }),
+  z.object({ from: z.string().regex(ISO_DATE, '日期格式不对'), to: z.string().regex(ISO_DATE, '日期格式不对') }),
+]);
 const RangeQuery = z.object({ from: z.string().regex(ISO_DATE, '日期格式不对'), to: z.string().regex(ISO_DATE, '日期格式不对') });
-const ExportQuery = z.object({ from: z.string().regex(ISO_DATE, '日期格式不对'), to: z.string().regex(ISO_DATE, '日期格式不对'), issueId: z.coerce.number().int().positive().optional() });
 
 export function registerCostCardRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const pre = { preHandler: guardAny(...PERMS) };
-  const writePre = { preHandler: guardAny('costcard.create') };
-  const dayOf = async (raw: unknown) => parse(DateQuery, raw ?? {}).date ?? (await businessDate(sql, deps, new Date()));
+  const anyPre = { preHandler: guardAny(...CARD_PERMS, 'costcard.price') };
+  const cardPre = { preHandler: guardAny(...CARD_PERMS) };
+  const pricePre = { preHandler: guardAny(...PRICE_PERMS) };
 
-  app.get('/api/erp/cost-cards/options', pre, async (req) => costCardOptions(sql, req.actor!));
-  app.get('/api/erp/cost-cards/day', pre, async (req) => costCardDay(sql, await dayOf(req.query)));
-  app.get('/api/erp/cost-cards/history', pre, async (req) => {
-    const q = parse(RangeQuery, req.query);
-    return costCardHistory(sql, q.from, q.to);
+  app.get('/api/erp/cost-cards/options', anyPre, async (req) => costCardOptions(deps, req.actor!));
+  app.get('/api/erp/cost-cards/cards', cardPre, async (req) => {
+    const q = parse(CardsQuery, req.query);
+    return 'date' in q ? costCardsOfDay(sql, req.actor!, q.date) : costCardsOfRange(sql, req.actor!, q.from, q.to);
   });
-  app.get('/api/erp/cost-cards/export', pre, async (req, reply) => {
-    const q = parse(ExportQuery, req.query);
-    checkDateRange(q.from, q.to);
-    const cards = await loadCards(sql, q.issueId ? sql`c.issue_id = ${q.issueId}` : sql`c.business_date BETWEEN ${q.from} AND ${q.to}`);
-    return csvReply(reply, `成本卡-${q.from}${q.to === q.from ? '' : `至${q.to}`}.csv`, cardsCsv([...cards].reverse()));
-  });
-  // 第三批：管理者看板（成本卡「看板」页签与 ERP「库存 → 成本」共用；要「成本卡：全部」或「看成本」）
+  app.get('/api/erp/cost-cards/days', cardPre, async (req) => costCardDays(sql, req.actor!));
+  app.get('/api/erp/cost-cards/prices', pricePre, async () => costPriceChanges(sql));
+  app.post('/api/erp/cost-cards', cardPre, async (req) => createCostCard(deps, req.body, ctxOf(req)));
+  app.post('/api/erp/cost-cards/issues', cardPre, async (req) => issueCostCards(deps, req.body, ctxOf(req)));
+  app.post('/api/erp/cost-cards/sends', cardPre, async (req) => recordCostCardSend(deps, req.body, ctxOf(req)));
+  app.post('/api/erp/cost-cards/:id/delete', cardPre, async (req) => deleteCostCard(deps, idOf(req.params), req.body, ctxOf(req)));
+  app.post('/api/erp/cost-cards/items', pricePre, async (req) => createCostItem(deps, req.body, ctxOf(req)));
+  app.put('/api/erp/cost-cards/items/:id/price', pricePre, async (req) => changeCostItemPrice(deps, idOf(req.params), req.body, ctxOf(req)));
+  app.post('/api/erp/cost-cards/items/:id/delete', pricePre, async (req) => deleteCostItem(deps, idOf(req.params), req.body, ctxOf(req)));
+  // 管理者看板（ERP「库存 → 成本」用；要「成本卡：全部」或「看成本」）
   const boardPre = { preHandler: guardAny('costcard.all', 'inventory.cost') };
   app.get('/api/erp/cost-cards/board', boardPre, async (req) => {
     const q = parse(RangeQuery, req.query);
@@ -670,12 +699,4 @@ export function registerCostCardRoutes(app: FastifyInstance, deps: Deps) {
     const q = parse(RangeQuery, req.query);
     return csvReply(reply, `成本卡看板-${q.from}至${q.to}.csv`, boardCsv(await costCardBoard(sql, q.from, q.to)));
   });
-  // 第二批：原料价格（看：成本卡或供应链；改参考价：供应链）
-  const pricePre = { preHandler: guardAny('costcard.create', 'costcard.all', 'inventory.master') };
-  app.get('/api/erp/cost-cards/prices', pricePre, async () => listPrices(sql));
-  app.get('/api/erp/cost-cards/prices/:id', pricePre, async (req) => priceHistory(sql, idOf(req.params)));
-  app.put('/api/erp/cost-cards/prices/:id', { preHandler: guardAny('inventory.master') }, async (req) => setRefPrice(deps, idOf(req.params), req.body, ctxOf(req)));
-  app.post('/api/erp/cost-cards', writePre, async (req) => createCostCard(deps, req.body, ctxOf(req)));
-  app.post('/api/erp/cost-cards/issues', writePre, async (req) => issueCostCards(deps, req.body, ctxOf(req)));
-  app.post('/api/erp/cost-cards/:id/void', writePre, async (req) => voidCostCard(deps, idOf(req.params), req.body, ctxOf(req)));
 }

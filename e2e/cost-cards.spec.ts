@@ -1,180 +1,186 @@
-// 成本卡系统第一批（docs/COST_CARDS.md）浏览器验收：作废没收到结果时进「结果待确认」（Codex 审查 #266 第 2 轮）。可重复执行（品名带这一次的时间）。
-// 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。
-//   · 作废已经生效、回复丢了（服务器回 502）：「结果待确认」先自动查回，提示「作废成本卡已登记」，卡显示已作废；
-//   · 作废请求没到服务器（网关回 504）：刷新页面「结果待确认」里还有这一笔，按原内容重新提交以后卡显示已作废、只作废一次。
+// 成本卡系统（2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节）浏览器验收。可重复执行（原料名、品名带这一次的时间）。
+// 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026（「成本卡：全部」与「填单换价」都有）。
+//   · 整屏页面（不套 ERP 侧栏），顶栏常显实例标识与版本；
+//   · 填单换价新增原料、改价 → 我要建单点原料出成本 → 当日汇总一键出单 → 历史记录看卡、删除；
+//   · 建单没收到结果（网关回 504）：结果没定以前再点「生成」不另建一张；刷新后「结果待确认」里还有这一笔，原样重提只建一张；回复丢了（502）的先自动查回；
+//   · 外联部只看到「填单换价」「价格浮动」两页（样稿里供应链看到的板块）。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test, type Page, type Request } from '@playwright/test';
+import { afterPasswordChange, passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const stamp = String(Date.now()).slice(-6);
 
-async function login(page: Page, username = 'linlan') {
+async function login(page: Page, username = 'linlan', password = PASSWORD) {
   await page.goto('/login');
   await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
+  await page.fill('#password', password);
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
 }
 
-/** 用接口建一张卡，返回卡号 */
-async function makeCard(page: Page, name: string): Promise<string> {
-  return (await makeCardOn(page, name)).cardNo;
-}
-
-/** 用接口建一张卡，返回卡号与它记在哪个营业日 */
-async function makeCardOn(page: Page, name: string): Promise<{ cardNo: string; businessDate: string }> {
-  const opts = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { materials: { id: number }[] };
-  const r = await page.request.post('/api/erp/cost-cards', {
-    data: { clientKey: randomUUID(), board: 'daily', name, lines: [{ materialId: opts.materials[0]!.id, qtyMilli: 1000 }] },
+/** 用接口新增一样餐饮原料（¥/斤，500 克） */
+async function makeItem(page: Page, name: string, priceCents: number): Promise<{ id: number; name: string }> {
+  const r = await page.request.post('/api/erp/cost-cards/items', {
+    data: { clientKey: randomUUID(), board: 'dining', name, unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents },
   });
-  expect(r.ok()).toBe(true);
-  return ((await r.json()) as { card: { cardNo: string; businessDate: string } }).card;
+  expect(r.ok(), await r.text()).toBe(true);
+  return ((await r.json()) as { item: { id: number; name: string } }).item;
 }
 
-async function startVoid(page: Page, cardNo: string, reason: string) {
-  await page.goto('/erp/cost-cards/today');
-  await page.getByTestId(`cc-row-${cardNo}`).click();
-  await page.getByTestId('cc-void').click();
-  await page.getByTestId('cc-void-dialog-reason').fill(reason);
+/** 在「我要建单」点一样原料、填品名 */
+async function draft(page: Page, itemName: string, cardName: string) {
+  await page.getByTestId('cc-tab-calc').click();
+  await page.getByTestId('cc-board-dining').click();
+  await page.getByTestId('cc-shelf-item').filter({ hasText: itemName }).click();
+  await page.getByTestId('cc-name').fill(cardName);
 }
 
-test('成本卡历史只显示当前日期范围内的单据', async ({ page, viewport }) => {
-  test.skip((viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
-  await login(page);
-  const { cardNo, businessDate } = await makeCardOn(page, `历史日期${stamp}`);
-  await page.goto('/erp/cost-cards/history');
-  const from = page.getByLabel('从', { exact: true });
-  const to = page.getByLabel('到', { exact: true });
-  const currentFrom = await from.inputValue();
-  const currentTo = await to.inputValue();
-  // 卡记在营业日上，「到」默认是自然日：零点到营业日切换（默认 6 点）之间两者差一天，按卡的营业日点
-  const selected = page.getByRole('button', { name: new RegExp(businessDate) });
-  await selected.click();
-  await expect(page.getByTestId(`cc-row-${cardNo}`)).toBeVisible();
-  await to.fill('2020-01-02');
-  await expect(page.getByTestId('cc-history')).toHaveCount(0);
-  await from.fill('2020-01-01');
-  await expect(page.getByText('这段日期没有成本卡')).toBeVisible();
-  await expect(page.getByTestId('cc-history')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: '导出这一天' })).toHaveCount(0);
-  await to.fill(currentTo);
-  await from.fill(currentFrom);
-  await expect(page.getByTestId(`cc-row-${cardNo}`)).toBeVisible();
-});
-
-test.describe('成本卡：作废的结果待确认', () => {
+test.describe('成本卡', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
 
-  test('作废生效但回复丢了：自动查回；没到服务器的：原样重提只作废一次', async ({ page }) => {
+  test('填单换价 → 建单 → 一键出单 → 历史记录 → 删除', async ({ page }) => {
     await login(page);
+    await page.goto('/erp/cost-cards');
+    await expect(page.getByTestId('cc-page')).toBeVisible();
+    await expect(page.getByTestId('erp-shell')).toHaveCount(0);
+    await expect(page.getByTestId('cc-instance')).toContainText(/v\d+\.\d+\.\d+/);
+    await expect(page.getByTestId('cc-scope')).toContainText('全公司');
 
-    // ① 服务器作废了、回复丢了
-    const lost = await makeCard(page, `回复丢了${stamp}`);
-    await startVoid(page, lost, '重复建了');
-    const refreshes: string[] = [];
-    let confirmed = false;
+    // 填单换价：新增原料（¥60 / 斤 → ¥12.00 / 100g），再改成 ¥66
+    const itemName = `牛腩${stamp}`;
+    await page.getByTestId('cc-tab-price').click();
+    await page.getByTestId('cc-add-item').click();
+    await page.getByLabel('原料名称', { exact: true }).fill(itemName);
+    await page.getByLabel('所属板块', { exact: true }).selectOption('dining');
+    await page.getByLabel('采购单位', { exact: true }).fill('斤');
+    await page.getByLabel('每采购单位含量', { exact: true }).fill('500');
+    await page.getByTestId('cc-f-price').fill('60');
+    await page.getByTestId('cc-add-item-save').click();
+    const row = page.getByTestId('cc-price-row').filter({ hasText: itemName });
+    await expect(row).toContainText('¥12.00 / 100g');
+    await row.getByTestId('cc-price-edit').click();
+    await row.getByTestId('cc-price-input').fill('66');
+    await row.getByTestId('cc-price-save').click();
+    await expect(row).toContainText('¥13.20 / 100g');
+    await expect(row).toContainText('1 次调价');
+
+    // 我要建单：点一下加 100 克，再点一下加 10 克 → 110 克 × ¥13.20 / 100g = ¥14.52
+    const cardName = `黄焖牛腩${stamp}`;
+    await draft(page, itemName, cardName);
+    await page.getByTestId('cc-shelf-item').filter({ hasText: itemName }).click();
+    await expect(page.getByTestId('cc-qty')).toHaveValue('110');
+    await expect(page.getByTestId('cc-total')).toContainText('14.52');
+    await page.getByTestId('cc-generate').click();
+    const generated = page.getByTestId('cc-generated');
+    await expect(generated).toContainText(cardName);
+    await expect(page.getByTestId('cc-generated-total')).toContainText('14.52');
+    await generated.getByRole('button', { name: '关闭' }).click();
+
+    // 当日汇总：一键出单
+    await page.getByTestId('cc-tab-today').click();
+    const billRow = page.getByTestId('cc-bill-row').filter({ hasText: cardName });
+    await expect(billRow).toContainText('待出单');
+    // 样稿：进页面时把当天的卡全勾上，之后新建的卡要自己勾
+    const tick = billRow.getByRole('button', { name: `勾选${cardName}` });
+    if ((await tick.getAttribute('aria-pressed')) !== 'true') await tick.click();
+    await expect(tick).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('cc-bill').click();
+    await expect(page.getByTestId('cc-bill-done')).toContainText(/出单号 RC\d{8}-\d{4}/);
+    await page.getByTestId('cc-bill-done').getByRole('button', { name: '关闭' }).click();
+    await expect(billRow).toContainText('已出单');
+
+    // 历史记录：卡在今天这一栏；删除要确认
+    await page.getByTestId('cc-tab-history').click();
+    const histCard = page.getByTestId('cc-hist-card').filter({ hasText: cardName });
+    await expect(histCard).toContainText('14.52');
+    await histCard.getByRole('button', { name: `删除${cardName}` }).click();
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(histCard).toHaveCount(0);
+  });
+
+  test('建单没收到结果：回复丢了的先查回；没到服务器的刷新后原样重提，只建一张', async ({ page }) => {
+    await login(page);
+    const item = await makeItem(page, `排骨${stamp}`, 3500);
+    await page.goto('/erp/cost-cards');
+
+    // ① 服务器建好了、回复丢了（502）：「结果待确认」一拿到就查回
+    const lost = `回复丢了${stamp}`;
+    await draft(page, item.name, lost);
     await page.route(
-      '**/api/erp/ops/*?type=cost_card_void',
+      '**/api/erp/cost-cards',
       async (route) => {
-        const response = await route.fetch();
-        const result = (await response.json()) as { found: boolean };
-        confirmed = result.found;
-        await route.fulfill({ response });
-      },
-      { times: 1 },
-    );
-    await page.route('**/api/erp/cost-cards/day', async (route) => {
-      refreshes.push(confirmed ? 'confirmed' : 'premature');
-      await route.continue();
-    });
-    await page.route(
-      '**/api/erp/cost-cards/*/void',
-      async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
         await route.fetch();
         await route.fulfill({ status: 502, body: 'bad gateway' });
       },
       { times: 1 },
     );
-    await page.getByTestId('cc-void-dialog-confirm').click();
-    await expect(page.getByText('这张卡还不确定作废了没有').first()).toBeVisible();
-    // 页面上方「结果待确认」一拿到这一笔就先查回：服务器上已经作废了，提示查回、不用再操作
-    await expect(page.getByText('已查回：作废成本卡已登记').first()).toBeVisible();
+    await page.getByTestId('cc-generate').click();
+    await expect(page.getByText('已查回：建成本卡已登记').first()).toBeVisible();
     await expect(page.getByTestId('erp-pending')).toHaveCount(0);
-    await expect(page.getByTestId(`cc-row-${lost}`)).toContainText('已作废');
-    expect(refreshes).toEqual(['confirmed']);
-    await page.unroute('**/api/erp/cost-cards/day');
 
-    // ② 请求没到服务器
-    const cut = await makeCard(page, `断网${stamp}`);
-    await startVoid(page, cut, '写错了');
-    // 服务器没收到（网关回 504）：查回查不到，留在「结果待确认」里
-    await page.route('**/api/erp/cost-cards/*/void', (route) => route.fulfill({ status: 504, body: 'gateway timeout' }), { times: 1 });
-    await page.getByTestId('cc-void-dialog-confirm').click();
-    await expect(page.getByText('这张卡还不确定作废了没有').first()).toBeVisible();
+    // ② 请求没到服务器（504）：刷新后还在，原样重提
+    const cut = `断网${stamp}`;
+    await draft(page, item.name, cut);
+    await page.route('**/api/erp/cost-cards', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 504, body: 'gateway timeout' }) : route.continue()), {
+      times: 1,
+    });
+    await page.getByTestId('cc-generate').click();
+    await expect(page.getByText('这张成本卡还不确定成功没有').first()).toBeVisible();
+    // 结果没定以前再点「生成」：不换个编号再建一张（Codex 审查 50ea1f1），提示先去「结果待确认」
+    let posts = 0;
+    const countPost = (r: Request) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/erp/cost-cards') posts += 1;
+    };
+    page.on('request', countPost);
+    await page.getByTestId('cc-generate').click();
+    await expect(page.getByText('上一次建卡还不确定成功没有').first()).toBeVisible();
+    page.off('request', countPost);
+    expect(posts).toBe(0);
     await page.reload();
     const pending = page.getByTestId('erp-pending');
-    await expect(pending).toContainText(`作废成本卡 ${cut}`);
+    await expect(pending).toContainText(cut);
     await pending.getByTestId('erp-pending-resend').click();
     await expect(pending).toHaveCount(0);
-    await expect(page.getByTestId(`cc-row-${cut}`)).toContainText('已作废');
-    const day = (await (await page.request.get('/api/erp/cost-cards/day')).json()) as { cards: { cardNo: string; voided: { reason: string } | null }[] };
-    expect(day.cards.find((c) => c.cardNo === cut)?.voided?.reason).toBe('写错了');
+
+    const today = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { today: string };
+    const cards = (await (await page.request.get(`/api/erp/cost-cards/cards?date=${today.today}`)).json()) as { name: string }[];
+    expect(cards.filter((c) => c.name === lost)).toHaveLength(1);
+    expect(cards.filter((c) => c.name === cut)).toHaveLength(1);
   });
-});
 
-test.describe('成本卡第二批：原料价格与按现价重算', () => {
-  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
-
-  test('改参考价：记一条价格浮动、曲线出来；用这样原料的卡按现价标出涨了', async ({ page }) => {
+  test('外联部只看到填单换价与价格浮动', async ({ page, browser }) => {
     await login(page);
-    // 新建一样没入库过、有参考价的原料：单价按参考价折算，改参考价单价就跟着变
-    const code = `CC${stamp}`;
-    const made = await page.request.post('/api/inventory/materials', {
-      data: { code, name: `改价原料${stamp}`, inventoryUnit: 'g', purchaseUnit: '斤', purchaseFactorMilli: 500_000, refPriceCents: 2000 },
-    });
-    expect(made.ok(), await made.text()).toBe(true);
-    const prices = (await (await page.request.get('/api/erp/cost-cards/prices')).json()) as { materialId: number; code: string; name: string; refPriceCents: number | null }[];
-    const fresh = prices.find((p) => p.code === code);
-    const r = await page.request.post('/api/erp/cost-cards', {
-      data: { clientKey: randomUUID(), board: 'dining', name: `改价看涨跌${stamp}`, lines: [{ materialId: fresh!.materialId, qtyMilli: 1000 }] },
-    });
-    const cardNo = ((await r.json()) as { card: { cardNo: string } }).card.cardNo;
-
-    await page.goto('/erp/cost-cards/prices');
-    await page.getByTestId(`cc-price-${fresh!.code}`).click();
-    const detail = page.getByTestId('cc-price-detail');
-    await expect(page.getByRole('dialog')).toContainText(`${fresh!.name} · 价格浮动`);
-    await expect(detail).toContainText('起点');
-    const doubled = ((fresh!.refPriceCents! * 2) / 100).toFixed(2);
-    await page.getByTestId('cc-ref-price').fill(doubled);
-    await page.getByTestId('cc-ref-price-save').click();
-    // 记了一条「改参考价」：曲线出来、明细里有「旧价 → 新价」
-    await expect(page.getByTestId('cc-price-chart')).toBeVisible();
-    await expect(detail).toContainText('→');
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId(`cc-price-${fresh!.code}`)).toContainText('涨');
-
-    await page.goto('/erp/cost-cards/today');
-    await expect(page.getByTestId(`cc-row-${cardNo}`)).toContainText('涨到');
+    const username = `ccwl${stamp}`;
+    const made = await page.request.post('/api/staff', { data: { username, displayName: `外联${stamp}`, position: 'outreach.staff', password: 'Temp-2026-a' } });
+    expect(made.status(), await made.text()).toBe(201);
+    const context = await browser.newContext();
+    const other = await context.newPage();
+    await other.goto('/login');
+    await other.fill('#username', username);
+    await other.fill('#password', 'Temp-2026-a');
+    await other.getByRole('button', { name: '登录' }).click();
+    const fields = other.locator('input[type=password]');
+    await expect(fields).toHaveCount(3);
+    await fields.nth(0).fill('Temp-2026-a');
+    await fields.nth(1).fill('Yuzu-2026-b');
+    await fields.nth(2).fill('Yuzu-2026-b');
+    await other.getByRole('button', { name: '保存新密码' }).click();
+    await afterPasswordChange(other);
+    await other.goto('/erp/cost-cards');
+    await expect(other.getByTestId('cc-view-price')).toBeVisible();
+    await expect(other.getByTestId('cc-scope')).toContainText('供应链');
+    await expect(other.locator('[data-testid^="cc-tab-"]')).toHaveCount(2);
+    await expect(other.getByTestId('cc-tab-price')).toBeVisible();
+    await expect(other.getByTestId('cc-tab-hist')).toBeVisible();
+    await context.close();
   });
-});
 
-test.describe('成本卡第三批：管理者看板', () => {
-  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
-
-  test('看板页签：四个板块的合计、每天的曲线与明细、导出；ERP「库存 → 成本」里也有这一块', async ({ page }) => {
+  test('管理者看板还在 ERP「库存 → 成本」里', async ({ page }) => {
     await login(page);
-    const opts = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { materials: { id: number }[] };
-    await page.request.post('/api/erp/cost-cards', { data: { clientKey: randomUUID(), board: 'kangmei', name: `看板${stamp}`, lines: [{ materialId: opts.materials[0]!.id, qtyMilli: 2000 }] } });
-    await page.goto('/erp/cost-cards/board');
-    const board = page.getByTestId('cc-board');
-    await expect(board).toContainText('成本卡 · 四个板块');
-    await expect(page.getByTestId('cc-board-totals')).toContainText('康美');
-    await expect(page.getByTestId('cc-board-chart')).toBeVisible();
-    await expect(page.getByTestId('cc-board-days')).toBeVisible();
-    await expect(page.getByTestId('cc-board-export')).toHaveAttribute('href', /\/api\/erp\/cost-cards\/board\/export\?from=/);
     await page.goto('/inventory/cost');
     await expect(page.getByTestId('cost-tab').getByTestId('cc-board')).toBeVisible();
+    await expect(page.getByTestId('cc-board-export')).toHaveAttribute('href', /\/api\/erp\/cost-cards\/board\/export\?from=/);
   });
 });

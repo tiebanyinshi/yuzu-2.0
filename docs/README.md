@@ -160,6 +160,7 @@
 - [`ROOMS.md`](ROOMS.md)：S7 客房（v0.7.4）
 - [`ROOM_CENTER_V8115.md`](ROOM_CENTER_V8115.md)：8.1.15 / 8.1.16 · 房态中心（《浴族系统需求汇总》房态中心 1–4）
 - [`ROOM_FL_V8357.md`](ROOM_FL_V8357.md)：8.3.57 一线几条按需求方（店主 2026-12-04 FL2–FL6）
+- [`ROOM_TERMINAL.md`](ROOM_TERMINAL.md)：包房技师终端（第 1 批）
 - [`ROOM_WAITS.md`](ROOM_WAITS.md)：项目配可用房间、排队等房（《1206 需求》第五批：1206-05）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
@@ -475,6 +476,7 @@
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.50.md`](releases/v8.4.50.md)：v8.4.50 · 技师项目与提成 12.08 第 1 批：等级两档、分钟单价提成、扩钟待确认金额
 - [`releases/v8.4.51.md`](releases/v8.4.51.md)：v8.4.51 · 收银台改版第 4 批（④b）：多扫自动原路退回、没入账的扫码钱只回原手牌、几张一起付的预付按张拆
+- [`releases/v8.4.53.md`](releases/v8.4.53.md)：v8.4.53 · CRM 房态流程优化 P02–P04：自动转待清、重房检查、待上钟核对、轮排与点钟、部门划分、客人信息、卡片缩小、项目安排
 - [`releases/v8.4.55.md`](releases/v8.4.55.md)：v8.4.55 · 基线 #332 集中排期的 P1/P2 修复（10 项 P1 + 2 项 P2；旧损耗恢复一项未复现）
 - [`releases/v8.4.56.md`](releases/v8.4.56.md)：v8.4.56 · v8.4.55 验收阻断的 3 项主线 P1 修复 + 同类入口（业财法 5 处）
 - [`releases/v8.4.57.md`](releases/v8.4.57.md)：v8.4.57 · 依赖安全告警：react-router 升到 8.5.3，小程序测试工具换掉有漏洞的 minimist、phin
@@ -482,6 +484,9 @@
 - [`releases/v8.4.59.md`](releases/v8.4.59.md)：v8.4.59 · 饭堂终端刷脸：摄像头没给权限时按钮看得见、在点按里申请、分清是哪一种
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.60.md`](releases/v8.4.60.md)：v8.4.60 · CodeQL 清单：平面图 DXF 与 UI 工作台 SVG 的格式识别不再正则回溯，CI 令牌只读
+- [`releases/v8.4.64.md`](releases/v8.4.64.md)：v8.4.64 · 成本卡按店主样稿重做：各部门管各部门的板块，外联部填单换价与价格浮动
+- [`releases/v8.4.65.md`](releases/v8.4.65.md)：v8.4.65 · 包房技师终端第 1 批：技师房平板到房核对上钟、加钟、暂停计时、交钟房的申请、呼叫
+- [`releases/v8.4.66.md`](releases/v8.4.66.md)：v8.4.66 · 品牌部餐厅菜单覆盖：零点菜品的图片、中文名、英文名逐格对上，覆盖餐厅原有的菜
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 - [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 

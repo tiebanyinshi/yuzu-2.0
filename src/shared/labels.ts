@@ -22,6 +22,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   other_store: '他店查询',
   tablet: '点餐平板',
   designer: '设计师',
+  room_terminal: '包房终端',
 };
 
 export const ROLE_HINTS: Record<Role, string> = {
@@ -34,6 +35,7 @@ export const ROLE_HINTS: Record<Role, string> = {
   other_store: '另一家店的同事：只能按手机号或会员号查会员的档阶与会籍到期日，看不到余额与流水（会员体系 v2，待确认）',
   tablet: '放在餐桌上的平板登录用：只能打开点餐页（电子菜单），下单要服务员输点单密码；看不到门店系统别的页面（8.0.10，待确认）',
   designer: 'UI 设计师用：只进后台的「工作台」改版面、预览、发布、回滚（8.1.1，GZ3）；看得到菜单内容，看不到会员、账与经营数据',
+  room_terminal: '技师房里的平板登录用：只能打开包房终端、只能操作后台「技师 → 包房终端」绑给它的那一间房；看不到门店系统别的页面（店主 2026-12-09，设备账号的做法待确认）',
 };
 
 export const DUTY_LABELS: Record<Duty, { title: string; hint: string }> = {

@@ -73,7 +73,7 @@ function canManageOrg(db: Db): preHandlerAsyncHookHandler {
  * 专用账号（点餐平板、他店查询、设计师）不是员工：不进组织架构，也不用办公（考勤、审批、即时通讯）。
  * 与 staff.ts 的 isSpecialRole 同一份名单（设计师 OA-14 安全审查 8a64f95 补上）
  */
-export const NOT_EMPLOYEE_ROLES = ['tablet', 'other_store', 'designer'];
+export const NOT_EMPLOYEE_ROLES = ['tablet', 'other_store', 'designer', 'room_terminal'];
 
 const parentKeyInput = z
   .string()

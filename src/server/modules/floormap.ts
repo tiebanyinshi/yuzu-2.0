@@ -13,6 +13,7 @@ import type { Deps } from '../lib/context';
 import { loadUsageRules, usagePricingViews } from './usages';
 import { outlineRev } from './floorplans';
 import { currentStoreId } from '../lib/store-context';
+import { plannedEndIso } from '@shared/clockroom';
 
 export async function floorMapData(db: Db): Promise<FloorMapData> {
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -25,9 +26,9 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id LEFT JOIN zones z ON z.id = sp.zone_id
     WHERE sp.store_id = ${currentStoreId()}
     ORDER BY f.sort_order, f.code, sp.code`;
-  const sessions = await db<(Omit<FloorMapSession, 'plannedEnd'> & { startedAt: string | null; createdAt: string })[]>`
+  const sessions = await db<(Omit<FloorMapSession, 'plannedEnd'> & { startedAt: string | null; createdAt: string; pausedAt: string | null; pausedSeconds: number })[]>`
     SELECT s.id, s.session_no, s.space_id, t.tech_no, t.name AS tech_name, h.code AS tag_code, i.name AS item_name, s.clocks, s.minutes, s.status,
-           s.created_at, s.started_at
+           s.created_at, s.started_at, s.paused_at, s.paused_seconds
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN technicians t ON t.id = s.technician_id
     JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = s.item_id
     WHERE s.space_id IS NOT NULL AND s.status IN ('waiting', 'serving') AND v.status = 'open' AND v.store_id = ${currentStoreId()}
@@ -48,11 +49,12 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     usageTypes: usageRules.businessTypes,
     usages: usages.map(({ businessType, ...u }) => ({ ...u, openedAt: new Date(u.openedAt).toISOString(), pricing: pricingViews.get(businessType) ?? null })),
     spaces,
-    sessions: sessions.map((s) => ({
+    sessions: sessions.map(({ pausedAt, pausedSeconds, ...s }) => ({
       ...s,
       createdAt: new Date(s.createdAt).toISOString(),
       startedAt: s.startedAt ? new Date(s.startedAt).toISOString() : null,
-      plannedEnd: s.startedAt ? new Date(new Date(s.startedAt).getTime() + s.minutes * 60_000).toISOString() : null,
+      // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长
+      plannedEnd: plannedEndIso({ startedAt: s.startedAt, minutes: s.minutes, pausedAt, pausedSeconds }, new Date(now!.now).getTime()),
     })),
   };
 }

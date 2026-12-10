@@ -241,6 +241,11 @@ export interface XlsxWorkbook {
   sheets: XlsxSheet[];
   /** WPS 单元格图：图片编号（ID_…）→ 图片 */
   cellImages: Map<string, { data: Buffer; ext: string }>;
+  /**
+   * WPS 单元格图：图片编号 → 图片在文件里的路径（xl/media/image13.jpeg）。图片本体不在文件里也有：
+   * 很大的表格（几百 MB 的菜单图）先在浏览器里去掉图片本体再上传、图片另外逐张压缩上传，按路径对回每一格（价目表零点菜品，docs/PRICE_CATALOG.md 第 11 节）
+   */
+  cellImageTargets: Map<string, string>;
 }
 
 export function colIndex(letters: string): number {
@@ -426,6 +431,7 @@ export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
   }
 
   const cellImages = new Map<string, { data: Buffer; ext: string }>();
+  const cellImageTargets = new Map<string, string>();
   const ciPath = 'xl/cellimages.xml';
   const ciRaw = files.get(ciPath);
   if (ciRaw) {
@@ -436,11 +442,12 @@ export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
       const name = nv ? attr(nv, 'name') : undefined;
       const embed = blip ? attr(blip, 'embed') : undefined;
       const target = embed ? ciRels.get(embed) : undefined;
+      if (name && target && !target.external) cellImageTargets.set(name, target.target);
       const data = target && !target.external ? files.get(target.target) : undefined;
       if (name && data) cellImages.set(name, { data, ext: (target!.target.split('.').pop() ?? '').toLowerCase() });
     }
   }
-  return { sheets, cellImages };
+  return { sheets, cellImages, cellImageTargets };
 }
 
 /** WPS 单元格图的公式：`_xlfn.DISPIMG("ID_…",1)` → 图片编号 */
