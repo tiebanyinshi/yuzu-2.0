@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { DiningZonesAdmin } from '../src/shared/dining';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
@@ -90,7 +91,9 @@ beforeAll(async () => {
   const cc = cat.body.categories.find((x) => x.name === '全天')!;
   const dishIds = [dish.body.dishes.find((d) => d.name === '小炒肉')!.id];
   expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/categories/${cc.id}/pages`, { version: cc.version, pages: [{ layout: 'trio_row', dishIds }] })).status).toBe(200);
-  expect((await rules({ buffetAreas: ['自助区'] })).status).toBe(200);
+  // 自助餐区（菜单配置第 2 批起在「餐饮设置 → 分区」里开）
+  const zone = (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones.find((z) => z.name === '自助区')!;
+  expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/zones/${zone.id}`, { name: zone.name, active: true, buffet: true })).status).toBe(200);
 }, 60_000);
 afterAll(async () => {
   await waitForDeviceJobs();

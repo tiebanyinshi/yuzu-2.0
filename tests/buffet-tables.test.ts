@@ -1,9 +1,10 @@
-// 餐厅第 3 批（docs/DINING_BUFFET_ROOM.md 第 5.2 节）· 自助桌：后台「自助餐」开关与自助餐区、开台定种类、只点餐厅的菜与自动折 0、
+// 餐厅第 3 批（docs/DINING_BUFFET_ROOM.md 第 5.2 节）· 自助桌：后台分区的「自助餐」开关（菜单配置第 2 批起，原来在电子菜单设置里）、开台定种类、只点餐厅的菜与自动折 0、
 // 平板只填桌号下单（自动开台、结果待确认的查回与作废）、换台并台结账转挂账的限制、清台（没上的菜先上或写原因全部退掉）。
 // 全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { DiningZonesAdmin } from '../src/shared/dining';
 import type { EmenuAdmin, EmenuMenu, EmenuTableCheck } from '../src/shared/emenu';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -17,6 +18,12 @@ const visit: Record<string, number> = {};
 const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const admin = async () => (await api<EmenuAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu')).body;
 const rules = async (patch: Record<string, unknown>) => api<EmenuAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: (await admin()).rulesRev, ...patch });
+const zones = async () => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body;
+/** 改一个分区（菜单配置第 2 批）：自助餐开关、停用 */
+const setZone = async (name: string, patch: { buffet?: boolean; active?: boolean }) => {
+  const z = (await zones()).zones.find((x) => x.name === name)!;
+  return api<DiningZonesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/zones/${z.id}`, { name: z.name, active: z.active, buffet: z.buffet, ...patch });
+};
 const open = (tableId: number, body: Record<string, unknown> = {}) => api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2, ...body });
 const post = (sessionId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal });
@@ -98,9 +105,8 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 describe('后台设置', () => {
-  it('默认开着、一个区域都没勾：什么都不变（开台是收费台，平板只填桌号要手牌）', async () => {
-    const a = await admin();
-    expect(a.rules).toMatchObject({ buffetEnabled: true, buffetAreas: [] });
+  it('一个分区都没开自助餐：什么都不变（开台是收费台，平板只填桌号要手牌）', async () => {
+    expect((await zones()).zones.filter((z) => z.buffet)).toEqual([]);
     expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual([]);
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body.buffetAreas).toEqual([]);
     const r = await open(table.Z3!);
@@ -113,19 +119,22 @@ describe('后台设置', () => {
     expect(code(o)).toBe('TAG_REQUIRED');
   });
 
-  it('勾自助餐区：只能勾有的区域、不能重复；关掉开关就不生效', async () => {
-    expect(code(await rules({ buffetAreas: ['没有的区'] }))).toBe('BUFFET_AREA_NOT_FOUND');
-    expect((await rules({ buffetAreas: ['自助区', '自助区'] })).status).toBe(400);
-    const ok = await rules({ buffetAreas: ['自助区'] });
+  it('分区开自助餐（第 2 批起）：电子菜单设置里的老字段不再认；停用的分区不算', async () => {
+    const menuAreas = async () => (await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas;
+    // 没刷新的老页面还带这两项：照常存别的、这两项不认
+    expect((await rules({ buffetEnabled: true, buffetAreas: ['自助区'] })).status).toBe(200);
+    expect(await menuAreas()).toEqual([]);
+    const ok = await setZone('自助区', { buffet: true });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    expect(ok.body.rules.buffetAreas).toEqual(['自助区']);
-    expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual(['自助区']);
-    expect((await rules({ buffetEnabled: false })).status).toBe(200);
-    expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual([]);
-    expect((await rules({ buffetEnabled: true })).status).toBe(200);
+    expect(ok.body.zones.find((z) => z.name === '自助区')).toMatchObject({ buffet: true, active: true });
+    expect(await menuAreas()).toEqual(['自助区']);
+    expect((await setZone('自助区', { active: false })).status).toBe(200);
+    expect(await menuAreas()).toEqual([]);
+    expect((await setZone('自助区', { active: true })).status).toBe(200);
+    expect(await menuAreas()).toEqual(['自助区']);
     // 规则总表有这一项
     const catalog = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/rules')).body as { key: string; value: string }[];
-    expect(catalog.find((x) => x.key === 'emenu_rules.buffet')!.value).toBe('自助餐区：自助区');
+    expect(catalog.find((x) => x.key === 'dining_zones.buffet')!.value).toBe('自助餐区：自助区');
   });
 });
 

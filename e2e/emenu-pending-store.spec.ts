@@ -2,7 +2,7 @@
 // 两家临时门店与同号自助桌使用独立的浏览器验收应用和演示库。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import type { DiningAdmin, KitchenBoard, TableSessionDetail } from '../src/shared/dining';
+import type { DiningAdmin, DiningZonesAdmin, KitchenBoard, TableSessionDetail } from '../src/shared/dining';
 import type { EmenuAdmin, EmenuMenu, EmenuOpLookup } from '../src/shared/emenu';
 import { afterPasswordChange, passPortal } from './portal';
 
@@ -106,8 +106,11 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
         rev: rulesRev,
         enabled: true,
         requirePin: false,
-        buffetAreas: [area],
       });
+      // 自助餐区（菜单配置第 2 批起在「餐饮设置 → 分区」里开；建桌时区名自动进分区列表）
+      const zones = await request<DiningZonesAdmin>(owner, 'get', '/api/admin/dining/zones');
+      const zone = zones.zones.find((z) => z.name === area)!;
+      await request(owner, 'put', `/api/admin/dining/zones/${zone.id}`, { name: zone.name, active: true, buffet: true });
       return request<{ id: number }>(owner, 'post', '/api/dining/tables/open', {
         clientKey: randomUUID(),
         tableId,

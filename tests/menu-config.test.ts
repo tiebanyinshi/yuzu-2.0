@@ -61,7 +61,6 @@ describe('只有「餐饮设置」', () => {
       serviceFeeScope: before.rules.serviceFeeScope === 'rooms' ? 'all' : 'rooms',
       returnWindowMinutes: before.rules.returnWindowMinutes + 1,
       firstCupFree: !before.rules.firstCupFree,
-      mealPeriods: before.rules.mealPeriods.map((p, i) => (i === 0 ? { ...p, price: p.price + 100 } : p)),
     };
     for (const [k, v] of Object.entries(money)) {
       const r = await api(ctx.app, lead, 'PUT', '/api/admin/dining/rules', { warnMinutes: 30, [k]: v });
@@ -74,6 +73,28 @@ describe('只有「餐饮设置」', () => {
     for (const k of OWNER_ONLY_DINING_RULES) expect(after.rules[k], k).toEqual(before.rules[k]);
     // 店主照常能改和钱有关的
     const owner = await api<DiningAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { serviceFeeBp: before.rules.serviceFeeBp + 500 });
+    expect(owner.status, JSON.stringify(owner.body)).toBe(200);
+  });
+
+  it('餐段（第 2 批，MC9）：起止时间能改；餐费、「单独卖」照旧只有店主能改', async () => {
+    const before = await dining();
+    const shift = (i: number, p: Partial<(typeof before.rules.mealPeriods)[number]>) => before.rules.mealPeriods.map((x, j) => (j === i ? { ...x, ...p } : x));
+    const first = before.rules.mealPeriods[0]!;
+    for (const [what, periods] of [
+      ['餐费', shift(0, { price: first.price + 100 })],
+      ['单独卖', shift(0, { sellAlone: !first.sellAlone })],
+      ['时间连着餐费', shift(0, { start: first.start - 15, price: first.price + 100 })],
+    ] as const) {
+      const r = await api(ctx.app, lead, 'PUT', '/api/admin/dining/rules', { mealPeriods: periods });
+      expect(r.status, `${what} ${JSON.stringify(r.body)}`).toBe(403);
+      expect(r.body.error.message, what).toContain('早餐');
+    }
+    expect((await dining()).rules.mealPeriods).toEqual(before.rules.mealPeriods);
+    const ok = await api<DiningAdmin>(ctx.app, lead, 'PUT', '/api/admin/dining/rules', { mealPeriods: shift(0, { start: first.start - 15, end: first.end + 15 }) });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.rules.mealPeriods[0]).toEqual({ ...first, start: first.start - 15, end: first.end + 15 });
+    // 店主照常能改餐费；改回原样
+    const owner = await api<DiningAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { mealPeriods: before.rules.mealPeriods });
     expect(owner.status, JSON.stringify(owner.body)).toBe(200);
   });
 
@@ -150,8 +171,6 @@ describe('只有「电子菜单」', () => {
     const ops: Record<(typeof EMENU_OPS_RULES)[number], unknown> = {
       enabled: !admin.rules.enabled,
       requirePin: !admin.rules.requirePin,
-      buffetEnabled: !admin.rules.buffetEnabled,
-      buffetAreas: [...admin.rules.buffetAreas, '没有这个区'],
       avoidOptions: [...admin.rules.avoidOptions, '设计师加的'],
       serveOptions: [...admin.rules.serveOptions, '设计师加的'],
     };
