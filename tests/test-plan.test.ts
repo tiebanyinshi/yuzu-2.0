@@ -237,6 +237,17 @@ describe('挑用例', () => {
     expect(client.e2e.all).toBe(true);
   });
 
+  it('影响面太广（模块数超过上限）：真按全量——mode、full、四个 job 与说明一致（本机运维 2026-12-11：说明写「全量」、结果却是挑选）', () => {
+    const ab = 'abcdefghijklmnopqrstuvwxyz';
+    const files = Array.from({ length: 30 }, (_, i) => `src/server/modules/q${ab[i % 26]}${ab[Math.floor(i / 26)]}z.ts`);
+    const r = plan(files, { graph: new Map([...graph, ...files.map((f) => [f, []] as [string, string[]])]) });
+    expect(r.reasons.join()).toContain('影响面太广');
+    expect(r).toMatchObject({ mode: 'full', full: true, jobs: { upgrade: true, demo: true, canteen: true } });
+    expect(r.integration.all && r.e2e.all).toBe(true);
+    expect(r.e2e.units).toHaveLength(base.e2eUnits.length);
+    expect(p.makePlan({ ...base, changed: files, draft: true }).mode).toBe('draft'); // 草稿照旧只快检
+  });
+
   it('员工食堂有自己的浏览器验收（门口终端、staff 域名提示页）：改到就跑那个 job（Codex 审查 001ebb4；8.2.47 起巡场、设计台不在里面）', () => {
     for (const f of [
       'src/server/modules/canteen/portal.ts',

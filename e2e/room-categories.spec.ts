@@ -148,14 +148,24 @@ test.describe('房态房型树（店主 2026-12-10）', () => {
       // 按房号归到一个休闲的房型，再改回按业态归
       const party = (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).categories.find((c) => c.active && c.source === 'party');
       if (party) {
+        // 保存要等两样：归房型的请求回来、页面按它重新读空间台账（下一次保存带的版本号从那里来）。
+        // 只等按钮变灰不够：请求途中按钮也是灰的，接着读接口会读到改之前的；台账还没读回来就再存一次，带的是旧版本号（409 SPACE_STALE）。
+        // v8.4.78 起偶发两种症状（本机运维 2026-12-11 登记的 room-categories-e2e-assign-toBeDisabled-race）
+        const saveAssign = async () => {
+          const put = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes(`/api/admin/room-categories/spaces/${spaceId}/category`));
+          const reread = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/admin/spaces');
+          await detail.getByTestId('room-tree-assign-save').click();
+          const res = await put;
+          expect(res.status(), await res.text()).toBe(200);
+          await (await reread).response();
+          await expect(detail.getByTestId('room-tree-assign-save')).toBeDisabled();
+        };
         await search.fill(recoded);
         await detail.getByTestId('room-tree-assign').selectOption(String(party.id));
-        await detail.getByTestId('room-tree-assign-save').click();
-        await expect(detail.getByTestId('room-tree-assign-save')).toBeDisabled();
+        await saveAssign();
         expect((await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).spaces.find((x) => x.spaceId === spaceId)).toMatchObject({ roomCategoryId: party.id });
         await detail.getByTestId('room-tree-assign').selectOption('');
-        await detail.getByTestId('room-tree-assign-save').click();
-        await expect(detail.getByTestId('room-tree-assign-save')).toBeDisabled();
+        await saveAssign();
         expect((await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).spaces.find((x) => x.spaceId === spaceId)).toMatchObject({ roomCategoryId: null });
       }
 

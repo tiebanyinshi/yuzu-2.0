@@ -12,7 +12,8 @@
 //   2. 改到高风险的文件（资金、账本、加锁、权限、迁移、演示数据、测试与 CI 本身，见 test-plan.config.mjs）：全量。
 //   3. 其余：顺着导入关系找受影响的文件（不经过登记处与入口），再按模块名找沾边的用例；加上每次都跑的核心回归。
 //      改的内容里有写数据的语句，另加数据一致性的几组用例，计划里单列「数据写入」。
-//      影响面太广、或改了页面却找不到一条浏览器用例：那一样按全量。
+//      影响面太广（模块数超过上限）：整个计划按全量（mode、full 与升级 / 演示 / 食堂 / 小程序 job 一起）；
+//      改了服务端却对不上集成测试、改了页面却找不到一条浏览器用例：那一样按全量。
 //   4. main 上每次合并都全量（CI 的 push 事件），版本标签只打在全量通过的提交上；PR 上可以用 ci:full 标签或提交信息里写 [ci full] 要全量。
 
 import { execFileSync } from 'node:child_process';
@@ -234,8 +235,15 @@ export function makePlan(input) {
   let e2eAll = false;
   const keywords = new Set([...near].flatMap(moduleKeywords));
   if (keywords.size > BROAD_KEYWORDS) {
+    // 说「全量」就真按全量：mode、full、升级 / 演示 / 食堂 job 与小程序 job 一起（原来只把集成测试、浏览器验收设成全部，
+    // 结果写 mode=selective、full=false，本机照计划跑少了那几样；本机运维 2026-12-11，v8.4.80→v8.4.81 的计划）
     reasons.push(`影响面太广：改到的文件与直接引它们的文件涉及 ${keywords.size} 个模块（上限 ${BROAD_KEYWORDS}），全量`);
-    integrationAll = e2eAll = true;
+    plan.mode = 'full';
+    plan.full = true;
+    plan.jobs = { upgrade: true, demo: true, canteen: true };
+    plan.integration = { all: true, files: dbTests };
+    plan.e2e = applyTabletFilter({ all: true, units: [...e2eUnits], skippedProjects: [] });
+    return plan;
   }
   for (const t of tests) if (affected.has(t) || [...keywords].some((k) => nameMatches(t, k))) integration.add(t);
   for (const s of specs) if (affected.has(s) || [...keywords].some((k) => specMatches(s, k))) e2eFiles.add(s);

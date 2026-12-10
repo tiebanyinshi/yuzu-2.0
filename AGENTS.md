@@ -1,6 +1,6 @@
 # AGENTS.md · 协作约定（开发 AI 与独立验收 AI 共用）
 
-柚子 yuzu 由多个 AI 协作，分工以 `docs/ROADMAP.md` 第 7 节为准：Claude 主线开发会话（主线 PR 在 CI 全绿后自己合并；审查 2026-12-10 起暂停，见「Review guidelines」）、小程序线 Gemini（另读 [`GEMINI.md`](GEMINI.md)）、员工小程序线、前端线、Claude 测试会话（独立演示库预检、自动化回归、演示数据）、Codex（部署、巡检、真机验收），店主做经营决策。各条线的目录、PR、报告格式、合并顺序与评论约定见 [`docs/COLLAB.md`](docs/COLLAB.md)。本文件只写所有环境通用的约定；本机路径、端口、账号密码放在各自的本地配置里，不进仓库。
+柚子 yuzu 由多个 AI 协作，分工以 `docs/ROADMAP.md` 第 7 节为准：Claude 主线开发会话（主线 PR 在 CI 全绿后自己合并；审查 2026-12-10 起暂停，见「Review guidelines」）、小程序线 Gemini（另读 [`GEMINI.md`](GEMINI.md)）、员工小程序线、前端线、Claude 测试会话（独立演示库预检、自动化回归、演示数据）、本机运维 Claude（2026-12-10 起接管原 Codex 与 Antigravity 的本机工作：统筹巡检、正式标签验收与【bug修复线】、demo / shadow / prod 部署、PR 审查兜底），店主做经营决策。各条线的目录、PR、报告格式、合并顺序与评论约定见 [`docs/COLLAB.md`](docs/COLLAB.md)。本文件只写所有环境通用的约定；本机路径、端口、账号密码放在各自的本地配置里，不进仓库。
 
 ## 阶段与门禁
 
@@ -48,7 +48,7 @@
 - 高风险：`src/server/migrations/`、`src/server/modules/wallet*.ts`、`src/server/modules/frontdesk/**`、`src/server/modules/shifts.ts`、`src/server/modules/settlement.ts`、`src/server/auth/**`、`src/server/lib/idempotency.ts`、`src/server/lib/fences.ts`、`src/shared/permissions.ts`、`src/shared/money.ts`、`src/shared/deduction.ts`、`scripts/*.sh`、`.github/workflows/**`
 - 禁改：`miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`、`src/client/public/concierge/ocr/`
 
-写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前本地只跑秒级、快测和这次新写的用例，推送后在后台跑 `npm run verify`（不等它、不拦提交，店主 2026-12-05），整条门禁与浏览器全量交给 CI，改到高风险的文件也一样（店主 2026-12-03，`docs/TESTING.md` 第 4 节）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（Codex）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
+写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前本地只跑秒级、快测和这次新写的用例，推送后在后台跑 `npm run verify`（不等它、不拦提交，店主 2026-12-05），整条门禁与浏览器全量交给 CI，改到高风险的文件也一样（店主 2026-12-03，`docs/TESTING.md` 第 4 节）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（暂停中，见「Review guidelines」第一条）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
 
 演示库准备、自检、迁移风险检查等其余命令在 [`docs/COMMANDS.md`](docs/COMMANDS.md)；演示数据的固定预期结果在 `src/server/demo/*-expected.json`。
 
@@ -78,9 +78,9 @@
 
 ## Review guidelines
 
-Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03）。档位、名额、提交前验证、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
+审查照这一节（原由 Codex 审，2026-12-10 起 Codex 退役，见下第一条）；开发侧不另开子代理自审（店主 2026-12-03）。档位、名额、提交前验证、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
 
-- **审查暂停（店主 2026-12-10：审查额度用完，另行通知前按此执行）**：所有线都不申请 Codex / Antigravity 审查（不发 `@codex review`、`@agy review`），也不等审查结果；合并只看 CI——最后一个提交上非草稿的「CI 结论」全绿就合并，高风险目录的改动也一样（PR 上本来就是全量）。合并前已经报出来的 P0/P1 照旧先修或写明理由；PR 说明的「测试」一节写一句「审查暂停，未审」，不写通过。下面几条与别处写的「审查没有未决项」「名额」「复审」「独立审查」等恢复后再用；恢复时删掉这一条，并把 `scripts/review-budget.mjs` 的 `REVIEW_PAUSE` 改回 `null`。
+- **审查暂停（店主 2026-12-10：审查额度用完，另行通知前按此执行）**：所有线都不申请审查（Codex、Antigravity 2026-12-10 起退役，不发 `@codex review`、`@agy review`；本机运维 Claude 兜底看 PR，报的 P0/P1 照本条处理），也不等审查结果；合并只看 CI——最后一个提交上非草稿的「CI 结论」全绿就合并，高风险目录的改动也一样（PR 上本来就是全量）。合并前已经报出来的 P0/P1 照旧先修或写明理由；PR 说明的「测试」一节写一句「审查暂停，未审」，不写通过。下面几条与别处写的「审查没有未决项」「名额」「复审」「独立审查」等恢复后再用；恢复时删掉这一条，并把 `scripts/review-budget.mjs` 的 `REVIEW_PAUSE` 改回 `null`。
 - 每个 PR 的 Codex 审查（含开 PR 时那一次）按档位最多 1 / 2 / 3 轮（快审 / 标准 / 深审），**硬上限 3**；新提交、转草稿、重开都不清零。PR 上的「审查名额」评论写明档位与剩余；复审由作者照它申请，用完不再申请。
 - 先看这次改动命中的可靠性清单（PR 上「审查名额」评论的后半段；自己算：`node scripts/reliability.mjs --base <基线> --head <SHA>`），优先核对这几条；报不报照旧只看够不够 P0/P1。
 - 只报 P0/P1：账错、串单、越权、数据丢失、重复扣款、违反本文件红线与开发约定（引原文）、编译或类型错误、必错的逻辑。每条写文件与行号、类别、同类还可能在哪。不报风格、lint 能查的、主观建议、没改到的行。
@@ -90,8 +90,8 @@ Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03
 
 细则（每条线能改哪些目录、报告第一行、发错 PR 怎么转、合并顺序、版本标签补打）在 [`docs/COLLAB.md`](docs/COLLAB.md)；这里是每次都要守的：
 
-- Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*`，Codex 本机实测复现的小缺陷修复只在 `codex/bugfix/*`；AI 不打标签。业务代码只由开发会话改，按线归目录（`bug修复线` 例外，范围、避冲突与并发上限见 `docs/COLLAB.md` 第 4 节，不改版本号、不碰资金/迁移）；测试会话只改测试、演示数据与测试文档。每个开发会话同时只开一个 PR，标题以【主线】/【小程序线】等开头、带同名标签；`bug修复线` 同时最多 2 个开放 PR。
-- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），交给**合并列车**带进 `main`（**审查暂停期间只看 CI**，见「Review guidelines」第一条）：`node scripts/merge-pr.mjs <PR 号>` 给 PR 加「上车」标签，列车在最新 `main` 上替这一班 PR 合好、跑一次全量、通过了才到站并打版本标签（店主 2026-12-10，`docs/MERGE_FLOW.md` 第 3.2 节）。**落后 `main` 不用再合 `main`**（列车留言说有冲突时才合）；上车以后不再推提交；到站或被请下车都看 PR 上的留言。改到 `.github/workflows/` 的 PR 与列车停用时 `--direct` 直接合并（不落后 `main` 才合）。`main` 的全量过不了时先修 `main`（修它的 PR 加「插队」），别的 PR 先不上车。`bug修复线` PR 由 Codex 在 CI 与审查均无未决项后自己上车（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并（加「上车」标签，或照旧点合并）。
+- Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*`，本机运维 Claude 实测复现的小缺陷修复只在 `codex/bugfix/*`（前缀沿用，不改）；AI 不打标签。业务代码只由开发会话改，按线归目录（`bug修复线` 例外，范围、避冲突与并发上限见 `docs/COLLAB.md` 第 4 节，不改版本号、不碰资金/迁移）；测试会话只改测试、演示数据与测试文档。每个开发会话同时只开一个 PR，标题以【主线】/【小程序线】等开头、带同名标签；`bug修复线` 同时最多 2 个开放 PR。
+- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、审查报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），交给**合并列车**带进 `main`（**审查暂停期间只看 CI**，见「Review guidelines」第一条）：`node scripts/merge-pr.mjs <PR 号>` 给 PR 加「上车」标签，列车在最新 `main` 上替这一班 PR 合好、跑一次全量、通过了才到站并打版本标签（店主 2026-12-10，`docs/MERGE_FLOW.md` 第 3.2 节）。**落后 `main` 不用再合 `main`**（列车留言说有冲突时才合）；上车以后不再推提交；到站或被请下车都看 PR 上的留言。改到 `.github/workflows/` 的 PR 与列车停用时 `--direct` 直接合并（不落后 `main` 才合）。`main` 的全量过不了时先修 `main`（修它的 PR 加「插队」），别的 PR 先不上车。`bug修复线` PR 由本机运维 Claude 在 CI 与审查均无未决项后自己上车（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并（加「上车」标签，或照旧点合并）。
 - **需求做完就收尾（店主 2026-12-10）**：会话交代的需求全部合进 `main` 以后，不再重开分支、不建新的草稿 PR；确认 PR 已关、分支已删，做完收尾清单（飞书合并记录、留下的事开 Issue、自己弄红的 `main` 先修好），归档自己的会话（`docs/COLLAB.md` 第 5 节）。开发中：草稿 PR 只跑「草稿快检」（静态检查 + 核心回归），做完后先改成待审（`Ready for review`）自动跑完整 CI 与 Codex 审查，**合并前必须确认非草稿的 CI 结论（「按改动挑选」或「全量」）全绿**（店主 2026-12-06）。发版记录写进自己的 PR、合并前写完（`docs/releases/README.md`，不另开 PR），合并后在飞书「主线合并记录」追加一条。
 - **版本号合并后自动递增（店主 2026-12-06）**：日常 PR **不再**手动改 `package.json` 与 `package-lock.json` 的版本号（避免多分支撞号顺延重跑 CI）；`main` 全量 CI 通过后由 `.github/workflows/release-tag.yml` 自动递增末位版本号并原子打 `vX.Y.Z` 标签（纯文档/发版记录/小程序包/纯测试与 CI 不递增；升大/中版本如 `8.4.0` 时才在 PR 内 `npm version`）。部署只用 `main` 上的版本标签或完整 SHA（`./scripts/update.sh <标签或 SHA>`），不部署开发分支或未合并的 PR。
 - 提交信息写清阶段与内容，不写具体模型版本号。评论开头写身份（【主线·开发】【主线·测试】【小程序线·开发】【小程序线·测试】），验收 / 复审评论写明测试 SHA、验证范围与环境、未测项（环境缺失记「受阻未测」，不记通过）、问题清单（P1 / P2，附复现步骤与位置）；账错、串单、越权、数据丢失、重复扣款或破坏旧模块自检为阻断项。

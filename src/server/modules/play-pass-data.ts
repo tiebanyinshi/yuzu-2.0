@@ -5,6 +5,8 @@
 //   · 规则生效：开着、有畅玩券项目（规则里选的，或价目表「畅玩卷」那一项）且价大于 0；不生效时什么都不做，娱乐照价收。
 //   · 随门票结（WQ5、WQ6、WQ16）：选了票种的客人，休闲娱乐里「免费」的那几类结束时挂的几行、新生乐园门票那一行，记原价、同一笔里自动折成 0
 //     （自动折扣规则 play_pass、档 auto，与餐厅入口的「随门票结」同一个做法）；结账时按每张票有没有畅玩券定另收什么。
+//   · 已随门票结、结账时规则不生效了（关了开关，「畅玩卷」停用 / 改名 / 改分类 / 价改成 0，重新导入认不出那一项，2026-12-11）：
+//     那几行照价收（随票娱乐费），不能因为读不到就当没有（原来会把它们全免掉）。新生乐园门票那一项换了、停了也照样认已折成 0 的那几行。
 
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { DEFAULT_PLAY_PASS_RULES, type PlayPassRules } from '@shared/play-pass';
@@ -100,20 +102,24 @@ export async function zeroForPlayPass(
   return n;
 }
 
-/** 每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（按时间分到每张票）；规则不生效时为空 */
-export type PlayActivity = Pick<PickPlayPass, 'leisure' | 'parks' | 'manual'>;
+/**
+ * 每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（按时间分到每张票）。
+ * 规则不生效时只放已随门票结（折成 0）的那几行、off 为 true：结账照价收（随票娱乐费）；一行都没有的客人不放
+ */
+export type PlayActivity = Pick<PickPlayPass, 'leisure' | 'parks' | 'manual' | 'off'>;
 
 export async function loadPlayActivity(db: Db, cfg: PlayPassConfig, visitIds: number[]): Promise<Map<number, PlayActivity>> {
   const out = new Map<number, PlayActivity>();
-  if (!cfg.active || visitIds.length === 0) return out;
+  if (visitIds.length === 0) return out;
   const of = (id: number) => {
     let a = out.get(id);
-    if (!a) out.set(id, (a = { leisure: [], parks: [], manual: [] }));
+    if (!a) out.set(id, (a = { leisure: [], parks: [], manual: [], ...(cfg.active ? {} : { off: true }) }));
     return a as { leisure: PlayActivity['leisure'][number][]; parks: PlayActivity['parks'][number][]; manual: PlayActivity['manual'][number][] };
   };
-  // 随门票结的几行（自动折扣 play_pass 还在的）：娱乐按开台的时间（WQ14），新生乐园门票按挂上的时间
-  const zeroed = await db<{ visitId: number; amount: number; postedAt: Date; openedAt: Date | null; businessType: string | null; itemId: number | null }[]>`
-    SELECT v.id AS visit_id, d.list_amount AS amount, l.posted_at, su.opened_at, sp.business_type, l.item_id
+  // 随门票结的几行（自动折扣 play_pass 还在的）：娱乐按开台的时间（WQ14），新生乐园门票按挂上的时间。
+  // 规则开没开都读：折成 0 的那几行结账时一定要有个去处（规则生效按每张票定畅玩券，不生效照价收）
+  const zeroed = await db<{ visitId: number; amount: number; postedAt: Date; openedAt: Date | null; businessType: string | null; name: string }[]>`
+    SELECT v.id AS visit_id, d.list_amount AS amount, l.posted_at, su.opened_at, sp.business_type, l.name
     FROM visits v
     JOIN bill_lines l ON l.bill_id = v.bill_id AND l.status = 'active'
     JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'play_pass'
@@ -124,11 +130,13 @@ export async function loadPlayActivity(db: Db, cfg: PlayPassConfig, visitIds: nu
     ORDER BY l.posted_at, l.id`;
   for (const r of zeroed) {
     const a = of(Number(r.visitId));
-    if (r.openedAt) a.leisure.push({ at: new Date(r.openedAt), amount: Number(r.amount), type: r.businessType || '休闲娱乐' });
-    else if (cfg.parkItem && Number(r.itemId) === cfg.parkItem.id) a.parks.push({ at: new Date(r.postedAt) });
+    // 不是开台挂的那几行只有录新生乐园门票会折成 0（frontdesk/bills.ts）：后来换了、停了那一项也照样算录过
+    if (!cfg.active) a.leisure.push({ at: new Date(r.openedAt ?? r.postedAt), amount: Number(r.amount), type: r.openedAt ? r.businessType || '休闲娱乐' : r.name });
+    else if (r.openedAt) a.leisure.push({ at: new Date(r.openedAt), amount: Number(r.amount), type: r.businessType || '休闲娱乐' });
+    else a.parks.push({ at: new Date(r.postedAt) });
   }
-  // 单独卖的畅玩卷（照价收的那一行，WQ15：管它所在的那张票）
-  if (cfg.passItem) {
+  // 单独卖的畅玩卷（照价收的那一行，WQ15：管它所在的那张票）；规则不生效时那一行照价收、不再管别的
+  if (cfg.active && cfg.passItem) {
     const sold = await db<{ visitId: number; postedAt: Date; quantity: number }[]>`
       SELECT v.id AS visit_id, l.posted_at, l.quantity FROM visits v JOIN bill_lines l ON l.bill_id = v.bill_id
       WHERE v.id IN ${db(visitIds)} AND l.status = 'active' AND l.item_id = ${cfg.passItem.id}

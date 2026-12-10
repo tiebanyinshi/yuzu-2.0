@@ -282,3 +282,41 @@ describe('统计', () => {
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/admin/play-pass/stats?from=${day}&to=${day}`)).status).toBe(403);
   });
 });
+
+// 2026-12-11 运维报的 P1（play-pass-zeroed-leisure-lost-when-rule-inactive-at-checkout）：规则开着时随门票结（折成 0）的那几行，
+// 结账时规则不生效了（关开关、「畅玩卷」停用 / 改名 / 价改成 0、重新导入认不出）或新生乐园门票那一项换了，原来读不到就当没有、全免。
+describe('已随门票结、结账前规则变了', () => {
+  it('关掉规则：已折成 0 的网吧 39、新生乐园门票 50 照价收进随票娱乐费（门票 168 + 89），不收畅玩券；核对与入账一个数', async () => {
+    await putRules({});
+    const g = await enterAt(clock(9), type['12小时浴票']!);
+    await play(g, 'NB01', clock(9), clock(11));
+    const park = await api(ctx.app, ctx.clerk, 'POST', '/api/leisure/park-tickets', { clientKey: randomUUID(), tagCode: g.tagCode });
+    expect(park.status, JSON.stringify(park.body)).toBe(200);
+    expect((await linesOf(g.id)).filter((l) => l.rule === 'play_pass').map((l) => l.final)).toEqual([0, 0]);
+
+    expect(await putRules({ enabled: false })).toMatchObject({ active: false });
+    const { preview, checkout: c } = await settle(g.id, clock(16));
+    const t = preview.visits[0]!.ticket!;
+    expect(t).toMatchObject({ typeId: type['12小时浴票'], amount: 16800 });
+    expect(t.pick).toMatchObject({ leisureAmount: 3900 + 5000 });
+    expect(t.pick!.cards[0]).not.toHaveProperty('pass');
+    expect(preview.visits[0]!.amount - (preview.visits[0]!.lineDiscount ?? 0)).toBe(16800 + 3900 + 5000);
+    expect(c.status).toBe('completed');
+    const lines = await linesOf(g.id);
+    expect(lines.find((l) => l.chargeKind === 'leisure_extra')).toMatchObject({ name: '随票娱乐费 · 网吧、新生乐园门票', amount: 8900, status: 'active', final: null });
+    expect(lines.find((l) => l.ticketTypeId !== null)!.name).not.toContain('畅玩券');
+    await checks();
+    await putRules({});
+  });
+
+  it('规则开着、新生乐园门票那一项后来不设了：录过的那张票照样收一张畅玩券', async () => {
+    const g = await enterAt(clock(9), type['12小时浴票']!);
+    const park = await api(ctx.app, ctx.clerk, 'POST', '/api/leisure/park-tickets', { clientKey: randomUUID(), tagCode: g.tagCode });
+    expect(park.status, JSON.stringify(park.body)).toBe(200);
+    expect(await putRules({ parkItemId: null })).toMatchObject({ active: true, parkItem: null });
+    const t = (await previewCheckout(deps, [g.id], clock(16))).visits[0]!.ticket!;
+    expect(t).toMatchObject({ typeId: type['12小时浴票'], amount: 16800 + 9900 });
+    expect(t.pick).toMatchObject({ leisureAmount: 0, cards: [{ pass: { source: 'park', amount: 9900 } }] });
+    await putRules({});
+  });
+});

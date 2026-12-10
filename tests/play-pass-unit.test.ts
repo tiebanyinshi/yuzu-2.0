@@ -197,6 +197,54 @@ describe('畅玩券跟着门票、一张票一张（WQ4–WQ6、WQ15）', () => 
     expect(p).toMatchObject({ typeId: 1, amount: 16800, leisureAmount: 0 });
     expect(p.cards[0]).not.toHaveProperty('pass');
   });
+
+  // 2026-12-11 运维报的 P1：规则开着时随门票结（折成 0）的那几行，结账时规则不生效了（关开关、「畅玩卷」停用 / 价改成 0……）
+  // 原来读不到就当没有，娱乐全免；现在照价收进随票娱乐费（docs/PLAY_PASS.md「规则不生效时娱乐照价收」）
+  describe('已随门票结、结账时规则不生效了（off）：照价收', () => {
+    const off = (items: { at: string; amount: number; type?: string }[]): PickPlayPass => ({
+      ...play({ price: 0, autoSwap: false }),
+      off: true,
+      leisure: items.map((l) => leisure(l.at, l.amount, l.type)),
+    });
+
+    it('12 小时票、网吧 39：门票 168 + 随票娱乐费 39，不收畅玩券', () => {
+      const p = pick({ checkedInAt: sh('2026-12-10T09:00:00'), end: sh('2026-12-10T16:00:00'), playPass: off([{ at: '2026-12-10T09:00:00', amount: 3900 }]) });
+      expect(p).toMatchObject({ typeId: 1, amount: 16800 + 3900, ticketAmount: 16800, leisureAmount: 3900 });
+      expect(p.cards[0]).not.toHaveProperty('pass');
+      expect(p.cards[0]!.leisure).toEqual({ amount: 3900, charged: 3900, types: ['网吧'] });
+      expect(p.reason).toContain('畅玩券规则现在不生效，已随门票结的 ¥39.00 照价收随票娱乐费');
+    });
+
+    it('超过券价也不自动换、录过新生乐园门票的照价收那一张；名字写上', () => {
+      const p = pick({
+        checkedInAt: sh('2026-12-10T09:00:00'),
+        end: sh('2026-12-10T17:00:00'),
+        playPass: off([
+          { at: '2026-12-10T09:00:00', amount: 11860 },
+          { at: '2026-12-10T15:00:00', amount: 5000, type: '新生乐园门票' },
+        ]),
+      });
+      expect(p).toMatchObject({ amount: 16800 + 16860, ticketAmount: 16800, leisureAmount: 16860 });
+      expect(passCharged(p.cards)).toBe(false);
+      expect(leisureExtraLineName(p.cards)).toBe('随票娱乐费 · 网吧、新生乐园门票');
+    });
+
+    it('套餐 6 小时内也照价收（规则不生效时套餐不含娱乐）；每张票各收各的', () => {
+      const six = pick({ booked: SIX, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T14:00:00'), playPass: off([{ at: '2026-12-10T11:00:00', amount: 3900 }]) });
+      expect(six).toMatchObject({ typeId: 3, amount: 16800 + 3900, leisureAmount: 3900 });
+      const two = pick({
+        booked: H24,
+        checkedInAt: sh('2026-12-10T10:00:00'),
+        end: sh('2026-12-11T20:00:00'),
+        playPass: off([
+          { at: '2026-12-10T11:00:00', amount: 3900 },
+          { at: '2026-12-11T15:00:00', amount: 1990 },
+        ]),
+      });
+      expect(two.cards.map((c) => c.leisure?.charged)).toEqual([3900, 1990]);
+      expect(two.leisureAmount).toBe(5890);
+    });
+  });
 });
 
 describe('页面、小票上的另收几行', () => {

@@ -207,6 +207,17 @@ export const RELIABILITY = [
       '应收、折扣、预付、押金、分账：页面显示的、预结单打印的、服务端入账的是同一个算法（共用 `src/shared/` 里的函数，不各写一份）；分给每个成员的加起来等于总额；预付、押金只抵一次。跑 `tests/cashier-characterization.test.ts`（结账金额特征化用例，金额变了要说得出为什么）与 `tests/checkout.test.ts`。',
     source: 'Codex 审查 #196（团队预付没从应收里扣）、#169（F3 折扣、通用券的金额对不上）、#174（没挂账的房费没进成员离场分账）；docs/CASHIER_RESCUE.md',
   },
+  {
+    id: 'R39',
+    title: '挂账时折成 0、结账时再定收不收的行',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/\binsertAutoDiscount\(|\bloadPlayActivity\(|\bloadPlayPass\(|\bloadTicketPick\(/],
+    check:
+      '挂账时按当时的规则记原价、自动折成 0（`insertAutoDiscount`，随门票结的娱乐与新生乐园门票、随门票结的餐），结账时再定收不收的：结账读那几行**不以此刻规则生效为前提**——关了开关、项目停用 / 改名 / 改分类 / 价改成 0、重新导入认不出那一项、后台换了项目，那几行照样要有去处（照价收，或按已记的定），不能读不到就当没有（等于全免、不封顶，自检账内自洽不会报）。照 `play-pass-data.ts` 的 `loadPlayActivity`：规则不生效时只读已折成 0 的那几行、带 `off` 照价收进随票娱乐费。用例要有「挂账以后改规则再结账」的一条（`tests/play-pass.test.ts`「已随门票结、结账前规则变了」）。',
+    source: 'docs/VERIFICATION.md 第 6 节（v8.4.82 本机运维验收：关掉畅玩券开关后结账，已随门票结的娱乐费全部免收）',
+  },
 
   // ───────────── 页面 ─────────────
   {
