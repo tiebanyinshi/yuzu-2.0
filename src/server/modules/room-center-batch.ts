@@ -8,6 +8,8 @@
 //   之后只插入登记单、房间事件与审计。
 // 操作编号：整批一个（挂账一类 bill_post，指向第一行的来访），最后写下（写之前核对「确认作废」，作废先登记的整批回滚）；
 // 每一行的挂账用由它算出来的固定编号（derivedKey），原样重提得到同一个结果。
+// 店主 2026-12-10：轮钟此刻没有空闲、做得了的技师时不拦，那一行先开房候排（awaitTech，与单间登记的候排同一条路 registerAwaiting：
+// 不挂账、不派钟，房间进「待排钟」，钟房补排技师后卡片上写技师）；候排的行稍后上钟、排在最后做（不拿技师队列）。
 
 import { z } from 'zod';
 import { PRICE_TIERS } from '@shared/catalog';
@@ -21,7 +23,7 @@ import { AppError, badRequest } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { businessDate, derivedKey, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
-import { finishRegister, openRooms, prepareRegister, RegisterInput, type RegisterPlan } from './room-center-ops';
+import { finishRegister, openRooms, prepareRegister, RegisterInput, registerAwaiting, type RegisterPlan } from './room-center-ops';
 
 const BatchRow = z.object({
   tagCode: z.string('请填写手牌号'),
@@ -29,8 +31,11 @@ const BatchRow = z.object({
   itemId: z.number('请选择项目').int().positive('请选择项目'),
   tier: z.enum(PRICE_TIERS, '档次不正确').optional(),
   quantity: z.number('请填写钟数').int('钟数要是整数').min(1, '钟数至少为 1').max(9, '一次最多 9 个钟').default(1),
-  technicianId: z.number('请选择技师').int().positive('请选择技师'),
+  /** 候排的行不带 */
+  technicianId: z.number('请选择技师').int().positive('请选择技师').optional(),
   callType: z.enum(CALL_TYPES, '上钟方式应为点钟或轮钟'),
+  /** 店主 2026-12-10：轮钟没人空时先开房候排（钟房补排技师）；不带时与以前的请求一样（摘要不变） */
+  awaitTech: z.boolean().optional(),
   overnight: z.boolean().default(false),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
   expectedTotal: positiveCents('这一行的合计'),
@@ -74,7 +79,8 @@ async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row
           ...rest,
           clientKey: key,
           sellerNo: batch.sellerNo,
-          start: batch.start,
+          // 候排的补排技师、技师到房以后才开始（与单间登记的候排一样），这一批「现在开始」也不例外
+          start: rest.awaitTech ? 'later' : batch.start,
         });
         return { spaceId, input, key, requestHash: hashRequest({ op: 'room_batch_row', batch: batch.clientKey, row: i, spaceId, ...rest }) };
       }),
@@ -84,11 +90,12 @@ async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row
 }
 
 /**
- * 派的先后：点钟的行先、轮钟的行后（各按行的先后），点名的技师不会先被轮钟派走；页面照同样的先后算轮钟派给谁。
+ * 派的先后：点钟的行先、轮钟的行后、候排的最后（各按行的先后），点名的技师不会先被轮钟派走；页面照同样的先后算轮钟派给谁。
  * 同一间房先派的那一行开房，后派的按同房加人——不按行的先后：轮钟的行写在点钟的前面时，是点钟的那一行先进房
  */
+const dispatchRank = (r: Row) => (r.input.awaitTech ? 2 : r.input.callType === 'rotation' ? 1 : 0);
 function dispatchOrder(rows: Row[]): number[] {
-  const order = [...rows.keys()].sort((x, y) => Number(rows[x]!.input.callType === 'rotation') - Number(rows[y]!.input.callType === 'rotation') || x - y);
+  const order = [...rows.keys()].sort((x, y) => dispatchRank(rows[x]!) - dispatchRank(rows[y]!) || x - y);
   const entered = new Set<number>();
   for (const i of order) {
     const r = rows[i]!;
@@ -133,17 +140,29 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
     );
     const billIds = [...new Set([...visits.values()].map((v) => Number(v.billId)))].sort((a, b) => a - b);
     await tx`SELECT id FROM bills WHERE id IN ${tx(billIds)} ORDER BY id FOR UPDATE`;
-    // 按派的先后（dispatchOrder）：轮钟按此刻的排位派给空闲的（页面照同样的先后算好给人核对）
+    // 按派的先后（dispatchOrder）：轮钟按此刻的排位派给空闲的（页面照同样的先后算好给人核对）；候排的只开房、写登记单
     for (const i of order) {
       const r = rows[i]!;
-      await atRow(i, () => finishRegister(tx, deps, plans[i]!, { key: r.key, requestHash: r.requestHash, at, today, ctx }));
+      const p = plans[i]!;
+      await atRow(i, () =>
+        r.input.awaitTech
+          ? registerAwaiting(tx, { input: p.input, key: r.key, requestHash: r.requestHash, x: p.x, spaceId: p.spaceId, visitId: p.visitId, seller: p.seller, at, today, ctx })
+          : finishRegister(tx, deps, p, { key: r.key, requestHash: r.requestHash, at, today, ctx }),
+      );
     }
     await saveKey(tx, key, 'bill_post', requestHash, plans[0]!.visitId, ctx.actor.id);
     const detail = {
       count: plans.length,
       seller: `${plans[0]!.seller.no} ${plans[0]!.seller.name}`,
       start: batch.start,
-      rows: plans.map((p, i) => ({ row: i + 1, room: p.x.label, tag: p.input.tagCode, itemId: p.input.itemId, technicianId: p.input.technicianId, callType: p.input.callType })),
+      rows: plans.map((p, i) => ({
+        row: i + 1,
+        room: p.x.label,
+        tag: p.input.tagCode,
+        itemId: p.input.itemId,
+        ...(p.input.awaitTech ? { awaitTech: true } : { technicianId: p.input.technicianId }),
+        callType: p.input.callType,
+      })),
     };
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_batch_register', targetType: 'space', targetId: plans[0]!.spaceId, detail, ip: ctx.ip, businessDate: today });
     return plans[0]!.visitId;
