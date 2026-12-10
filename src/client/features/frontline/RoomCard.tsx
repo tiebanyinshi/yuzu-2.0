@@ -178,7 +178,7 @@ function CardFoot({ room, now, hint }: { room: Room; now: number; hint: string |
     const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
     if (room.amount === null && estimate === null) return null;
     return (
-      <span className="flex items-baseline gap-1 text-[12px] text-ink-3" data-testid="rc-amount">
+      <span className="flex items-baseline gap-1 text-[12px] whitespace-nowrap text-ink-3" data-testid="rc-amount">
         {room.amount === null ? '按现在约' : room.hotel ? '房费' : null}
         <Money cents={room.amount ?? estimate ?? 0} className="text-[17px] font-bold text-ink" />
       </span>
@@ -288,11 +288,12 @@ export function RoomCard({
             <CardFoot room={room} now={now} hint={hint} />
           </span>
         ) : (
-          <span className="mt-auto flex items-end justify-between gap-2 pt-1">
-            <span className="min-w-0">
+          // 「房费」「按现在约」不折字；金额长、一行放不下时房态换到下一行，照样靠右
+          <span className="mt-auto flex flex-wrap items-end gap-x-2 gap-y-1 pt-1">
+            <span className="max-w-full min-w-0">
               <CardFoot room={room} now={now} hint={hint} />
             </span>
-            <StatusChip status={room.status} compact />
+            <StatusChip status={room.status} compact className="ml-auto" />
           </span>
         )}
       </button>
