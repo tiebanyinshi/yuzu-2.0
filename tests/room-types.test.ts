@@ -54,6 +54,23 @@ describe('房型台账：模版与预览', () => {
     expect(denied.status).toBe(403);
   });
 
+  it('台位不归房型（店主 2026-12-10：一种业态只能是房间或台位）：文件里有台位的房号，那一行报问题', async () => {
+    const floor = (await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE code = 'L3'`)[0]!.id;
+    await ctx.sql`
+      INSERT INTO spaces (code, floor_id, business_type, capacity, display_name)
+      VALUES ('T398', ${floor}, '台球', 1, '台球 98'), ('T399', ${floor}, '台球', 1, '台球 99')`;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-categories/table-types', { types: ['台球'] })).status).toBe(200);
+    try {
+      const csv = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注,其他备注', '台球房,2间,,,娱乐,,"T398—T399（2间）",'].join('\r\n');
+      const r = await preview({ fileName: 'rt.csv', csv });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body.issues).toEqual([{ row: 2, message: expect.stringContaining('T398、T399 是台位') }]);
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-categories/table-types', { types: [] })).status).toBe(200);
+      await ctx.sql`UPDATE spaces SET active = false WHERE code IN ('T398', 'T399')`;
+    }
+  });
+
   it('已有的房间：同房型「已有」、别的房型「换房型」；导出成新模版再预览，房号不丢不重、都是「已有」', async () => {
     const floor = (await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE code = 'L3'`)[0]!.id;
     await ctx.sql`
