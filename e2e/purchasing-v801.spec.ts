@@ -46,9 +46,13 @@ test.describe('8.0.1 采购组整改的新页面', () => {
     await expect(page).toHaveURL(/\/erp\/settings$/);
     await expect(page.getByTestId('erp-module-switches')).toHaveCount(0);
     await expect(page.getByTestId('purchase-rules')).toBeVisible();
-    await page.getByTestId('subnav-purchase').click();
-    await expect(page).toHaveURL(/\/erp\/settings\/purchase$/);
+    await page.goto('/erp/settings/modules');
+    await expect(page).toHaveURL(/\/erp\/settings$/);
     await expect(page.getByTestId('purchase-rules')).toBeVisible();
+    // 采购规则是第一个页签，点它地址就是 /erp/settings（components/SubNav：第一个页签的地址是 base）
+    await page.getByTestId('subnav-purchase').click();
+    await expect(page).toHaveURL(/\/erp\/settings$/);
+    await expect(page.getByTestId('subnav-purchase')).toHaveAttribute('aria-current', 'page');
   });
 
   test('集采导入：下载模板、选文件、预览、导入，合成已通过的需求单，进待转采购单', async ({ page }) => {

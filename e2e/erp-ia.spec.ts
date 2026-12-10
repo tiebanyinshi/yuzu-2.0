@@ -52,11 +52,17 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page.getByTestId('purchase-rules')).toBeVisible();
     await expect(page.getByTestId('erp-nav-settings')).toHaveClass(/nav-on/);
 
-    await page.getByTestId('subnav-purchase').click();
-    await expect(page).toHaveURL(/\/erp\/settings\/purchase$/);
-    await expect(page.getByTestId('purchase-rules')).toBeVisible();
+    // 采购规则成了第一个页签，它的地址就是 /erp/settings（components/SubNav：第一个页签的地址是 base）；
+    // 「页签写进地址、刷新还在」改用第二个页签核对
+    await page.getByTestId('subnav-inventory').click();
+    await expect(page).toHaveURL(/\/erp\/settings\/inventory$/);
+    await expect(page.getByLabel('每月盘点日')).toBeVisible();
     await page.reload();
-    await expect(page.getByTestId('purchase-rules')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByLabel('每月盘点日')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('subnav-inventory')).toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('subnav-purchase').click();
+    await expect(page).toHaveURL(/\/erp\/settings$/);
+    await expect(page.getByTestId('purchase-rules')).toBeVisible();
     await expect(page.getByTestId('subnav-purchase')).toHaveAttribute('aria-current', 'page');
 
     await page.getByTestId('subnav-approvals').click();

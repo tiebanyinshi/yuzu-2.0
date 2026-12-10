@@ -154,7 +154,8 @@ test.describe('采购商城', () => {
     await page.request.put(`/api/erp/shop/materials/${id}/images`, { data: { imageIds: [], expectedImageIds: item!.material.imageIds, clientKey: crypto.randomUUID() } });
     // 旧地址跳到物料档案
     await page.goto('/erp/shop/materials');
-    await expect(page).toHaveURL(/\/inventory\/master$/);
+    // 物料档案 2026-12-09 挪进「信息管理」（需求 4），是那里的第一个页签
+    await expect(page).toHaveURL(/\/erp\/info$/);
     await page.getByLabel('搜索物料档案').fill(item!.material.code);
     await page.getByText(item!.material.name, { exact: true }).first().click();
     const box = page.getByTestId('shop-mat-images');
