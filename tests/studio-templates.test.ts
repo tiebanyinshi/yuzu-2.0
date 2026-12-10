@@ -152,7 +152,7 @@ describe('卡片模板：格式与核对', () => {
     expect(bad({ cover: { photo: { extra: 1 } } })).toBe(true); // 多写的键被去掉（与别处的格式一样）
   });
 
-  it('核对拦下：没有的版式、块，藏菜名价格，文字加圆角，竖排小标题改宽、文字改高，原样一档写下沿，上下沿一起写', () => {
+  it('核对拦下：没有的版式、块，藏菜名价格，文字加圆角，竖排小标题只改宽（不等比）、文字改高，原样一档写下沿，上下沿一起写', () => {
     const d = { ...doc0(), templates: {} } as StudioDoc;
     const t = d.templates!;
     t.nope = { photo: {} };
@@ -167,7 +167,8 @@ describe('卡片模板：格式与核对', () => {
         expect.stringContaining('不能藏起来'),
         expect.stringContaining('没有圆角这一项'),
         expect.stringContaining('原样一档没有「下沿」这一项'),
-        expect.stringContaining('竖排小标题」不能改宽'),
+        // 8.4.x 起竖排小标题能整块等比缩放（需求 3(6)），只改宽、不跟着改高是不按比例
+        expect.stringContaining('竖排小标题」只能等比缩放'),
         expect.stringContaining('第 1 道」不能改高'),
         expect.stringContaining('上沿、下沿只能定一个'),
         expect.stringContaining('第 1 道的文字」没有「下沿」这一项'),
