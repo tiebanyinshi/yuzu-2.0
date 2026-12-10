@@ -47,7 +47,7 @@ export function PrepItemsCard() {
   const [drafts, setDrafts] = useState<Record<number, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | 'new' | 'presets' | null>(null);
-  const editable = can('catalog.manage');
+  const editable = can('catalog.manage') || can('dining.settings');
   if (!q.data) return <Skeleton className="h-32" />;
   const items = q.data;
   const missing = PREP_PRESETS.filter((p) => !items.some((i) => i.active && i.name === p.name));

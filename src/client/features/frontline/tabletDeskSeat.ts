@@ -217,7 +217,7 @@ export async function seatFlow(c: SeatCtx, preset: { table: string | null; tags:
       if (closed.length)
         return c.say(
           `${table} 开不了台：现在不是供餐时间`,
-          `手牌 ${closed.map((p) => p.tagCode).join('、')} 今天还没登记进餐，这会儿也登记不了（餐段在后台「餐饮规则」里设）；今天登记过的照常能开`,
+          `手牌 ${closed.map((p) => p.tagCode).join('、')} 今天还没登记进餐，这会儿也登记不了（餐段在后台「餐饮 → 餐饮设置」里设）；今天登记过的照常能开`,
           null,
           'error',
         );

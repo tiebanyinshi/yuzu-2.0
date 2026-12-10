@@ -8,7 +8,7 @@ import { MEAL_LABELS } from '@shared/canteen';
 import { MEAL_PERIOD_LABELS, mealPeriodAt, mealPeriodRange, type MealPeriodKey } from '@shared/dining-meals';
 import { MAX_TRAY_NAME, TRAY_EVENT_KINDS, type BuffetTray, type KitchenHeadcount } from '@shared/kitchen-overview';
 import type { Db } from '../db';
-import { guard, guardAny } from '../auth/guard';
+import { guardAny } from '../auth/guard';
 import { conflict, notFound } from '../lib/errors';
 import { parse } from '../lib/validate';
 import type { Deps } from '../lib/context';
@@ -109,8 +109,8 @@ export function registerKitchenOverviewRoutes(app: FastifyInstance, deps: Deps) 
   });
 
   // 后台「餐饮 → 档口与出品」：加、改名、排序、停用（不删）
-  app.get('/api/admin/dining/trays', { preHandler: guard('catalog.manage') }, async () => listTrays(sql, true));
-  app.post('/api/admin/dining/trays', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.get('/api/admin/dining/trays', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async () => listTrays(sql, true));
+  app.post('/api/admin/dining/trays', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const b = parse(TrayInput, req.body);
     try {
       await sql.begin((tx) => tx`INSERT INTO buffet_trays (store_id, name, sort_order, active, created_by) VALUES (${currentStoreId()}, ${b.name}, ${b.sortOrder}, ${b.active}, ${req.actor!.id})`);
@@ -120,7 +120,7 @@ export function registerKitchenOverviewRoutes(app: FastifyInstance, deps: Deps) 
     }
     return listTrays(sql, true);
   });
-  app.put('/api/admin/dining/trays/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/dining/trays/:id', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     const b = parse(TrayInput, req.body);
     try {

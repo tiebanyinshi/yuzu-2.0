@@ -24,7 +24,8 @@ const PAGES = [
   '/inventory',
   '/payables',
   '/crm/dining',
-  '/crm/dishes',
+  // 菜品管理 12-10 起在后台「餐饮 → 菜品管理」（/crm/dishes 转过去）
+  '/admin/dining/dishes',
   '/crm/technicians',
 ];
 

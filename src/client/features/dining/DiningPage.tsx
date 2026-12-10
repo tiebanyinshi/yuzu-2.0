@@ -17,7 +17,6 @@ import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { Notice } from '../../components/ui';
-import { DishesTab } from './DishesTab';
 import { LedgerTab } from './LedgerTab';
 import { PickupBoardTab } from './PickupBoardTab';
 import { OverviewTab } from './OverviewTab';
@@ -68,6 +67,8 @@ export function DiningPage() {
   const menu = useDiningMenu();
   // 8.1.15：退菜记录并进台账，旧地址（书签、交接说明里的链接）跳到台账的「退菜」
   if (tab === 'voids') return <Navigate to="/crm/dining/ledger?type=voided" replace />;
+  // 菜单配置第 1 批（MC23）：菜品管理挪到后台「餐饮」，旧地址（书签、交接说明里的链接）跳过去，查询参数照带
+  if (tab === 'dishes') return <Navigate to={`/admin/dining/dishes${search}${hash}`} replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
   // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
   const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
@@ -85,7 +86,7 @@ export function DiningPage() {
         <PageHeader title="餐饮" />
         <div className="p-8">
           <Notice tone="info" title="餐饮功能没有开启">
-            店主在「后台 → 餐饮」建好出品档口、把菜挂到档口上并开启餐饮功能后，这里点单、看厨房出品与沽清。
+            店主在「后台 → 餐饮 → 餐饮设置」建好出品档口、把菜挂到档口上并开启餐饮功能后，这里点单、看厨房出品与沽清。
           </Notice>
         </div>
       </>
@@ -123,15 +124,7 @@ export function DiningPage() {
         </div>
       )}
       <div className={NewTab ? 'contents' : 'scroll-thin min-h-0 flex-1 overflow-y-auto'}>
-        {NewTab ? null : current.key === 'pickup' ? (
-          <PickupBoardTab />
-        ) : current.key === 'overview' ? (
-          <OverviewTab />
-        ) : current.key === 'ledger' ? (
-          <LedgerTab />
-        ) : current.key === 'dishes' ? (
-          <DishesTab />
-        ) : null}
+        {NewTab ? null : current.key === 'pickup' ? <PickupBoardTab /> : current.key === 'overview' ? <OverviewTab /> : current.key === 'ledger' ? <LedgerTab /> : null}
       </div>
     </>
   );

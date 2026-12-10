@@ -51,7 +51,9 @@ export const ADMIN_SECTIONS = {
   catalog: { path: '/admin/catalog', label: '价目与套餐', perms: ['catalog.manage'] },
   tags: { path: '/admin/tags', label: '手牌与前台', perms: ['frontdesk.tags', 'settings.manage'] },
   technicians: { path: '/admin/technicians', label: '技师', perms: ['technician.manage', 'settings.manage', 'catalog.manage', 'audit.read'] },
-  dining: { path: '/admin/dining', label: '餐饮', perms: ['settings.manage', 'catalog.manage'] },
+  // 菜单配置第 1 批（店主 2026-12-10 MC23、MC24，docs/MENU_CONFIG.md）：餐饮设置、菜品管理（从前台餐饮挪过来）、桌台三个页签各按自己的权限；
+  // 只有「餐饮设置」或菜品权限的（餐饮部负责人、做菜单的）不进后台首页也看得到这个分区
+  dining: { path: '/admin/dining', label: '餐饮', perms: ['settings.manage', 'catalog.manage', 'dining.settings', 'dish.restaurant', 'dish.water', 'dish.fruit', 'dish.price'] },
   // 电子菜单（8.0.10，docs/EMENU.md）：餐桌平板上的菜单——分类与版面、菜品图文、平板点餐的设置；默认店主、店总
   emenu: { path: '/admin/emenu', label: '电子菜单', perms: ['emenu.manage'] },
   // Design 首页（店主 2026-11-24，docs/BOARDS.md 第 3 节）：Design 板块的入口；有其中任一分区权限的进得去
@@ -188,6 +190,7 @@ export const ADMIN_STANDALONE_SECTIONS: readonly AdminSection[] = [
   'academy',
   'announcements',
   'staffmp',
+  'dining',
 ];
 /** 跟着 ERP 模块开关走的分区：模块关着时只有能改模块开关的人还看得到（页面上提示去开启） */
 export const ADMIN_SECTION_MODULES: Partial<Record<AdminSection, ErpModuleKey>> = { canteen: 'canteen', patrol: 'patrol' };

@@ -477,6 +477,7 @@ export function registerRoomOrderRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/room-center/rooms/:id/orders', { preHandler: read }, async (req) => roomOrderHistory(sql, roomKey(req)));
   app.post('/api/room-center/rooms/:id/orders', { preHandler: order }, async (req) => placeRoomOrder(deps, roomKey(req), req.body, ctxOf(req)));
 
-  app.get('/api/admin/room-order-config', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => roomOrderConfigAdmin(sql, deps));
+  // 菜单配置第 1 批（MC24）：这张卡在「餐饮设置」页上，只开了「餐饮设置」的人看得到（只读，卡上写「只有店主能改」）；改照旧只有店主
+  app.get('/api/admin/room-order-config', { preHandler: guardAny('settings.manage', 'catalog.manage', 'dining.settings') }, async () => roomOrderConfigAdmin(sql, deps));
   app.put('/api/admin/room-order-config', { preHandler: guard('settings.manage') }, async (req) => saveRoomOrderConfig(deps, req.body, ctxOf(req)));
 }
