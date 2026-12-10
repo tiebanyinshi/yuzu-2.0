@@ -6,6 +6,7 @@
 
 import { DISH_SECTIONS, PRICE_SHEET_NAMES, STORED_VALUE_SHEET_NAME, type PriceCatalogEntry, type PriceSheet, type PriceVariant } from '@shared/price-catalog';
 import type { WbCell, WbSheet } from '../../lib/xlsx';
+import { STORE_LINKED_KIND_LABELS, type StoreLinkedRow } from '@shared/price-store-linked';
 
 type Cell = WbCell | string | number | null;
 
@@ -58,7 +59,7 @@ const live = (entries: PriceCatalogEntry[], sheet: PriceSheet) => entries.filter
 
 // ───────────────────────── 门店价格 ─────────────────────────
 
-function storeRows(entries: PriceCatalogEntry[]): Cell[][] {
+function storeRows(entries: PriceCatalogEntry[], linked: readonly StoreLinkedRow[] = []): Cell[][] {
   const out: Cell[][] = [];
   let last = '';
   for (const e of live(entries, 'store')) {
@@ -78,6 +79,13 @@ function storeRows(entries: PriceCatalogEntry[]): Cell[][] {
     } else {
       out.push([t, e.name, e.priceCents !== null ? yuan(e.priceCents) : '', e.note, e.windowStart !== null && e.windowEnd !== null ? `${hm(e.windowStart)}--${hm(e.windowEnd)}` : '', code(e)]);
     }
+  }
+  // 门票、夜间票与餐价（PL4）：照门票页、餐段现在的写在后面（类型、名称、价格、说明、时间、编码）；再导入时类型是这三样的跳过、逐行提示
+  for (const r of linked) {
+    const type = r.kind === 'meal' ? '餐票' : STORE_LINKED_KIND_LABELS[r.kind];
+    const t = type === last ? '' : type;
+    last = type;
+    out.push([t, r.name, r.price !== null ? yuan(r.price) : r.priceText, r.active ? r.detail : `已停用；${r.detail}`, r.time, r.code ?? '']);
   }
   return out;
 }
@@ -213,11 +221,16 @@ function massageRows(entries: PriceCatalogEntry[]): Cell[][] {
 // ───────────────────────── 一张表 ─────────────────────────
 
 /** 一张表的工作表：entries 为空就是导入模板（表头照门店的表格、数据留空） */
-export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], storeName: string): WbSheet {
+export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], storeName: string, linked: readonly StoreLinkedRow[] = []): WbSheet {
   const name = PRICE_SHEET_NAMES[sheet];
   const title = storeName || name;
   if (sheet === 'store') {
-    return { name, widths: [10, 16, 10, 24, 28, 12], rows: [banner(title, 6), head(['类型', '项目', '价格', '备注', '时间', ITEM_CODE_HEAD]), ...storeRows(entries).map(row)], merges: ['A1:F1'] };
+    return {
+      name,
+      widths: [10, 16, 10, 24, 28, 12],
+      rows: [banner(title, 6), head(['类型', '项目', '价格', '备注', '时间', ITEM_CODE_HEAD]), ...storeRows(entries, linked).map(row)],
+      merges: ['A1:F1'],
+    };
   }
   if (sheet === 'entertainment') {
     return { name, widths: [14, 8, 12, 18, 12], rows: [banner(title, 5), head(['类型', '数量', '价格', '备注', ITEM_CODE_HEAD]), ...entertainmentRows(entries).map(row)], merges: ['A1:E1'] };
@@ -232,8 +245,8 @@ export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], stor
 }
 
 /** 整份（五张表 + 储值政策那一句）：与六张表的总模板同一个格式 */
-export function priceSheets(entries: PriceCatalogEntry[], storeName: string, notes: Record<string, string>): WbSheet[] {
-  const sheets: WbSheet[] = (['store', 'entertainment', 'room', 'dish', 'massage'] as const).map((s) => priceSheet(s, entries, storeName));
+export function priceSheets(entries: PriceCatalogEntry[], storeName: string, notes: Record<string, string>, linked: readonly StoreLinkedRow[] = []): WbSheet[] {
+  const sheets: WbSheet[] = (['store', 'entertainment', 'room', 'dish', 'massage'] as const).map((s) => priceSheet(s, entries, storeName, s === 'store' ? linked : []));
   sheets.push({ name: STORED_VALUE_SHEET_NAME, widths: [40], rows: [banner(STORED_VALUE_SHEET_NAME, 1), ...(notes[STORED_VALUE_SHEET_NAME] ? [row([notes[STORED_VALUE_SHEET_NAME]])] : [])] });
   sheets[0]!.active = true;
   return sheets;

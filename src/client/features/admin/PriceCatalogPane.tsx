@@ -7,9 +7,10 @@
 // （草稿里只换这一张）、各自的模板、按模板格式导出（导出的再导入不丢、不重复）；地址带 ?sheet=room 直接到那个模块
 // （房态中心房型配置、菜品管理、康美部项目等页面的「价目表」入口带过来）。
 // 1206-03（店主 2026-12-06）：门票、夜间票、餐票不在这里管（服务端读条目时就略过）；「门店价格」只剩服务费，看这张表时写明去哪配。
+// 店主 2026-12-11（PL1）：门店价格里再列出门票、夜间票与餐价（只看、带编码，StoreLinkedPrices.tsx），改还是去门票页、餐段。
 
 import { useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Download, FileUp, History, Plus, Undo2 } from 'lucide-react';
 import {
@@ -17,7 +18,6 @@ import {
   PRICE_CHANGE_LABELS,
   MASSAGE_SECTIONS,
   PRICE_KIND_LABELS,
-  PRICE_MOVED_HINT,
   PRICE_SHEET_NAMES,
   PRICE_SHEETS,
   countMismatches,
@@ -50,6 +50,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ChangeLines, PriceEntryDialog, PriceEntryHistory } from './PriceEntryDialog';
 import { PriceCategoryChecks } from './PriceCategoryChecks';
 import { PriceLinksCard } from './PriceLinksCard';
+import { StoreLinkedPrices } from './StoreLinkedPrices';
 import { PriceDishPreview, priceImageUrl, uploadSheetImages } from './PriceDishPreview';
 import { invalidatePriceCaches, PENDING_TYPES } from './priceOps';
 
@@ -398,18 +399,7 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜名称、编号、分类、房号" aria-label="搜索价目" data-testid="price-catalog-search" />
         </span>
       </div>
-      {(sheet === 'store' || sheet === 'all') && (
-        <p className="mt-2 text-[12.5px] text-ink-2" data-testid="price-catalog-moved">
-          {PRICE_MOVED_HINT}：
-          <Link to="/admin/catalog/tickets" className="font-bold text-pine underline-offset-2 hover:underline">
-            去配门票
-          </Link>
-          <span className="mx-1.5 text-ink-3">·</span>
-          <Link to="/admin/dining/settings" className="font-bold text-pine underline-offset-2 hover:underline">
-            去配餐段
-          </Link>
-        </p>
-      )}
+      {(sheet === 'store' || sheet === 'all') && <StoreLinkedPrices q={q} />}
       <p className="mt-2 text-[12.5px] text-ink-3" data-testid="price-catalog-shown">
         共 {rows.length} 项{rows.length !== entries.length ? `（全部 ${entries.length} 项）` : ''}
       </p>

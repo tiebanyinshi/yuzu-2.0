@@ -54,6 +54,8 @@ export interface TicketType {
   windowEnd: number | null;
   /** 1206-07：参与结账时按实际定票种（在勾了的在用票种里取应收最少的）；免票勾了也不参与。升级前的服务端没有这一项 */
   autoPick?: boolean;
+  /** 门店的项目编码（店主 2026-12-11，PL2；「全品类价目表 → 门店价格」里那一行的编码）：票种列表才带，还没补上号的为空 */
+  itemCode?: string | null;
 }
 
 /**

@@ -5,7 +5,7 @@ import { ensureInitialOwner } from './bootstrap';
 import { loadConfig } from './config';
 import { createSql } from './db';
 import { migrate } from './migrate';
-import { backfillPriceItemCodes } from './modules/price-catalog';
+import { backfillPriceItemCodes, backfillStoreLinkedCodes } from './modules/price-catalog';
 import { runMinuteJobs, type JobLog } from './jobs';
 import { checkDevicesOnce, recoverJobs, resumeWaitingJobs } from './modules/devices';
 import { dispatchKitchenTickets } from './modules/kitchen-print';
@@ -44,6 +44,8 @@ async function main() {
   await ensureInitialOwner(sql, config, (msg) => console.log(msg));
   // 价目表的项目编码（2026-12-09《ERP 供应链模块优化》需求 11，迁移 660）：存量条目一次补号（做过的不再做），记审计
   await backfillPriceItemCodes(sql, (msg) => console.log(msg));
+  // 门票、餐价的项目编码（店主 2026-12-11，PL2）：还没编码的票种与四段餐接着门店的号补上（做过的不再做）
+  await backfillStoreLinkedCodes(sql, (msg) => console.log(msg));
   await purgeExpiredSessions(sql);
 
   const app = await buildApp(sql, config);

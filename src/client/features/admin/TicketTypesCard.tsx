@@ -80,6 +80,12 @@ export function TicketTypesCard() {
                 className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-paper-2/60', !t.active && 'opacity-55')}
               >
                 <span className="text-[14px] font-bold">{t.name}</span>
+                {/* 门店的项目编码（店主 2026-12-11，PL2）：与「全品类价目表 → 门店价格」里那一行同一个，发了就不变 */}
+                {t.itemCode && (
+                  <span className="num text-[12px] text-ink-3" data-testid="ticket-type-code">
+                    {t.itemCode}
+                  </span>
+                )}
                 {t.isDefault && <Badge tone="pine">接待默认</Badge>}
                 {!t.active && <Badge tone="neutral">已停用</Badge>}
                 {t.autoPick && (t.price12h > 0 || t.price24h > 0) && <Badge tone="pine">按实际定票</Badge>}
