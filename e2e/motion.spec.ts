@@ -80,8 +80,8 @@ test.describe('8.0.16 动效套件', () => {
   test('弹窗里选了文件再取消：页面照常（影子不去写选文件的框），影子照样留一个', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '后台页面的流程，只跑一次');
     await login(page, 'linlan');
-    await page.goto('/inventory/master');
-    await page.getByRole('radio', { name: '供应商' }).click();
+    // 2026-12-09 起供应商档案在「信息管理」
+    await page.goto('/erp/info/suppliers');
     const cards = page.getByRole('button', { name: /^S\d+/ });
     await expect(cards.first()).toBeVisible();
     await cards.first().click();

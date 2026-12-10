@@ -252,8 +252,8 @@ export function registerDeptStockRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/erp/dept-stock/docs/:id/submit', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => deptSafeDoc(sql, await submitDoc(deps, await visibleDoc(req), req.actor)));
   app.post('/api/erp/dept-stock/docs/:id/cancel', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const id = await visibleDoc(req);
-    const [row] = await sql<{ docType: InvDoc['docType']; warehouseId: number | null }[]>`SELECT doc_type, warehouse_id FROM inv_docs WHERE id = ${id}`;
-    await assertCanOperate(sql, req.actor, row!.docType, await warehouseRef(sql, row!.warehouseId));
+    const [row] = await sql<{ docType: InvDoc['docType']; warehouseId: number | null; urgent: boolean }[]>`SELECT doc_type, warehouse_id, urgent FROM inv_docs WHERE id = ${id}`;
+    await assertCanOperate(sql, req.actor, row!.docType, await warehouseRef(sql, row!.warehouseId), row!.urgent);
     return deptSafeDoc(sql, await cancelDoc(deps, id, req.body, req.actor));
   });
   app.post('/api/erp/dept-stock/docs/:id/refresh-book', { preSerialization: priceGuard, preHandler: anyDept }, async (req) =>

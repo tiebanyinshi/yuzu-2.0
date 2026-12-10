@@ -357,7 +357,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     else {
       let found = matByName.get(name) ?? [];
       if (found.length > 1 && spec) found = found.filter((m) => m.specification.trim() === spec);
-      if (found.length === 0) issues.push(`物料名称：「${name}」${spec ? `（规格 ${spec}）` : ''}不在物料档案里；先在库存「档案 → 物料」里建档`);
+      if (found.length === 0) issues.push(`物料名称：「${name}」${spec ? `（规格 ${spec}）` : ''}不在物料档案里；先在「信息管理 → 物料档案」里建档`);
       else if (found.length > 1) issues.push(`物料名称：档案里有 ${found.length} 个「${name}」，请在「规格」写清是哪一个（${found.map((m) => m.specification || m.code).join('、')}）`);
       else material = found[0]!;
     }
@@ -438,7 +438,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     } else if (material && material.refPriceCents !== null) {
       priceCents = Number(material.refPriceCents);
       priceFromRef = true;
-    } else if (insEv.length && material) issues.push(`单价：「${material.name}」的物料档案里没有参考价；先在库存「档案 → 物料」里填参考价（或在表里加一列「单价」写上）`);
+    } else if (insEv.length && material) issues.push(`单价：「${material.name}」的物料档案里没有参考价；先在「信息管理 → 物料档案」里填参考价（或在表里加一列「单价」写上）`);
     if (material?.expiryTracked && insEv.length) issues.push(`「${material.name}」管效期，入库要填到期日，台账里没有这一列；请在「库管入库」里逐张登记`);
     const inMilli = insEv.reduce((t, e) => t + (e.qtyMilli ?? 0), 0);
     const outMilli = outsEv.reduce((t, e) => t + (e.qtyMilli ?? 0), 0);

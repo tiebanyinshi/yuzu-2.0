@@ -4,6 +4,7 @@
 //      在事务结束以后才发出的语句会落到别的连接上、不在事务里（4.0 的更新日志），这种写法一律不许；
 //   3. 只用到类型的导入写成 import type（import { type A, type B } 改成 import type { A, B }）；
 //   4. 名词统一（8.1.15，docs/CONVENTIONS.md「名词」）：菜卖完写「沽清」，不写「估清」（页面、提示、导出、用例、注释都一样）。
+//      2026-12-09 起库存长期不动的物料写「待滞」，不写「呆滞」（《ERP 供应链模块优化》需求 6）。
 //   5. 点按热区 .tap 的元素自己要是定位元素（styles.css 里 .tap::after 是 absolute 的外扩层）：同一串样式里带 relative / absolute / sticky / fixed。
 //      没带的在触屏上（平板、商米）外扩层按最近的定位祖先铺开，盖住整列、别的按钮点不到（8.4.5 后厨格子，CI 平板竖屏用例点不到；VERIFICATION 第 6 节）。
 //   6. 锁里按操作编号查到就返回、不核对内容（2026-12-09 验收 P1；VERIFICATION 第 6 节）：服务端事务里 tx`SELECT 一列 FROM … WHERE client_key = …`
@@ -179,7 +180,11 @@ export function inlineTypeImports(code, fileName = 'x.ts') {
 }
 
 /** 4. 名词统一：一份源码里不该出现的写法，返回 [{ line, text }]；要加别的词在 TERMS 里加一行 */
-const TERMS = [{ wrong: '\u4f30\u6e05', right: '\u6cbd\u6e05' }];
+// 2026-12-09（《ERP 供应链模块优化》需求 6）：库存「待滞」不写「呆滞」
+const TERMS = [
+  { wrong: '\u4f30\u6e05', right: '\u6cbd\u6e05' },
+  { wrong: '\u5446\u6ede', right: '\u5f85\u6ede' },
+];
 export function wrongTerms(code) {
   const found = [];
   code.split('\n').forEach((text, i) => {

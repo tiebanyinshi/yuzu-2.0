@@ -21,7 +21,7 @@ export const STATUS_META: Record<RoomStatus, { icon: typeof Timer; card: string;
 };
 
 /** 状态章：图标 + 文字（16 像素），底色用卡片色、边线与字用状态色——放在哪种底色的卡片上都看得清 */
-export function StatusChip({ status, className, compact = false }: { status: RoomStatus; className?: string; /** 卡片右上角用的小号（颜色一样，只是小一点，给房号留地方） */ compact?: boolean }) {
+export function StatusChip({ status, className, compact = false }: { status: RoomStatus; className?: string; /** 卡片右下角用的小号（颜色一样，只是小一点） */ compact?: boolean }) {
   const m = STATUS_META[status];
   const Icon = m.icon;
   return (
