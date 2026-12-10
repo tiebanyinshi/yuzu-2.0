@@ -35,7 +35,7 @@ import { registerCashierRequestRoutes } from './modules/frontdesk/index';
 import { registerDiningV8230Routes } from './modules/dining-v8230';
 import { registerDeptStockRoutes } from './modules/inventory/dept-stock';
 import { registerDocRoutes } from './modules/inventory/docs';
-import { registerInboundRoutes } from './modules/inventory';
+import { registerInboundRoutes, registerInTransitRoutes } from './modules/inventory';
 import { registerReceiptImportRoutes } from './modules/inventory/direct-import';
 import { registerLedgerImportRoutes } from './modules/inventory/ledger-import';
 import { registerMasterRoutes } from './modules/inventory/master';
@@ -177,6 +177,7 @@ import { registerMealEntryRoutes } from './modules/dining-meals';
 import { registerPickupRoutes } from './modules/dining-pickup';
 import { registerKitchenOverviewRoutes } from './modules/kitchen-overview';
 import { registerKitchenWasteRoutes } from './modules/kitchen-waste';
+import { registerCsReviewRoutes } from './modules/cs-reviews';
 import { registerKitchenPrintRoutes } from './modules/kitchen-print';
 import { registerDining808Routes } from './modules/dining-808';
 import { registerDiningReceiptRoutes } from './modules/dining-receipt';
@@ -491,6 +492,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerMasterRoutes(app, deps);
   registerDocRoutes(app, deps);
   registerInboundRoutes(app, deps);
+  registerInTransitRoutes(app, deps);
   // 8.1.9 库管入库的台账模板与一键导入（docs/ERP_V819.md 第 3.2 节）
   registerReceiptImportRoutes(app, deps);
   registerLedgerImportRoutes(app, deps);
@@ -585,6 +587,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   // 后厨总览的人数（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：自助餐每个餐段、员工食堂每一餐
   registerKitchenOverviewRoutes(app, deps);
   registerKitchenWasteRoutes(app, deps);
+  // CRM「客服」板块 · 差评评查（店主 2026-12-09，docs/CS_REVIEWS.md）
+  registerCsReviewRoutes(app, deps);
   // 餐厅第 1 批：厨房单的补打、不用打了，档口打一张试试（docs/DINING_BUFFET_ROOM.md 第 4 节）
   registerKitchenPrintRoutes(app, deps);
   registerDining808Routes(app, deps);

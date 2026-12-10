@@ -3,23 +3,19 @@
 
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FileText, Package, Search, Store as StoreIcon } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { ExternalLink, FileText, Search, Store as StoreIcon } from 'lucide-react';
+import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import { formatYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
-import { formatTaxRate, SHOP_SKU_STATUS_LABELS, type ShopCatalog, type ShopMaterialRow, type ShopSupplierDetail, type ShopSupplierRow } from '@shared/shop';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
-import { useSession } from '../../lib/session';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { formatTaxRate, SHOP_SKU_STATUS_LABELS, type ShopCatalog, type ShopSupplierDetail, type ShopSupplierRow } from '@shared/shop';
+import { api } from '../../lib/api';
+import { formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
-import { MaterialImagesEditor, ProductImage } from './ProductImage';
-import { ShopImageImportButton } from './ShopImageImport';
 
 const BASE = '/erp/shop';
 
@@ -37,53 +33,7 @@ function supplierStatusBadge(s: Pick<ShopSupplierRow, 'active' | 'admission'>): 
   return { text: '待准入', tone: 'ember' };
 }
 
-/** 主数据写操作统一走操作编号与「结果待确认」协议：先存本机读回核对再发；断网/超时/5xx 留在页面顶部查回、原样重提或作废 */
-function useShopMasterWrite() {
-  const session = useSession();
-  const toast = useToast();
-  const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const recorded = useErpRecorded(['shop_master']).filter((op) => op.staffId === session.staff.id);
-  const blocked = recorded.length > 0;
-  const run = async <T,>(
-    opts: { method: 'PUT' | 'POST'; url: string; body: Record<string, unknown>; summary: string; okTitle: string },
-    onSuccess?: (result: T) => void,
-  ): Promise<'ok' | 'uncertain' | 'error'> => {
-    if (blocked) {
-      toast({ tone: 'error', title: '上一次主数据保存还没确认结果', body: '请先在页面顶部查回、按原内容重新提交或确认作废，再发起新的修改' });
-      return 'error';
-    }
-    setBusy(true);
-    try {
-      const clientKey = uuid();
-      const result = await sendErpOp<T>({
-        key: clientKey,
-        type: 'shop_master',
-        method: opts.method,
-        url: opts.url,
-        body: { ...opts.body, clientKey },
-        summary: `采购商城主数据 · ${opts.summary}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: opts.okTitle });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
-      onSuccess?.(result);
-      return 'ok';
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '结果待确认', body: '网络中断或服务器未返回结果，记录已留在本机。请在页面顶部查回结果、按原内容重新提交或确认作废。' });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-        return 'uncertain';
-      }
-      toast({ tone: 'error', title: errorMessage(e) });
-      return 'error';
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { run, busy, blocked };
-}
+import { useShopMasterWrite } from './useShopMasterWrite';
 
 // ───────────────────────── FR-03 供应商档案页 ─────────────────────────
 
@@ -188,8 +138,8 @@ export function ShopSuppliersPage({ catalog }: { catalog: ShopCatalog }) {
             <option value="inactive">已停用</option>
           </Select>
         </div>
-        <Link to="/inventory/master" className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
-          前往 ERP 档案维护准入与证照
+        <Link to={SUPPLIER_ARCHIVE_PATH} className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
+          去「档案维护」办准入与证照
           <ExternalLink className="size-3.5" />
         </Link>
       </div>
@@ -331,8 +281,8 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           {d.admission !== 'approved' && (
             <Notice tone="warning" title={`准入状态：${badge?.text ?? d.admission}`}>
               {d.admissionNote || '该供应商当前未通过准入，其关联 SKU 在商城中将统一拦截不可下单。'} 发起准入或登记证照请前往{' '}
-              <Link to="/inventory/master" className="font-semibold text-pine hover:underline">
-                ERP 供应商档案 →
+              <Link to={SUPPLIER_ARCHIVE_PATH} className="font-semibold text-pine hover:underline">
+                供应商档案维护 →
               </Link>
             </Notice>
           )}
@@ -395,7 +345,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           <div className="space-y-2">
             <h4 className="text-[13.5px] font-bold text-ink">资质证照（{d.licenses.length}）</h4>
             {d.licenses.length === 0 ? (
-              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在 ERP「库存 → 档案 → 供应商」补充营业执照与资质。</p>
+              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在「信息管理 → 供应商档案 → 档案维护」补充营业执照与资质。</p>
             ) : (
               <ul className="divide-y divide-line rounded-lg border border-line">
                 {d.licenses.map((l) => (
@@ -450,357 +400,6 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           </div>
         </div>
       )}
-    </Dialog>
-  );
-}
-
-// ───────────────────────── FR-04 集团物料主档页 ─────────────────────────
-
-export function ShopMaterialsPage({ catalog }: { catalog: ShopCatalog }) {
-  const { run, busy, blocked } = useShopMasterWrite();
-  const [kw, setKw] = useState('');
-  const [catFilter, setCatFilter] = useState('');
-  const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [pickedIds, setPickedIds] = useState<number[]>([]);
-  const [batchOpen, setBatchOpen] = useState(false);
-  const [batchCategory, setBatchCategory] = useState('');
-  const [editingMat, setEditingMat] = useState<ShopMaterialRow | null>(null);
-
-  const q = useQuery({
-    queryKey: ['shop', 'materials'],
-    queryFn: () => api.get<ShopMaterialRow[]>('/api/erp/shop/materials'),
-  });
-
-  const categories = useMemo(() => [...new Set((q.data ?? []).map((m) => m.category || '未分类'))].sort(), [q.data]);
-  const rows = useMemo(() => {
-    const k = kw.trim().toLowerCase();
-    return (q.data ?? []).filter((m) => {
-      if (catFilter && (m.category || '未分类') !== catFilter) return false;
-      if (activeFilter === 'active' && !m.active) return false;
-      if (activeFilter === 'inactive' && m.active) return false;
-      if (!k) return true;
-      return `${m.code} ${m.name} ${m.specification} ${m.category} ${m.note}`.toLowerCase().includes(k);
-    });
-  }, [q.data, kw, catFilter, activeFilter]);
-
-  const togglePick = (id: number) => setPickedIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
-
-  const toggleActive = async (m: ShopMaterialRow) => {
-    await run({
-      method: 'PUT',
-      url: `/api/erp/shop/materials/${m.id}`,
-      body: { active: !m.active },
-      summary: `${m.active ? '停用' : '启用'}物料 ${m.name}`,
-      okTitle: m.active ? `已停用「${m.name}」（商城不再展示，历史单据保留）` : `已恢复启用「${m.name}」`,
-    });
-  };
-
-  const applyBatchCategory = async () => {
-    if (!pickedIds.length) return;
-    const cat = batchCategory.trim();
-    const status = await run<{ id: number; updated: number }>(
-      {
-        method: 'POST',
-        url: '/api/erp/shop/materials/batch-category',
-        body: { materialIds: pickedIds, category: cat },
-        summary: `批量修改 ${pickedIds.length} 个物料分类为「${cat || '未分类'}」`,
-        okTitle: `已将 ${pickedIds.length} 个物料分类更新为「${cat || '未分类'}」`,
-      },
-      () => {
-        setPickedIds([]);
-        setBatchOpen(false);
-        setBatchCategory('');
-      },
-    );
-    if (status === 'uncertain') setBatchOpen(false);
-  };
-
-  const columns: DataColumn<ShopMaterialRow>[] = [
-    ...(catalog.me.canEditMaster
-      ? [
-          {
-            key: 'pick',
-            header: '选',
-            className: 'w-10',
-            cell: (m: ShopMaterialRow) => (
-              <input type="checkbox" checked={pickedIds.includes(m.id)} onChange={() => togglePick(m.id)} aria-label={`选择 ${m.name}`} data-testid={`shop-mat-check-${m.id}`} />
-            ),
-          },
-        ]
-      : []),
-    {
-      key: 'name',
-      header: '物料',
-      className: 'min-w-[200px]',
-      cell: (m) => (
-        <div className="flex items-center gap-2.5">
-          <ProductImage imageIds={m.imageIds} name={m.name} category={m.category} className="size-10 shrink-0" rounded="rounded-lg" testId={`shop-mat-thumb-${m.id}`} />
-          <div>
-            <p className="text-[13.5px] font-bold text-ink">{m.name}</p>
-            <p className="text-[12.5px] text-ink-3">
-              {m.code}
-              {m.specification && ` · ${m.specification}`}
-            </p>
-          </div>
-        </div>
-      ),
-    },
-    { key: 'category', header: '分类', cell: (m) => <Badge tone="neutral">{m.category || '未分类'}</Badge> },
-    { key: 'unit', header: '采购单位', cell: (m) => <span className="text-[13px]">{m.unit}</span> },
-    {
-      key: 'skus',
-      header: '报价家数 / SKU',
-      numeric: true,
-      cell: (m) => (
-        <span className="text-[13px]">
-          {m.supplierCount} 家 · {m.activeSkuCount}/{m.skuCount} SKU
-        </span>
-      ),
-    },
-    {
-      key: 'lowest',
-      header: '最低含税价',
-      numeric: true,
-      cell: (m) => <span className="text-[13px] font-semibold text-clay">{m.lowestGrossCents !== null ? `${formatYuan(m.lowestGrossCents)} / ${m.unit}` : '—'}</span>,
-    },
-    {
-      key: 'status',
-      header: '状态',
-      cell: (m) => <Badge tone={m.active ? 'pine' : 'neutral'}>{m.active ? '在用' : '已停用'}</Badge>,
-    },
-    {
-      key: 'op',
-      header: '操作',
-      cell: (m) => (
-        <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" variant="secondary" onClick={() => setEditingMat(m)} data-testid={`shop-mat-open-${m.id}`}>
-            {catalog.me.canEditMaster ? '维护' : '详情'}
-          </Button>
-          {catalog.me.canEditMaster && (
-            <Button size="sm" variant="ghost" loading={busy} disabled={blocked} onClick={() => void toggleActive(m)} data-testid={`shop-mat-toggle-${m.id}`}>
-              {m.active ? '停用' : '启用'}
-            </Button>
-          )}
-        </div>
-      ),
-    },
-  ];
-
-  return (
-    <div className="space-y-4" data-testid="shop-materials-page">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
-            <Input
-              value={kw}
-              onChange={(e) => setKw(e.target.value)}
-              placeholder="搜索物料编码 / 名称 / 规格 / 分类"
-              className="h-9 pl-9"
-              aria-label="搜索物料主档"
-              data-testid="shop-materials-search"
-            />
-          </div>
-          <Select aria-label="分类筛选" value={catFilter} onChange={(e) => setCatFilter(e.target.value)} fullWidth={false} className="h-9">
-            <option value="">全部分类</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </Select>
-          <Select aria-label="状态筛选" value={activeFilter} onChange={(e) => setActiveFilter(e.target.value as typeof activeFilter)} fullWidth={false} className="h-9">
-            <option value="all">全部状态</option>
-            <option value="active">在用</option>
-            <option value="inactive">已停用</option>
-          </Select>
-          {catalog.me.canEditMaster && pickedIds.length > 0 && (
-            <Button size="sm" variant="primary" disabled={blocked} onClick={() => setBatchOpen(true)} data-testid="shop-mat-batch-btn">
-              批量改分类（已选 {pickedIds.length}）
-            </Button>
-          )}
-        </div>
-        {catalog.me.canEditMaster && <ShopImageImportButton disabled={blocked} />}
-        <Link to="/inventory/master" className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
-          单位与新建物料请前往 ERP 档案
-          <ExternalLink className="size-3.5" />
-        </Link>
-      </div>
-
-      <p className="text-[12.5px] text-ink-3">停用物料后商城目录立即不可见，但已提交的历史采购需求单仍正常保留与流转；修改采购单位须在 ERP 物料档案办理，并会自动触发关联 SKU 重新审核。</p>
-
-      {q.error ? (
-        <LoadFailed title="物料主档没有取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} />
-      ) : (
-        <>
-          <div className="hidden md:block">
-            <DataTable
-              onPage
-              caption="集团物料主档"
-              columns={columns}
-              rows={q.data ? rows : undefined}
-              loading={q.isPending}
-              rowKey={(m) => m.id}
-              rowTestId={(m) => `shop-mat-row-${m.id}`}
-              empty="没有匹配的物料"
-              tableClassName="min-w-[880px]"
-              testId="shop-materials-table"
-            />
-          </div>
-
-          <div className="space-y-2.5 md:hidden" data-testid="shop-materials-mobile">
-            {q.isPending ? (
-              [0, 1, 2].map((i) => <Skeleton key={i} className="h-24 w-full" />)
-            ) : rows.length === 0 ? (
-              <Card className="p-4">
-                <EmptyState art="search" title="没有匹配的物料" />
-              </Card>
-            ) : (
-              rows.map((m) => (
-                <Card key={m.id} className="space-y-2 p-4" data-testid={`shop-mat-card-${m.id}`}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      {catalog.me.canEditMaster && (
-                        <label className="tap relative -m-2 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
-                          <input
-                            type="checkbox"
-                            className="size-5 accent-pine"
-                            checked={pickedIds.includes(m.id)}
-                            onChange={() => togglePick(m.id)}
-                            aria-label={`选择 ${m.name}`}
-                            data-testid={`shop-mat-mobile-check-${m.id}`}
-                          />
-                        </label>
-                      )}
-                      <div className="min-w-0">
-                        <p className="truncate text-[14.5px] font-bold text-ink">{m.name}</p>
-                        <p className="text-[12.5px] text-ink-3">
-                          {m.code} · {m.category || '未分类'} · 单位 {m.unit}
-                        </p>
-                      </div>
-                    </div>
-                    <Badge tone={m.active ? 'pine' : 'neutral'}>{m.active ? '在用' : '已停用'}</Badge>
-                  </div>
-                  <p className="text-[12.5px] text-ink-2">
-                    {m.supplierCount} 家供应商 · {m.activeSkuCount} 条在架 SKU{m.lowestGrossCents !== null ? ` · 最低 ${formatYuan(m.lowestGrossCents)}` : ''}
-                  </p>
-                  <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => setEditingMat(m)}>
-                      {catalog.me.canEditMaster ? '维护' : '详情'}
-                    </Button>
-                    {catalog.me.canEditMaster && (
-                      <Button size="sm" variant="ghost" loading={busy} disabled={blocked} onClick={() => void toggleActive(m)}>
-                        {m.active ? '停用' : '启用'}
-                      </Button>
-                    )}
-                  </div>
-                </Card>
-              ))
-            )}
-          </div>
-        </>
-      )}
-
-      {editingMat && <MaterialEditDialog material={editingMat} canEdit={catalog.me.canEditMaster} onClose={() => setEditingMat(null)} />}
-
-      <Dialog
-        open={batchOpen}
-        onClose={() => setBatchOpen(false)}
-        title={`批量修改 ${pickedIds.length} 个物料的分类`}
-        width="max-w-sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setBatchOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" loading={busy} disabled={blocked} onClick={() => void applyBatchCategory()} data-testid="shop-mat-batch-save">
-              确认修改
-            </Button>
-          </>
-        }
-      >
-        <Field label="目标分类名称（留空则归入未分类）" htmlFor="shop-batch-cat">
-          <Input id="shop-batch-cat" maxLength={16} value={batchCategory} onChange={(e) => setBatchCategory(e.target.value)} placeholder="例如：客用耗材" />
-        </Field>
-      </Dialog>
-    </div>
-  );
-}
-
-function MaterialEditDialog({ material, canEdit, onClose }: { material: ShopMaterialRow; canEdit: boolean; onClose: () => void }) {
-  const { run, busy, blocked } = useShopMasterWrite();
-  const [category, setCategory] = useState(material.category);
-  const [note, setNote] = useState(material.note);
-  const [active, setActive] = useState(material.active);
-
-  const save = async () => {
-    const status = await run({
-      method: 'PUT',
-      url: `/api/erp/shop/materials/${material.id}`,
-      body: { category: category.trim(), note: note.trim(), active },
-      summary: `更新物料 ${material.name}`,
-      okTitle: '物料主档已保存',
-    });
-    if (status === 'ok' || status === 'uncertain') onClose();
-  };
-
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={`${material.name}（${material.code}）`}
-      width="max-w-lg"
-      footer={
-        canEdit ? (
-          <>
-            <Button variant="ghost" onClick={onClose}>
-              取消
-            </Button>
-            <Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()} data-testid="shop-mat-save">
-              保存
-            </Button>
-          </>
-        ) : (
-          <Button variant="secondary" onClick={onClose}>
-            关闭
-          </Button>
-        )
-      }
-    >
-      <div className="space-y-3 text-[13px]" data-testid="shop-mat-detail">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-paper-2/50 p-3">
-          <div className="flex items-center gap-2">
-            <Package className="size-4 text-pine" aria-hidden />
-            <span>
-              规格：{material.specification || '—'} · 采购单位 <strong>{material.unit}</strong>（库存单位 {material.inventoryUnit}）
-            </span>
-          </div>
-          {material.active && material.activeSkuCount > 0 && (
-            <Link to={`${BASE}/compare/${material.id}`} onClick={onClose} className="text-[12.5px] font-semibold text-pine hover:underline">
-              查看比价表 →
-            </Link>
-          )}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="分类" htmlFor="sm-cat">
-            <Input id="sm-cat" maxLength={16} disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value)} />
-          </Field>
-          <Field label="在用状态" htmlFor="sm-active">
-            <Select id="sm-active" disabled={!canEdit} value={active ? '1' : '0'} onChange={(e) => setActive(e.target.value === '1')}>
-              <option value="1">在用（商城可见）</option>
-              <option value="0">已停用（商城隐藏，历史单据保留）</option>
-            </Select>
-          </Field>
-          <Field label="备注" htmlFor="sm-note" className="sm:col-span-2">
-            <Input id="sm-note" maxLength={200} disabled={!canEdit} value={note} onChange={(e) => setNote(e.target.value)} />
-          </Field>
-        </div>
-        <MaterialImagesEditor materialId={material.id} name={material.name} imageIds={material.imageIds} canEdit={canEdit} run={run} busy={busy} blocked={blocked} />
-        <p className="text-[12.5px] text-ink-3">
-          当前关联 {material.supplierCount} 家供应商、{material.activeSkuCount} 条在架 SKU（共 {material.skuCount} 条）。如需修改采购单位或换算，请前往 ERP 库存档案，改动后关联 SKU
-          将按规则重新审核上架。
-        </p>
-      </div>
     </Dialog>
   );
 }

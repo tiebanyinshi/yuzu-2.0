@@ -44,6 +44,9 @@ const DraftLine = z.object({
   details: text(DRAFT_LIMITS.details),
   note: text(DRAFT_LIMITS.lineNote),
   imageIds: z.array(id).max(MAX_LINE_IMAGES, `每一行最多 ${MAX_LINE_IMAGES} 张图片`).default([]),
+  /** 供应商（2026-12-09 需求 5） */
+  supplierId: id.nullable().default(null),
+  supplierInfo: text(DRAFT_LIMITS.supplierInfo),
 });
 const DraftBody = z.object({
   departmentId: id.nullable().default(null),

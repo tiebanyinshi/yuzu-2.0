@@ -1,0 +1,9 @@
+{
+  "说明": "seed-cs-reviews-demo 写完以后的固定预期（docs/CS_REVIEWS.md 第 6 节）；日期按执行那天往前放，条数与状态不随日期变",
+  "reviews": 22,
+  "byStatus": { "pending": 4, "checking": 4, "rectifying": 3, "closed": 11 },
+  "open": 11,
+  "byDept": { "front": 5, "dining": 4, "male": 3, "kangmei": 2, "female": 2, "ent": 1, "eng": 1, "kitchen": 1, "wellness": 1, "security": 1, "vip": 1 },
+  "front": { "forwardOverdue": 1, "replyToCheck": 1 },
+  "accounts": { "kefu": "cs.staff", "qianting": "front.lead", "chupin": "kitchen.lead" }
+}

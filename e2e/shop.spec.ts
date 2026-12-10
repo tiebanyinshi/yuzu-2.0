@@ -143,16 +143,21 @@ test.describe('采购商城', () => {
     await expect(page.getByTestId('shop-skus')).toContainText(`IMP-${stamp}`);
   });
 
-  test('商品图（8.1.50）：物料主档传一张图、保存 → 商城卡片与商品页都换上这张图', async ({ page }) => {
+  // 2026-12-09 需求 1：采购商城的「物料主档」与物料档案去重，商品图在物料档案里编辑物料时换（docs/ERP_SUPPLY_1209.md）
+  test('商品图（8.1.50）：物料档案里传一张图、保存 → 商城卡片与商品页都换上这张图', async ({ page }) => {
     await login(page);
-    const cat = (await (await page.request.get('/api/erp/shop/catalog')).json()) as { items: { material: { id: number; imageIds: number[] } }[] };
+    const cat = (await (await page.request.get('/api/erp/shop/catalog')).json()) as { items: { material: { id: number; code: string; name: string; imageIds: number[] } }[] };
     const item = cat.items[0];
     expect(item, '前一条用例上架过报价，目录里应该有东西').toBeTruthy();
     const id = item!.material.id;
     // 先清空（重复跑时从没有图开始）
     await page.request.put(`/api/erp/shop/materials/${id}/images`, { data: { imageIds: [], expectedImageIds: item!.material.imageIds, clientKey: crypto.randomUUID() } });
+    // 旧地址跳到物料档案
     await page.goto('/erp/shop/materials');
-    await page.getByTestId(`shop-mat-open-${id}`).click();
+    // 物料档案 2026-12-09 挪进「信息管理」（需求 4），是那里的第一个页签
+    await expect(page).toHaveURL(/\/erp\/info$/);
+    await page.getByLabel('搜索物料档案').fill(item!.material.code);
+    await page.getByText(item!.material.name, { exact: true }).first().click();
     const box = page.getByTestId('shop-mat-images');
     await expect(box).toContainText('商品图');
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
