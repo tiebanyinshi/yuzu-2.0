@@ -1,7 +1,7 @@
 # 自动测试（店主 2026-11-20 改成「按改动与风险挑选」，见 docs/TESTING.md 第 6 节）。只使用合成数据与一次性的 CI 数据库，不连接任何门店环境。
 #
 # 先由「测试计划」job 看这次改了什么（scripts/test-plan.mjs）：
-#   · main 上的推送（每次合并）和正式标签的同提交复核：全量——集成测试、浏览器验收、演示数据、从上一发布版本升级都跑。
+#   · main 上的推送（每次合并）、合并列车的候选提交和正式标签的同提交复核：全量——集成测试、浏览器验收、演示数据、从上一发布版本升级都跑。
 #   · PR：按风险。改到资金、账本、加锁、权限、迁移、演示数据、测试与 CI 本身就全量；其余只跑受影响的用例 + 每次都跑的核心回归；
 #     只改文档不跑运行时用例。要全量：PR 加 ci:full 标签，或提交信息里写 [ci full]。
 # 静态检查（代码规范、类型、文档、治理基线、排版、迁移数据风险、秒级用例、构建、打包体积）每次都跑。
@@ -30,6 +30,11 @@
 #   · 纯后端 PR 跳过平板两套尺寸（平板横屏 / 平板竖屏），改到前端/样式/e2e/依赖/CI 或 main 全量照跑全部 5 套尺寸；
 #   · 版本号改为 main 全量 CI 通过后由 release-tag.yml 自动递增末位并原子打标，PR 内不再手动改 package.json 撞号。
 #
+# 2026-12-10（docs/MERGE_FLOW.md 第 3.2 节）：合并列车。列车把一班 PR 在最新的 main 上合好、加上版本号提交，推到 train/<编号>，
+#   用 workflow_dispatch 带 train_base（编组时 main 的完整 SHA）派发到这里跑全量；通过以后 main 快进到这个候选提交、标签打在它上面，
+#   所以它既是「合并后的全量」也是「标签同提交的全量」，到站以后不再重复跑。候选提交是好几个合并提交摞起来的，
+#   「这次改了什么」要从 train_base 比起（HEAD^1 只是最后一个合并提交），下面用 DIFF_BASE 统一。
+#
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。
 name: CI
 
@@ -41,8 +46,14 @@ on:
   workflow_dispatch:
     inputs:
       release_sha:
-        description: 正式版本标签解引用后的完整提交 SHA
-        required: true
+        description: 正式版本标签解引用后的完整提交 SHA（给版本标签补跑同提交全量时填；选标签运行）
+        required: false
+        default: ''
+        type: string
+      train_base:
+        description: 合并列车候选提交的起点（编组时 main 的完整 SHA）；由合并列车填，手动不用填
+        required: false
+        default: ''
         type: string
 
 # 只读（CodeQL #1–#12，2026-12-09）：CI 只检出代码、读事件里的标签、用缓存与制品（这两样走运行时令牌，不用 GITHUB_TOKEN），
@@ -53,6 +64,11 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # 这次改动从哪个提交比起：PR 上 HEAD 是合并提交、main 上是刚合并的提交，第一父提交就是合并前的目标分支；
+  # 合并列车的候选提交从列车给的起点比（plan job 的「核对合并列车的候选提交」先核对过它）
+  DIFF_BASE: ${{ inputs.train_base || 'HEAD^1' }}
 
 jobs:
   plan:
@@ -76,8 +92,15 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # 要比对这次改动、读提交信息
+      - name: 核对合并列车的候选提交
+        if: github.event_name == 'workflow_dispatch' && inputs.train_base != ''
+        env:
+          TRAIN_BASE: ${{ inputs.train_base }}
+        run: |
+          node scripts/ci/merge-train.mjs check-candidate "$GITHUB_REF" "$TRAIN_BASE"
+          echo "合并列车 ${GITHUB_REF_NAME} · 候选提交 $GITHUB_SHA · 起点 $TRAIN_BASE" >> "$GITHUB_STEP_SUMMARY"
       - name: 核对正式标签和本次运行的提交
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.train_base == ''
         env:
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
@@ -91,22 +114,24 @@ jobs:
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TRAIN_BASE: ${{ inputs.train_base }}
         run: |
-          # PR 上 HEAD 是合并提交、main 上是刚合并的提交：第一父提交就是合并前的目标分支，两者之差就是这次的改动
+          # 这次的改动 = DIFF_BASE 到 HEAD（见最上面 env 的说明）
           if [ "$EVENT" = "push" ]; then export TEST_PLAN_FULL="main 上的推送：每次合并后全量"; fi
           if [ "$EVENT" = "workflow_dispatch" ]; then export TEST_PLAN_FULL="正式标签 ${GITHUB_REF#refs/tags/}：同提交全量"; fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "${TRAIN_BASE:-}" ]; then export TEST_PLAN_FULL="合并列车 ${GITHUB_REF_NAME:-}：候选提交全量"; fi
           if [ "$FULL_LABEL" = "true" ]; then export TEST_PLAN_FULL="PR 带 ci:full 标签：全量"; fi
           if git log -1 --format=%B "$HEAD_SHA" | grep -qiF '[ci full]'; then export TEST_PLAN_FULL="提交信息写了 [ci full]：全量"; fi
           if [ "$EVENT" = "pull_request" ] && [ -z "${TEST_PLAN_FULL:-}" ]; then
             export TEST_PLAN_SKIP_TABLET=1
             if [ "$IS_DRAFT" = "true" ]; then export TEST_PLAN_DRAFT=1; fi
           fi
-          node scripts/test-plan.mjs --ci --base HEAD^1 --head HEAD
+          node scripts/test-plan.mjs --ci --base "$DIFF_BASE" --head HEAD
       - name: 算审查档位（docs/REVIEW.md 第 3 节：快审 / 标准 / 深审，Codex 审查 1 / 2 / 3 轮）
         id: tier
         env:
           REVIEW_FORCE: ${{ contains(github.event.pull_request.labels.*.name, 'review:deep') && 'deep' || '' }}
-        run: node scripts/review-tier.mjs --ci --base HEAD^1 --head HEAD
+        run: node scripts/review-tier.mjs --ci --base "$DIFF_BASE" --head HEAD
       - name: 交出测试计划（给两个汇总 job 核对）
         uses: actions/upload-artifact@v6
         with:
@@ -145,7 +170,7 @@ jobs:
       - name: 排版检查（Prettier；没过就本地跑 npm run format）
         run: npm run format:check
       - name: 迁移的数据风险（新迁移里删数据、改账本、改类型、重建作废约束要写明「风险已知」；已有迁移不许改）
-        run: node scripts/check-migrations.mjs --base HEAD^1
+        run: node scripts/check-migrations.mjs --base "$DIFF_BASE"
       # 8.1.52（后端评估 docs/BACKEND_REVIEW_V8148.md 第 6 节）：线上用到的依赖有没有高危漏洞（开发用的不查；只挡高危、严重的）
       - name: 依赖漏洞（npm audit，只看线上依赖的高危）
         run: npm audit --omit=dev --audit-level=high
