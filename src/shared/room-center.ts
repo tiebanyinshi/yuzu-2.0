@@ -119,7 +119,24 @@ export interface RoomCategoriesAdmin {
   categories: RoomCategory[];
   /** 单间的点单开关（8.2.37）：空间台账里在用的空间（客房不在这里），orderOutlets 为 null 跟房型；
    *  categoryId 是这间房在房态页上归的房型（按房号直接指定的优先，其次按业态；都没有为 null），后台「房间」「点单开关」按它列 */
-  spaces: { spaceId: number; code: string; name: string; businessType: string; categoryId: number | null; orderOutlets: OrderSwitch[] | null }[];
+  spaces: {
+    spaceId: number;
+    /** 显示的房号：床位有床位号的是床位号，否则是空间编码 */
+    code: string;
+    /** 空间编码（台账里的房号；后台树上「改房号」改的是它） */
+    spaceCode: string;
+    /** 休息大厅的床位号（迁移 773）；没设为 null */
+    bedNo: string | null;
+    name: string;
+    businessType: string;
+    /** 这间在房态页上归的房型；台位、没归到房型的为 null */
+    categoryId: number | null;
+    /** 按房号直接指定的房型（迁移 910，后台树上「归哪个房型」改的是它）；null = 按业态归 */
+    roomCategoryId: number | null;
+    /** 是台位（业态选进了台位，店主 2026-12-10）：不归房型，后台树上列在「休闲娱乐 → 台位」下 */
+    table: boolean;
+    orderOutlets: OrderSwitch[] | null;
+  }[];
   /** 空间台账里用到的业态与每种有几间在用的空间 */
   businessTypes: { type: string; spaces: number }[];
   /** 后台设成「开单即占用」的业态（派对房一类） */

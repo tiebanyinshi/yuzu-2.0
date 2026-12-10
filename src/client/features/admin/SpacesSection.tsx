@@ -394,7 +394,7 @@ const draftOf = (s: Space | null, ledger: SpaceLedger): SpaceDraft => ({
   verifyStatus: s?.verifyStatus ?? 'confirmed',
 });
 
-function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new' | null; ledger: SpaceLedger; onClose: () => void }) {
+export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new' | null; ledger: SpaceLedger; onClose: () => void }) {
   const toast = useToast();
   const invalidate = useInvalidateSpaces();
   const [draft, setDraft] = useState<SpaceDraft | null>(null);
@@ -468,7 +468,7 @@ function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new' | null
       width="max-w-2xl"
       onClose={busy ? () => {} : onClose}
       title={isNew ? '新建空间' : `空间 ${target.code} · ${current?.displayName ?? ''}`}
-      description={isNew ? '编码按编码图写（如 S301），建好后不能改；缺号不补。' : '编码建好后不能改；写错了停用，再新建正确的。'}
+      description={isNew ? '编码按编码图写（如 S301），缺号不补；写错了到「房态房型」里点这一间「改房号」。' : '编码（房号）在「房态房型」里点这一间「改房号」，旧房号留作别名。'}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>

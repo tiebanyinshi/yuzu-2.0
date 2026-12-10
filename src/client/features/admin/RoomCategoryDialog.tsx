@@ -24,6 +24,14 @@ import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
 
 type DeptChoice = RoomDepartment | 'auto';
+
+export interface CategoryPreset {
+  name?: string;
+  source?: RoomSource;
+  businessTypes?: string[];
+  groupName?: string;
+  department?: RoomDepartment;
+}
 const DEPT_CHOICES: DeptChoice[] = ['kangmei', 'leisure', 'auto'];
 
 /** 大类可以点选的：别的房型写过的大类、别的房型的名字（把它当大类，例如按摩中式房的大类选「按摩房」） */
@@ -42,8 +50,8 @@ export function CategoryDialog({
 }: {
   admin: RoomCategoriesAdmin;
   category: RoomCategory | null;
-  /** 新建时先填好的（后台「没归到房型的业态」那里点「新建房型」带过来） */
-  preset?: { name: string; source: RoomSource; businessTypes: string[] };
+  /** 新建时先填好的（「没归到房型的业态」那里点「用它新建房型」带业态；树上板块、大类里点「新建房型」带板块、大类） */
+  preset?: CategoryPreset;
   onClose: () => void;
   onSaved: (d: RoomCategoriesAdmin) => void;
 }) {
@@ -51,10 +59,10 @@ export function CategoryDialog({
   const [name, setName] = useState(category?.name ?? preset?.name ?? '');
   const [source, setSource] = useState<RoomSource>(category?.source ?? preset?.source ?? 'service');
   const [types, setTypes] = useState<string[]>(category?.businessTypes ?? preset?.businessTypes ?? []);
-  const [group, setGroup] = useState(category?.groupName ?? '');
+  const [group, setGroup] = useState(category?.groupName ?? preset?.groupName ?? '');
   // 板块：设过的照设的；没设的照现在的样子（房间分在两边的给「按业态分」）；新建的没点过就按业态猜（都在休闲娱乐清单里的归休闲娱乐）
   const placed = category ? admin.placement.find((p) => p.id === category.id)?.department : undefined;
-  const [dept, setDept] = useState<DeptChoice | null>(category ? (category.department ?? (placed === 'split' ? 'auto' : (placed ?? 'kangmei'))) : null);
+  const [dept, setDept] = useState<DeptChoice | null>(category ? (category.department ?? (placed === 'split' ? 'auto' : (placed ?? 'kangmei'))) : (preset?.department ?? null));
   const guessed: RoomDepartment = types.some((t) => admin.leisureTypes.includes(t)) ? 'leisure' : 'kangmei';
   const department = dept ?? guessed;
   const [extra, setExtra] = useState('');

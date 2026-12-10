@@ -795,7 +795,9 @@ export function LeisureDeskPage() {
               <Skeleton className="h-40" />
             ) : types.length === 0 ? (
               <Notice tone="info" title="还没有休闲娱乐的台位" data-testid="leisure-empty">
-                {canSetup ? '点页头「按价目表一键建」，按价目表「娱乐价格」建网吧、桌球的台位与计费。' : '请店主在休闲娱乐页按价目表一键建台位与计费。'}
+                {canSetup
+                  ? '点页头「按价目表一键建」，按价目表「娱乐价格」建网吧、桌球的台位与计费；空间台账里已经有台球、足球这些的，到后台「空间台账 → 房态房型 → 休闲娱乐 → 台位」选哪些业态算台位。'
+                  : '请店主在休闲娱乐页按价目表一键建台位与计费，或在后台「空间台账 → 房态房型 → 台位」选哪些业态算台位。'}
               </Notice>
             ) : (
               <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2.5" data-testid="leisure-spaces">

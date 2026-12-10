@@ -17,7 +17,7 @@ import { Button, Input, Skeleton } from '../../components/ui';
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
 
 /** spaceIds：这个房型在房态页上管的房间（后台房型接口按「按房号直接指定优先、其次按业态」算好的，店主 2026-12-10 细分房型） */
-export function RoomNamesDialog({ category, spaceIds, onClose }: { category: RoomCategory; spaceIds: number[]; onClose: () => void }) {
+export function RoomNamesDialog({ category, spaceIds, onClose }: { category: Pick<RoomCategory, 'name'>; spaceIds: number[]; onClose: () => void }) {
   const ledger = useSpaceLedger();
   const mine = new Set(spaceIds);
   const rooms = (ledger.data?.spaces ?? []).filter((s) => s.active && mine.has(s.id)).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
