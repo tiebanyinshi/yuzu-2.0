@@ -247,12 +247,33 @@ describe('申请交钟房、钟房替终端恢复、呼叫服务', () => {
     expect(rej.status, JSON.stringify(rej.body)).toBe(200);
     expect((await term(rt2, 'POST', `/api/room-terminal/requests/${id}/cancel`)).body.error!.code).toBe('REQUEST_HANDLED');
     expect((await view(rt2)).requests.find((x) => x.id === id)).toMatchObject({ status: 'rejected', handleNote: '03 号在钟上' });
-    const v2 = await term(rt2, 'POST', '/api/room-terminal/requests', { ...body, clientKey: randomUUID(), kind: 'void', reason: '客人临时有事' });
-    const id2 = v2.body.requests.find((x) => x.kind === 'void')!.id;
+    const v2 = await term(rt2, 'POST', '/api/room-terminal/requests', { ...body, clientKey: randomUUID(), kind: 'move_room', reason: '房间设施问题' });
+    const id2 = v2.body.requests.find((x) => x.kind === 'move_room')!.id;
     expect((await term(rt2, 'POST', `/api/room-terminal/requests/${id2}/cancel`)).status).toBe(200);
     expect((await view(rt2)).requests.find((x) => x.id === id2)!.status).toBe('cancelled');
     // 终端不能处理申请
     expect((await api(ctx.app, rt2, 'POST', `/api/room-terminals/requests/${id2}/handle`, { status: 'done', note: '' })).status).toBe(403);
+  });
+
+  // 店主 2026-12-10（BT11）：退钟、加项目从终端去掉、由钟房直接办
+  it('退钟、加项目终端不能再提交；以前提交的那一条原样重提照旧拿回来，钟房照常能办', async () => {
+    for (const kind of ['void', 'add_item'] as const) {
+      const r = await term(rt2, 'POST', '/api/room-terminal/requests', { clientKey: randomUUID(), sessionId: g.sessionId, kind, reason: '客人临时有事', detail: '' });
+      expect(r.status, JSON.stringify(r.body)).toBe(422);
+      expect(r.body.error!.code).toBe('REQUEST_KIND_CLOSED');
+    }
+    expect(await ctx.sql`SELECT 1 FROM room_terminal_requests WHERE session_id = ${g.sessionId} AND kind IN ('void', 'add_item')`).toHaveLength(0);
+    // 2026-12-10 以前终端提交的退钟（库里已有、本机还在「结果待确认」）：原样重提拿回原来那一条，不报错
+    const old = { clientKey: randomUUID(), sessionId: g.sessionId, kind: 'void', reason: '客人临时有事', detail: '' };
+    const [t] = await ctx.sql<{ id: number; spaceId: number; storeId: number }[]>`SELECT id, space_id, store_id FROM room_terminals WHERE staff_id = ${rt2Id}`;
+    const [row] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_terminal_requests (store_id, terminal_id, space_id, session_id, kind, reason, detail, client_key, created_by)
+      VALUES (${t!.storeId}, ${t!.id}, ${t!.spaceId}, ${g.sessionId}, 'void', ${old.reason}, '', ${old.clientKey}, ${rt2Id}) RETURNING id`;
+    const replay = await term(rt2, 'POST', '/api/room-terminal/requests', old);
+    expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+    expect(replay.body.requests.find((x) => x.id === row!.id)).toMatchObject({ kind: 'void', status: 'pending' });
+    const done = await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/requests/${row!.id}/handle`, { status: 'done', note: '' });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
   });
 
   it('钟房替终端恢复计时：要写说明；别的房间的终端不能恢复这一张', async () => {
