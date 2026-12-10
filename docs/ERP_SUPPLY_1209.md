@@ -22,7 +22,7 @@
   - 批量改分类（勾几条库存跟踪的物料 →「批量改分类」）；
   - 批量导入图片（工具栏「导入图片」）。
   - 这三样只在 ERP 开着「采购商城」模块、并且有「物料档案维护」权限时出现，与原来商城那一页一致。
-  - **读图片两边对齐（Antigravity 审查）**：编辑区原来读商城的物料清单 `GET /api/erp/shop/materials` 取图片编号，那个接口带着最低报价、只给采购（采购管理、采购规则），只有「物料档案维护」的人编辑区会整块不见。改成只取这一样物料的 `GET /api/erp/shop/materials/:id/images`（`{ imageIds }`，不带报价；物料档案维护、采购管理、采购规则都能取；不是受管物料 404），按编号取图 `GET /api/erp/shop/images/:id` 也加上「物料档案维护」；商城物料清单的权限不变。取不回来时编辑区写明「商品图没有取回来」、可以重试。
+  - **读图片两边对齐（Antigravity 审查）**：编辑区原来读商城的物料清单 `GET /api/erp/shop/materials` 取图片编号，那个接口带着最低报价、只给采购（采购管理、采购规则），只有「物料档案维护」的人编辑区会整块不见。改成只取这一样物料的 `GET /api/erp/shop/materials/:id/images`（`{ imageIds }`，不带报价；物料档案维护、采购管理、采购规则都能取；不是受管物料 404），按编号取图 `GET /api/erp/shop/images/:id` 与「加图片」的上传 `POST /api/erp/images` 也加上「物料档案维护」；商城物料清单的权限不变。取不回来时编辑区写明「商品图没有取回来」、可以重试。
 - 商城那一页删掉（`ShopMasterPages.tsx` 里的物料主档与编辑对话框），旧地址 `/erp/shop/materials` 跳到物料档案；商城首页、商城概览里的「物料主档」链接改指物料档案（`MATERIAL_ARCHIVE_PATH`，`src/shared/erp.ts`）。
 - 商城的供应商档案（`/erp/shop/suppliers`）与 SKU 维护不在这一条里，照旧。
 

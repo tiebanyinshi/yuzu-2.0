@@ -1128,7 +1128,8 @@ export function registerRequestRoutes(app: FastifyInstance, deps: Deps) {
 
   // 图片：上传（压缩后的 Base64，单张不超过 1 MB）与查看（要登录、要有需求单或库存采购的查看权限）
   // 收货验收拍照（8.3.13 ERP V1.1 FR-07）：登记收货的仓管（inventory.operate）也能先传图、再随收货单一起交
-  app.post('/api/erp/images', { preHandler: guardAny('request.create', 'request.review', 'purchase.manage', 'inventory.operate'), bodyLimit: 1_600_000 }, async (req, reply) => {
+  // 商品图（2026-12-09 需求 1 挪进物料档案）：有「物料档案维护」的能在编辑物料时传新图，与保存商品图同一个权限（Antigravity 审查）
+  app.post('/api/erp/images', { preHandler: guardAny('request.create', 'request.review', 'purchase.manage', 'inventory.operate', 'inventory.master'), bodyLimit: 1_600_000 }, async (req, reply) => {
     const img = await saveImage(sql, req.body, req.actor);
     reply.code(201);
     return img;

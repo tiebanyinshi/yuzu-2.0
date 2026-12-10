@@ -784,11 +784,12 @@ describe('商品图（8.1.50，迁移 510）', () => {
     expect((await put(boss, [a], [], lost)).body.imageIds).toEqual([]);
   });
 
-  it('编辑区挪进物料档案（2026-12-09 需求 1，Antigravity 审查）：只有「物料档案」权限的能取这一样物料的图片编号与图片、能保存；带报价的商城物料清单照旧取不到', async () => {
+  it('编辑区挪进物料档案（2026-12-09 需求 1，Antigravity 审查）：只有「物料档案」权限的能传新图、取这一样物料的图片编号与图片、能保存；带报价的商城物料清单照旧取不到', async () => {
     await createStaff(ctx.sql, { username: 'shop_master_only', displayName: '档案员', role: 'backoffice', duties: [], password: PASSWORD, mustChangePassword: false });
     await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: ['inventory.read', 'inventory.master'], remove: [] })} WHERE username = 'shop_master_only'`;
     const keeper = await login(ctx.app, 'shop_master_only');
-    const a = await upload(boss, 11);
+    // 加图片：自己传（编辑区的「加图片」走 POST /api/erp/images，Antigravity 第 2 轮审查）
+    const a = await upload(keeper, 11);
     const before = await api(ctx.app, boss, 'GET', `/api/erp/shop/materials/${mat.id}/images`);
     expect(before.status, JSON.stringify(before.body)).toBe(200);
     const set = await put(keeper, [a], before.body.imageIds as number[]);
