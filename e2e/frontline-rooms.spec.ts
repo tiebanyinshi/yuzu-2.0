@@ -1113,7 +1113,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
     const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
     // 选中一间、滴卡以后还是那一间；这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）不选，照样核对不开单、不留卡号
-    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel');
+    // 只挑康美养生这一页上的（CRM 房态 P02 需求 11 起，派对房、轰趴房在「休闲娱乐」那一页，这一页点不到）
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel' && r.department === 'kangmei');
     const input = page.getByTestId('room-input');
     const message = page.getByTestId('reader-message');
     const h2 = page.getByTestId('room-detail').locator('h2');
