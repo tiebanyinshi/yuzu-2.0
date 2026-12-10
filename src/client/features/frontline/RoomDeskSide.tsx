@@ -548,7 +548,8 @@ export const RoomGrid = memo(function RoomGrid({
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2" data-testid="room-cards">
       {rooms.map((r) => (
-        <div key={r.key} data-room={r.key} data-testid={`room-${r.code}`} className={cn('rounded-[14px]', overdueOf(r, now) && 'ring-2 ring-clay')}>
+        // 店主 2026-12-10：卡片外面不再加框（原来下钟超时的套一圈红框）——超时照旧在卡片里写红字「超 N 分」，「下钟超时」能筛
+        <div key={r.key} data-room={r.key} data-testid={`room-${r.code}`} className="rounded-[14px]">
           <RoomCard
             room={r}
             now={now}
