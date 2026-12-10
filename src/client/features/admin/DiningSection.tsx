@@ -196,7 +196,8 @@ function RulesCard() {
   return (
     <Card className="p-5" data-testid="dining-rules-card">
       <SectionTitle aside={!editable ? <Badge>只有店主能改</Badge> : !full && <Badge>和钱有关的几项只有店主能改</Badge>}>出品与桌台规则</SectionTitle>
-      <div className="mt-1 divide-y divide-line/70">
+      {/* 保存的请求在路上时整块锁住：回来以后照服务器存的显示，不会把这期间改的盖掉（docs/VERIFICATION.md R37） */}
+      <fieldset disabled={busy} className="m-0 mt-1 min-w-0 divide-y divide-line/70 border-0 p-0">
         {row(
           '餐饮功能',
           `开启后主导航有「餐饮」：服务员按手牌点单，挂了档口的菜下单后到厨房屏。关闭时前台挂账与升级前完全一样。现在有 ${mapped} 道菜挂在档口上。`,
@@ -388,7 +389,7 @@ function RulesCard() {
           </span>,
           true,
         )}
-      </div>
+      </fieldset>
       {!minutesOk && <Notice tone="error" title="分钟数要在 1 到 180 之间" className="mt-3" />}
       {!dirtyOk && <Notice tone="error" title={`待清台的分钟数要在 1 到 ${MAX_DIRTY_ALERT_MINUTES} 之间`} className="mt-3" />}
       {!freeOk && <Notice tone="error" title={`小额退菜上限填 0 到 ${formatYuan(MAX_VOID_FREE_CENTS)} 之间的金额`} className="mt-3" />}
@@ -412,6 +413,7 @@ function RulesCard() {
             <Button
               size="sm"
               variant="ghost"
+              disabled={busy}
               onClick={() => {
                 // 小分类不跟着恢复（还有菜在用的改不回去），在上面单独改；只有「餐饮设置」的人恢复时，和钱有关的几项照旧
                 const kept = full ? {} : Object.fromEntries(OWNER_ONLY_DINING_RULES.map((k) => [k, draft[k]]));
