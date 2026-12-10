@@ -282,6 +282,13 @@ export const AREAS = [
     e2e: ['e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts', 'e2e/admin-ia.spec.ts'],
   },
   {
+    // CRM「客服」板块 · 差评评查（店主 2026-12-09，docs/CS_REVIEWS.md）
+    name: '客服 · 差评评查',
+    paths: ['src/server/modules/cs-reviews.ts', 'src/shared/cs-reviews.ts', 'src/client/features/cs-reviews/**', 'src/server/seed-cs-reviews.ts', 'src/server/demo/cs-reviews-*.json'],
+    tests: ['tests/cs-reviews*.test.ts', 'tests/store-nav.test.ts'],
+    e2e: ['e2e/cs-reviews.spec.ts'],
+  },
+  {
     // 新老页面合并（docs/FRONTLINE_MERGE.md）：页面地址的登记、「原地址-old」跳回原地址（8.3.25 起只剩这一条规则）、侧栏的权限拦截、餐饮页签的登记
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],

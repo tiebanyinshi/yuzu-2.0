@@ -1,7 +1,7 @@
 import { visibleBoardSections } from '@shared/admin';
 import { ERP_MODULE_KEYS, ERP_MODULES } from '@shared/erp';
 import { useCan, useSession } from '../../lib/session';
-import { useStoreNavItems } from '../../components/storeNav';
+import { isStoreWorkPage, useStoreNavItems } from '../../components/storeNav';
 
 /**
  * 当前账号在 ERP 里能用的模块（店主开着、依赖满足、有权限），能不能进 ERP、登录后落在哪一页，
@@ -11,7 +11,7 @@ export function useErpAccess() {
   const session = useSession();
   const can = useCan();
   // 对客导览不算门店的工作页面（所有岗位都能看，只用 ERP 的人不因此多出「返回门店」）
-  const storeNav = useStoreNavItems().filter((n) => !n.guestFacing);
+  const storeNav = useStoreNavItems().filter(isStoreWorkPage);
   const modules = ERP_MODULE_KEYS.filter((k) => session.erpModules.includes(k) && ERP_MODULES[k].perms.some((p) => can(p)));
   const canSettings = can('settings.manage');
   // 原来后台里归 ERP 的分区（门店与主体、对外接口、期初与旧账、操作审计，店主 2026-11-24，docs/BOARDS.md）：

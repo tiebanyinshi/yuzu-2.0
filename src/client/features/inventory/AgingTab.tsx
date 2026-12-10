@@ -1,6 +1,6 @@
-// 库存「呆滞与临期」（8.0.7）：
-//   · 呆滞与周转（2.4）：按仓看每种有结存的物料——结存、结存金额、最近出库日、多少天没出库、近 90 天日均用量、周转天数；
-//     超过设置的天数（V7，默认 90）没出库的标呆滞，能导出。处理照旧用退供应商、报损、领料退回（只提醒）。
+// 库存「待滞与临期」（8.0.7）：
+//   · 待滞与周转（2.4）：按仓看每种有结存的物料——结存、结存金额、最近出库日、多少天没出库、近 90 天日均用量、周转天数；
+//     超过设置的天数（V7，默认 90）没出库的标待滞，能导出。处理照旧用退供应商、报损、领料退回（只提醒）。
 //   · 临期批次（3.3）：管效期的物料按先进先出推算剩下的批次，到期前 N 天（V18）以内与已过期的列出，能导出。
 
 import { useState } from 'react';
@@ -29,8 +29,8 @@ export function AgingTab() {
     <div className="scroll-thin min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-4 md:px-7" data-testid="aging-tab">
       <section className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[15px] font-bold">呆滞与周转</h2>
-          {slow.data && <span className="text-[12.5px] text-ink-3">有结存、超过 {slow.data.slowDays} 天没出库的算呆滞（经营规则「可调的数值」里改）；只提醒，处理照旧用退供应商、报损、领料退回</span>}
+          <h2 className="text-[15px] font-bold">待滞与周转</h2>
+          {slow.data && <span className="text-[12.5px] text-ink-3">有结存、超过 {slow.data.slowDays} 天没出库的算待滞（经营规则「可调的数值」里改）；只提醒，处理照旧用退供应商、报损、领料退回</span>}
           <Select fullWidth={false} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className="ml-auto h-9 min-w-[140px] text-[13px]" aria-label="仓">
             <option value="">全部仓</option>
             {(warehouses.data ?? []).map((w) => (
@@ -41,7 +41,7 @@ export function AgingTab() {
           </Select>
           <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
             <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={slowOnly} onChange={(e) => setSlowOnly(e.target.checked)} data-testid="slow-only" />
-            只看呆滞的
+            只看待滞的
           </label>
           <a
             href={`/api/inventory/slow-moving/export?${qs}`}
@@ -62,7 +62,7 @@ export function AgingTab() {
           retrying={slow.isFetching}
           rowKey={(r) => `${r.departmentId ?? 0}-${r.materialId}`}
           rowClassName={(r) => (r.slow ? 'bg-clay/5' : undefined)}
-          empty={slowOnly ? '没有呆滞的物料' : '没有结存'}
+          empty={slowOnly ? '没有待滞的物料' : '没有结存'}
           columns={[
             { key: 'warehouse', header: '仓', cellClassName: 'text-ink-2', cell: (r) => r.warehouseName },
             {
@@ -74,7 +74,7 @@ export function AgingTab() {
                   <span className="font-semibold">{r.name}</span>
                   {r.slow && (
                     <Badge tone="clay" className="ml-1.5">
-                      呆滞
+                      待滞
                     </Badge>
                   )}
                 </>

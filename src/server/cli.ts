@@ -22,6 +22,7 @@
 //   seed-frontdesk-demo [--previous-day]  写入前台手牌与在店账单合成演示数据（仅独立演示库；试用 / 正式环境与已有真实手牌时拒绝）
 //   seed-billing-demo [--previous-day]    在前台演示数据上写入结账、反结账与交班合成演示数据（仅独立演示库；试用 / 正式环境拒绝）
 //                                         营业日切换后 5 个半小时内执行时提示演示单据会跨营业日；两条都加 --previous-day 时整体放到前一个营业日
+//   seed-cs-reviews-demo                  写入差评评查的 22 条合成样例与客服、负责人演示账号（仅独立演示库；试用 / 正式环境与已有真实差评时拒绝）
 //   import-hand-tags <清单.csv> | --store-list [--apply] [--deactivate-missing]
 //                                         按清单导入手牌池（真实业务数据，默认只预览，加 --apply 才写入）；
 //                                         --store-list 使用店主 2026-10-27 的 747 个真实柜号；--deactivate-missing 同时停用清单外的空闲手牌
@@ -123,10 +124,12 @@ import { writeAudit } from './lib/audit';
 import { migrate } from './migrate';
 import { dbReport, formatDbReport } from './ops/db-report';
 import { ensureMembershipLive, runMembershipDaily } from './modules/membership';
+import { backfillPriceItemCodes } from './modules/price-catalog';
 import { catalogImportPreview, importCatalog, runBenefitsDaily, runVisitChallenges } from './modules/benefits';
 import { seedDemo, DEMO_PASSWORD } from './seed';
 import { seedInventoryDemo } from './seed-inventory';
 import { seedFrontdeskDemo } from './seed-frontdesk';
+import { seedCsReviewDemo } from './seed-cs-reviews';
 import { seedBillingDemo } from './seed-billing';
 import { seedLegacyDemo } from './seed-legacy';
 import { applyLegacyImport, fileMeta, LegacyParseError, parseLegacyWorkbook, previewLegacyImport, voidLegacyImport } from './modules/legacy';
@@ -557,6 +560,8 @@ async function prepareDb(sql: Sql, config: AppConfig, log?: (msg: string) => voi
   const applied = await migrate(sql, log);
   const live = await ensureMembershipLive({ sql, config });
   if (live) (log ?? console.log)(`会员体系 v2 上线：${live.graded} 位已有会员按累计充值定档（营业日 ${live.businessDate}）`);
+  // 价目表项目编码（2026-12-09 需求 11）：迁移后给还没编码的条目补一次，有编码的不动；与启动时那一次是同一个函数
+  await backfillPriceItemCodes(sql, log ?? console.log);
   return applied;
 }
 
@@ -924,6 +929,17 @@ async function main() {
             console.log(`已写出 ${join(dir, f.name)}`);
           }
           console.log('这四份是合成样例（内容是编的），导入后的核验结果见 src/server/demo/legacy-expected.json');
+          break;
+        }
+        case 'seed-cs-reviews-demo': {
+          refuseLiveEnv(config, '差评');
+          await prepareDb(sql, config);
+          const result = await seedCsReviewDemo(sql, config);
+          if (result.skipped) console.log('已存在差评演示数据，跳过。');
+          else {
+            console.log(`已写入差评演示数据：${result.reviews} 条（没闭环 ${result.open} 条）。预期结果见 src/server/demo/cs-reviews-expected.json`);
+            console.log(`演示账号：客服部 kefu / 前厅部负责人 qianting / 出品部负责人 chupin，密码均为 ${DEMO_PASSWORD}`);
+          }
           break;
         }
         case 'seed-legacy-demo': {

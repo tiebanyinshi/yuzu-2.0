@@ -55,6 +55,7 @@
 - [`COST_CARDS.md`](COST_CARDS.md)：成本卡系统
 - [`COUPONS.md`](COUPONS.md)：券与会员权益（v0.7.20，飞书需求 RQ-006 后半；定稿）
 - [`CRM_ROOM_FLOW.md`](CRM_ROOM_FLOW.md)：CRM 房态流程优化（店主 2026-12-08）
+- [`CS_REVIEWS.md`](CS_REVIEWS.md)：CRM「客服」板块 · 差评评查与部门联动（2026-12-09）
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台
@@ -67,6 +68,7 @@
 - [`ERP.md`](ERP.md)：ERP 独立工作区（含 SCM）
 - [`ERP_PURCHASING.md`](ERP_PURCHASING.md)：ERP 采购五项（v0.7.29）· 设计稿
 - [`ERP_ROUND2.md`](ERP_ROUND2.md)：供应链二次整改：草稿箱、部门表格导入、集采模板最终版
+- [`ERP_SUPPLY_1209.md`](ERP_SUPPLY_1209.md)：ERP 供应链模块优化（店主 2026-12-09）
 - [`ERP_V11.md`](ERP_V11.md)：ERP V1.1 物品档案、收货、单价保密与预警（8.3.12 起）
 - [`ERP_V8020.md`](ERP_V8020.md)：8.0.20 设计 · 进销存做深 + 客房点餐、会员联动房价
 - [`ERP_V807.md`](ERP_V807.md)：8.0.7 · 剩下的开发一版做完（A1–A4）
@@ -485,9 +487,12 @@
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
 - [`releases/v8.4.60.md`](releases/v8.4.60.md)：v8.4.60 · CodeQL 清单：平面图 DXF 与 UI 工作台 SVG 的格式识别不再正则回溯，CI 令牌只读
 - [`releases/v8.4.63.md`](releases/v8.4.63.md)：v8.4.63 · 房态第二份文档：康美养生与休闲娱乐分开、项目安排一列一位客人、详情里直接换房换技师换项目、过夜单独一项
+- [`releases/v8.4.61.md`](releases/v8.4.61.md)：v8.4.61 · 改密码时核对当前密码与登录共用错误次数；管家部页面关掉时还在发的那一笔也算结果待确认
+- [`releases/v8.4.62.md`](releases/v8.4.62.md)：v8.4.62 · 饭堂终端播报：店主改的词，换成录好的萝莉音
 - [`releases/v8.4.64.md`](releases/v8.4.64.md)：v8.4.64 · 成本卡按店主样稿重做：各部门管各部门的板块，外联部填单换价与价格浮动
 - [`releases/v8.4.65.md`](releases/v8.4.65.md)：v8.4.65 · 包房技师终端第 1 批：技师房平板到房核对上钟、加钟、暂停计时、交钟房的申请、呼叫
 - [`releases/v8.4.66.md`](releases/v8.4.66.md)：v8.4.66 · 品牌部餐厅菜单覆盖：零点菜品的图片、中文名、英文名逐格对上，覆盖餐厅原有的菜
+- [`releases/v8.4.67.md`](releases/v8.4.67.md)：v8.4.67 · 品牌部电子菜单工作台：11 寸画布、左侧「文字」、后台菜单同步到工作台菜单页
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 - [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 

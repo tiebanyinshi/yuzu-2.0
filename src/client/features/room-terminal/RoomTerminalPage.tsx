@@ -2,7 +2,8 @@
 // 整页没有门店系统的导航（bare 外壳）；「包房终端」设备账号登录后直接进来，只能看、只能操作后台绑给它的那一间房。
 //   左：这间房里还没结束的钟；中：选中的那一张——待上钟的刷工牌、核对客人手牌、上钟并播报，上钟中的大倒计时（按服务器时间）与操作；
 //   右：提交给钟房的申请、呼叫服务的进度。
-// 加钟确认后 5 秒才发（这段时间点「撤销」什么都不发，不记账）；换技师 / 换项目 / 换房 / 退钟 / 加项目只提交申请，钟房确认（BT1）；
+// 加钟确认后 5 秒才发（这段时间点「撤销」什么都不发，不记账）；换技师 / 换项目 / 换房只提交申请，钟房确认（BT1）；
+// 退钟、加项目终端上没有，由钟房直接办（BT11）；
 // 暂停的时间不计入提成（BT2）；不显示提成（BT3）。写操作不做乐观更新：没收到结果的进上方「结果待确认」，只能原样重提。
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -18,13 +19,13 @@ import {
   SERVICE_CALL_STATUS_LABELS,
   SERVICE_CALL_TARGET_LABELS,
   SERVICE_CALL_TARGETS,
-  TERMINAL_REQUEST_KINDS,
+  TERMINAL_SUBMIT_KINDS,
   TERMINAL_REQUEST_LABELS,
   TERMINAL_REQUEST_REASONS,
   TERMINAL_REQUEST_STATUS_LABELS,
   type ServiceCallTarget,
   type TerminalBill,
-  type TerminalRequestKind,
+  type TerminalSubmitKind,
   type TerminalSession,
   type TerminalView,
 } from '@shared/room-terminal';
@@ -275,7 +276,7 @@ export function RoomTerminalPage() {
             <section>
               <h2 className="pb-2 text-[13px] font-semibold text-ink-3">交给钟房的申请</h2>
               {view.requests.length === 0 ? (
-                <p className="text-[12.5px] text-ink-3">没有。换技师、换项目、换房、退钟要钟房确认，在钟单的「更多」里提交。</p>
+                <p className="text-[12.5px] text-ink-3">没有。换技师、换项目、换房要钟房确认，在钟单下面提交；退钟、加项目请找钟房。</p>
               ) : (
                 <ul className="space-y-2">
                   {view.requests.map((r) => (
@@ -607,7 +608,7 @@ function ServingPanel({
           </Button>
         )}
         <Button variant="secondary" size="lg" className="col-span-2 h-16 text-[16px]" icon={<Repeat2 className="size-5" aria-hidden />} onClick={onMore} data-testid="rt-more">
-          换技师 / 换项目 / 换房 / 退钟 / 加项目
+          换技师 / 换项目 / 换房
         </Button>
       </div>
       {s.unitPrice === null && <p className="mt-2 text-[12.5px] text-ink-3">这张钟没有有效的挂账，加不了钟，请找钟房。</p>}
@@ -728,9 +729,9 @@ function RequestDialog({
   open: boolean;
   s: TerminalSession;
   onClose: () => void;
-  onConfirm: (kind: TerminalRequestKind, reason: string, detail: string) => Promise<unknown>;
+  onConfirm: (kind: TerminalSubmitKind, reason: string, detail: string) => Promise<unknown>;
 }) {
-  const [kind, setKind] = useState<TerminalRequestKind>('transfer');
+  const [kind, setKind] = useState<TerminalSubmitKind>('transfer');
   const [reason, setReason] = useState('');
   const [detail, setDetail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -769,8 +770,8 @@ function RequestDialog({
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-5 gap-2" role="radiogroup" aria-label="申请什么">
-          {TERMINAL_REQUEST_KINDS.map((k) => (
+        <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="申请什么">
+          {TERMINAL_SUBMIT_KINDS.map((k) => (
             <button
               key={k}
               type="button"

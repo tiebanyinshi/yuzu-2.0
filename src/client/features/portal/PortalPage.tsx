@@ -13,7 +13,7 @@ import { LogoMark } from '../../components/Brand';
 import { InstanceBadge } from '../../components/InstanceTag';
 import { StoreSwitcher } from '../../components/StoreSwitcher';
 import { UserMenu } from '../../components/UserMenu';
-import { useStoreNavItems } from '../../components/storeNav';
+import { isStoreWorkPage, useStoreNavItems } from '../../components/storeNav';
 import { useDesignSlot } from '../../lib/design';
 import { homeIsEmenu, homeIsRoomTerminal } from '../../lib/landing';
 import { useCan, useSession } from '../../lib/session';
@@ -50,7 +50,7 @@ export function usePortalBoards(): Board[] {
   const design = visibleBoardSections('design', can, session.erpModules);
   // CRM（门店主导航，CRM 设置除外）：落到第一个能用的工作页面（会员工作台优先）；只有对客导览的（门店大屏）进导览
   const nav = useStoreNavItems().filter((n) => n.to !== '/admin');
-  const work = nav.filter((n) => !n.guestFacing);
+  const work = nav.filter(isStoreWorkPage);
   // 没有能用的 CRM 工作页面、只有 CRM 设置分区（比如只管会员规则）的：落到第一个能进的 CRM 设置分区（Codex 审查 7a586da）
   const crmSettings = visibleBoardSections('crm', can, session.erpModules);
   const storeTo = work.find((n) => n.to === '/crm')?.to ?? work[0]?.to ?? nav[0]?.to ?? (crmSettings[0] ? ADMIN_SECTIONS[crmSettings[0]].path : null);

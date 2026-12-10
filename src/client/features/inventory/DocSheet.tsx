@@ -70,8 +70,8 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
   const meta = doc.urgent ? { ...INV_DOC_META[doc.docType], title: '急采收货' } : INV_DOC_META[doc.docType];
   const visual = DOC_VISUAL[doc.docType];
   // v0.7.11：部门小仓的单据（耗用、报损、盘点、期初）由部门在「本部门小仓」登记，这里只看、冲销与确认；
-  // 急采 8.0.1 起由采购在「采购 → 急采」登记（CG05），这里能改、提交、撤回
-  const deptDoc = doc.warehouse?.kind === 'department' && doc.docType !== 'issue' && doc.docType !== 'issue_return' && !doc.urgent;
+  // 急采 8.0.1 起由采购在「采购 → 急采」登记（CG05），这里能改、提交、撤回；库管收货选了部门小仓的（2026-12-09 需求 3）也是仓库的单据
+  const deptDoc = doc.warehouse?.kind === 'department' && doc.docType !== 'issue' && doc.docType !== 'issue_return' && doc.docType !== 'receipt';
   const Icon = visual.icon;
   const operatePerm = doc.urgent ? 'purchase.manage' : doc.docType === 'supplier_return' ? 'supplierReturn.create' : 'inventory.operate';
   const canOperate = can(operatePerm);
@@ -270,6 +270,12 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             <Info label={doc.docType === 'issue' ? '进' : doc.docType === 'issue_return' ? '从' : '仓'}>
               {doc.warehouse.name}
               {(doc.docType === 'issue' || doc.docType === 'issue_return') && <span className="ml-1 text-[12px] text-ink-3">（另一头是总仓）</span>}
+            </Info>
+          )}
+          {/* 盘点库位（2026-12-09 需求 8）：这张单只盘了这几个库位的物料 */}
+          {doc.docType === 'count' && doc.countLocations && (
+            <Info label="盘点库位">
+              <span data-testid="doc-count-locations">{doc.countLocations.length ? doc.countLocations.map((l) => l || '没填库位').join('、') : '全部库位'}</span>
             </Info>
           )}
           {doc.coAcceptor && <Info label="一起验收的采购">{doc.coAcceptor.name}</Info>}

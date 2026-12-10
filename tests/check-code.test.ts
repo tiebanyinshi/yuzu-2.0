@@ -61,6 +61,14 @@ describe('名词统一（8.1.15）', () => {
     expect(found.map((f) => f.line)).toEqual([1, 3]);
     expect(found[0]!.text).toContain('沽清');
   });
+
+  it('库存长期不动的写「待滞」（2026-12-09 需求 6）：旧写法逐行报出来，新写法不报', () => {
+    const old = '\u5446\u6ede';
+    const code = [`const a = '${old}与临期';`, "const b = '待滞与临期';", `// 只看${old}的`].join('\n');
+    const found = wrongTerms(code) as { line: number; text: string }[];
+    expect(found.map((f) => f.line)).toEqual([1, 3]);
+    expect(found[0]!.text).toContain('待滞');
+  });
 });
 
 describe('没用到的导入、变量、参数', () => {

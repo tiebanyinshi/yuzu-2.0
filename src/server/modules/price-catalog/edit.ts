@@ -44,6 +44,7 @@ import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
+import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
 import { ENTRY_COLUMNS, entriesOf, entryOf, priceCatalogOverview, rowOf } from './read';
 
@@ -227,9 +228,11 @@ export async function createPriceEntry(deps: Deps, setId: number, raw: unknown, 
     const again = await replayed(tx, f.opKey);
     if (again) return again;
     const set = await lockSet(tx, setId);
-    const entry: PriceCatalogEntry = withDerivedPrice({ ...fieldsOf(f), sheet: f.sheet, kind: f.kind, active: true, sourceRow: null, sortOrder: 0 });
-    assertValid(entry);
-    await assertUniqueName(tx, set.id, entry, null);
+    const draft: PriceCatalogEntry = withDerivedPrice({ ...fieldsOf(f), sheet: f.sheet, kind: f.kind, active: true, sourceRow: null, sortOrder: 0 });
+    assertValid(draft);
+    await assertUniqueName(tx, set.id, draft, null);
+    // 项目编码（2026-12-09 需求 11）：同名的以前有过编码就用回它（这一份里没被别的项用着），否则取新号；页面上不能填
+    const [entry] = (await assignItemCodes(tx, [draft], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'add', used: await usedItemCodes(tx, set.id) })).entries as [PriceCatalogEntry];
     const [last] = await tx<{ next: number }[]>`
       SELECT coalesce(max(sort_order), 0) + 1 AS next FROM price_catalog_entries WHERE set_id = ${set.id} AND sheet = ${f.sheet}`;
     const row = { ...rowOf(set.id, { ...entry, sortOrder: Number(last!.next) }), variants: tx.json(entry.variants as never) };
@@ -279,8 +282,8 @@ export async function updatePriceEntry(deps: Deps, entryId: number, raw: unknown
     const again = await replayed(tx, f.opKey);
     if (again) return again;
     const { set, before } = await lockEntry(tx, entryId, f.version);
-    // 主价格由分档推出来的（轰趴房、餐饮包房、客房）按分档重算
-    const next: PriceCatalogEntry = withDerivedPrice({ ...before, ...fieldsOf(f) });
+    // 主价格由分档推出来的（轰趴房、餐饮包房、客房）按分档重算；项目编码照旧（改名、改价都不变，页面上改不了）
+    const next: PriceCatalogEntry = withDerivedPrice({ ...before, ...fieldsOf(f), itemCode: before.itemCode ?? null });
     assertValid(next);
     const same = stable({ ...next, version: 0 }) === stable({ ...before, version: 0 });
     if (same) return before;
@@ -291,6 +294,8 @@ export async function updatePriceEntry(deps: Deps, entryId: number, raw: unknown
       WHERE id = ${entryId}`;
     const after = await readEntry(tx, entryId);
     await logChange(tx, ctx, { set, action: 'update', before, after, reason: f.reason, opKey: f.opKey });
+    // 改了名称 / 板块 / 分类：新名称也登记到这一项的编码（以后按新名称导入拿回同一个编码）
+    if (priceNameKey(before) !== priceNameKey(after) && after.active) await registerRenamedItemCode(tx, currentStoreId(), after, ctx.actor.id);
     await syncEntry(tx, ctx, set, before, after);
     return after;
   });

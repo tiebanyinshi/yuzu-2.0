@@ -8,6 +8,7 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { FilePlus2, Plus, ScanLine, Search } from 'lucide-react';
+import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
 import { feedScanKey, searchMaterials, type ScanBurst } from '@shared/inbound';
 import { cn } from '../../lib/utils';
@@ -38,7 +39,7 @@ export function createMaterialLink(q: string, returnTo: string) {
   const p = new URLSearchParams({ new: '1', return: returnTo });
   if (looksLikeCode) p.set('barcode', text);
   else if (text) p.set('name', text);
-  return `/inventory/master?${p.toString()}`;
+  return `${MATERIAL_ARCHIVE_PATH}?${p.toString()}`;
 }
 
 export interface InboundPickerHandle {

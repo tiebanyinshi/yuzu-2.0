@@ -18,7 +18,7 @@ describe('ERP 导航分组', () => {
     expect(groupOf('approvals').modules).toEqual(['approvals']);
     expect(groupOf('payables').title).toBe('财务');
     expect(groupOf('contracts').title).toBe('合同');
-    expect(groupOf('inventory').modules).toEqual(['shop', 'inventory', 'purchasing', 'requests', 'deptStock', 'assets', 'linen', 'costCards']);
+    expect(groupOf('inventory').modules).toEqual(['shop', 'inventory', 'info', 'purchasing', 'requests', 'deptStock', 'assets', 'linen', 'costCards']);
     for (const g of ERP_NAV_GROUPS) {
       for (const k of g.modules) {
         if (g.key === 'moved') expect(ERP_MODULES[k].group).toBe('后台');
@@ -103,9 +103,9 @@ describe('「ERP 设置」的页签', () => {
     (p: Permission) =>
       perms.includes(p);
 
-  it('店主：七个页签，顺序固定（开关 → 各模块的规则 → 其他数值）', () => {
+  it('店主：六个页签，顺序固定（各模块的规则 → 其他数值；模块开关页 2026-12-09 拿掉）', () => {
     const owner = () => true;
-    expect(erpSettingsTabs(owner, all).map((t) => t.key)).toEqual(['modules', 'purchase', 'inventory', 'approvals', 'payments', 'expenses', 'tunables']);
+    expect(erpSettingsTabs(owner, all).map((t) => t.key)).toEqual(['purchase', 'inventory', 'approvals', 'payments', 'expenses', 'tunables']);
   });
 
   it('物资经办（只有查看库存）：只看得到采购规则；模块关着的页签不显示', () => {
@@ -116,7 +116,7 @@ describe('「ERP 设置」的页签', () => {
         all.filter((k) => k !== 'purchasing'),
       ),
     ).toEqual([]);
-    expect(erpSettingsTabs(() => true, ['inventory']).map((t) => t.key)).toEqual(['modules', 'inventory', 'tunables']);
+    expect(erpSettingsTabs(() => true, ['inventory']).map((t) => t.key)).toEqual(['inventory', 'tunables']);
   });
 
   it('对账付款：付款规则；审批人：审批规则与代理人；什么权限都没有：没有页签', () => {

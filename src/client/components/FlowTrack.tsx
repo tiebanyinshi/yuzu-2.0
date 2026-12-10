@@ -175,21 +175,3 @@ export function FlowTrack({ nodes, density = 'full', label, className }: { nodes
     </div>
   );
 }
-
-/** 图例（流程进度页底下那一行） */
-export function FlowLegend({ className }: { className?: string }) {
-  const item = (dot: string, text: string) => (
-    <span className="flex items-center gap-1.5">
-      <span className={cn('size-2.5 rounded-full', dot)} />
-      {text}
-    </span>
-  );
-  return (
-    <p className={cn('flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-ink-3', className)}>
-      {item('bg-pine', '已完成（绿勾）')}
-      {item('bg-ember', '当前环节（橙点 · 写等了多久）')}
-      {item('bg-paper-3 ring-1 ring-line-strong', '未开始（灰）')}
-      {item('bg-clay', '超期 / 卡住（红底的一条）')}
-    </p>
-  );
-}

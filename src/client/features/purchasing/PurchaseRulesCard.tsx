@@ -2,22 +2,20 @@
 // 8.0.1 起在「采购 → 采购规则」里改（从 ERP「模块设置」挪过来，CG01），要「维护采购规则」（默认只有店主）；有查看库存的只看。
 //   · 采购途径固定三类（网购、自采、供应商，CG08），这里只显示；
 //   · 询价门槛与最少报价家数（E5、E6）、补货触发与目标天数（E4）、常用天数（E11，自动识别一次性采购）、下单后几天没到货算超期（从费用报销规则挪过来）；
-//   · 每日截单（03，CG03）、需求单转的采购单提交即确认（04，CG04）、急采按金额分级审批与每一档的审批人（05，CG05）；
+//   · 每日截单（03，CG03）、需求单转的采购单提交即确认（04，CG04）；
+//     急采按金额分级审批（05，CG05）的设置区块店主 2026-12-09 移除（《ERP 供应链模块优化》需求 2，docs/ERP_SUPPLY_1209.md）：
+//     页面不再显示、保存时不再提交这一项，服务端存着的分级与审批照旧（没改过的按默认）；
 //   · 自购超过多少加一级店主复核（PS5，默认 2000 元）。
 // 改动记审计，之后的单据按新规则，已有的不变。
 
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
-import { APPROVAL_MAX_STAFF } from '@shared/approvals';
 import { centsToInput, parseYuan } from '@shared/money';
-import { DEPT_CONFIRM_RULE_LABELS, DEPT_CONFIRM_RULES, PURCHASE_CHANNELS, REPLENISH_LOOKBACK_DAYS, URGENT_TIERS_MAX, type DeptConfirmRule, type PurchaseRules } from '@shared/purchasing';
+import { DEPT_CONFIRM_RULE_LABELS, DEPT_CONFIRM_RULES, PURCHASE_CHANNELS, REPLENISH_LOOKBACK_DAYS, type DeptConfirmRule, type PurchaseRules } from '@shared/purchasing';
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
-import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Select, Skeleton } from '../../components/ui';
-import { useApprovers } from '../approvals/queries';
+import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Select, Skeleton } from '../../components/ui';
 import { pk, usePurchaseRules } from './queries';
 
 interface Draft {
@@ -32,7 +30,6 @@ interface Draft {
   cutoffEnabled: boolean;
   cutoffTime: string;
   requestPoDirect: boolean;
-  tiers: { max: string; approverIds: number[] }[];
   /** 8.1.10：提需核库与时限、急采补合同金额与期限 */
   stockCheckEnabled: boolean;
   stockCheckHours: string;
@@ -54,7 +51,6 @@ const toDraft = (r: PurchaseRules): Draft => ({
   cutoffEnabled: r.cutoffEnabled,
   cutoffTime: r.cutoffTime,
   requestPoDirect: r.requestPoDirect,
-  tiers: r.urgentTiers.map((t) => ({ max: centsToInput(t.maxCents), approverIds: [...t.approverIds] })),
   stockCheckEnabled: r.stockCheckEnabled,
   stockCheckHours: String(r.stockCheckHours),
   urgentContractMin: centsToInput(r.urgentContractMinCents),
@@ -62,16 +58,12 @@ const toDraft = (r: PurchaseRules): Draft => ({
   selfOwnerReview: centsToInput(r.selfOwnerReviewCents),
 });
 
-const TIER_NAMES = ['审批人 A', '审批人 B', '审批人 C'];
-
 export function PurchaseRulesCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const can = useCan();
   const editable = can('purchase.rules');
   const rules = usePurchaseRules();
-  // 指定审批人要从能用审批中心的人里选（审批中心模块关着或没有权限时读不到，急采由负责人审）
-  const approvers = useApprovers(editable);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +72,6 @@ export function PurchaseRulesCard() {
   }, [rules.data, draft]);
 
   if (!draft) return rules.error ? <Notice tone="error" title={errorMessage(rules.error)} /> : <Skeleton className="h-48" />;
-  const names = new Map((approvers.data ?? []).map((a) => [a.id, a.name]));
 
   const save = async () => {
     const quoteThresholdCents = draft.quoteThreshold.trim() === '' ? 0 : parseYuan(draft.quoteThreshold);
@@ -101,8 +92,6 @@ export function PurchaseRulesCard() {
     if (selfOwnerReviewCents === null) return setError('自购店主复核金额的格式不正确');
     if (Object.values(ints).some((n) => !Number.isInteger(n))) return setError('报价家数与天数要填整数');
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.cutoffTime)) return setError('截单时间要写成 17:00 这样（24 小时制）');
-    const urgentTiers = draft.tiers.map((t) => ({ maxCents: parseYuan(t.max), approverIds: t.approverIds }));
-    if (urgentTiers.some((t) => t.maxCents === null || t.maxCents <= 0)) return setError('急采每一档的金额要大于 0');
     setBusy(true);
     setError(null);
     try {
@@ -113,7 +102,6 @@ export function PurchaseRulesCard() {
         cutoffTime: draft.cutoffTime,
         requestPoDirect: draft.requestPoDirect,
         deptConfirm: draft.deptConfirm,
-        urgentTiers,
         stockCheckEnabled: draft.stockCheckEnabled,
         urgentContractMinCents,
         selfOwnerReviewCents,
@@ -127,7 +115,6 @@ export function PurchaseRulesCard() {
       setBusy(false);
     }
   };
-  const setTier = (i: number, patch: Partial<Draft['tiers'][number]>) => setDraft((d) => d && { ...d, tiers: d.tiers.map((t, j) => (j === i ? { ...t, ...patch } : t)) });
   const toggle = (label: string, checked: boolean, onChange: (v: boolean) => void, testId: string) => (
     <label className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2">
       <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={checked} disabled={!editable} onChange={(e) => onChange(e.target.checked)} data-testid={testId} />
@@ -177,78 +164,6 @@ export function PurchaseRulesCard() {
           </Field>
         </div>
         {toggle('需求单转的采购单提交即确认（部门 → 供应链审核 → 可以采购，不用再等负责人确认）', draft.requestPoDirect, (v) => setDraft({ ...draft, requestPoDirect: v }), 'pr-request-direct')}
-      </section>
-
-      <section className="space-y-3 rounded-lg border border-line p-4" data-testid="pr-urgent">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-[13.5px] font-bold">急采按金额分级审批</p>
-          <span className="text-[12.5px] text-ink-3">最高一档就是急采上限；超过的请先开采购单。没指定人的一档由负责人审；登记的人不能审自己的急采</span>
-        </div>
-        <ul className="space-y-3">
-          {draft.tiers.map((t, i) => {
-            const prev = i === 0 ? null : draft.tiers[i - 1]!.max;
-            return (
-              <li key={i} className="space-y-2 rounded-md bg-paper-2/60 p-3" data-testid={`pr-tier-${i}`}>
-                <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                  <Badge tone="yuzu">{TIER_NAMES[i]}</Badge>
-                  <span className="text-ink-2">{prev ? `超过 ¥${prev} 、` : ''}不超过</span>
-                  <div className="w-36">
-                    <MoneyInput
-                      aria-label={`第 ${i + 1} 档上限`}
-                      value={t.max}
-                      disabled={!editable}
-                      onChange={(e) => setTier(i, { max: e.target.value })}
-                      className="h-9"
-                      data-testid={`pr-tier-max-${i}`}
-                    />
-                  </div>
-                  <span className="text-ink-2">的急采由</span>
-                  <span className="font-semibold">{t.approverIds.length ? t.approverIds.map((id) => names.get(id) ?? `#${id}`).join('、') : '负责人'}</span>
-                  <span className="text-ink-2">审</span>
-                  {editable && draft.tiers.length > 1 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="ml-auto"
-                      icon={<Trash2 className="size-4" />}
-                      onClick={() => setDraft({ ...draft, tiers: draft.tiers.filter((_, j) => j !== i) })}
-                      aria-label={`删除第 ${i + 1} 档`}
-                    />
-                  )}
-                </div>
-                {editable && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {approvers.error && <span className="text-[12.5px] text-ink-3">读不到审批中心的人员（审批中心模块关着或没有权限），这一档由负责人审</span>}
-                    {(approvers.data ?? []).map((a) => {
-                      const on = t.approverIds.includes(a.id);
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          disabled={!on && t.approverIds.length >= APPROVAL_MAX_STAFF}
-                          onClick={() => setTier(i, { approverIds: on ? t.approverIds.filter((x) => x !== a.id) : [...t.approverIds, a.id] })}
-                          className={cn(
-                            'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold disabled:opacity-40',
-                            on ? 'border-pine bg-pine text-paper' : 'border-line-strong bg-card text-ink-2',
-                          )}
-                          aria-pressed={on}
-                          data-testid={`pr-tier-${i}-approver-${a.id}`}
-                        >
-                          {a.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        {editable && draft.tiers.length < URGENT_TIERS_MAX && (
-          <Button variant="secondary" size="sm" icon={<Plus className="size-4" />} onClick={() => setDraft({ ...draft, tiers: [...draft.tiers, { max: '', approverIds: [] }] })}>
-            加一档
-          </Button>
-        )}
       </section>
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -314,7 +229,7 @@ export function PurchaseRulesCard() {
         <Field
           label="哪些需求单要部门主管先确认"
           htmlFor="pr-dept-confirm"
-          hint="8.0.17：主管确认以后采购才能审核通过。估价 = 各行参考价 × 数量（没填参考价的行不算）；主管在「库存 → 档案 → 部门」里设，没设主管的部门不拦"
+          hint="8.0.17：主管确认以后采购才能审核通过。估价 = 各行参考价 × 数量（没填参考价的行不算）；主管在「信息管理 → 部门档案」里设，没设主管的部门不拦"
         >
           <Select
             id="pr-dept-confirm"

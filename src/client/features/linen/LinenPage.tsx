@@ -415,7 +415,7 @@ function DocDialog({
       <div className="space-y-3" data-testid="linen-doc-dialog">
         <div className="grid gap-3 md:grid-cols-2">
           {needsSupplier && (
-            <Field label="洗涤厂" htmlFor="linen-supplier" hint="在「库存 → 档案 → 供应商」里维护">
+            <Field label="洗涤厂" htmlFor="linen-supplier" hint="在「信息管理 → 供应商档案」里维护">
               <Select id="linen-supplier" value={supplierId} disabled={uncertain} onChange={(e) => setSupplierId(e.target.value === '' ? '' : Number(e.target.value))} data-testid="linen-doc-supplier">
                 <option value="">请选择</option>
                 {suppliers.map((s) => (
