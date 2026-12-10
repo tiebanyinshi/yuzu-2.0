@@ -118,6 +118,23 @@ export const EMENU_MAX_FOOTER = 60;
 export const EMENU_MAX_IDLE_MINUTES = 120;
 /** 一个分类最多 60 页 */
 export const EMENU_MAX_PAGES = 60;
+
+/** 「按价目表覆盖」的结果（品牌部菜单覆盖，店主 2026-12-10；src/server/modules/emenu/replace.ts） */
+export interface EmenuReplaceResult {
+  /** 电子菜单里对上表的菜（每道一一对应） */
+  dishes: number;
+  created: number;
+  updated: number;
+  /** 表外的餐厅菜停用、撤出菜单页的 */
+  retired: number;
+  categories: number;
+  pages: number;
+  /** 表里待定价（没有售价）的零点菜品：进不了电子菜单 */
+  pendingPrice: number;
+  /** 表里能点、但还没建成菜品的（没有出品档口等，价目表页列了原因） */
+  notBuilt: string[];
+}
+
 export const EMENU_MAX_GUESTS = 99;
 /** 忌口、起菜方式一个选项的英文最多 24 个字符 */
 export const EMENU_MAX_OPTION_EN = 24;
