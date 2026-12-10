@@ -197,7 +197,7 @@ describe('需求 1、5「项目安排」选房、选项目', () => {
       e,
     );
     expect(problems).toEqual([]);
-    expect(plan.map((p) => [p.row, p.unit, p.sendTier, p.tech.id, p.overnight])).toEqual([
+    expect(plan.map((p) => [p.row, p.unit, p.sendTier, p.tech?.id, p.overnight])).toEqual([
       [1, 23800, 'premium', 1, true],
       [2, 12800, 'standard', 2, false],
     ]);

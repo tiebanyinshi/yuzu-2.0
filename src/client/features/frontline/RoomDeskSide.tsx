@@ -15,6 +15,7 @@ import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Kbd, Notice } from '../../components/ui';
 import { GuestNoteStrip } from '../frontdesk/guest';
+import { NightPick } from './NightPick';
 import { GUEST_LABEL } from './roomDeskGuest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
@@ -34,7 +35,7 @@ export function RecentBox({ text, onClick }: { text: string; onClick: () => void
   );
 }
 
-type OrderRow = { k: string; v: string; ok: boolean; act?: () => void; head?: boolean };
+type OrderRow = { k: string; v: string; ok: boolean; act?: () => void; head?: boolean; night?: { on: boolean; set: (on: boolean) => void } };
 
 /**
  * 「这一单 · 安排项目」：手牌、项目、房间、技师、出单几行，现在缺哪一样那一行亮着。
@@ -49,7 +50,7 @@ export function OrderBox({
   guest,
   children,
 }: {
-  /** act：这一行点一下就改（第二份文档需求 8 的「过夜」：点了切换过夜 / 不过夜）；head：客人信息，放在最上面那一块 */
+  /** act：这一行点一下就改；night：「过夜」一行的两个按钮（店主 2026-12-10）；head：客人信息，放在最上面那一块 */
   rows: OrderRow[];
   need: string | null;
   /** 现在在哪一步（CRM 房态 P01 需求 7：Esc 退回到的那一步也高亮，填过的照样显示） */
@@ -88,7 +89,12 @@ export function OrderBox({
               aria-current={at === r.k ? 'step' : undefined}
             >
               <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
-              {r.act ? (
+              {r.night ? (
+                <span className="-my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2">
+                  <NightPick value={r.night.on} onChange={r.night.set} label="这一单过夜" small testId="room-order-night" />
+                  <span className="shrink-0 text-[12px] text-ink-3">F5</span>
+                </span>
+              ) : r.act ? (
                 <button
                   type="button"
                   onClick={r.act}
@@ -206,27 +212,16 @@ export function RoomDetailBox({
           <li key={`guest-${g.visitId}`} data-testid={`room-detail-guest-${g.tagCode}`}>
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-ink">
-                手牌 {g.tagCode} · {g.guest}
+                手牌 {g.tagCode}
+                {/* 散客没有名字时服务端的 guest 就是「手牌 X」：手牌只写一次（第二份文档需求 2） */}
+                {g.guest && g.guest !== `手牌 ${g.tagCode}` ? ` · ${g.guest}` : ''}
               </span>
               {g.memberGradeLabel && <Badge tone="yuzu">{g.memberGradeLabel}</Badge>}
               {g.note && <span>备注：{g.note}</span>}
               {onOvernight && g.registrationId !== null && g.kind !== 'rest' && asksOvernight(room.kind, room.businessType) && (
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={g.overnight}
-                  disabled={overnightBusy}
-                  onClick={() => onOvernight(g)}
-                  className={cn(
-                    'tap relative ml-auto flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold disabled:opacity-60',
-                    g.overnight ? 'border-lake bg-lake-soft text-lake' : 'border-line bg-paper-2 text-ink-2 hover:border-line-strong',
-                  )}
-                  title="点一下切换过夜 / 不过夜"
-                  data-testid={`room-detail-overnight-${g.tagCode}`}
-                >
-                  <span className={cn('size-2 rounded-full', g.overnight ? 'bg-lake' : 'bg-ink-4')} aria-hidden />
-                  {g.overnight ? '过夜' : '不过夜'}
-                </button>
+                <span className="ml-auto">
+                  <NightPick value={g.overnight} onChange={() => onOvernight(g)} disabled={overnightBusy} small label={`手牌 ${g.tagCode} 过夜`} testId={`room-detail-overnight-${g.tagCode}`} />
+                </span>
               )}
             </span>
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
@@ -553,7 +548,8 @@ export const RoomGrid = memo(function RoomGrid({
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2" data-testid="room-cards">
       {rooms.map((r) => (
-        <div key={r.key} data-room={r.key} data-testid={`room-${r.code}`} className={cn('rounded-[14px]', overdueOf(r, now) && 'ring-2 ring-clay')}>
+        // 店主 2026-12-10：卡片外面不再加框（原来下钟超时的套一圈红框）——超时照旧在卡片里写红字「超 N 分」，「下钟超时」能筛
+        <div key={r.key} data-room={r.key} data-testid={`room-${r.code}`} className="rounded-[14px]">
           <RoomCard
             room={r}
             now={now}

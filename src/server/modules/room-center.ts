@@ -124,6 +124,8 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
     WHERE active AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE} ORDER BY business_type, coalesce(bed_no, code)`;
   // 每个房型有几间、在哪个板块（店主 2026-12-10：后台按板块、大类列房型；按房号直接指定的房间也算上）
   const rules = await loadRoomCenterRules(db);
+  const usageRules = await loadUsageRules(db);
+  const tableTypes = usageRules.leisureTypes ?? [];
   const active = categories.filter((c) => c.active);
   const homes = await db<{ businessType: string; roomCategoryId: number | null }[]>`
     SELECT business_type, room_category_id FROM spaces WHERE active AND store_id = ${currentStoreId()}`;
@@ -152,8 +154,9 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
       orderOutlets: s.orderOutlets,
     })),
     businessTypes: all.map((type) => ({ type, spaces: counts.get(type) ?? 0 })),
-    usageTypes: (await loadUsageRules(db)).businessTypes,
-    unmapped: used.filter((u) => !mapped.has(u.type) && unplaced.has(u.type)).map((u) => u.type),
+    usageTypes: usageRules.businessTypes,
+    // 台位不是房间（店主 2026-12-10），不提醒「还没归到房型」
+    unmapped: used.filter((u) => !mapped.has(u.type) && unplaced.has(u.type) && !tableTypes.includes(u.type)).map((u) => u.type),
     placement: categories.map((c) => {
       const depts = placed.get(c.id);
       const home: RoomDepartment = c.source === 'hotel' ? 'kangmei' : categoryDepartmentOf(rules, c);
@@ -161,6 +164,7 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
       return { id: c.id, rooms: roomsOf.get(c.id) ?? 0, department, home };
     }),
     leisureTypes: rules.leisure.businessTypes,
+    tableTypes,
   };
 }
 
@@ -660,6 +664,11 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     });
   }
 
+  // 店主 2026-12-10：台位（PS5、台球、乒乓球……休闲娱乐页「台位」里开台的）不是房间——不进房型的页签与数量，
+  // 康美养生、休闲娱乐房间、项目安排都不列；单独给台位页看维修、待清与预订
+  const tableTypes = new Set(usages.leisureTypes);
+  const tables = rooms.filter((r) => r.kind !== 'hotel' && tableTypes.has(r.businessType));
+  const roomCards = rooms.filter((r) => !tables.includes(r));
   const count = (list: RoomCard[]): RoomCounts => {
     const c = { ...EMPTY_ROOM_COUNTS, total: list.length };
     for (const r of list) c[ROOM_COUNT_KEY[r.status]] += 1;
@@ -680,17 +689,19 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     source: c.source,
     group: c.groupName || c.name,
     department: c.source === 'hotel' ? 'kangmei' : categoryDepartmentOf(rules, c),
-    counts: count(rooms.filter((r) => r.categoryKey === `c${c.id}`)),
+    counts: count(roomCards.filter((r) => r.categoryKey === `c${c.id}`)),
     hint: c.source === 'hotel' ? hotelHint : null,
   }));
   const fullRead = ROOM_CENTER_READ.some((p) => can(actor, p));
   const statusOnly = isRoomStatusOnly(actor);
+  const shown = (list: RoomCard[]) => (statusOnly ? list.map(statusOnlyCard) : fullRead ? list : list.map(orderOnlyCard));
   return {
     serverTime: at.toISOString(),
     businessDate: today,
     categories: views,
-    total: count(rooms),
-    rooms: statusOnly ? rooms.map(statusOnlyCard) : fullRead ? rooms : rooms.map(orderOnlyCard),
+    total: count(roomCards),
+    rooms: shown(roomCards),
+    tables: shown(tables),
     todayBookings: fullRead && !statusOnly ? await todayBookings(db, today, showGuests) : [],
     limits: { swapTechMinutes: rules.swapTechMinutes, revokeMinutes: rules.revokeMinutes, freeAfterClockOffMinutes: rules.freeAfterClockOffMinutes },
     statusOnly,

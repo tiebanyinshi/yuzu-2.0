@@ -137,7 +137,13 @@ export function useArrange(c: ArrangeCtx) {
   const dualTier = dualTierOf(item, order?.tier ?? null);
   const queue = useMemo(() => rotationQueue(techs, item, rules, dualTier), [techs, item, rules, dualTier]);
   const named = order?.techId ? (techs.find((t) => t.id === order.techId) ?? null) : null;
-  const tech = order?.awaitTech ? null : (named ?? queue[0] ?? null);
+  /**
+   * 店主 2026-12-10：轮钟此刻没有空闲、做得了的技师不拦，这一单先开房候排（不挂账、不派钟，房间进「待排钟」），
+   * 有没有技师是钟房的事，补排以后卡片上写技师。技师排位取回来以后才这样算（没取到时照旧等）
+   */
+  const noneFree = !!order && !named && !!item && !!rules && queue.length === 0;
+  const waiting = !!order?.awaitTech || noneFree;
+  const tech = waiting ? null : (named ?? queue[0] ?? null);
   const price = item ? priceFor(item, tech, rules, order?.tier ?? null) : null;
   /** 出单员：默认是自己，F3 改（业绩记在出单员名下） */
   const sellerNow = order?.seller ?? c.seller.data ?? null;
@@ -327,7 +333,7 @@ export function useArrange(c: ArrangeCtx) {
   const pickStart = async () => {
     if (!order) return;
     if (c.board?.tagCheck) return no('店里开了到房核对，开始时间不另选', '技师到房与客人当面核对手牌（技师自己填牌号）后开始计时');
-    if (order.awaitTech) return no('开房候排的稍后开始', '补排技师、技师到房以后才开始计时');
+    if (waiting) return no('开房候排的稍后开始', '补排技师、技师到房以后才开始计时');
     const v = await kit.askFor({
       title: '开始时间',
       prompt: `现在是「${ROOM_START_LABELS[order.start]}」`,
@@ -397,7 +403,7 @@ export function useArrange(c: ArrangeCtx) {
       title: `选技师 · ${item.name}`,
       prompt: '默认按轮钟排（回车）；指定技师按数字键选，或直接敲 #工号',
       options: [
-        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '当前无可用技师', value: 'rotation' },
+        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
           label: `指定 ${techLabel(t)}`,
           sub: t.busy
@@ -428,7 +434,6 @@ export function useArrange(c: ArrangeCtx) {
     if (!order || !item || !room || !price || price.unit === null) return;
     if (!sellerNow) return c.bad('出单员的工号没核对上', c.seller.isError ? errorMessage(c.seller.error) : '稍等一下再按回车');
     const where = roomName(room);
-    const waiting = order.awaitTech;
     if (!waiting && !tech) return;
     const start = startModeOf(order.start, { tagCheck: !!c.board?.tagCheck, awaitTech: waiting });
     const late = startProblem(start, waiting ? null : tech);
@@ -462,7 +467,7 @@ export function useArrange(c: ArrangeCtx) {
     setOrder(null);
     c.cleared();
     c.dispatched?.(room, order);
-    if (waiting) c.say(`${where}开房候排：手牌 ${order.guest.tagCode} · ${item.name}`, '还没挂账、没派钟；有空闲技师时选中这间回车或按 F9 排技师', room.key);
+    if (waiting) c.say(`${where}开房候排：手牌 ${order.guest.tagCode} · ${item.name}`, '还没挂账、没派钟；钟房补排技师（选中这间回车或按 F9）以后卡片上写技师', room.key);
     else
       c.say(
         `已派钟：${techLabel(tech!)}请到 ${where}`,
@@ -482,8 +487,8 @@ export function useArrange(c: ArrangeCtx) {
   };
 
   /** 现在还差哪一步（没退回时）：项目 → 房间 → 技师；都齐了是 null */
-  const missing: OrderStep | null = !order ? null : !item ? 'item' : !room ? 'room' : !tech && !order.awaitTech ? 'tech' : null;
-  const filled = (x: OrderStep) => (x === 'guest' ? true : x === 'item' ? !!item : x === 'room' ? !!room : !!tech || !!order?.awaitTech);
+  const missing: OrderStep | null = !order ? null : !item ? 'item' : !room ? 'room' : !tech && !waiting ? 'tech' : null;
+  const filled = (x: OrderStep) => (x === 'guest' ? true : x === 'item' ? !!item : x === 'room' ? !!room : !!tech || waiting);
   /** 回车（输入框空着）：往下走一步——退回过的先回到下一步（不派钟）；还差项目、房间、技师的先补上，都齐了派钟 */
   const step = async () => {
     if (!order) return;
@@ -496,16 +501,8 @@ export function useArrange(c: ArrangeCtx) {
     }
     if (!item) return no('敲项目名或首字母，回车', `手牌 ${order.guest.tagCode} 要做什么项目？`);
     if (!room) return pickRoom(order);
-    if (!tech && !order.awaitTech) {
-      if (!rules) return no('技师排位还没取到', '稍等一下再按回车');
-      const v = await kit.askFor({
-        title: `当前无可用技师 · ${item.name}`,
-        prompt: `${roomName(room)}空着：可以先开房候排，有技师了再排（还没挂账、不派钟）；客人点名的话敲 #工号（${idleOnly ? '只能点当班、空闲的' : '在钟上的要等钟'}）`,
-        options: [{ label: '先开房候排', sub: `占住 ${roomName(room)}，有空闲技师时按 F9 排`, value: 'await' }],
-      });
-      if (v === 'await') setOrder({ ...order, techId: null, call: 'rotation', skipReason: null, awaitTech: true });
-      return;
-    }
+    // 轮钟没人空的已经算作候排（waiting）；这里只剩技师排位还没取回来
+    if (!tech && !waiting) return no('技师排位还没取到', '稍等一下再按回车');
     return dispatch();
   };
   /**
@@ -561,12 +558,12 @@ export function useArrange(c: ArrangeCtx) {
       ? '还差项目'
       : !room
         ? '还差房间'
-        : order.awaitTech
-          ? `开房候排 · ${roomName(room)} · 有技师了再排`
+        : waiting
+          ? `开房候排 · ${roomName(room)} · 钟房补排技师`
           : !tech
             ? '还差技师'
             : `派钟 · 通知 ${tech.techNo} 号到 ${roomName(room)} · ${price?.unit !== null && price ? formatYuan(price.unit) : ''}`;
-  const startRules = { tagCheck: !!c.board?.tagCheck, awaitTech: !!order?.awaitTech };
+  const startRules = { tagCheck: !!c.board?.tagCheck, awaitTech: waiting };
   /** 右边「这一单」的几行 */
   const rows = !order
     ? []
@@ -585,23 +582,26 @@ export function useArrange(c: ArrangeCtx) {
         { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
         // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）
         { k: '人数', v: order.party > 1 ? `${order.party} 位 · 第 ${order.seat} 位` : '1 位', ok: true },
-        // 第二份文档需求 8：过夜单独一项，默认不过夜；点这一行或按 F5 切换，随这一单保存
+        // 第二份文档需求 8：过夜单独一项，默认不过夜；点按钮或按 F5 切换，随这一单保存
         {
           k: '过夜',
           v: !room ? '不过夜（定了房间再改）' : askNight ? (order.overnight ? '过夜' : '不过夜') : '不过夜（这间不记过夜）',
           ok: true,
-          act: askNight ? turnNight : undefined,
+          // 店主 2026-12-10：房间问过夜的，「不过夜」「过夜」两个按钮点哪个选哪个（F5 照旧切换）
+          night: askNight ? { on: order.overnight, set: (on: boolean) => on !== order.overnight && turnNight() } : undefined,
         },
         {
           k: '技师',
-          v: order.awaitTech
-            ? '先开房候排，有空闲技师时再排（F9）'
+          v: waiting
+            ? noneFree
+              ? '轮排 · 现在没人空：先开房候排，钟房补排技师（点钟按 F2 敲工号）'
+              : '先开房候排，钟房补排技师（F9）'
             : tech
               ? `${techLabel(tech)} · ${CALL_TYPE_LABELS[order.call]}${order.skipReason ? `（改派：${order.skipReason}）` : ''}${tech.busy ? '（在钟上，要等钟）' : ''}`
               : item
-                ? '没有空闲、会做的：回车先开房候排，或敲 #工号点钟'
+                ? '技师排位还没取到'
                 : '定了项目再定',
-          ok: (!!tech || order.awaitTech) && !!item,
+          ok: (!!tech || waiting) && !!item,
         },
         {
           k: '出单',
