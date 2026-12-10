@@ -227,6 +227,10 @@ export function Stage({
 /**
  * 编辑器画布里的舞台（UI 工作台，8.1.1）：与平板同一套样式与上下文，但不铺满窗口、不跟键盘挪，按给的倍数缩放；没有动效。
  * 里面照设计稿的像素画（1024×768），外面的盒子是缩放以后的大小。
+ *
+ * bleed（8.4.x，目标设备，docs/STUDIO_DEVICE.md）：按目标平板的整块屏幕画——设计稿两边再画出出血那一圈（设计稿的像素），
+ * 与平板舞台一样：底色、大图铺过去，设计稿外面的东西照样看得见，在屏幕边上裁。外面的盒子仍占设计稿那么大（放在原来的位置），
+ * 画出来的那一圈往外伸，调用的一方给它留出地方。不给或 0 时与以前一模一样。
  */
 export function EmbeddedStage({
   children,
@@ -235,6 +239,8 @@ export function EmbeddedStage({
   big = false,
   vars,
   testId,
+  bleed,
+  className,
 }: {
   children: ReactNode;
   scale: number;
@@ -242,27 +248,55 @@ export function EmbeddedStage({
   big?: boolean;
   vars?: Record<string, string>;
   testId?: string;
+  bleed?: { x: number; y: number };
+  className?: string;
 }) {
   const brandEn = useBrandFont();
+  const bx = bleed?.x ?? 0;
+  const by = bleed?.y ?? 0;
+  const framed = bx > 0 || by > 0;
+  const ctxBleed = useMemo(() => (framed ? { x: bx, y: by } : NO_BLEED), [framed, bx, by]);
   return (
-    <StageContext.Provider value={{ scale, visible: STAGE_H, keyboard: false, animated: false, bleed: NO_BLEED }}>
+    <StageContext.Provider value={{ scale, visible: STAGE_H, keyboard: false, animated: false, bleed: ctxBleed }}>
       <BigContext.Provider value={big}>
         <div
-          className="emenu"
-          style={{ position: 'relative', width: STAGE_W * scale, height: STAGE_H * scale, overflow: 'hidden', background: 'var(--em-bg)', ...vars }}
+          className={className ? `emenu ${className}` : 'emenu'}
+          style={{
+            position: framed ? 'absolute' : 'relative',
+            left: framed ? -bx * scale : undefined,
+            top: framed ? -by * scale : undefined,
+            width: (STAGE_W + 2 * bx) * scale,
+            height: (STAGE_H + 2 * by) * scale,
+            overflow: 'hidden',
+            background: 'var(--em-bg)',
+            ...vars,
+          }}
           data-motion="off"
           data-brand-en={brandEn ? '' : undefined}
           data-lang={lang}
           data-size={big ? 'large' : 'design'}
           data-testid={testId}
         >
-          <div
-            style={{ position: 'absolute', left: 0, top: 0, width: STAGE_W, height: STAGE_H, transform: `scale(${scale})`, transformOrigin: '0 0', overflow: 'hidden', background: 'var(--em-bg)' }}
-            data-emenu-stage
-          >
-            {children}
-            <div data-emenu-ghosts aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden' }} />
-          </div>
+          {framed ? (
+            <div style={{ position: 'absolute', left: 0, top: 0, width: STAGE_W + 2 * bx, height: STAGE_H + 2 * by, transform: `scale(${scale})`, transformOrigin: '0 0', background: 'var(--em-bg)' }}>
+              <div
+                style={{ position: 'absolute', left: bx, top: by, width: STAGE_W, height: STAGE_H, ['--em-bleed-x' as string]: `${bx}px`, ['--em-bleed-y' as string]: `${by}px` }}
+                data-emenu-stage
+                data-bleed-x={bx > 0.5 ? Math.round(bx * 10) / 10 : undefined}
+              >
+                {children}
+                <div data-emenu-ghosts aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
+              </div>
+            </div>
+          ) : (
+            <div
+              style={{ position: 'absolute', left: 0, top: 0, width: STAGE_W, height: STAGE_H, transform: `scale(${scale})`, transformOrigin: '0 0', overflow: 'hidden', background: 'var(--em-bg)' }}
+              data-emenu-stage
+            >
+              {children}
+              <div data-emenu-ghosts aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden' }} />
+            </div>
+          )}
         </div>
       </BigContext.Provider>
     </StageContext.Provider>

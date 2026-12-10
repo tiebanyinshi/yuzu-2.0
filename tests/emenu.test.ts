@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_EMENU_PERIODS, DEFAULT_EMENU_RULES, EMENU_PERIODS, minuteOfDay, periodAt, type EmenuAdmin, type EmenuMenu } from '../src/shared/emenu';
+import type { StudioEmenuCatalog } from '../src/shared/studio';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -468,6 +469,20 @@ describe('平板上的菜单', () => {
     expect(all.categories.map((x) => x.name)).toEqual(['西式午餐', '中式午餐', '茶']);
     expect((await studio('?period=brunch')).status).toBe(400);
     expect((await api(ctx.app, pad, 'GET', `/api/studio/emenu/menu?period=${other}`)).status).toBe(403);
+    // 后台排了什么（8.4.x，品牌部第 3 条）：不分时段，每个启用的分类、各页的版式与几道菜，页数与「全部分类」对得上；平板账号用不了
+    const studioCatalog = (await api<StudioEmenuCatalog>(ctx.app, ctx.owner, 'GET', '/api/studio/emenu/catalog')).body;
+    expect(studioCatalog.nowPeriod.key).toBe(nowKey);
+    expect(studioCatalog.offHours).toBe('hide');
+    const withPages = studioCatalog.categories.filter((c) => c.pages.length);
+    expect(withPages.map((c) => c.name)).toEqual(all.categories.map((c) => c.name));
+    for (const c of all.categories) {
+      const got = studioCatalog.categories.find((x) => x.id === c.id)!;
+      expect(got.pages.map((p) => p.layout)).toEqual(c.pages.map((p) => p.layout));
+      expect(got.pages.map((p) => p.pageNo)).toEqual(c.pages.map((_, i) => i));
+      expect(got.pages.map((p) => p.dishes)).toEqual(c.pages.map((p) => p.dishes.filter(Boolean).length));
+    }
+    expect(studioCatalog.categories.find((c) => c.name === '西式午餐')!.periods).toEqual([other]);
+    expect((await api(ctx.app, pad, 'GET', '/api/studio/emenu/catalog')).status).toBe(403);
     // 分类的时段只认早中晚
     expect((await put(cat.west!, { periods: ['brunch'] })).status).toBe(400);
     // 设置：三段要按早中晚、开始时间从早到晚、名称不能空；改了以后菜单跟着变，规则总表看得到

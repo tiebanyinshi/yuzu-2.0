@@ -6,11 +6,12 @@
 // （按 x / y 算不准），不能拖着挪（按先后排：方向键、图层里的上下），改大小可以（改了的那一边变成「固定」）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { colorValue, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
+import { colorValue, devicePx, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
 import { EmbeddedStage } from '../emenu/stage';
 import { LangProvider, type Lang } from '../emenu/i18n';
 import { StudioNodes, StudioPhoneScreen } from '../../studio-render/StudioNodes';
 import { SAFE_BOX } from './snapping';
+import { InlineTextEditor } from './inlineText';
 import { absBox, findNode, frameBatcher, geometryRules, hitTest, round1, screenOf, snapBox, updateNodes, type Box, type Guide } from './model';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -46,6 +47,13 @@ export function StudioCanvas({
   onEditText,
   onMeasure,
   overlay,
+  bleed,
+  device,
+  onEditInline,
+  inlineId,
+  onInlineText,
+  onInlineDone,
+  onOpenBlock,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -64,6 +72,21 @@ export function StudioCanvas({
   onMeasure?: (boxes: ReadonlyMap<string, Box>) => void;
   /** 盖在最上面的（批注的圆点、加批注时点的那一层，8.1.2） */
   overlay?: ReactNode;
+  /** 目标设备的出血（8.4.x，docs/STUDIO_DEVICE.md）：设计稿两边多画这一圈（设计稿的像素），与那台平板上看到的一样 */
+  bleed?: { x: number; y: number };
+  /** 目标设备：选中一块时尺寸旁边写它在这台平板上的实际像素 */
+  device?: EmenuDevice;
+  /** 双击文字：在画布上直接改（8.4.x）；不给时照旧到右边改 */
+  onEditInline?: (id: string) => void;
+  /** 正在画布上改字的那一段（小窗开着），与改字、收起 */
+  inlineId?: string | null;
+  onInlineText?: (id: string, text: { zh: string; en: string }) => void;
+  onInlineDone?: () => void;
+  /**
+   * 双击菜单页、顶栏这种里面还分块的功能块（8.4.x）：去「版式」改里面点到的那一块。
+   * slot / part 是双击的地方画着的那一块、那个元素（菜单页的 data-studio-slot / data-studio-part，顶栏的 data-studio-head）
+   */
+  onOpenBlock?: (block: string, at: { slot: string | null; part: string | null }) => void;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -78,6 +101,11 @@ export function StudioCanvas({
   const phone = surface.kind === 'phone';
   const W = surface.size.w;
   const screenH = s.height ?? surface.size.h;
+  // 出血（目标设备）：只有平板有；操作层盖住整块屏幕，里面的坐标仍从设计稿左上角算
+  const bx = phone ? 0 : (bleed?.x ?? 0);
+  const by = phone ? 0 : (bleed?.y ?? 0);
+  const ox = bx * scale;
+  const oy = by * scale;
 
   // ── 量：自动排列里的节点在画布上的位置（每次画完量一遍；与缩放无关，按设计稿的像素） ──
   const [measured, setMeasured] = useState<{ boxes: Map<string, Box>; height: number }>({ boxes: new Map(), height: screenH });
@@ -109,7 +137,7 @@ export function StudioCanvas({
 
   const pointAt = (e: { clientX: number; clientY: number }) => {
     const r = layer.current!.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
+    return { x: (e.clientX - r.left) / scale - bx, y: (e.clientY - r.top) / scale - by };
   };
 
   const begin = (e: ReactPointerEvent, kind: Drag['kind'], ids: string[], handle?: Handle) => {
@@ -265,7 +293,20 @@ export function StudioCanvas({
     const p = pointAt(e);
     const id = hitTest(s.nodes, p.x, p.y, (x) => boxOf(x));
     const f = id ? findNode(doc, screen, id) : null;
-    if (f && (f.node.type === 'text' || f.node.type === 'button' || f.node.type === 'field')) onEditText(f.node.id);
+    if (f && f.node.type === 'block' && onOpenBlock && (f.node.block === 'menu.pages' || f.node.block === 'menu.header')) {
+      // 操作层盖在上面：往下找双击的地方画着的是哪一块
+      const under = document.elementsFromPoint(e.clientX, e.clientY);
+      const head = f.node.block === 'menu.header';
+      const slotEl = under.find((el): el is HTMLElement => el instanceof HTMLElement && (head ? !!el.dataset.studioHead : !!el.dataset.studioSlot));
+      const partEl = head ? undefined : under.find((el): el is HTMLElement => el instanceof HTMLElement && !!el.dataset.studioPart);
+      const slot = slotEl ? ((head ? slotEl.dataset.studioHead : slotEl.dataset.studioSlot) ?? null) : null;
+      // 元素写成「块/元素」（a.text/name）：只认这一块里的
+      const part = partEl?.dataset.studioPart && slot && partEl.dataset.studioPart.startsWith(`${slot}/`) ? partEl.dataset.studioPart.slice(slot.length + 1) : null;
+      onOpenBlock(f.node.block, { slot, part });
+      return;
+    }
+    if (f && f.node.type === 'text' && onEditInline && !f.node.locked) onEditInline(f.node.id);
+    else if (f && (f.node.type === 'text' || f.node.type === 'button' || f.node.type === 'field')) onEditText(f.node.id);
   };
 
   const box = (b: Box) => ({ left: b.x * scale, top: b.y * scale, width: b.w * scale, height: b.h * scale });
@@ -276,7 +317,12 @@ export function StudioCanvas({
   const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks, editor: true, components: doc.components };
 
   return (
-    <div style={{ position: 'relative', width: W * scale, height: H * scale }} className="shadow-[0_8px_30px_rgb(0_0_0/0.18)]" data-testid="studio-canvas">
+    <div
+      style={{ position: 'relative', width: W * scale, height: H * scale, margin: ox || oy ? `${oy}px ${ox}px` : undefined, flexShrink: 0 }}
+      className={ox || oy ? undefined : 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]'}
+      data-testid="studio-canvas"
+      data-bleed-x={ox ? Math.round(bx * 100) / 100 : undefined}
+    >
       {phone ? (
         // 手机：375 宽、往下长；主题变量、字体设在最外层
         <div style={{ position: 'absolute', left: 0, top: 0, width: W, transform: `scale(${scale})`, transformOrigin: '0 0', ...(vars as React.CSSProperties) }}>
@@ -286,10 +332,12 @@ export function StudioCanvas({
           </div>
         </div>
       ) : (
-        <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars}>
+        <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars} bleed={{ x: bx, y: by }} className={ox || oy ? 'shadow-[0_8px_30px_rgb(0_0_0/0.18)]' : undefined}>
           <LangProvider value={lang}>
-            {/* 这一屏的底色（起始页默认是图片占位色）；节点盖在上面 */}
-            <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: surface.size.h, background, overflow: 'hidden' }}>
+            {/* 这一屏的底色铺到出血那一圈（与平板一样） */}
+            {(bx > 0 || by > 0) && <div aria-hidden style={{ position: 'absolute', left: -bx, top: -by, right: -bx, bottom: -by, background }} />}
+            {/* 这一屏的底色（起始页默认是图片占位色）；节点盖在上面。按目标设备画时不在设计稿边上裁：平板上设计稿外面的东西照样看得见 */}
+            <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: surface.size.h, background, overflow: bx > 0 || by > 0 ? 'visible' : 'hidden' }}>
               <StudioNodes nodes={s.nodes} ctx={ctx} />
             </div>
           </LangProvider>
@@ -298,66 +346,93 @@ export function StudioCanvas({
       {/* 操作层 */}
       <div
         ref={layer}
-        className="absolute inset-0 touch-none select-none"
-        style={{ cursor: drag.current?.kind === 'move' ? 'grabbing' : 'default' }}
+        className="absolute touch-none select-none"
+        style={{ left: -ox, top: -oy, right: -ox, bottom: -oy, cursor: drag.current?.kind === 'move' ? 'grabbing' : 'default' }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={end}
         onPointerCancel={end}
         onPointerLeave={() => !drag.current && setHover(null)}
         onDoubleClick={onDoubleClick}
-        data-testid="studio-canvas-layer"
+        data-testid="studio-canvas-frame"
       >
-        {phone && screenH < H && (
-          // 手机的一屏有多高（下面是内容多出来往下长的部分）：一条虚线
-          <div className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-[#2f7cf6]/40" style={{ top: screenH * scale }} />
-        )}
-        {hover &&
-          !selection.includes(hover) &&
-          (() => {
-            const b = boxOf(hover);
-            return b ? <div className="pointer-events-none absolute border border-[#2f7cf6]/70" style={box(b)} /> : null;
-          })()}
-        {selection.map((id) => {
-          const b = boxOf(id);
-          if (!b) return null;
-          return <div key={id} className="pointer-events-none absolute border-2 border-[#2f7cf6]" style={box(b)} data-testid={`studio-selected-${id}`} />;
-        })}
-        {single &&
-          singleRules &&
-          singleBox &&
-          singleRules.resize !== 'none' &&
-          (() => {
-            const b = singleBox;
-            const pos: Record<Handle, [number, number]> = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
-            // 等比缩放的块只给四个角
-            const list = singleRules.resize === 'scale' ? (['nw', 'ne', 'se', 'sw'] as Handle[]) : HANDLES;
-            return list.map((h) => (
-              <div
-                key={h}
-                data-handle={h}
-                className="absolute size-[10px] rounded-[2px] border border-[#2f7cf6] bg-white"
-                style={{ left: (b.x + b.w * pos[h][0]) * scale - 5, top: (b.y + b.h * pos[h][1]) * scale - 5, cursor: CURSORS[h] }}
-                data-testid={`studio-handle-${h}`}
-              />
-            ));
-          })()}
-        {single && singleBox && (
-          <div
-            className="pointer-events-none absolute rounded bg-[#2f7cf6] px-1.5 py-0.5 text-[12px] leading-none text-white tabular-nums"
-            style={{ left: singleBox.x * scale, top: (singleBox.y + singleBox.h) * scale + 6 }}
-          >
-            {Math.round(singleBox.w)} × {Math.round(singleBox.h)}
-            {single.flow && '（自动排列）'}
-          </div>
-        )}
-        {guides.map((g, i) => (
-          <div
-            key={i}
-            className="pointer-events-none absolute bg-[#f2545b]"
-            style={g.axis === 'x' ? { left: g.at * scale, top: 0, width: 1, height: H * scale } : { top: g.at * scale, left: 0, height: 1, width: W * scale }}
-          />
-        ))}
+        {/* 里面按设计稿的左上角算（出血那一圈在外面）；能点的只有拉手 */}
+        <div className="pointer-events-none absolute" style={{ left: ox, top: oy, width: W * scale, height: H * scale }} data-testid="studio-canvas-layer">
+          {(ox > 0 || oy > 0) && (
+            // 设计稿（4:3）的边：两边是这台平板多出来的出血
+            <div className="pointer-events-none absolute inset-0 border border-dashed border-ink-3/40" title="4:3 设计稿的边；外面是目标平板两边多出来的部分（出血）" />
+          )}
+          {phone && screenH < H && (
+            // 手机的一屏有多高（下面是内容多出来往下长的部分）：一条虚线
+            <div className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-[#2f7cf6]/40" style={{ top: screenH * scale }} />
+          )}
+          {hover &&
+            !selection.includes(hover) &&
+            (() => {
+              const b = boxOf(hover);
+              return b ? <div className="pointer-events-none absolute border border-[#2f7cf6]/70" style={box(b)} /> : null;
+            })()}
+          {selection.map((id) => {
+            const b = boxOf(id);
+            if (!b) return null;
+            return <div key={id} className="pointer-events-none absolute border-2 border-[#2f7cf6]" style={box(b)} data-testid={`studio-selected-${id}`} />;
+          })}
+          {single &&
+            singleRules &&
+            singleBox &&
+            singleRules.resize !== 'none' &&
+            (() => {
+              const b = singleBox;
+              const pos: Record<Handle, [number, number]> = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] };
+              // 等比缩放的块只给四个角
+              const list = singleRules.resize === 'scale' ? (['nw', 'ne', 'se', 'sw'] as Handle[]) : HANDLES;
+              return list.map((h) => (
+                <div
+                  key={h}
+                  data-handle={h}
+                  className="pointer-events-auto absolute size-[10px] rounded-[2px] border border-[#2f7cf6] bg-white"
+                  style={{ left: (b.x + b.w * pos[h][0]) * scale - 5, top: (b.y + b.h * pos[h][1]) * scale - 5, cursor: CURSORS[h] }}
+                  data-testid={`studio-handle-${h}`}
+                />
+              ));
+            })()}
+          {single && singleBox && (
+            <div
+              className="pointer-events-none absolute rounded bg-[#2f7cf6] px-1.5 py-0.5 text-[12px] leading-none text-white tabular-nums"
+              style={{ left: singleBox.x * scale, top: (singleBox.y + singleBox.h) * scale + 6 }}
+            >
+              {Math.round(singleBox.w)} × {Math.round(singleBox.h)}
+              {single.flow && '（自动排列）'}
+              {device &&
+                !phone &&
+                (() => {
+                  const d = devicePx(device, singleBox);
+                  return (
+                    <span className="ml-1.5 opacity-80" data-testid="studio-device-px">
+                      · 平板 {d.w} × {d.h} px
+                    </span>
+                  );
+                })()}
+            </div>
+          )}
+          {inlineId &&
+            onInlineText &&
+            onInlineDone &&
+            !drag.current &&
+            (() => {
+              const f = findNode(doc, screen, inlineId);
+              const b = boxOf(inlineId);
+              if (!f || f.node.type !== 'text' || !b) return null;
+              return <InlineTextEditor node={f.node} box={b} scale={scale} areaH={H * scale} lang={lang} onText={(t) => onInlineText(inlineId, t)} onDone={onInlineDone} />;
+            })()}
+          {guides.map((g, i) => (
+            <div
+              key={i}
+              className="pointer-events-none absolute bg-[#f2545b]"
+              style={g.axis === 'x' ? { left: g.at * scale, top: 0, width: 1, height: H * scale } : { top: g.at * scale, left: 0, height: 1, width: W * scale }}
+            />
+          ))}
+        </div>
       </div>
       {overlay}
     </div>
