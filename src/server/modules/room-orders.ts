@@ -168,33 +168,13 @@ export async function roomOrderConfig(db: Db): Promise<RoomOrderConfig> {
  * 只给这个账号能下单的出品口、门店配置里能点的分类；做法、加料、套餐内容与点单页同一份
  */
 async function roomOrderMenu(db: Db, deps: Deps, actor: Actor): Promise<DiningMenu> {
-  return roomOrderMenuOf(db, deps, (o) => can(actor, ROOM_ORDER_PERMISSIONS[o]));
-}
-
-/** 房态点单的菜单：这几个出品口里、门店配置能点的分类；包房终端按这间房开放的出品口取（不看账号的下单权限，终端只能点绑的那一间） */
-export async function roomOrderMenuOf(db: Db, deps: Deps, outletOk: (o: RoomOrderOutlet) => boolean): Promise<DiningMenu> {
   const [menu, config] = await Promise.all([diningMenu(db, deps), roomOrderConfig(db)]);
   const dishes = menu.dishes.filter((d) => {
-    if (!isRoomOrderOutlet(d.outlet) || !outletOk(d.outlet)) return false;
+    if (!isRoomOrderOutlet(d.outlet) || !can(actor, ROOM_ORDER_PERMISSIONS[d.outlet])) return false;
     const allowed = config.outlets[d.outlet].categories;
     return allowed === null || allowed.includes(roomOrderCategoryOf(d));
   });
   return { ...menu, dishes };
-}
-
-/** 一间房现在能不能点、点了挂在谁的手牌上（包房终端的点单面板用）：开放的水吧 / 果吧，房里没客人时 tagCode 为 null */
-export async function roomOrderTarget(db: Db, roomKey: string): Promise<{ code: string; outlets: RoomOrderOutlet[]; tagCode: string | null }> {
-  const { ref, code } = await resolveRoom(db, roomKey);
-  const [switches, guest] = await Promise.all([switchesOf(db, ref), guestOf(db, ref)]);
-  return { code, outlets: ROOM_ORDER_OUTLETS.filter((o) => switches.includes(o)), tagCode: guest?.tagCode ?? null };
-}
-
-/** 一间房里现在的客人从房态点过的单（包房终端上列「本房点过的」）：最近的在前 */
-export async function currentRoomOrders(db: Db, roomKey: string, limit: number): Promise<RoomOrderView[]> {
-  const { ref } = await resolveRoom(db, roomKey);
-  const visitIds = await currentVisitIds(db, ref);
-  if (visitIds.length === 0) return [];
-  return loadOrders(db, { ref, limit, visitIds });
 }
 
 async function roomOrderConfigAdmin(db: Db, deps: Deps): Promise<RoomOrderConfigAdmin> {
@@ -263,11 +243,7 @@ async function assertRoomOrderItems(db: Db, outlet: RoomOrderOutlet, itemIds: nu
 /** 这个出品口的房态点单记成哪一类操作编号 */
 const opTypeOf = (outlet: RoomOrderOutlet) => (outlet === 'water' ? 'room_order_water' : 'room_order_fruit') as 'room_order_water' | 'room_order_fruit';
 
-/**
- * 下单。opts.terminal：包房终端点的（docs/ROOM_TERMINAL.md 第 10 节）——终端账号没有水吧、果吧的下单权限，能点什么由它绑的那间房决定
- * （调用方只传绑的那一间），所以不按账号核对出品口权限；房间开放的出品口、门店配置的分类、进厨房、价格照样核对
- */
-export async function placeRoomOrder(deps: Deps, roomKey: string, raw: unknown, ctx: OpContext, opts: { terminal?: boolean } = {}): Promise<RoomOrderResult> {
+export async function placeRoomOrder(deps: Deps, roomKey: string, raw: unknown, ctx: OpContext): Promise<RoomOrderResult> {
   const { ref, code } = await resolveRoom(deps.sql, roomKey);
   const body = parse(OrderBody, raw);
   const { clientKey: key, ...payload } = body;
@@ -297,13 +273,11 @@ export async function placeRoomOrder(deps: Deps, roomKey: string, raw: unknown, 
       body.outlet,
       body.lines.map((l) => l.itemId),
     );
-    if (!opts.terminal) {
-      await assertOrderOutlets(
-        tx,
-        ctx.actor,
-        body.lines.map((l) => l.itemId),
-      );
-    }
+    await assertOrderOutlets(
+      tx,
+      ctx.actor,
+      body.lines.map((l) => l.itemId),
+    );
     const posted = await postChargesTx(
       tx,
       deps,
@@ -337,7 +311,7 @@ export async function placeRoomOrder(deps: Deps, roomKey: string, raw: unknown, 
 
 // ───────────────────────── 查看 ─────────────────────────
 
-type OrderFilter = { opKey: string } | { ref: RoomRef; limit: number; visitIds?: number[] };
+type OrderFilter = { opKey: string } | { ref: RoomRef; limit: number };
 
 async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
   const where =
@@ -346,7 +320,6 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
       : 'spaceId' in f.ref
         ? db`o.space_id = ${f.ref.spaceId} AND o.store_id = ${currentStoreId()}`
         : db`o.room_id = ${f.ref.roomId} AND o.store_id = ${currentStoreId()}`;
-  const visits = 'visitIds' in f && f.visitIds ? db`AND o.visit_id IN ${db(f.visitIds)}` : db``;
   const limit = 'opKey' in f ? 1 : f.limit;
   const orders = await db<
     {
@@ -366,7 +339,7 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
     SELECT o.id, o.room_code, o.outlet, o.order_no, h.code AS tag_code, v.status = 'open' AS visit_open, o.note, o.total_cents,
            s.username AS staff_username, s.display_name AS staff_name, o.created_at
     FROM room_orders o JOIN visits v ON v.id = o.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN staff s ON s.id = o.staff_id
-    WHERE ${where} ${visits} ORDER BY o.id DESC LIMIT ${limit}`;
+    WHERE ${where} ORDER BY o.id DESC LIMIT ${limit}`;
   if (orders.length === 0) return [];
   const lines = await db<
     {

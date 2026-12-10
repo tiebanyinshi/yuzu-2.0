@@ -1,16 +1,15 @@
 // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，先按小米平板 6S Pro 12.4 横屏（1355 × 903）做（BT4）。
 // 整页没有门店系统的导航（bare 外壳）；「包房终端」设备账号登录后直接进来，只能看、只能操作后台绑给它的那一间房。
 //   左：这间房里还没结束的钟；中：选中的那一张——待上钟的刷工牌、核对客人手牌、上钟并播报，上钟中的大倒计时（按服务器时间）与操作；
-//   右：茶水点单（第 2 批）、呼叫服务、只读账单，提交给钟房的申请、呼叫的进度。
+//   右：提交给钟房的申请、呼叫服务的进度。
 // 加钟确认后 5 秒才发（这段时间点「撤销」什么都不发，不记账）；换技师 / 换项目 / 换房 / 退钟 / 加项目只提交申请，钟房确认（BT1）；
 // 暂停的时间不计入提成（BT2）；不显示提成（BT3）。写操作不做乐观更新：没收到结果的进上方「结果待确认」，只能原样重提。
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { BellRing, Clock3, CupSoda, Hand, LogOut, Pause, Play, Plus, ReceiptText, RefreshCw, Repeat2, TriangleAlert, UserRound } from 'lucide-react';
+import { BellRing, Clock3, Hand, LogOut, Pause, Play, Plus, ReceiptText, RefreshCw, Repeat2, TriangleAlert, UserRound } from 'lucide-react';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
-import { ROOM_ORDER_OUTLET_LABELS } from '@shared/room-orders';
 import type { PoolTechnician } from '@shared/pool';
 import {
   EXTEND_UNDO_SECONDS,
@@ -39,8 +38,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Spinner } from '../../components/ui';
 import { Dialog } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
-import { callOp, extendBlocked as extendBlockedBy, extendOp, orderBlocked as orderBlockedBy, orderOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
-import { TeaOrderDialog } from './TeaOrderDialog';
+import { callOp, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
 
 const POLL_MS = 5_000;
 const CALL_TYPE_LABELS: Record<TerminalSession['callType'], string> = { designated: '点钟', rotation: '轮钟', call: '叫钟' };
@@ -78,7 +76,7 @@ export function RoomTerminalPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
-  const [dialog, setDialog] = useState<null | 'extend' | 'pause' | 'call' | 'bill' | 'more' | 'order'>(null);
+  const [dialog, setDialog] = useState<null | 'extend' | 'pause' | 'call' | 'bill' | 'more'>(null);
   const [undo, setUndo] = useState<{ session: TerminalSession; left: number } | null>(null);
   const speech = useSpeech();
   const allPending = terminalOps.useOps();
@@ -86,9 +84,6 @@ export function RoomTerminalPage() {
   // 正在发的加钟（本机记录在发出去的这段时间不列在「结果待确认」里）
   const [extending, setExtending] = useState<number | null>(null);
   const extendBlocked = (sessionId: number) => extendBlockedBy(sessionId, { counting: undo !== null, sending: extending !== null, pending: allPending });
-  // 正在发的茶水点单：没确认以前不能再点（同加钟）
-  const [ordering, setOrdering] = useState(false);
-  const orderBlocked = orderBlockedBy({ sending: ordering, pending: allPending });
 
   const load = useCallback(async (isLive: () => boolean = () => true) => {
     try {
@@ -269,9 +264,6 @@ export function RoomTerminalPage() {
 
         <aside className="flex min-h-0 flex-col border-l border-line bg-paper-2">
           <div className="grid grid-cols-2 gap-2 p-3">
-            <Button size="lg" variant="accent" className="col-span-2" icon={<CupSoda className="size-4" aria-hidden />} onClick={() => setDialog('order')} data-testid="rt-order-open">
-              茶水点单
-            </Button>
             <Button size="lg" variant="secondary" icon={<BellRing className="size-4" aria-hidden />} onClick={() => setDialog('call')} data-testid="rt-call">
               呼叫服务
             </Button>
@@ -391,20 +383,6 @@ export function RoomTerminalPage() {
         onConfirm={async (target, note) => (await send(callOp(target, note, staffId), `已呼叫${SERVICE_CALL_TARGET_LABELS[target]}`)) && setDialog(null)}
       />
       <BillDialog open={dialog === 'bill'} onClose={() => setDialog(null)} />
-      <TeaOrderDialog
-        open={dialog === 'order'}
-        blocked={orderBlocked}
-        onClose={() => setDialog(null)}
-        onSubmit={async (outlet, lines, orderNote, total) => {
-          if (orderBlocked) return false;
-          setOrdering(true);
-          try {
-            return await send(orderOp(outlet, lines, orderNote, total, staffId), `已下单：${formatYuan(total)} 记到客人手牌，出品单已送到${ROOM_ORDER_OUTLET_LABELS[outlet]}`);
-          } finally {
-            setOrdering(false);
-          }
-        }}
-      />
     </Shell>
   );
 }

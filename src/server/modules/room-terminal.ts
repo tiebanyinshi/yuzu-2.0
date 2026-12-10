@@ -7,8 +7,6 @@
 //   · 换技师 / 换项目 / 换房 / 退钟 / 加项目：只提交申请，钟房在房态里办好后标已处理或驳回（BT1）；
 //   · 呼叫服务：前台 / 水吧 / 保洁 / 服务台，前台、钟房、房务在后台「包房终端」里接单、完成；
 //   · 只读账单：这间房里客人的有效挂账，手牌号只露后两位；终端上不显示提成（BT3），不收款、不改价。
-//   · 第 2 批 · 茶水点单：就是房态点单（room-orders.ts 的 placeRoomOrder，操作编号类型 room_order_water / room_order_fruit）——
-//     挂到这间房现在那位客人的手牌上、出品单送水吧 / 果吧；只能点绑的这一间、这间房开放的出品口与门店配置的分类，终端上不撤单。
 //
 // 锁（docs/LOCKING.md「包房终端」）：暂停 / 恢复与上钟、下钟同一顺序——技师队列 → 钟单一行；申请与呼叫各锁自己那一行（不碰账、不碰钟单）。
 
@@ -27,10 +25,6 @@ import {
   type TerminalAdminRequest,
   type TerminalAdminView,
   type TerminalBill,
-  type TerminalOrder,
-  type TerminalOrderMenu,
-  TERMINAL_ORDER_HISTORY,
-  terminalOrderable,
   type TerminalRequest,
   type TerminalRoom,
   type TerminalRow,
@@ -54,8 +48,6 @@ import { arriveCore } from './clockroom-arrive';
 import { endPauseLocked, startPauseLocked } from './clockroom-pause';
 import { loadRoomFacts, type RoomFacts, type SessionFact } from './room-center-core';
 import { extendRoom } from './room-center-ops';
-import { currentRoomOrders, placeRoomOrder, roomOrderMenuOf, roomOrderTarget } from './room-orders';
-import { roomOrderCategoryOf } from '@shared/room-orders';
 import { poolTechnician } from './pool';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -282,41 +274,6 @@ export async function terminalBill(deps: Deps, actor: Actor): Promise<TerminalBi
     postedAt: r.postedAt,
   }));
   return { lines, total: lines.reduce((sum, l) => sum + l.amount, 0) };
-}
-
-// ───────────────────────── 茶水点单（第 2 批） ─────────────────────────
-
-const roomKeyOf = (t: Bound) => `s${t.spaceId}`;
-
-/** 点单面板：这间房开放的出品口、挂在哪张手牌（只露后两位）、能点的、本房客人点过的 */
-export async function terminalOrderMenu(deps: Deps, actor: Actor): Promise<TerminalOrderMenu> {
-  const t = await requireBound(deps.sql, actor);
-  const key = roomKeyOf(t);
-  const target = await roomOrderTarget(deps.sql, key);
-  const [menu, orders] = await Promise.all([roomOrderMenuOf(deps.sql, deps, (o) => target.outlets.includes(o)), currentRoomOrders(deps.sql, key, TERMINAL_ORDER_HISTORY)]);
-  return {
-    outlets: target.outlets,
-    tagHint: target.tagCode === null ? null : maskTag(target.tagCode),
-    dishes: menu.dishes
-      .filter(terminalOrderable)
-      .flatMap((d) => (d.outlet === 'water' || d.outlet === 'fruit' ? [{ id: d.id, name: d.name, outlet: d.outlet, category: roomOrderCategoryOf(d), price: d.price, remaining: d.remaining }] : [])),
-    orders: orders.map(
-      (o): TerminalOrder => ({
-        id: o.id,
-        outlet: o.outlet,
-        orderNo: o.orderNo,
-        createdAt: o.createdAt,
-        total: o.total,
-        lines: o.lines.map((l) => ({ name: l.name, quantity: l.quantity, amount: l.amount, voided: l.status === 'voided' })),
-      }),
-    ),
-  };
-}
-
-/** 下单：只能点绑的这一间（房间由服务端按绑定定，不从请求里取） */
-export async function terminalOrder(deps: Deps, raw: unknown, ctx: OpContext): Promise<void> {
-  const t = await requireBound(deps.sql, ctx.actor);
-  await placeRoomOrder(deps, roomKeyOf(t), raw, ctx, { terminal: true });
 }
 
 const StartInput = z.object({ technicianId: z.number('请先刷工牌').int().positive('请先刷工牌'), tagCode: z.string('请填写客人的手牌号') });
@@ -780,11 +737,6 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/room-terminal/requests/:id/cancel', { preHandler: terminal }, async (req) => {
     await cancelRequest(deps, id(req), ctxOf(req));
-    return view(req);
-  });
-  app.get('/api/room-terminal/order-menu', { preHandler: terminal }, async (req) => terminalOrderMenu(deps, req.actor));
-  app.post('/api/room-terminal/orders', { preHandler: terminal }, async (req) => {
-    await terminalOrder(deps, req.body, ctxOf(req));
     return view(req);
   });
   app.post('/api/room-terminal/calls', { preHandler: terminal }, async (req) => {

@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TerminalAdminView, TerminalBill, TerminalOrderMenu, TerminalView } from '../src/shared/room-terminal';
+import type { TerminalAdminView, TerminalBill, TerminalView } from '../src/shared/room-terminal';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
@@ -329,81 +329,5 @@ describe('申请交钟房、钟房替终端恢复、呼叫服务', () => {
       'room_terminal_resume',
       'room_terminal_unbind',
     ]);
-  });
-});
-
-describe('茶水点单（第 2 批）', () => {
-  const dish: Record<string, number> = {};
-  const menu = async (cookie = rt2) => (await term<TerminalOrderMenu>(cookie, 'GET', '/api/room-terminal/order-menu')).body;
-  const order = (body: Record<string, unknown>, cookie = rt2) => term(cookie, 'POST', '/api/room-terminal/orders', { clientKey: randomUUID(), ...body });
-
-  beforeAll(async () => {
-    const station: Record<string, number> = {};
-    for (const name of ['热菜', '水吧', '果吧']) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name });
-      station[name] = r.body.stations.find((s: { name: string }) => s.name === name).id;
-    }
-    for (const [name, category, st, price] of [
-      ['宫保鸡丁', '热菜', '热菜', 4800],
-      ['柠檬茶', '饮品', '水吧', 1800],
-      ['果盘', '水果', '果吧', 3800],
-    ] as const) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-      dish[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
-      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/items', { items: [{ id: dish[name], stationId: station[st] }] })).status).toBe(200);
-    }
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true })).status).toBe(200);
-  });
-
-  it('菜单只有这间房开放的水吧、果吧；店员与没绑房间的终端点不了', async () => {
-    const m = await menu();
-    expect(m.outlets).toEqual(['water', 'fruit']);
-    expect(m.dishes.map((d) => d.name).sort()).toEqual(['果盘', '柠檬茶']);
-    expect(m.dishes.find((d) => d.name === '柠檬茶')).toMatchObject({ outlet: 'water', price: 1800, remaining: null });
-    expect(m.orders).toEqual([]);
-    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/room-terminal/orders', {})).status).toBe(403);
-    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/room-terminal/order-menu')).status).toBe(403);
-    expect((await order({ outlet: 'water', lines: [{ itemId: dish['柠檬茶'], quantity: 1 }], expectedTotal: 1800 }, rt1)).body.error!.code).toBe('TERMINAL_NOT_BOUND');
-  });
-
-  it('点水吧：挂到房里客人的手牌、出品单送到这间房；原样重提不重复；手牌只露后两位', async () => {
-    const room = ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard).rooms.find((x) => x.spaceId === spaceId['F312'])!;
-    expect(room.guests.length).toBeGreaterThan(0);
-    const m = await menu();
-    expect(m.tagHint).toMatch(/^••\d{2}$/);
-    const body = { clientKey: randomUUID(), outlet: 'water', lines: [{ itemId: dish['柠檬茶'], quantity: 2, note: '少冰' }], orderNote: '客人在泡脚', expectedTotal: 3600 };
-    const r = await term(rt2, 'POST', '/api/room-terminal/orders', body);
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect((await term(rt2, 'POST', '/api/room-terminal/orders', body)).status).toBe(200);
-    const after = await menu();
-    expect(after.orders).toHaveLength(1);
-    expect(after.orders[0]).toMatchObject({ outlet: 'water', total: 3600, lines: [{ name: '柠檬茶', quantity: 2, amount: 3600, voided: false }] });
-    const rows = await ctx.sql<{ staffId: number; tagCode: string; roomCode: string }[]>`
-      SELECT o.staff_id, h.code AS tag_code, o.room_code FROM room_orders o JOIN visits v ON v.id = o.visit_id JOIN hand_tags h ON h.id = v.tag_id`;
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ staffId: rt2Id, roomCode: 'F312' });
-    expect(m.tagHint!.slice(-2)).toBe(rows[0]!.tagCode.slice(-2));
-    const kitchen = await ctx.sql<{ deliverTo: string; note: string; orderNote: string | null }[]>`SELECT deliver_to, note, order_note FROM kitchen_items ORDER BY id`;
-    expect(kitchen).toEqual([{ deliverTo: '房 F312', note: '少冰', orderNote: '客人在泡脚' }]);
-    // 账单上看得到（只读账单）
-    expect((await term<TerminalBill>(rt2, 'GET', '/api/room-terminal/bill')).body.lines.map((l) => l.name)).toContain('柠檬茶');
-  });
-
-  it('价格对不上、别的出品口的菜、热菜都拒绝，什么都不记', async () => {
-    const before = (await menu()).orders.length;
-    const price = await order({ outlet: 'water', lines: [{ itemId: dish['柠檬茶'], quantity: 1 }], expectedTotal: 1 });
-    expect(price.status).toBe(409);
-    expect((await order({ outlet: 'water', lines: [{ itemId: dish['果盘'], quantity: 1 }], expectedTotal: 3800 })).body.error!.code).toBe('ROOM_ORDER_OUTLET');
-    expect((await order({ outlet: 'water', lines: [{ itemId: dish['宫保鸡丁'], quantity: 1 }], expectedTotal: 4800 })).body.error!.code).toBe('ROOM_ORDER_OUTLET');
-    expect((await menu()).orders).toHaveLength(before);
-  });
-
-  it('这间房关了果吧：菜单里没有果吧，点果吧拒绝', async () => {
-    expect((await ctx.sql`UPDATE spaces SET order_outlets = ARRAY['water']::text[] WHERE id = ${spaceId['F312']!}`).count).toBe(1);
-    const m = await menu();
-    expect(m.outlets).toEqual(['water']);
-    expect(m.dishes.map((d) => d.name)).toEqual(['柠檬茶']);
-    expect((await order({ outlet: 'fruit', lines: [{ itemId: dish['果盘'], quantity: 1 }], expectedTotal: 3800 })).body.error!.code).toBe('ROOM_ORDER_CLOSED');
-    await ctx.sql`UPDATE spaces SET order_outlets = NULL WHERE id = ${spaceId['F312']!}`;
   });
 });
