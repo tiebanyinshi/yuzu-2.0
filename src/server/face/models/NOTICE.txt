@@ -6,4 +6,10 @@
    来源：https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
    论文：Zhong Y. et al., "SFace: Sigmoid-Constrained Hypersphere Loss for Robust Face Recognition", IEEE TIP 2021。
 
+另有一份由第 1 个改出来的文件（8.4.x，docs/FACE_V2.md 第 11.6 节），许可同第 1 个（MIT，LICENSE-YuNet.txt）：
+
+3. face_detection_yunet_2023mar_anysize.onnx —— 只把输入、输出的形状声明从固定的 640×640 改成任意尺寸（边长要是 32 的倍数），
+   权重与计算图没动。原模型内部的变形本来就按实际尺寸算，只是声明写死了 640；改了以后饭堂终端的浏览器能在 256×192 的小画面上找脸。
+   做法（Python 的 onnx 包）：把 graph.input[0] 的第 3、4 维改成符号 height、width，12 个输出的第 2 维改成符号，删掉 value_info。
+
 两个许可都允许商用与随软件分发；分发时保留各自的许可文件与本说明。

@@ -2,13 +2,17 @@
 // 对上了饭堂身份的员工里 1:N 找人；认出来和扫码一样记一笔（方式「刷脸」、记分数，一人一餐一次、原样重提回原来那笔），
 // 认不出（没人像、两个人都像、没脸、多张脸）不记；同意旧版、撤回同意的不认；不在开饭时间拒绝；画面不留；结果待确认的确认作废（已记上的回那一笔、没记的作废后原请求不写）。
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CanteenFaceResult, CanteenTerminalMe, CanteenTerminalPairCode } from '../src/shared/canteen-terminal';
 import { FACE_CONSENT_VERSION, type FaceChallenge, type FaceChallengeResult } from '../src/shared/oa-face';
 import { buildApp } from '../src/server/app';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
+import { modelDir } from '../src/server/face/engine';
+import { DET_MODEL_ANYSIZE } from '../src/server/face/worker';
 import { pickCandidate } from '../src/server/modules/canteen/face';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -187,10 +191,22 @@ describe('食堂刷脸核餐（8.3.87）', () => {
     expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
     expect(res.headers['content-type']).toBe('application/octet-stream');
     expect(res.headers['cache-control']).toBe('private, max-age=86400');
-    // ONNX 模型文件：二百多 KB
-    expect(res.rawPayload.length).toBeGreaterThan(100_000);
+    // 给的是「任意尺寸」那一份（8.4.x，第 11.6 节：终端在 256×192 的小画面上找）；新终端带 ?anysize 换缓存，给的是同一份
+    const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    expect(sha(res.rawPayload)).toBe(sha(readFileSync(join(modelDir(), DET_MODEL_ANYSIZE))));
+    const fresh = await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector?anysize', headers: { cookie: `yuzu_canteen_terminal=${key}` } });
+    expect(fresh.statusCode).toBe(200);
+    expect(sha(fresh.rawPayload)).toBe(sha(res.rawPayload));
     expect((await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector', headers: { cookie: 'yuzu_canteen_terminal=not-a-key' } })).statusCode).toBe(401);
+  });
+
+  it('先把认人的模型备好（第 11.6 节）：配对过的终端叫一声就回，不等加载；没钥匙的不给', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/canteen-terminal/face/warm', headers: { cookie: `yuzu_canteen_terminal=${key}` } });
+    expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect((await app.inject({ method: 'POST', url: '/api/canteen-terminal/face/warm' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/canteen-terminal/face/warm', headers: { cookie: 'yuzu_canteen_terminal=not-a-key' } })).statusCode).toBe(401);
   });
 
   it('同意的是旧版同意书（没写食堂）、撤回了同意：不认', async ({ onTestFinished }) => {

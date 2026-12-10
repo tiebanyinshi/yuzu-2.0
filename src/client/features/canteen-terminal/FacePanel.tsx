@@ -20,20 +20,38 @@ import { Camera, ScanFace, SwitchCamera } from 'lucide-react';
 import { CANTEEN_FACE, CANTEEN_FACE_AUTO, type CanteenFaceMiss } from '@shared/canteen-terminal';
 import { cn } from '../../lib/utils';
 import { faceMissVoice, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
-import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, type AutoHint, type AutoOutcome } from './face-auto';
+import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, primeKey, type AutoHint, type AutoOutcome } from './face-auto';
 import { startFaceDetector } from './face-detector';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** 长边 640 的 JPEG（base64，不带前缀）；画的是摄像头原样的画面（预览才镜像） */
-function grab(video: HTMLVideoElement): string {
+/** 拍一张：长边 640、摄像头原样的画面（预览才镜像），只画到画布上；交之前再压成 JPEG（jpegOf） */
+function snap(video: HTMLVideoElement): HTMLCanvasElement {
   const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
   canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
   canvas.getContext('2d')!.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+/** JPEG（base64，不带前缀） */
+function jpegOf(canvas: HTMLCanvasElement): string {
   const url = canvas.toDataURL('image/jpeg', 0.8);
   return url.slice(url.indexOf(',') + 1);
+}
+/** 站定时先拍好的第一帧最多用多久以前的（站着等上一位认完的，太久以前那张不用，重拍两帧） */
+const PRIME_MAX_AGE_MS = 2000;
+
+/** 秒：一位小数（不到 0.1 秒的写两位） */
+const sec = (ms: number) => (ms < 100 ? (ms / 1000).toFixed(2) : (ms / 1000).toFixed(1));
+/**
+ * 上一位用了多久（8.4.x，第 11.6 节，店主 2026-12-10「顺畅到0.1秒」）：站到跟前到出结果、其中认人（交给门店系统到回来）、找一次脸。
+ * 写在画面下面一行小字，在终端上就看得到慢在哪一段（纯函数，用例里核对）
+ */
+export function speedText(t: { standMs: number; recognizeMs: number; detectMs: number | null }): string {
+  const parts = [`认人 ${sec(t.recognizeMs)} 秒`];
+  if (t.detectMs !== null) parts.push(`找脸每次 ${Math.round(t.detectMs)} 毫秒`);
+  return `上一位 ${sec(t.standMs)} 秒出结果（${parts.join(' · ')}）`;
 }
 
 type CamState = 'starting' | 'ready' | 'unsupported' | 'denied';
@@ -237,12 +255,15 @@ export function FacePanel({
   closedText,
   onFrames,
   onSay,
+  onWarm,
 }: {
   busy: boolean;
   open: boolean;
   closedText: string;
   onFrames: (frames: string[], auto: boolean) => Promise<FaceOutcome>;
   onSay: (key: ScanVoiceKey) => void;
+  /** 叫门店系统先把认人的模型备好（开饭时间里画面有脸就叫，CANTEEN_FACE_AUTO.warmEveryMs 最多一次） */
+  onWarm: () => void;
 }) {
   const video = useRef<HTMLVideoElement | null>(null);
   const [cam, setCam] = useState<CamState>('starting');
@@ -259,11 +280,12 @@ export function FacePanel({
   const [detector, setDetector] = useState<DetectorState>('off');
   const [hint, setHint] = useState<AutoHint>('none');
   const [shown, setShown] = useState<FaceShown | null>(null);
+  const [speed, setSpeed] = useState<string | null>(null);
   const auto = useRef(autoStart());
   const pausedUntil = useRef(0);
   // 找脸的循环只起一次，里面要读最新的值
-  const live = useRef({ busy, capturing, open, onFrames, onSay });
-  live.current = { busy, capturing, open, onFrames, onSay };
+  const live = useRef({ busy, capturing, open, onFrames, onSay, onWarm });
+  live.current = { busy, capturing, open, onFrames, onSay, onWarm };
 
   useEffect(() => {
     if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
@@ -341,19 +363,22 @@ export function FacePanel({
     return () => md.removeEventListener('devicechange', onChange);
   }, []);
 
-  /** 抓几帧交给页面（手动、自动同一条路） */
-  const capture = async (isAuto: boolean): Promise<FaceOutcome | null> => {
+  /**
+   * 抓几帧交给页面（手动、自动同一条路）。first：自动刷脸站定时先拍好的第一帧（有的话这一刻只再拍一帧，不用再隔一会儿）；
+   * 没有的拍一帧、隔 intervalMs 再拍
+   */
+  const capture = async (isAuto: boolean, first?: HTMLCanvasElement): Promise<FaceOutcome | null> => {
     const v = video.current;
     if (!v || !v.videoWidth) return null;
     setCapturing(true);
     live.current.capturing = true;
     try {
-      const frames: string[] = [];
-      for (let i = 0; i < CANTEEN_FACE.frames; i++) {
-        if (i) await wait(CANTEEN_FACE.intervalMs);
-        frames.push(grab(v));
+      const shots = first ? [first, snap(v)] : [snap(v)];
+      while (shots.length < CANTEEN_FACE.frames) {
+        await wait(CANTEEN_FACE.intervalMs);
+        shots.push(snap(v));
       }
-      return await live.current.onFrames(frames, isAuto);
+      return await live.current.onFrames(shots.map(jpegOf), isAuto);
     } finally {
       setCapturing(false);
     }
@@ -373,6 +398,7 @@ export function FacePanel({
     auto.current = autoStart();
     setHint('none');
     setShown(null);
+    setSpeed(null);
     void startFaceDetector().then((det) => {
       if (stopped) {
         det?.stop();
@@ -385,11 +411,18 @@ export function FacePanel({
       stop = det.stop;
       setDetector('on');
       let lastSeen = Date.now();
-      const fire = async (subjectId: number) => {
+      let lastWarm = 0;
+      /** 找一次脸用多久（毫秒，滑动平均）：写进「上一位用了多久」那一行 */
+      let detectMs: number | null = null;
+      /** 站定时先拍好的第一帧：哪一刻的（primeKey）、什么时候拍的 */
+      let prime: { key: string; at: number; shot: HTMLCanvasElement } | null = null;
+      const fire = async (subjectId: number, first: HTMLCanvasElement | undefined, standSince: number) => {
         setShown(null);
-        const outcome = await capture(true).catch((): FaceOutcome => ({ kind: 'error', shown: null }));
+        const t0 = Date.now();
+        const outcome = await capture(true, first).catch((): FaceOutcome => ({ kind: 'error', shown: null }));
         if (stopped) return;
         const now = Date.now();
+        if (outcome && outcome.kind !== 'error') setSpeed(speedText({ standMs: now - standSince, recognizeMs: now - t0, detectMs }));
         const kind = outcome?.kind ?? 'error';
         if (kind === 'error') pausedUntil.current = now + CANTEEN_FACE_AUTO.errorPauseMs;
         const mine = auto.current.subject?.id === subjectId;
@@ -411,8 +444,9 @@ export function FacePanel({
           if (stopped) return;
           // 慢的终端找一次脸要得久：隔得开一点，找脸最多占四成时间
           delay = Math.max(delay, Math.round((performance.now() - t0) * 1.5));
-          if (frame) {
+          if (frame && v) {
             const now = Date.now();
+            detectMs = detectMs === null ? frame.ms : detectMs * 0.8 + frame.ms * 0.2;
             const before = auto.current.subject?.id;
             const step = autoStep(auto.current, frame, now, !live.current.busy && !live.current.capturing && now >= pausedUntil.current, live.current.open);
             auto.current = step.state;
@@ -420,8 +454,23 @@ export function FacePanel({
             // 换了人、人走了：上一位的结果收起来（出错歇着的那条留着）
             if (step.state.subject?.id !== before && now >= pausedUntil.current) setShown(null);
             setHint(step.hint);
-            if (step.fire !== null) void fire(step.fire);
-            if (step.state.subject) lastSeen = now;
+            const key = primeKey(step.state);
+            if (step.fire !== null) {
+              // 拍那一张以后人没动过（还是那一刻）、不太久：拿它当第一帧
+              const first = prime && prime.key === key && now - prime.at <= PRIME_MAX_AGE_MS ? prime.shot : undefined;
+              prime = null;
+              void fire(step.fire, first, step.state.subject?.seenSince ?? now);
+            } else if (step.hint === 'hold' && live.current.open && key && prime?.key !== key) {
+              // 等站定：先拍好第一帧（人一挪就重拍）
+              prime = { key, at: now, shot: snap(v) };
+            } else if (!key) prime = null;
+            // 开饭时间里画面有脸（远的也算，人正走过来）：叫门店系统先把认人的模型备好
+            if (frame.faces.length && live.current.open && now - lastWarm >= CANTEEN_FACE_AUTO.warmEveryMs) {
+              lastWarm = now;
+              live.current.onWarm();
+            }
+            // 画面里有脸（远的也算）就不算闲着：人走过来时已经在勤着找
+            if (step.state.subject || frame.faces.length) lastSeen = now;
             else if (now - lastSeen > CANTEEN_FACE_AUTO.idleAfterMs) delay = CANTEEN_FACE_AUTO.idleDetectMs;
           }
         } catch {
@@ -558,6 +607,11 @@ export function FacePanel({
           </p>
         )}
       </div>
+      {autoRunning && speed && (
+        <p className="-mt-2 text-[15px] text-ink-3" data-testid="terminal-face-speed">
+          {speed}
+        </p>
+      )}
       {cam === 'ready' && cameras.length > 1 && (
         <div className="flex items-center gap-3">
           <p className="min-w-0 flex-1 truncate text-[18px] text-ink-2" data-testid="terminal-face-camera">
@@ -588,7 +642,7 @@ export function FacePanel({
       <p className="text-[18px] leading-relaxed text-ink-2" data-testid="terminal-face-help">
         {autoRunning
           ? '站到摄像头前、正对镜头、摘下口罩，认出来就自动核餐，不用点。只认已经在「人脸录入」里录好、同意了食堂刷脸的同事；认不出就扫饭卡码。'
-          : `${detector === 'failed' && autoOn ? '这台终端跑不了自动刷脸，请点「刷脸」。' : ''}正对摄像头、摘下口罩，点「刷脸」后别动约 1 秒。只认已经在「人脸录入」里录好、同意了食堂刷脸的同事；认不出就扫饭卡码。`}
+          : `${detector === 'failed' && autoOn ? '这台终端跑不了自动刷脸，请点「刷脸」。' : ''}正对摄像头、摘下口罩，点「刷脸」后别动一下（约半秒）。只认已经在「人脸录入」里录好、同意了食堂刷脸的同事；认不出就扫饭卡码。`}
       </p>
     </aside>
   );

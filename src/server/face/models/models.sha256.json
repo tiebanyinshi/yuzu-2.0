@@ -8,6 +8,12 @@
       "source": "https://huggingface.co/opencv/face_detection_yunet（OpenCV Zoo，MIT，LICENSE-YuNet.txt）"
     },
     {
+      "path": "face_detection_yunet_2023mar_anysize.onnx",
+      "bytes": 229770,
+      "sha256": "85260e29ac9c2546c0f4dcb9f98ad5b754e986f76592473013aa6cfd8c0e446b",
+      "source": "由 face_detection_yunet_2023mar.onnx 改出（8.4.x，docs/FACE_V2.md 第 11.6 节）：只把输入、输出的形状声明从固定 640×640 改成任意尺寸，权重与计算图不变（tests/face-math.test.ts 核对两份在 640×640 上结果一样）；饭堂终端的浏览器用它在小画面上找脸"
+    },
+    {
       "path": "face_recognition_sface_2021dec_int8.onnx",
       "bytes": 9896933,
       "sha256": "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a",

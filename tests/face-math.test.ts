@@ -1,13 +1,17 @@
 // 人脸 2.0（8.3.85，docs/FACE_V2.md 第 3、4 节）：不要数据库的部分——
 //   · 纯计算：姿态（平面照片斜拿仿射坐标不变、真人转头会变）、相似变换、余弦、质量门槛、动作活体的判定；
 //   · 模型文件按 models.sha256.json 核对；本机模型进程真的能起来：一张纯灰的图找不到脸、PNG 不认；
-//   · 特征加密解密、模拟模式按文件名造结果。
+//   · 特征加密解密、模拟模式按文件名造结果；
+//   · 饭堂终端浏览器找脸用的「任意尺寸」模型（第 11.6 节）：在 640×640 上与原模型一样，在 256×192 的小画面上也找得到跟前的脸；模型进程用几个线程。
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import jpeg from 'jpeg-js';
+import * as ort from 'onnxruntime-web';
 import { afterAll, describe, expect, it } from 'vitest';
+import { DET_BROWSER_LONG, decodeDetections, detInput, detInputSize, DET_SIZE, mainFaceFirst, type DetInputSize, type RgbaImage } from '../src/shared/face-detect';
 import { createLocalEngine, mockMeasure, modelDir } from '../src/server/face/engine';
+import { DET_MODEL, DET_MODEL_ANYSIZE, workerThreads } from '../src/server/face/worker';
 import { cosine, judgeLiveness, poseOf, qualityIssues, randomActions, similarityTransform, type FaceMeasure, type LivenessFrame, type Point } from '../src/server/face/math';
 import { decryptFeature, encryptFeature, faceKeyOf } from '../src/server/face/crypto';
 
@@ -137,7 +141,7 @@ describe('人脸 2.0 · 本机模型', () => {
   it('模型文件与 models.sha256.json 一致', () => {
     const dir = modelDir();
     const { files } = JSON.parse(readFileSync(join(dir, 'models.sha256.json'), 'utf8')) as { files: { path: string; bytes: number; sha256: string }[] };
-    expect(files).toHaveLength(2);
+    expect(files).toHaveLength(3);
     for (const f of files) {
       const data = readFileSync(join(dir, f.path));
       expect([f.path, data.length]).toEqual([f.path, f.bytes]);
@@ -157,4 +161,74 @@ describe('人脸 2.0 · 本机模型', () => {
     await engine.stop();
     expect(engine.status().state).toBe('idle');
   }, 60_000);
+});
+
+describe('人脸 2.0 · 饭堂终端浏览器找脸用的「任意尺寸」模型（8.4.x，docs/FACE_V2.md 第 11.6 节）', () => {
+  // 店主 2026-12-10「人需要站在前面等5秒钟」：终端原来在 640×640 上找脸，慢的终端一次近 1 秒。改用同一个模型的「任意尺寸」那一份，
+  // 在 256×192 的小画面上找（少算九成）。这里核对：那一份权重没动（640×640 上结果一样），小画面上跟前的脸照样找得到、框得准。
+  // 用的照片：Grace Hopper（美国海军 1984 年拍摄，公有领域），取自 OpenCV 测试数据 opencv_extra 的 testdata/dnn/grace_hopper_227.png，转成 JPEG。
+  const FULL: DetInputSize = { width: DET_SIZE, height: DET_SIZE };
+  const load = (file: string) => ort.InferenceSession.create(readFileSync(join(modelDir(), file)));
+  const infer = (s: ort.InferenceSession, tensor: Float32Array, size: DetInputSize) => s.run({ [s.inputNames[0]!]: new ort.Tensor('float32', tensor, [1, 3, size.height, size.width]) });
+  /** 640×480 的画面，灰底，正中放一张 side×side 的人像（脸宽约占人像的三分之一） */
+  function frameWithFace(side: number): RgbaImage {
+    const src = jpeg.decode(readFileSync('tests/fixtures/face/grace-hopper.jpg'), { useTArray: true, formatAsRGBA: true });
+    const W = 640;
+    const H = 480;
+    const data = new Uint8Array(W * H * 4).fill(96);
+    const x0 = Math.round((W - side) / 2);
+    const y0 = Math.round((H - side) / 2);
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        const s = (Math.floor((y * src.height) / side) * src.width + Math.floor((x * src.width) / side)) * 4;
+        const d = ((y0 + y) * W + x0 + x) * 4;
+        data[d] = src.data[s]!;
+        data[d + 1] = src.data[s + 1]!;
+        data[d + 2] = src.data[s + 2]!;
+      }
+    }
+    return { width: W, height: H, data };
+  }
+
+  it('在 640×640 上与原模型结果一样（只改了形状声明）', async () => {
+    ort.env.wasm.numThreads = 1;
+    const [fixed, any] = await Promise.all([load(DET_MODEL), load(DET_MODEL_ANYSIZE)]);
+    const input = detInput(frameWithFace(400)).tensor;
+    const [a, b] = await Promise.all([infer(fixed, input, FULL), infer(any, input, FULL)]);
+    expect(Object.keys(b).sort()).toEqual(Object.keys(a).sort());
+    for (const name of Object.keys(a)) {
+      const x = a[name]!.data as Float32Array;
+      const y = b[name]!.data as Float32Array;
+      expect(y.length, name).toBe(x.length);
+      let diff = 0;
+      for (let i = 0; i < x.length; i++) diff = Math.max(diff, Math.abs(x[i]! - y[i]!));
+      expect(diff, name).toBeLessThan(1e-4);
+    }
+  }, 30_000);
+
+  it('256×192 的小画面上：跟前的脸（脸宽占画面 16% 到三成）照样找得到，框与 640×640 上找的差不到脸宽的一成五', async () => {
+    ort.env.wasm.numThreads = 1;
+    const [fixed, any] = await Promise.all([load(DET_MODEL), load(DET_MODEL_ANYSIZE)]);
+    const { input } = detInputSize(640, 480, DET_BROWSER_LONG);
+    expect(input).toEqual({ width: 256, height: 192 });
+    for (const side of [300, 400, 480]) {
+      const img = frameWithFace(side);
+      const big = detInput(img);
+      const ref = mainFaceFirst(decodeDetections((await infer(fixed, big.tensor, FULL)) as never, big.scale))[0];
+      expect(ref, `人像 ${side}`).toBeDefined();
+      const small = detInput(img, input);
+      const found = mainFaceFirst(decodeDetections((await infer(any, small.tensor, input)) as never, small.scale, undefined, input));
+      expect(found, `人像 ${side}`).toHaveLength(1);
+      const f = found[0]!.box;
+      const r = ref!.box;
+      expect(r.w / 640, `人像 ${side} 的脸宽占画面`).toBeGreaterThanOrEqual(side === 300 ? 0.15 : 0.2);
+      expect(Math.abs(f.x + f.w / 2 - (r.x + r.w / 2)) / r.w, `人像 ${side} 中心横向`).toBeLessThan(0.15);
+      expect(Math.abs(f.y + f.h / 2 - (r.y + r.h / 2)) / r.w, `人像 ${side} 中心纵向`).toBeLessThan(0.15);
+      expect(Math.abs(f.w / r.w - 1), `人像 ${side} 脸宽`).toBeLessThan(0.15);
+    }
+  }, 30_000);
+
+  it('模型进程用几个线程：有几个核用几个，最多 4 个', () => {
+    expect([0, 1, 2, 3, 4, 8, 64, Number.NaN].map(workerThreads)).toEqual([1, 1, 2, 3, 4, 4, 4, 1]);
+  });
 });

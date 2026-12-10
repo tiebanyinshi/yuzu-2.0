@@ -27,6 +27,11 @@ export interface FaceEngineStatus {
 export interface FaceEngine {
   /** 算一张图：找脸、量质量与姿态；feature 为真时还算主脸的特征。hint 只在模拟模式里用（文件名） */
   measure(image: Buffer, opts: { feature: boolean; hint?: string }): Promise<MeasureResult>;
+  /**
+   * 先备好（8.4.x，docs/FACE_V2.md 第 11.6 节）：没起的起子进程加载模型，起着的闲置计时重来；不等加载完。
+   * 饭堂终端看到有人走过来时叫一声，人站到跟前时模型已经好了
+   */
+  warm(): void;
   status(): FaceEngineStatus;
   stop(): Promise<void>;
 }
@@ -184,6 +189,13 @@ export function createLocalEngine(opts: { idleMinutes: number; dir?: string }): 
       if (ok) pump();
       return result;
     },
+    warm() {
+      if (missing()) return;
+      void start().then((ok) => {
+        // 没在算、没排着的：闲置计时从现在重来（在算的算完会自己重来）
+        if (ok && !running && queue.length === 0) armIdle();
+      });
+    },
     status() {
       return { state: missing() ? 'missing' : state, lastLoadMs, served, lastError, idleMinutes: opts.idleMinutes };
     },
@@ -235,6 +247,7 @@ export function createMockEngine(): FaceEngine {
       served++;
       return mockMeasure(image, o.hint, o.feature);
     },
+    warm() {},
     status: () => ({ state: 'mock', lastLoadMs: null, served, lastError: null, idleMinutes: 0 }),
     async stop() {},
   };
