@@ -1,0 +1,151 @@
+// ERP 供应链优化 P03（店主 2026-12-09《ERP供应链模块优化需求开发文档》，docs/ERP_SUPPLY_1209.md 第 8–11 节）的浏览器验收：
+//   ① 需求 3：库管收货在表头选「入库仓库」（选一个部门小仓），每行的入库位置跟着显示，单据详情写进了那个小仓，库存按那个仓查得到；
+//   ② 需求 5、7：申请人在需求单每行写供应商信息，详情里看得到；转采购单时采购看得到；下单后库管在「库存 → 采购在途」看到这一行和申请部门；
+//   ③ 需求 8：盘点单可选盘点库位，默认全部，点一个库位只剩那个范围。
+// 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
+// 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
+import { expect, test, type Page } from '@playwright/test';
+import { passPortal } from './portal';
+import { addReceiptPhoto } from './receipt-photo';
+
+async function login(page: Page) {
+  await page.goto('/login');
+  await page.fill('#username', 'linlan');
+  await page.fill('#password', 'yuzu2026');
+  await page.getByRole('button', { name: '登录' }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
+}
+
+const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
+test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
+
+  test('需求 3：收货选部门小仓 → 每行入库位置跟着变 → 单据与库存都在那个小仓', async ({ page }) => {
+    test.setTimeout(120_000);
+    const tag = String(Date.now()).slice(-5);
+    const shelf = `P03${tag} 吧台下柜`;
+    await login(page);
+    await page.goto('/inventory/new/receipt');
+    await page.locator('#supplier').selectOption({ index: 2 });
+    const wh = page.getByTestId('receipt-doc-warehouse');
+    await expect(wh).toHaveValue('1');
+    await expect(wh.locator('option').first()).toHaveText('总仓');
+    // 选第一个部门小仓
+    const option = wh.locator('option').nth(1);
+    const whName = (await option.textContent())!.trim();
+    const whId = (await option.getAttribute('value'))!;
+    await wh.selectOption(whId);
+
+    await page.getByLabel('添加物料').fill('棉签');
+    await expect(page.getByTestId('inbound-option').first()).toContainText('M006');
+    await page.keyboard.press('Enter');
+    await page
+      .getByRole('textbox', { name: /^送达数量/ })
+      .first()
+      .fill('2');
+    await page
+      .getByLabel(/^单价（元\//)
+      .first()
+      .fill('12.5');
+    await expect(page.getByTestId('receipt-warehouse').first()).toContainText(whName);
+    await page.getByTestId('receipt-shelf').first().fill(shelf);
+    await addReceiptPhoto(page);
+    await page.getByRole('button', { name: /确认收货/ }).click();
+    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
+    await page.getByRole('button', { name: '查看单据' }).click();
+    await expect(page.getByTestId('doc-line-shelf').first()).toContainText(`入库位置：${whName} · 货架 ${shelf}`);
+
+    // 库存按这个小仓、这个货架查：有这次入的棉签（小仓的列表叫「部门小仓结存」）
+    await page.goto(`/inventory/stock?wh=${whId}&shelf=${encodeURIComponent(shelf)}`);
+    await expect(page.getByRole('combobox', { name: '仓库' })).toHaveValue(whId);
+    const list = page.getByRole('list', { name: '部门小仓结存' });
+    await expect(list.getByRole('button')).toHaveCount(1);
+    await expect(list).toContainText('棉签小包');
+    await expect(list.getByTestId('shelf-qty')).toContainText('这个货架');
+  });
+
+  test('需求 5、7：申请人写供应商 → 详情与转采购单看得到 → 下单后「采购在途」列出这一行和申请部门', async ({ page }) => {
+    test.setTimeout(150_000);
+    const tag = String(Date.now()).slice(-6);
+    const supplierInfo = `P03 东门市场 王老板 ${tag}`;
+    await login(page);
+    const dept = ((await (await page.request.get('/api/inventory/departments')).json()) as { id: number; name: string }[])[0]!;
+    const meta = (await (await page.request.get('/api/erp/requests/meta')).json()) as { materials: { id: number; code: string }[]; suppliers: { id: number; code: string; name: string }[] };
+    const mat = meta.materials.find((m) => m.code === 'M016')!; // 一次性护理床单，1 箱 = 500 张
+    const supplier = meta.suppliers[0]!;
+
+    await page.goto('/erp/requests/new');
+    await expect(page.getByTestId('request-form')).toBeVisible();
+    await page.getByTestId('rq-dept').selectOption(String(dept.id));
+    await page.getByTestId('rq-line-0').getByRole('radio', { name: '已有物料' }).click();
+    await page.getByTestId('rq-material-0').selectOption(String(mat.id));
+    await page.getByTestId('rq-purpose-0').selectOption('客用消耗');
+    await page.getByTestId('rq-qty-0').fill('2');
+    await page.getByTestId('rq-supplier-0').selectOption(String(supplier.id));
+    await page.getByTestId('rq-supplier-info-0').fill(`  ${supplierInfo}  `);
+    await page.getByTestId('rq-submit').click();
+
+    await expect(page).toHaveURL(/\/erp\/requests\?request=\d+/);
+    const requestId = Number(new URL(page.url()).searchParams.get('request'));
+    // 申请人提交后看得到自己写的供应商（存的时候去掉首尾空格）
+    await expect(page.getByTestId('request-line-supplier-info-1')).toHaveText(`申请人写的供应商：${supplierInfo}`);
+    const created = (await (await page.request.get(`/api/erp/requests/${requestId}`)).json()) as { stockCheck: string; lines: { id: number }[] };
+    if (created.stockCheck === 'pending') {
+      await page.getByTestId('request-stock-check').click();
+      const dialog = page.getByTestId('stock-check-dialog');
+      await dialog.getByTestId('stock-line-1').getByRole('radio', { name: '转采购' }).click();
+      await page.getByTestId('stock-check-submit').click();
+      await expect(dialog).toHaveCount(0);
+    }
+    await page.getByTestId('request-approve').click();
+    await expect(page.getByTestId('request-sheet')).toContainText('已通过');
+
+    // 转采购单：采购看得到申请人写的供应商，档案里的那家默认选上
+    const lineId = created.lines[0]!.id;
+    await page.goto(`/purchasing/new?requestLines=${lineId}`);
+    await expect(page.getByTestId('po-applicant-suppliers')).toContainText(supplierInfo);
+    await expect(page.locator('#po-sup')).toHaveValue(String(supplier.id));
+
+    // 下单（接口下，预计到货是今天起第 3 天），不收货：留在在途里
+    const res = await page.request.post('/api/purchase-orders', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        supplierId: supplier.id,
+        orderDate: today(),
+        expectedDate: new Date(Date.now() + 8 * 3600_000 + 3 * 86400_000).toISOString().slice(0, 10),
+        lines: [{ materialId: mat.id, purchaseQtyMilli: 2000, priceCents: 100, requestLineIds: [lineId] }],
+      },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    const po = ((await res.json()) as { po: { id: number; status: string; lines: { id: number }[] } }).po;
+    if (po.status !== 'approved') expect((await page.request.post(`/api/purchase-orders/${po.id}/approve`, { data: {} })).ok()).toBe(true);
+    const poLineId = po.lines[0]!.id;
+
+    await page.goto('/inventory/transit');
+    await expect(page.getByTestId('in-transit-tab')).toBeVisible();
+    const row = page.getByTestId(`in-transit-${poLineId}`);
+    await expect(row).toContainText('一次性护理床单');
+    await expect(page.getByTestId(`in-transit-depts-${poLineId}`)).toContainText(dept.name);
+    await expect(page.getByTestId('in-transit-summary')).toBeVisible();
+    // 只看近 7 天也在（今天下的单）
+    await page.getByRole('radio', { name: '近 7 天' }).click();
+    await expect(row).toBeVisible();
+  });
+
+  test('需求 8：盘点单选盘点库位（默认全部，可单选）', async ({ page }) => {
+    await login(page);
+    await page.goto('/inventory/new/count');
+    const picker = page.getByTestId('count-locations');
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId('count-location-all')).toHaveAttribute('aria-pressed', 'true');
+    // 演示物料都没填库位：选「没填库位」这一项，「全部库位」就不亮了
+    const none = page.getByTestId('count-location-none');
+    await none.click();
+    await expect(none).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('count-location-all')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('count-location-all').click();
+    await expect(page.getByTestId('count-location-all')).toHaveAttribute('aria-pressed', 'true');
+  });
+});

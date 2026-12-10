@@ -1110,6 +1110,14 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   app.patch(`${P}/suppliers/:id`, { preHandler: masterWrite }, patchSupplier);
   app.put(`${P}/suppliers/:id`, { preHandler: masterWrite }, patchSupplier);
   app.get(`${P}/materials`, { preHandler: skuRead }, async () => listShopMaterials(sql, todayIn(deps.config.timezone)));
+  // 物料档案里编辑物料时的商品图（2026-12-09 需求 1 挪过去）：只给这一样物料的图片编号，不带商城的报价；
+  // 有「物料档案」权限的也能取——保存商品图要的就是它，读不到的话编辑区会整块不见（Antigravity 审查）
+  app.get(`${P}/materials/:id/images`, { preHandler: guardAny('inventory.master', 'purchase.manage', 'purchase.rules') }, async (req) => {
+    const id = parse(idParam, req.params).id;
+    const [m] = await sql<{ id: number }[]>`SELECT id FROM materials WHERE id = ${id} AND tracked`;
+    if (!m) throw notFound('受管物料不存在');
+    return { imageIds: (await materialImages(sql, [id])).get(id) ?? [] };
+  });
   const patchMaterial = async (req: { params: unknown; body: unknown; actor: Actor; ip: string }) => {
     const materialId = parse(idParam, req.params).id;
     const { clientKey, ...v } = parse(MaterialPatchInput, req.body);
@@ -1137,11 +1145,13 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
     const list = await listShopMaterials(sql, todayIn(deps.config.timezone));
     return list.find((m) => m.id === materialId)!;
   };
-  // 商品图（8.1.50）：物料主档里整组换（要「物料档案」权限）；采购商城的人都能看，只给挂在物料上的图，别的图片按编号取不到
+  // 商品图（8.1.50）：物料档案里整组换（要「物料档案」权限）；采购商城的人和有「物料档案」权限的都能看（2026-12-09 起编辑区在物料档案里），
+  // 只给挂在物料上的图，别的图片按编号取不到
   app.put(`${P}/materials/:id/images`, { preHandler: masterWrite }, async (req) => ({
     imageIds: await setMaterialImages(sql, parse(idParam, req.params).id, req.body, req.actor.id, req.ip),
   }));
-  app.get(`${P}/images/:id`, { preHandler: catalogRead }, async (req, reply) => {
+  const imageRead = guardAny('request.create', 'request.review', 'request.stock', 'purchase.manage', 'purchase.rules', 'inventory.master');
+  app.get(`${P}/images/:id`, { preHandler: imageRead }, async (req, reply) => {
     const id = parse(idParam, req.params).id;
     const [img] = await sql<{ mime: string; data: Buffer }[]>`
       SELECT i.mime, i.data FROM erp_images i WHERE i.id = ${id} AND i.scope = 'general' AND EXISTS (SELECT 1 FROM material_images mi WHERE mi.image_id = i.id)`;

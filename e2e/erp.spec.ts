@@ -56,14 +56,15 @@ test.describe('ERP 工作区', () => {
       await expect(page).toHaveURL(/\/admin\/dashboard\/revenue$/);
       await expect(page.getByTestId('admin-shell')).toBeVisible();
 
-      // 模块开关（8.0.18 起是「ERP 设置」的第一个页签）：关掉采购
+      // 模块开关：页面 2026-12-09 移除（《ERP 供应链模块优化》需求 2），接口照旧；用接口关掉采购
       await page.goto('/erp');
       await erpNav(page).getByRole('link', { name: 'ERP 设置', exact: true }).click();
       await expect(page).toHaveURL(/\/erp\/settings$/);
-      await page.getByTestId('erp-switch-purchasing').getByRole('radio', { name: '关闭' }).click();
-      await page.getByTestId('erp-modules-save').click();
-      await expect(page.getByText('ERP 模块设置已保存')).toBeVisible();
+      await expect(page.getByTestId('erp-module-switches')).toHaveCount(0);
+      expect((await page.request.put('/api/erp/modules', { data: { modules: { purchasing: false } } })).ok()).toBe(true);
+      await page.goto('/erp');
       await expect(erpNav(page).getByRole('link', { name: '采购', exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('erp-off')).toContainText('采购');
       await page.goto('/purchasing');
       await expect(page.getByTestId('erp-module-off')).toContainText('采购');
       const blocked = await page.request.get('/api/purchase-orders');
@@ -74,11 +75,10 @@ test.describe('ERP 工作区', () => {
       await expect(page.getByTestId('erp-module-off')).toHaveCount(0);
       await expect(erpNav(page).getByRole('link', { name: '应付货款', exact: true })).toBeVisible();
 
-      // 重新开启
+      // 重新开启（接口）；旧地址 /erp/modules 到 ERP 设置
+      expect((await page.request.put('/api/erp/modules', { data: { modules: { purchasing: true } } })).ok()).toBe(true);
       await page.goto('/erp/modules');
-      await page.getByTestId('erp-switch-purchasing').getByRole('radio', { name: '开启' }).click();
-      await page.getByTestId('erp-modules-save').click();
-      await expect(page.getByText('ERP 模块设置已保存')).toBeVisible();
+      await expect(page).toHaveURL(/\/erp\/settings$/);
       await expect(erpNav(page).getByRole('link', { name: '采购', exact: true })).toBeVisible();
       expect((await page.request.get('/api/purchase-orders')).status()).toBe(200);
 
@@ -97,14 +97,14 @@ test.describe('ERP 工作区', () => {
     await expect(page.getByTestId('erp-shell')).toBeVisible();
     await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
     for (const name of ['营业数据', '应付货款']) await expect(erpNav(page).getByRole('link', { name, exact: true })).toHaveCount(0);
-    // 8.0.18：「ERP 设置」里物资经办只看得到采购规则（只读），没有模块开关
+    // 8.0.18：「ERP 设置」里物资经办只看得到采购规则（只读）；模块开关页 2026-12-09 移除，旧页签地址回到第一个页签
     await page.goto('/erp/settings/modules');
     await expect(page.getByTestId('erp-settings')).toBeVisible();
     await expect(page.getByTestId('erp-module-switches')).toHaveCount(0);
     await expect(page.getByTestId('purchase-rules')).toBeVisible();
     expect((await page.request.get('/api/erp/revenue?from=2026-01-01&to=2026-01-01')).status()).toBe(403);
     await page.goto('/erp/modules');
-    await expect(page).toHaveURL(/\/erp$/);
+    await expect(page).toHaveURL(/\/erp\/settings$/);
     // 门店那边没有权限的页面直接打开：回到首页，也就是 ERP 的库存（不停在只有外壳、提示没有权限的页面；测试服 E2E 报告）
     for (const url of ['/crm/ledger', '/crm/settlement', '/crm/shift', '/crm/frontdesk']) {
       await page.goto(url);

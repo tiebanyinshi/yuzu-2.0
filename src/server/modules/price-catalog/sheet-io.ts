@@ -48,6 +48,12 @@ export function roomsText(list: readonly string[]): string {
 const head = (cells: string[]) => ({ height: 22, cells: cells.map((v) => ({ v, style: 'optional' as const })) });
 const banner = (v: string, span: number) => ({ height: 28, cells: [{ v, style: 'title' as const }, ...Array.from({ length: span - 1 }, () => null)] });
 const row = (cells: Cell[]) => ({ cells: cells.map((c) => (c === '' ? null : c)) });
+/**
+ * 项目编码（2026-12-09《ERP 供应链模块优化》需求 11）：每张表最后一列，系统生成、导入时不读（编码按名称认，改了这一列也不作数）。
+ * 导入模板里这一列留空
+ */
+const ITEM_CODE_HEAD = '项目编码（系统生成）';
+const code = (e: PriceCatalogEntry) => e.itemCode ?? '';
 const live = (entries: PriceCatalogEntry[], sheet: PriceSheet) => entries.filter((e) => e.sheet === sheet && e.active).sort((a, b) => a.sortOrder - b.sortOrder);
 
 // ───────────────────────── 门店价格 ─────────────────────────
@@ -61,16 +67,16 @@ function storeRows(entries: PriceCatalogEntry[]): Cell[][] {
     const t = type === last ? '' : type;
     last = type;
     if (e.kind === 'service_fee') {
-      out.push([t, '服务费', `${(e.rateBp ?? 0) / 100}%`, e.note, '']);
+      out.push([t, '服务费', `${(e.rateBp ?? 0) / 100}%`, e.note, '', code(e)]);
     } else if (e.kind === 'ticket') {
       // 是否含餐照备注认：备注与「含餐」对不上的补一句，导回来还是这个样子
       const saysMeal = /含/.test(e.note) && !/不含/.test(e.note);
       const note = e.includesMeal && !saysMeal ? `含餐；${e.note}` : !e.includesMeal && saysMeal ? `不含餐；${e.note}` : e.note;
-      out.push([t, e.durationMinutes !== null ? dur(e.durationMinutes) : '', e.priceCents !== null ? yuan(e.priceCents) : '', note.replace(/；$/, ''), '']);
+      out.push([t, e.durationMinutes !== null ? dur(e.durationMinutes) : '', e.priceCents !== null ? yuan(e.priceCents) : '', note.replace(/；$/, ''), '', code(e)]);
     } else if (e.kind === 'night_ticket') {
-      out.push([t, e.windowStart !== null && e.windowEnd !== null ? `${hm(e.windowStart)}-${hm(e.windowEnd)}` : '', e.priceCents !== null ? yuan(e.priceCents) : '', e.note, '']);
+      out.push([t, e.windowStart !== null && e.windowEnd !== null ? `${hm(e.windowStart)}-${hm(e.windowEnd)}` : '', e.priceCents !== null ? yuan(e.priceCents) : '', e.note, '', code(e)]);
     } else {
-      out.push([t, e.name, e.priceCents !== null ? yuan(e.priceCents) : '', e.note, e.windowStart !== null && e.windowEnd !== null ? `${hm(e.windowStart)}--${hm(e.windowEnd)}` : '']);
+      out.push([t, e.name, e.priceCents !== null ? yuan(e.priceCents) : '', e.note, e.windowStart !== null && e.windowEnd !== null ? `${hm(e.windowStart)}--${hm(e.windowEnd)}` : '', code(e)]);
     }
   }
   return out;
@@ -83,7 +89,7 @@ function entertainmentRows(entries: PriceCatalogEntry[]): Cell[][] {
     const base = e.priceCents !== null ? yuan(e.priceCents) : '';
     const price = e.durationMinutes !== null && base !== '' ? `${base}/${dur(e.durationMinutes).toLowerCase()}` : base;
     const note = [e.note, e.extraPriceCents !== null ? `加钟/${yuan(e.extraPriceCents)}` : ''].filter(Boolean).join(' ');
-    return [e.name, e.unitsCount ?? '', price, note];
+    return [e.name, e.unitsCount ?? '', price, note, code(e)];
   });
 }
 
@@ -105,7 +111,7 @@ function roomEntryRows(e: PriceCatalogEntry): Cell[][] {
       const seats = vs.find((v) => v.seats)?.seats;
       const rooms = roomsText(vs.find((v) => v.roomNumbers?.length)?.roomNumbers ?? []);
       const desc = [area ? `${area}平${rooms ? `（${rooms})` : ''}` : rooms, seats ? `${seats}人位` : ''].filter(Boolean).join(' ');
-      return [e.name, i === 0 ? units : '', prices, '', desc, i === 0 ? e.note : ''];
+      return [e.name, i === 0 ? units : '', prices, '', desc, i === 0 ? e.note : '', i === 0 ? code(e) : ''];
     });
   }
   if (/餐饮包房/.test(e.name)) {
@@ -115,12 +121,12 @@ function roomEntryRows(e: PriceCatalogEntry): Cell[][] {
       ...e.variants.filter((v) => v.label === '低消').map((v) => (v.note && v.note.includes(String(y(v.priceCents))) ? v.note : `低消：${y(v.priceCents)}元起`)),
       ...(e.extraPriceCents !== null ? [`超出按照${y(e.extraPriceCents)}元/小时收费。`] : []),
     ];
-    return [[e.name, units, lines.join('\n'), '', roomsText(e.roomNumbers), e.note]];
+    return [[e.name, units, lines.join('\n'), '', roomsText(e.roomNumbers), e.note, code(e)]];
   }
   if (/客房/.test(e.name)) {
     const nights = e.variants.filter((v) => v.unit === '晚').map((v) => `${v.label.replace(/\s*过夜$/, '')} ${y(v.priceCents)}/晚`.trim());
     const hours = e.variants.filter((v) => v.unit !== '晚' && v.minutes !== null).map((v) => `${y(v.priceCents)}/${v.minutes! / 60}小时`);
-    return [[e.name, units, nights.join('\n'), hours.join('\n'), roomsText(e.roomNumbers), '']];
+    return [[e.name, units, nights.join('\n'), hours.join('\n'), roomsText(e.roomNumbers), '', code(e)]];
   }
   const start = e.priceCents !== null && e.durationMinutes !== null ? `${y(e.priceCents)}/${dur(e.durationMinutes)}起开` : y(e.priceCents);
   const rule = [
@@ -130,7 +136,7 @@ function roomEntryRows(e: PriceCatalogEntry): Cell[][] {
   ].filter(Boolean);
   // 备注第一行是房号（导入时只从第一行认房号），说明写在后面几行；没有房号时第一行写「—」占位
   const note = [roomsText(e.roomNumbers) || (e.note ? '—' : ''), e.note].filter(Boolean).join('\n');
-  return [[e.name, units, start, rule.join('\n'), note, '']];
+  return [[e.name, units, start, rule.join('\n'), note, '', code(e)]];
 }
 
 const roomRows = (entries: PriceCatalogEntry[]) => live(entries, 'room').flatMap(roomEntryRows);
@@ -143,7 +149,7 @@ const DISH_TITLES: Record<(typeof DISH_SECTIONS)[number], string> = {
   午餐: '午餐自助零点菜品',
   晚餐: '晚餐自助零点菜品',
 };
-const DISH_HEAD = ['序号', '菜品分类', '菜品名称', '售价', '单位'];
+const DISH_HEAD = ['序号', '菜品分类', '菜品名称', '售价', '单位', ITEM_CODE_HEAD];
 
 function dishSheet(entries: PriceCatalogEntry[], withEmpty: boolean): Pick<WbSheet, 'rows' | 'merges'> {
   const rows: WbSheet['rows'] = [];
@@ -152,14 +158,14 @@ function dishSheet(entries: PriceCatalogEntry[], withEmpty: boolean): Pick<WbShe
   for (const section of DISH_SECTIONS) {
     const mine = dishes.filter((d) => d.section === section);
     if (!mine.length && !withEmpty) continue;
-    rows.push(banner(DISH_TITLES[section], 5));
-    merges.push(`A${rows.length}:E${rows.length}`);
+    rows.push(banner(DISH_TITLES[section], 6));
+    merges.push(`A${rows.length}:F${rows.length}`);
     rows.push(head(DISH_HEAD));
     let last = '';
     for (const d of mine) {
       // 有英文的照品牌部的表写成一格「中文 换行 英文」，导回来分得开（图片导不出来，导回来没图的行不动原来的图）
       const bi = (zh: string, en: string | undefined) => (en ? `${zh}\n${en}` : zh);
-      rows.push(row([d.code, d.category === last ? '' : bi(d.category, d.categoryEn), bi(d.name, d.nameEn), d.priceCents !== null ? yuan(d.priceCents) : '', d.unit]));
+      rows.push(row([d.code, d.category === last ? '' : bi(d.category, d.categoryEn), bi(d.name, d.nameEn), d.priceCents !== null ? yuan(d.priceCents) : '', d.unit, code(d)]));
       last = d.category;
     }
     if (!mine.length) rows.push({ cells: [] });
@@ -169,7 +175,7 @@ function dishSheet(entries: PriceCatalogEntry[], withEmpty: boolean): Pick<WbShe
 
 // ───────────────────────── 按摩及助浴价格 ─────────────────────────
 
-const MASSAGE_HEAD = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点'];
+const MASSAGE_HEAD = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', ITEM_CODE_HEAD];
 const VENUE_TEXT = { room: '房间', lobby: '大堂', bath: '浴区' } as const;
 
 function massageRows(entries: PriceCatalogEntry[]): Cell[][] {
@@ -199,6 +205,7 @@ function massageRows(entries: PriceCatalogEntry[]): Cell[][] {
       e.audience,
       e.content,
       e.highlight,
+      code(e),
     ];
   });
 }
@@ -210,18 +217,18 @@ export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], stor
   const name = PRICE_SHEET_NAMES[sheet];
   const title = storeName || name;
   if (sheet === 'store') {
-    return { name, widths: [10, 16, 10, 24, 28], rows: [banner(title, 5), head(['类型', '项目', '价格', '备注', '时间']), ...storeRows(entries).map(row)], merges: ['A1:E1'] };
+    return { name, widths: [10, 16, 10, 24, 28, 12], rows: [banner(title, 6), head(['类型', '项目', '价格', '备注', '时间', ITEM_CODE_HEAD]), ...storeRows(entries).map(row)], merges: ['A1:F1'] };
   }
   if (sheet === 'entertainment') {
-    return { name, widths: [14, 8, 12, 18], rows: [banner(title, 4), head(['类型', '数量', '价格', '备注']), ...entertainmentRows(entries).map(row)], merges: ['A1:D1'] };
+    return { name, widths: [14, 8, 12, 18, 12], rows: [banner(title, 5), head(['类型', '数量', '价格', '备注', ITEM_CODE_HEAD]), ...entertainmentRows(entries).map(row)], merges: ['A1:E1'] };
   }
   if (sheet === 'room') {
-    return { name, widths: [12, 8, 26, 20, 34, 34], rows: [head(['房型', '总数', '收费参考', '', '备注', '']), ...roomRows(entries).map(row)] };
+    return { name, widths: [12, 8, 26, 20, 34, 34, 12], rows: [head(['房型', '总数', '收费参考', '', '备注', '', ITEM_CODE_HEAD]), ...roomRows(entries).map(row)] };
   }
   if (sheet === 'dish') {
-    return { name, widths: [6, 12, 30, 8, 6], ...dishSheet(entries, entries.length === 0) };
+    return { name, widths: [6, 12, 30, 8, 6, 12], ...dishSheet(entries, entries.length === 0) };
   }
-  return { name, widths: [10, 6, 22, 10, 8, 8, 8, 30, 30, 30], rows: [head(MASSAGE_HEAD), ...massageRows(entries).map(row)] };
+  return { name, widths: [10, 6, 22, 10, 8, 8, 8, 30, 30, 30, 12], rows: [head(MASSAGE_HEAD), ...massageRows(entries).map(row)] };
 }
 
 /** 整份（五张表 + 储值政策那一句）：与六张表的总模板同一个格式 */

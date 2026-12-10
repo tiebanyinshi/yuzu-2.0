@@ -546,6 +546,12 @@ function LineCard({ l, canSeePo, request }: { l: RequestLine; canSeePo: boolean;
         {l.channel && ` · ${channelLabel(l.channel)}`}
         {l.supplier && ` · ${request.source === 'mall' ? '意向供应商（部门选的，仅供参考，以采购确认为准）' : '供应商'}：${l.supplier.name}`}
       </p>
+      {/* 申请人写的供应商信息（2026-12-09 需求 5）：原样显示，后面的环节不用再问 */}
+      {l.supplierInfo && (
+        <p className="text-[12px] text-ink-2" data-testid={`request-line-supplier-info-${l.lineNo}`}>
+          申请人写的供应商：{l.supplierInfo}
+        </p>
+      )}
       {l.mall && <MallLineInfo m={l.mall} />}
       {l.link && <ExternalLinkText href={l.link} />}
       <ImageThumbs images={l.images} />

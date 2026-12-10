@@ -8,3 +8,4 @@ export { canSeePrices, priceGuard } from './price-guard';
 export { sweepStockAlerts } from './stock-alerts';
 export { effectiveCost } from './cost';
 export { registerInboundRoutes } from './inbound';
+export { registerInTransitRoutes } from './in-transit';

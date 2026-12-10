@@ -506,6 +506,8 @@ export interface InvDoc {
   docDate: string;
   /** 到货日期（8.3.12 FR-06，收货单选填）：只在详情接口里有；与入库日期 docDate 分开记 */
   arrivedOn?: string | null;
+  /** 盘点单这次盘的库位（2026-12-09 需求 8）：物料档案的库位，空字符串 = 没填库位的；空数组 = 全部库位。只在详情接口里有 */
+  countLocations?: string[];
   supplier: Ref | null;
   purchaseOrder: { id: number; docNo: string } | null;
   department: Ref | null;

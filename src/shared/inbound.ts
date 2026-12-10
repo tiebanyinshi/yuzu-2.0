@@ -71,3 +71,43 @@ export function feedScanKey(burst: ScanBurst | null, key: string, at: number): {
   if (!burst || at - burst.last > SCAN_GAP_MS) return { burst: { startedAt: at, chars: key, last: at }, code: null };
   return { burst: { ...burst, chars: burst.chars + key, last: at }, code: null };
 }
+
+// ───────────────────────── 采购在途（2026-12-09《ERP 供应链模块优化》需求 7） ─────────────────────────
+
+/** 看多近的采购单（按下单日期）：0 = 全部在途 */
+export const IN_TRANSIT_DAYS = [7, 30, 90, 0] as const;
+export type InTransitDays = (typeof IN_TRANSIT_DAYS)[number];
+
+/**
+ * 采购在途的一行（docs/ERP_SUPPLY_1209.md 第 10 节）：已确认、没关闭的采购单上还没到齐的一行。数量都是库存单位，不带价格。
+ * 关联部门取采购单这一行关联的需求单的申请部门（一行可以合并几个部门的需求）；没关联需求单的（补货、库管直接下的）为空。
+ */
+export interface InTransitLine {
+  poLineId: number;
+  poId: number;
+  poNo: string;
+  supplierName: string;
+  orderDate: string;
+  /** 采购单上的预计到货日期（没填为空） */
+  expectedDate: string | null;
+  /** 预计到货日期已经过了还没到齐 */
+  late: boolean;
+  materialId: number;
+  materialCode: string;
+  materialName: string;
+  specification: string;
+  inventoryUnit: string;
+  /** 物料档案的库位（收货时默认放这里） */
+  location: string;
+  orderedMilli: number;
+  receivedMilli: number;
+  remainingMilli: number;
+  departments: { id: number; name: string; requestNos: string[] }[];
+}
+
+export interface InTransitList {
+  days: InTransitDays;
+  /** 下单日期从哪天起（全部在途时为空） */
+  since: string | null;
+  lines: InTransitLine[];
+}
