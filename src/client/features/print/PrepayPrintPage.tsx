@@ -3,7 +3,7 @@ import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
-import { ticketExtraLines } from '@shared/ticket-pick';
+import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -54,7 +54,7 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
         {v.lines.map((l) => (
           <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
         ))}
-        {v.ticket && <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} />}
+        {v.ticket && <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）${ticketPassSuffix(v.ticket)}`} right={yuan(v.ticket.amount)} />}
         {ticketExtraLines(v.ticket).map((e) => (
           <Row key={e.kind} left={e.name} right={yuan(e.amount)} />
         ))}

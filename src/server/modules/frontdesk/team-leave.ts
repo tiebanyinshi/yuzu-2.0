@@ -49,6 +49,7 @@ import {
 import type { PriceTier } from '@shared/catalog';
 import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
+import { splitPassFromTicket } from '@shared/play-pass';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS } from '@shared/tag-deposit';
 import { leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
@@ -63,6 +64,7 @@ import { openSessionsOf } from '../clockroom';
 import { notify } from '../oa/index';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { cashierRoomFees } from '../room-center-fees';
+import { loadPlayPass } from '../play-pass-data';
 import { openUsagesOf } from '../usages';
 import { previewCheckout } from './checkout';
 import { dutyManagers } from './away-lock';
@@ -151,7 +153,15 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
     };
   });
   if (v.ticket) {
-    const amount = v.ticket.amount - (v.ticket.discount?.discount ?? 0);
+    const net = v.ticket.amount - (v.ticket.discount?.discount ?? 0);
+    // 并进门票的畅玩券（WQ8）拆成单独一笔、按畅玩券项目判谁付（店主 2026-12-11）：团队套餐清单每人配了畅玩卷的挂主手牌（WQ19），
+    // 没配的自付（WQ20），不再跟着门票挂主。每张票一笔（清单配 1 份的只管第一张）；门票打过折的按金额比例分摊，几笔加起来还是门票那一行
+    const passes = (v.ticket.pick?.cards ?? []).map((c) => c.pass?.amount ?? 0).filter((n) => n > 0);
+    const leisureExtra = v.ticket.pick?.leisureAmount ?? 0;
+    const pass = passes.length > 0 || leisureExtra > 0 ? await passItemOf(tx, rules) : null;
+    const split = splitPassFromTicket(net, v.ticket.amount, pass ? passes : []);
+    const passNets = split.passes;
+    const amount = split.ticket;
     charges.push({
       lineId: null,
       name: `门票（${v.ticket.name}）`,
@@ -161,6 +171,18 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
       category: null,
       quota: { kind: 'ticket', refId: v.ticket.typeId, tier: null, quantity: 1, amount },
     });
+    for (const passNet of passNets) {
+      if (!pass || passNet <= 0) continue;
+      charges.push({
+        lineId: null,
+        name: `${pass.name}（随门票）`,
+        amount: passNet,
+        ticket: false,
+        itemId: pass.id,
+        category: pass.category,
+        quota: { kind: 'item', refId: pass.id, tier: pass.tier, quantity: 1, amount: passNet },
+      });
+    }
     // 随票餐费（1206-07）：定出来的票不含、另收的那几餐；与入口照价收的餐一样没有项目编号，部分自付时自付
     const mealExtra = v.ticket.pick?.mealAmount ?? 0;
     if (mealExtra > 0) {
@@ -174,17 +196,17 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
         quota: { kind: 'item', refId: null, tier: null, quantity: 1, amount: mealExtra },
       });
     }
-    // 随票娱乐费（2026-12-10，WQ9）：这张票没有畅玩券、娱乐费不到券价照实另收的；同样没有项目编号，部分自付时自付
-    const leisureExtra = v.ticket.pick?.leisureAmount ?? 0;
+    // 随票娱乐费（2026-12-10，WQ9）：这张票没有畅玩券、娱乐费不到券价照实另收的；与畅玩券同一个判法（WQ20）：
+    // 清单套餐里没配畅玩卷的自付（配了的那张票有畅玩券、不会有这一笔），按项目、分类挂主的团跟着畅玩券项目走
     if (leisureExtra > 0) {
       charges.push({
         lineId: null,
         name: leisureExtraLineName(v.ticket.pick!.cards),
         amount: leisureExtra,
         ticket: false,
-        itemId: null,
-        category: null,
-        quota: { kind: 'item', refId: null, tier: null, quantity: 1, amount: leisureExtra },
+        itemId: pass?.id ?? null,
+        category: pass?.category ?? null,
+        quota: { kind: 'item', refId: pass?.id ?? null, tier: pass?.tier ?? null, quantity: 1, amount: leisureExtra },
       });
     }
   }
@@ -216,6 +238,16 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
   }
   const sum = (who: TeamSplitLine['payer']) => lines.filter((l) => l.payer === who).reduce((n, l) => n + l.amount, 0);
   return { v, lines, masterAmount: sum('master'), selfAmount: sum('self') };
+}
+
+/** 畅玩券项目（团队分账判谁付用）：编号、名字、分类，清单套餐里配了它的那一行的档位（对得上才按整份挂主）；认不出来为 null */
+async function passItemOf(tx: Tx, rules: GroupCoverRules) {
+  const cfg = await loadPlayPass(tx, { withItems: true });
+  if (!cfg.passItem) return null;
+  const id = cfg.passItem.id;
+  const [r] = await tx<{ category: string | null }[]>`SELECT category FROM service_items WHERE id = ${id}`;
+  const tier = rules.lines?.find((l) => l.kind === 'item' && l.refId === id)?.tier ?? null;
+  return { id, name: cfg.passItem.name, category: r?.category || null, tier };
 }
 
 /** 全团此刻应收与团里押着的现金类预付（在店的都算，口径同结账：单项打折、团购券、整单调整、会员折扣扣过，加折后的服务费，CX06） */

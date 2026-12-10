@@ -30,7 +30,7 @@ import { locateCharges, locateSession } from '../locations';
 import { currentStoreId } from '../../lib/store-context';
 import { assertNotAwayLocked, assertVisitWritable } from './away-lock';
 import { revokeBuffetOfMeal } from './line-discounts';
-import { loadPlayPass, loadPlayPassRules, zeroForPlayPass } from '../play-pass-data';
+import { defaultPassItemId, loadPlayPass, loadPlayPassRules, MANUAL_PASS_REASON, zeroForPlayPass } from '../play-pass-data';
 
 export const PostInput = z
   .object({
@@ -487,21 +487,22 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       }
     }
   }
-  // 畅玩券（店主 2026-12-10，WQ6）：新生乐园门票随门票结（记原价、折成 0；录了的那张票结账时一定收一张畅玩券）。只认后台设的那一项
+  // 畅玩券（店主 2026-12-10，WQ6）：新生乐园门票随门票结（记原价、折成 0；录了的那张票结账时一定收一张畅玩券）。只认后台设的那一项。
+  // 单独买的畅玩卷（店主 2026-12-11，WQ15）同样随门票结、买单时核算：一份的那一行折成 0，结账时那张票收一张（按套餐收的不另收）；
+  // 一次挂好几份的照价收（一张票最多配一张，多的不替客人猜是给哪张票的）
   {
     const passRules = await loadPlayPassRules(tx);
     const parkId = passRules.enabled ? passRules.parkItemId : null;
+    const passId = passRules.enabled ? (passRules.passItemId ?? (await defaultPassItemId(tx))) : null;
     const parks = parkId === null ? [] : lines.filter((l) => l.itemId === parkId);
-    if (parks.length) {
-      await zeroForPlayPass(tx, await loadPlayPass(tx), {
-        visitId: visit.id,
-        billId: visit.billId,
-        date,
-        at,
-        opKey: key,
-        staffId: ctx.actor.id,
-        lines: parks.map((l) => ({ lineId: lineIds.get(l)!, amount: l.amount })),
-      });
+    const passes = passId === null ? [] : lines.filter((l) => l.itemId === passId && l.quantity === 1);
+    if (parks.length || passes.length) {
+      const cfg = await loadPlayPass(tx);
+      const base = { visitId: visit.id, billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id };
+      const zero = (ls: Line[], reason?: string) => zeroForPlayPass(tx, cfg, { ...base, lines: ls.map((l) => ({ lineId: lineIds.get(l)!, amount: l.amount })), ...(reason ? { reason } : {}) });
+      if (parks.length) await zero(parks);
+      // 规则里认出来的畅玩券必须就是这一项（价目表里有两个「畅玩」项目时只认那一个）
+      if (passes.length && cfg.passItem?.id === passId) await zero(passes, MANUAL_PASS_REASON);
     }
   }
   // 餐台自助（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0
@@ -632,6 +633,32 @@ export async function voidLine(deps: Deps, lineId: number, raw: unknown, ctx: Op
   return getVisit(deps.sql, peek.visitId, deps.config.timezone);
 }
 
+/**
+ * 转单带走随门票结的那几行（畅玩券，店主 2026-12-11 WQ21）：原来那一行作废（折扣跟着作废的行不再算），在那张手牌上按原来的原因重新折成 0；
+ * 结账时顺着转单记录（bill_line_moves）找回最初那一行的使用单、挂上的时间（play-pass-data.ts，使用单的计费只追加、不改指向）；
+ * 那张手牌没选票种、规则此刻不生效的不折（照价收，与 R39 一致）。调用方已按「来访 → 账单 → 明细」锁好
+ */
+async function moveZeroedForPlayPass(
+  tx: Tx,
+  a: { lineIds: number[]; movedTo: Map<number, number>; lines: { id: number; amount: number }[]; to: { id: number; billId: number }; date: string; at: Date; key: string; staffId: number },
+) {
+  const zeroed = await tx<{ lineId: number; reason: string }[]>`
+    SELECT line_id, reason FROM bill_line_discounts
+    WHERE line_id IN ${tx(a.lineIds)} AND status = 'active' AND tier = 'auto' AND rule = 'play_pass' ORDER BY line_id`;
+  if (zeroed.length === 0) return;
+  const amountOf = new Map(a.lines.map((l) => [Number(l.id), l.amount]));
+  const byReason = new Map<string, { lineId: number; amount: number }[]>();
+  for (const z of zeroed) {
+    const oldId = Number(z.lineId);
+    const newId = a.movedTo.get(oldId)!;
+    byReason.set(z.reason, [...(byReason.get(z.reason) ?? []), { lineId: newId, amount: amountOf.get(oldId)! }]);
+  }
+  const cfg = await loadPlayPass(tx);
+  for (const [reason, lines] of byReason) {
+    await zeroForPlayPass(tx, cfg, { visitId: a.to.id, billId: a.to.billId, date: a.date, at: a.at, opKey: a.key, staffId: a.staffId, lines, reason });
+  }
+}
+
 export const MoveLinesInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   lineIds: z.array(z.number().int().positive(), '请选择要转的明细').min(1, '请选择要转的明细').max(MAX_MOVE_LINES, `一次最多转 ${MAX_MOVE_LINES} 条`),
@@ -724,9 +751,11 @@ export async function moveLines(deps: Deps, raw: unknown, ctx: OpContext) {
       }
       assertCanFix(ctx.actor, l.postedBy, l.postedAt, rules, at, `「${l.name}」`);
     }
-    // 单项打过折的（8.2.1）：折扣跟着这一行在原账单上，转过去会变回原价；先恢复原价再转（到那张手牌上再打）
+    // 单项打过折的（8.2.1）：折扣跟着这一行在原账单上，转过去会变回原价；先恢复原价再转（到那张手牌上再打）。
+    // 随门票结（畅玩券，店主 2026-12-11 WQ21）的那几行不用：没法恢复原价，转过去在那张手牌上照样随门票结（下面重新折）
     const discounted = await tx<{ name: string }[]>`
-      SELECT l.name FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id WHERE d.line_id IN ${tx(lineIds)} AND d.status = 'active' LIMIT 1`;
+      SELECT l.name FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id
+      WHERE d.line_id IN ${tx(lineIds)} AND d.status = 'active' AND NOT (d.tier = 'auto' AND d.rule = 'play_pass') LIMIT 1`;
     if (discounted.length) throw unprocessable('LINE_NOT_MOVABLE', `「${discounted[0]!.name}」打过单项折扣，请先在收银台恢复原价再转，转过去以后再打`);
     // 主菜转了、它没退的加料没选的：一起选上（不然加料留在原手牌、挂着已经转走的主菜）
     const left = await tx<{ name: string }[]>`
@@ -759,6 +788,7 @@ export async function moveLines(deps: Deps, raw: unknown, ctx: OpContext) {
     }
     await tx`UPDATE bills SET amount_cents = amount_cents - ${total}, line_count = line_count - ${lines.length} WHERE id = ${from.billId}`;
     await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${to.billId}`;
+    await moveZeroedForPlayPass(tx, { lineIds, movedTo, lines, to, date, at, key, staffId: ctx.actor.id });
     await saveKey(tx, key, 'line_move', requestHash, from.id, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,

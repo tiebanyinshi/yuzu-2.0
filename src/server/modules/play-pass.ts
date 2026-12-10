@@ -96,24 +96,44 @@ export async function playPassStats(db: Db, from: string, to: string): Promise<P
   };
   for (const d of details) {
     for (const c of d.detail?.cards ?? []) {
-      // 套餐含的按现在的券价折算（报表拆开看，WQ8）；单独买的在下面按那一行的实收算
+      // 套餐含的按现在的券价折算（报表拆开看，WQ8）；单独买、买单时核算的（WQ15）、团队套餐含的（WQ19）按结账时收的算；
+      // 单独买、按套餐收了的（收 0）算在套餐里
       if (c.pass?.source === 'package') add('package', cfg.passItem?.price ?? 0);
-      else if (c.pass?.source === 'auto' || c.pass?.source === 'park') add(c.pass.source, Number(c.pass.amount));
+      else if (c.pass && c.pass.source !== 'manual') add(c.pass.source, Number(c.pass.amount));
+      else if (c.pass?.source === 'manual' && Number(c.pass.amount) > 0) add('manual', Number(c.pass.amount));
     }
   }
   if (cfg.passItem) {
+    // 升级前单独卖、照价挂的那一行（没折成 0，挂上就收了钱）：按那一行的实收算
     const [sold] = await db<{ count: number; amount: number }[]>`
       SELECT count(*)::int AS count, coalesce(sum(l.amount), 0)::bigint AS amount
       FROM bill_lines l JOIN bills b ON b.id = l.bill_id
-      WHERE l.item_id = ${cfg.passItem.id} AND l.status = 'active' AND l.business_date BETWEEN ${from} AND ${to} AND b.store_id = ${store}`;
-    if (Number(sold!.count) > 0) bySource.set('manual', { count: Number(sold!.count), amount: Number(sold!.amount) });
+      WHERE l.item_id = ${cfg.passItem.id} AND l.status = 'active' AND l.business_date BETWEEN ${from} AND ${to} AND b.store_id = ${store}
+        AND NOT EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'play_pass')`;
+    const cur = bySource.get('manual') ?? { count: 0, amount: 0 };
+    if (Number(sold!.count) > 0) bySource.set('manual', { count: cur.count + Number(sold!.count), amount: cur.amount + Number(sold!.amount) });
   }
   // 随门票结的娱乐（记原价的那几行，按业态）、随票娱乐费、新生乐园门票
+  // 转单转过的（WQ21）顺着转单记录找回最初那一行的使用单
   const leisure = await db<{ businessType: string; count: number; amount: number }[]>`
-    SELECT coalesce(nullif(sp.business_type, ''), '休闲娱乐') AS business_type, count(DISTINCT su.id)::int AS count, sum(d.list_amount)::bigint AS amount
-    FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN bills b ON b.id = l.bill_id
-    JOIN space_usage_charges uc ON uc.line_id = l.id JOIN space_usages su ON su.id = uc.usage_id JOIN spaces sp ON sp.id = su.space_id
-    WHERE d.rule = 'play_pass' AND d.status = 'active' AND l.status = 'active' AND l.business_date BETWEEN ${from} AND ${to} AND b.store_id = ${store}
+    WITH RECURSIVE z AS (
+      SELECT l.id AS line_id, v.id AS visit_id, d.list_amount AS amount
+      FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN bills b ON b.id = l.bill_id JOIN visits v ON v.bill_id = l.bill_id
+      WHERE d.rule = 'play_pass' AND d.status = 'active' AND l.status = 'active' AND l.business_date BETWEEN ${from} AND ${to} AND b.store_id = ${store}
+    ), src AS (
+      SELECT z.line_id, z.line_id AS from_id, z.visit_id AS from_visit, 0 AS depth FROM z
+      UNION ALL
+      SELECT s.line_id, m.from_line_id, m.from_visit_id, s.depth + 1
+      FROM src s JOIN bill_line_moves m ON m.to_visit_id = s.from_visit AND m.to_line_id = s.from_id
+      WHERE s.depth < 20
+    )
+    SELECT coalesce(nullif(u.business_type, ''), '休闲娱乐') AS business_type, count(DISTINCT u.usage_id)::int AS count, sum(z.amount)::bigint AS amount
+    FROM z
+    JOIN LATERAL (
+      SELECT su.id AS usage_id, sp.business_type
+      FROM src s JOIN space_usage_charges uc ON uc.line_id = s.from_id JOIN space_usages su ON su.id = uc.usage_id JOIN spaces sp ON sp.id = su.space_id
+      WHERE s.line_id = z.line_id ORDER BY s.depth LIMIT 1
+    ) u ON true
     GROUP BY 1 ORDER BY 3 DESC, 1`;
   const [extra] = await db<{ count: number; amount: number }[]>`
     SELECT count(*)::int AS count, coalesce(sum(l.amount), 0)::bigint AS amount FROM bill_lines l JOIN bills b ON b.id = l.bill_id
@@ -123,7 +143,7 @@ export async function playPassStats(db: Db, from: string, to: string): Promise<P
         SELECT count(*)::int AS n FROM bill_lines l JOIN bills b ON b.id = l.bill_id
         WHERE l.item_id = ${cfg.parkItem.id} AND l.status = 'active' AND l.business_date BETWEEN ${from} AND ${to} AND b.store_id = ${store}`
     : [{ n: 0 }];
-  const order: PlayPassSource[] = ['package', 'manual', 'auto', 'park'];
+  const order: PlayPassSource[] = ['package', 'manual', 'team', 'auto', 'park'];
   return {
     from,
     to,

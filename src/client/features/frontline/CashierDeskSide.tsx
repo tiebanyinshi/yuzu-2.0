@@ -19,7 +19,7 @@ import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
 import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontdesk/queries';
 import { ticketDiscountTag } from '@shared/ticket-discount';
-import { ticketExtraLines } from '@shared/ticket-pick';
+import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { serviceFeeText } from '@shared/table-charges';
 import { stagedCharges } from './cashierDeskPay';
 import { prepaidNote } from './cashierDeskPrepay';
@@ -384,7 +384,7 @@ export function CashierDeskReceipt({
                 {x.ticket && (
                   <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
                     <span>
-                      门票 · {x.ticket.name}（{x.ticket.tierLabel}）
+                      门票 · {x.ticket.name}（{x.ticket.tierLabel}）{ticketPassSuffix(x.ticket)}
                       {x.ticket.discount && x.ticket.discount.discount > 0 && (
                         <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-ticket-discount">
                           {ticketDiscountTag(x.ticket.discount)}

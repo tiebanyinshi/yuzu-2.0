@@ -7,6 +7,10 @@
 //     （自动折扣规则 play_pass、档 auto，与餐厅入口的「随门票结」同一个做法）；结账时按每张票有没有畅玩券定另收什么。
 //   · 已随门票结、结账时规则不生效了（关了开关，「畅玩卷」停用 / 改名 / 改分类 / 价改成 0，重新导入认不出那一项，2026-12-11）：
 //     那几行照价收（随票娱乐费），不能因为读不到就当没有（原来会把它们全免掉）。新生乐园门票那一项换了、停了也照样认已折成 0 的那几行。
+//   · 单独买的畅玩券买单时核算（店主 2026-12-11，WQ15）：挂上时同样折成 0（原因记 MANUAL_PASS_REASON，按原因认，不看此刻哪一项是畅玩卷），
+//     结账时那张票收一张、并进门票；按套餐收的不另收。升级前照价挂了的那一行（没折成 0）照旧当「已收了钱的券」（manualPaid）。
+//   · 团队套餐清单每人配了「畅玩卷」的（店主 2026-12-11，WQ19）：规则生效时，从入场起每份一张（team），玩不玩都收；
+//     由团队分账（frontdesk/team-leave.ts）从门票里拆出来、按清单判给主手牌。
 
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { DEFAULT_PLAY_PASS_RULES, type PlayPassRules } from '@shared/play-pass';
@@ -16,6 +20,10 @@ import { settingRow } from '../lib/store-settings';
 import { loadPricedItems } from './pricing';
 
 export const PLAY_PASS_KEY = 'play_pass_rules';
+/** 随门票结的自动折扣原因：娱乐、新生乐园门票 */
+export const PLAY_PASS_REASON = '随门票结';
+/** 单独买的畅玩券（随门票结、买单时核算，WQ15）：结账时按这个原因认出来 */
+export const MANUAL_PASS_REASON = '单独买的畅玩券，买单时核算';
 
 export async function loadPlayPassRules(db: Db): Promise<PlayPassRules> {
   const row = await settingRow<Partial<PlayPassRules>>(db, PLAY_PASS_KEY);
@@ -88,7 +96,7 @@ async function hasTicket(tx: Tx, visitId: number): Promise<boolean> {
 export async function zeroForPlayPass(
   tx: Tx,
   cfg: PlayPassConfig,
-  a: { visitId: number; billId: number; date: string; at: Date; opKey: string; staffId: number; lines: { lineId: number; amount: number }[] },
+  a: { visitId: number; billId: number; date: string; at: Date; opKey: string; staffId: number; lines: { lineId: number; amount: number }[]; reason?: string },
 ): Promise<number> {
   if (!cfg.active || a.lines.length === 0 || !(await hasTicket(tx, a.visitId))) return 0;
   // 按需加载前台的自动折扣（静态引用会与前台绕成环）
@@ -96,7 +104,17 @@ export async function zeroForPlayPass(
   let n = 0;
   for (const l of a.lines) {
     if (l.amount <= 0) continue;
-    await insertAutoDiscount(tx, { lineId: l.lineId, billId: a.billId, amount: l.amount, rule: 'play_pass', reason: '随门票结', staffId: a.staffId, opKey: a.opKey, date: a.date, at: a.at });
+    await insertAutoDiscount(tx, {
+      lineId: l.lineId,
+      billId: a.billId,
+      amount: l.amount,
+      rule: 'play_pass',
+      reason: a.reason ?? PLAY_PASS_REASON,
+      staffId: a.staffId,
+      opKey: a.opKey,
+      date: a.date,
+      at: a.at,
+    });
     n++;
   }
   return n;
@@ -106,42 +124,73 @@ export async function zeroForPlayPass(
  * 每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（按时间分到每张票）。
  * 规则不生效时只放已随门票结（折成 0）的那几行、off 为 true：结账照价收（随票娱乐费）；一行都没有的客人不放
  */
-export type PlayActivity = Pick<PickPlayPass, 'leisure' | 'parks' | 'manual' | 'off'>;
+export type PlayActivity = Pick<PickPlayPass, 'leisure' | 'parks' | 'manual' | 'manualPaid' | 'team' | 'off'>;
 
 export async function loadPlayActivity(db: Db, cfg: PlayPassConfig, visitIds: number[]): Promise<Map<number, PlayActivity>> {
   const out = new Map<number, PlayActivity>();
   if (visitIds.length === 0) return out;
   const of = (id: number) => {
     let a = out.get(id);
-    if (!a) out.set(id, (a = { leisure: [], parks: [], manual: [], ...(cfg.active ? {} : { off: true }) }));
-    return a as { leisure: PlayActivity['leisure'][number][]; parks: PlayActivity['parks'][number][]; manual: PlayActivity['manual'][number][] };
+    if (!a) out.set(id, (a = { leisure: [], parks: [], manual: [], manualPaid: [], team: [], ...(cfg.active ? {} : { off: true }) }));
+    return a as { leisure: PlayActivity['leisure'][number][]; parks: PlayActivity['parks'][number][]; manual: PlayActivity['manual'][number][]; manualPaid: { at: Date }[]; team: { at: Date }[] };
   };
-  // 随门票结的几行（自动折扣 play_pass 还在的）：娱乐按开台的时间（WQ14），新生乐园门票按挂上的时间。
-  // 规则开没开都读：折成 0 的那几行结账时一定要有个去处（规则生效按每张票定畅玩券，不生效照价收）
-  const zeroed = await db<{ visitId: number; amount: number; postedAt: Date; openedAt: Date | null; businessType: string | null; name: string }[]>`
-    SELECT v.id AS visit_id, d.list_amount AS amount, l.posted_at, su.opened_at, sp.business_type, l.name
-    FROM visits v
-    JOIN bill_lines l ON l.bill_id = v.bill_id AND l.status = 'active'
-    JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'play_pass'
-    LEFT JOIN space_usage_charges uc ON uc.line_id = l.id
-    LEFT JOIN space_usages su ON su.id = uc.usage_id
-    LEFT JOIN spaces sp ON sp.id = su.space_id
-    WHERE v.id IN ${db(visitIds)}
-    ORDER BY l.posted_at, l.id`;
+  // 随门票结的几行（自动折扣 play_pass 还在的）：娱乐按开台的时间（WQ14），新生乐园门票、单独买的畅玩券按挂上的时间。
+  // 规则开没开都读：折成 0 的那几行结账时一定要有个去处（规则生效按每张票定畅玩券，不生效照价收）。
+  // 转单转过来的（WQ21）顺着转单记录找回最初那一行：开台的使用单、挂上的时间都按它（使用单的计费只追加，不改指向）
+  const zeroed = await db<{ visitId: number; amount: number; postedAt: Date; openedAt: Date | null; businessType: string | null; name: string; reason: string }[]>`
+    WITH RECURSIVE z AS (
+      SELECT v.id AS visit_id, l.id AS line_id, d.list_amount AS amount, l.name, d.reason
+      FROM visits v
+      JOIN bill_lines l ON l.bill_id = v.bill_id AND l.status = 'active'
+      JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'play_pass'
+      WHERE v.id IN ${db(visitIds)}
+    ), src AS (
+      SELECT z.line_id, z.line_id AS from_id, z.visit_id AS from_visit, 0 AS depth FROM z
+      UNION ALL
+      SELECT s.line_id, m.from_line_id, m.from_visit_id, s.depth + 1
+      FROM src s JOIN bill_line_moves m ON m.to_visit_id = s.from_visit AND m.to_line_id = s.from_id
+      WHERE s.depth < 20
+    )
+    SELECT z.visit_id, z.amount, z.name, z.reason, o.posted_at, u.opened_at, u.business_type
+    FROM z
+    CROSS JOIN LATERAL (SELECT l0.posted_at FROM src s JOIN bill_lines l0 ON l0.id = s.from_id WHERE s.line_id = z.line_id ORDER BY s.depth DESC LIMIT 1) o
+    LEFT JOIN LATERAL (
+      SELECT su.opened_at, sp.business_type
+      FROM src s JOIN space_usage_charges uc ON uc.line_id = s.from_id JOIN space_usages su ON su.id = uc.usage_id JOIN spaces sp ON sp.id = su.space_id
+      WHERE s.line_id = z.line_id ORDER BY s.depth LIMIT 1
+    ) u ON true
+    ORDER BY o.posted_at, z.line_id`;
   for (const r of zeroed) {
     const a = of(Number(r.visitId));
-    // 不是开台挂的那几行只有录新生乐园门票会折成 0（frontdesk/bills.ts）：后来换了、停了那一项也照样算录过
+    // 不是开台挂的那几行：单独买的畅玩券按原因认（WQ15），其余的是录新生乐园门票折的（frontdesk/bills.ts）——后来换了、停了那一项也照样算
     if (!cfg.active) a.leisure.push({ at: new Date(r.openedAt ?? r.postedAt), amount: Number(r.amount), type: r.openedAt ? r.businessType || '休闲娱乐' : r.name });
     else if (r.openedAt) a.leisure.push({ at: new Date(r.openedAt), amount: Number(r.amount), type: r.businessType || '休闲娱乐' });
+    else if (r.reason === MANUAL_PASS_REASON) a.manual.push({ at: new Date(r.postedAt) });
     else a.parks.push({ at: new Date(r.postedAt) });
   }
-  // 单独卖的畅玩卷（照价收的那一行，WQ15：管它所在的那张票）；规则不生效时那一行照价收、不再管别的
+  // 升级前单独卖、照价挂了的畅玩卷（没折成 0 的那一行，已经收了钱）：管它所在的那张票；规则不生效时那一行照价收、不再管别的
   if (cfg.active && cfg.passItem) {
-    const sold = await db<{ visitId: number; postedAt: Date; quantity: number }[]>`
-      SELECT v.id AS visit_id, l.posted_at, l.quantity FROM visits v JOIN bill_lines l ON l.bill_id = v.bill_id
+    const sold = await db<{ visitId: number; postedAt: Date }[]>`
+      SELECT v.id AS visit_id, l.posted_at FROM visits v JOIN bill_lines l ON l.bill_id = v.bill_id
       WHERE v.id IN ${db(visitIds)} AND l.status = 'active' AND l.item_id = ${cfg.passItem.id}
+        AND NOT EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'play_pass')
       ORDER BY l.posted_at, l.id`;
-    for (const r of sold) of(Number(r.visitId)).manual.push({ at: new Date(r.postedAt) });
+    for (const r of sold) of(Number(r.visitId)).manualPaid.push({ at: new Date(r.postedAt) });
+    // 团队套餐清单（1206-10，同行组抄来的 master_cover_rules.lines）里每人配的畅玩卷：从入场起每份一张（第 2 份起每 24 小时一张）
+    const teams = await db<{ visitId: number; checkedInAt: Date; lines: { kind?: string; refId?: number; qty?: number }[] }[]>`
+      SELECT v.id AS visit_id, v.checked_in_at, g.master_cover_rules -> 'lines' AS lines
+      FROM visits v JOIN visit_groups g ON g.id = v.group_id
+      WHERE v.id IN ${db(visitIds)} AND g.group_booking_id IS NOT NULL AND jsonb_typeof(g.master_cover_rules -> 'lines') = 'array'`;
+    for (const r of teams) {
+      const qty = teamPassQty(r.lines, cfg.passItem.id);
+      for (let i = 0; i < qty; i++) of(Number(r.visitId)).team.push({ at: new Date(new Date(r.checkedInAt).getTime() + i * 86_400_000) });
+    }
   }
   return out;
+}
+
+/** 团队套餐清单里每人配了几份畅玩卷（项目编号对得上的那几行，最多 10 份） */
+export function teamPassQty(lines: readonly { kind?: string; refId?: number; qty?: number }[] | null | undefined, passItemId: number): number {
+  const n = (lines ?? []).filter((l) => l.kind === 'item' && Number(l.refId) === passItemId).reduce((sum, l) => sum + Math.max(0, Math.floor(Number(l.qty) || 0)), 0);
+  return Math.min(10, n);
 }

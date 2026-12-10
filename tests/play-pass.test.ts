@@ -15,9 +15,11 @@ import type { PriceCatalogOverview } from '../src/shared/price-catalog';
 import type { UsageDetail } from '../src/shared/usages';
 import type { Actor, Deps } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
+import { moveLines, postCharges, type PostInputData } from '../src/server/modules/frontdesk/bills';
 import { checkout } from '../src/server/modules/frontdesk/checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout-preview';
 import { voidCheckout } from '../src/server/modules/frontdesk/checkout-void';
+import { teamSplitOf } from '../src/server/modules/frontdesk/team-leave';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { endUsage, openUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
@@ -318,5 +320,133 @@ describe('已随门票结、结账前规则变了', () => {
     expect(t).toMatchObject({ typeId: type['12小时浴票'], amount: 16800 + 9900 });
     expect(t.pick).toMatchObject({ leisureAmount: 0, cards: [{ pass: { source: 'park', amount: 9900 } }] });
     await putRules({});
+  });
+});
+
+// 店主 2026-12-11：单独买的畅玩券买单时核算（WQ15「按套餐收」）、随门票结的那几行能转单（WQ21）、
+// 团队套餐清单配了畅玩卷的主手牌付（WQ19「照付」）、没配的自动收的畅玩券团员自付（WQ20）。
+// 拦的是：单独买了券又 6 小时内走的多收 99；挂错手牌的网吧费转不走（作废重挂会漏收）；团员自己玩超了券价的畅玩券记到主手牌上。
+describe('单独买的畅玩券、转单、团队（2026-12-11）', () => {
+  let passItemId = 0;
+  const buyPass = async (id: number, at: Date, quantity = 1) =>
+    postCharges(deps, id, { clientKey: randomUUID(), lines: [{ itemId: passItemId, quantity }], expectedTotal: 9900 * quantity } as PostInputData, { actor: owner, at });
+
+  beforeAll(async () => {
+    await putRules({});
+    passItemId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM service_items WHERE name = '畅玩卷' AND active`)[0]!.id);
+  });
+
+  it('12 小时票、前台单独买了畅玩券、4 小时走：那一行折成 0，按套餐收 168、不另收', async () => {
+    const g = await enterAt(clock(9), type['12小时浴票']!);
+    await buyPass(g.id, clock(9, 10));
+    expect((await linesOf(g.id)).find((l) => l.name === '畅玩卷')).toMatchObject({ amount: 9900, final: 0, rule: 'play_pass' });
+    await play(g, 'NB01', clock(9, 30), clock(11, 30));
+    const { preview, checkout: c } = await settle(g.id, clock(13));
+    const t = preview.visits[0]!.ticket!;
+    expect(t).toMatchObject({ typeId: type['6小时浴票+畅玩券'], amount: 16800 });
+    expect(t.pick).toMatchObject({ leisureAmount: 0, cards: [{ pass: { source: 'package', amount: 0, manual: true } }] });
+    expect(preview.visits[0]!.amount - (preview.visits[0]!.lineDiscount ?? 0)).toBe(16800);
+    expect(c.status).toBe('completed');
+    await checks();
+  });
+
+  it('12 小时票、单独买了畅玩券、待 10 小时：门票 168 + 畅玩券 99 并进门票那一行，网吧不另收；一次买两份的照价收', async () => {
+    const g = await enterAt(clock(8), type['12小时浴票']!);
+    await buyPass(g.id, clock(8, 10));
+    await play(g, 'NB02', clock(9), clock(11));
+    const { preview } = await settle(g.id, clock(18));
+    const t = preview.visits[0]!.ticket!;
+    expect(t).toMatchObject({ typeId: type['12小时浴票'], amount: 16800 + 9900 });
+    expect(t.pick).toMatchObject({ leisureAmount: 0, cards: [{ pass: { source: 'manual', amount: 9900 } }] });
+    const lines = await linesOf(g.id);
+    expect(lines.find((l) => l.ticketTypeId !== null)).toMatchObject({ name: expect.stringMatching(/12小时浴票.* \+ 畅玩券$/), amount: 16800 + 9900 });
+    expect(lines.some((l) => l.chargeKind === 'leisure_extra')).toBe(false);
+    await checks();
+
+    const two = await enterAt(clock(8), type['12小时浴票']!);
+    await buyPass(two.id, clock(8, 10), 2);
+    expect((await linesOf(two.id)).find((l) => l.name === '畅玩卷')).toMatchObject({ amount: 19800, final: null });
+  });
+
+  it('单独买的畅玩券折成 0 以后规则关了：结账照价收进随票娱乐费 99（不能当没有，R39）', async () => {
+    const g = await enterAt(clock(9), type['12小时浴票']!);
+    await buyPass(g.id, clock(9, 10));
+    expect(await putRules({ enabled: false })).toMatchObject({ active: false });
+    const { preview, checkout: c } = await settle(g.id, clock(16));
+    expect(preview.visits[0]!.ticket!).toMatchObject({ typeId: type['12小时浴票'], amount: 16800 });
+    expect(preview.visits[0]!.ticket!.pick).toMatchObject({ leisureAmount: 9900 });
+    expect(preview.visits[0]!.amount - (preview.visits[0]!.lineDiscount ?? 0)).toBe(16800 + 9900);
+    expect(c.status).toBe('completed');
+    await checks();
+    await putRules({});
+  });
+
+  it('随门票结的网吧挂错手牌：转到另一位有票的客人，那边照样折成 0、按开台时间算进那边的票（随票娱乐费 39）', async () => {
+    const a = await enterAt(clock(9), type['12小时浴票']!);
+    const b = await enterAt(clock(9), type['12小时浴票']!);
+    await play(a, 'NB03', clock(10), clock(12));
+    const ids = (
+      await ctx.sql<{ id: number }[]>`
+      SELECT l.id FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${a.id} AND l.status = 'active' ORDER BY l.id`
+    ).map((r) => Number(r.id));
+    expect(ids).toHaveLength(1);
+    await moveLines(deps, { clientKey: randomUUID(), lineIds: ids, toTagCode: b.tagCode, reason: '挂错手牌' }, { actor: owner, at: clock(12, 5) });
+    expect((await linesOf(a.id)).filter((l) => l.status === 'active')).toEqual([]);
+    expect((await linesOf(b.id)).filter((l) => l.status === 'active')).toEqual([expect.objectContaining({ amount: 3900, final: 0, rule: 'play_pass' })]);
+    const { preview, checkout: c } = await settle(b.id, clock(16));
+    expect(preview.visits[0]!.ticket!.pick).toMatchObject({ leisureAmount: 3900 });
+    expect(c.status).toBe('completed');
+    expect((await linesOf(b.id)).find((l) => l.chargeKind === 'leisure_extra')).toMatchObject({ name: '随票娱乐费 · 网吧', amount: 3900 });
+    await checks();
+  });
+
+  it('团队套餐清单配了畅玩卷：团员没玩也收一张、主手牌付；没配的团员录了新生乐园门票，那张畅玩券团员自付', async () => {
+    const shift = await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 });
+    expect([200, 409]).toContain(shift.status);
+    const today = (await api<{ date: string }>(ctx.app, ctx.clerk, 'GET', '/api/group-bookings')).body.date;
+    const team = async (code: string, withPass: boolean) => {
+      const lines = [{ kind: 'ticket', refId: type['12小时浴票'], qty: 1 }, ...(withPass ? [{ kind: 'item', refId: passItemId, qty: 1 }] : [])];
+      const pkg = await api<{ id: number; code: string }[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', { code, name: `团队${code}`, defaultPayMode: 'partial_self', lines });
+      expect(pkg.status, JSON.stringify(pkg.body)).toBe(200);
+      const b = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', {
+        clientKey: randomUUID(),
+        businessDate: today,
+        leaderName: '负责人',
+        teamName: `团${code}`,
+        expectedCount: 2,
+        packageId: pkg.body.find((p) => p.code === code)!.id,
+        ticketTypeId: type['12小时浴票'],
+        payMode: 'partial_self',
+      });
+      expect(b.status, JSON.stringify(b.body)).toBe(200);
+      const codes = [`Q${String(++tagNo).padStart(3, '0')}`, `Q${String(++tagNo).padStart(3, '0')}`];
+      const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
+        clientKey: randomUUID(),
+        guests: codes.map((tagCode) => ({ tagCode, zone: 'male', ticketTypeId: type['12小时浴票'] })),
+        groupBookingId: b.body.id,
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.visits.find((v) => v.tagCode === codes[1])!;
+    };
+    const splitAt = (id: number, at: Date) => ctx.sql.begin((tx) => teamSplitOf(tx, deps, id, at));
+    const later = new Date(Date.now() + 10 * 3_600_000);
+
+    const withPass = await team('PP-1', true);
+    const s1 = (await splitAt(withPass.id, later))!;
+    expect(s1.lines.filter((l) => l.lineId === null).map((l) => [l.name, l.payer, l.amount])).toEqual([
+      [expect.stringContaining('门票'), 'master', 16800],
+      ['畅玩卷（随门票）', 'master', 9900],
+    ]);
+    expect(s1.selfAmount).toBe(0);
+
+    const noPass = await team('PP-2', false);
+    const park = await api(ctx.app, ctx.clerk, 'POST', '/api/leisure/park-tickets', { clientKey: randomUUID(), tagCode: noPass.tagCode });
+    expect(park.status, JSON.stringify(park.body)).toBe(200);
+    const s2 = (await splitAt(noPass.id, later))!;
+    expect(s2.lines.filter((l) => l.lineId === null).map((l) => [l.name, l.payer, l.amount])).toEqual([
+      [expect.stringContaining('门票'), 'master', 16800],
+      ['畅玩卷（随门票）', 'self', 9900],
+    ]);
+    expect(s2.selfAmount).toBe(9900);
   });
 });
