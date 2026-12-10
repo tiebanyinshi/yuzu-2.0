@@ -56,43 +56,55 @@ export interface MaterializeResult {
 
 /** 菜品上的单位只放得下 4 个字（与电子菜单一样）；更长的不写 */
 const DISH_UNIT_MAX = 4;
+/** 电子菜单的菜名最多 32 个字（emenu_dishes 的约束）；价目表的菜名比这短，超长的截断 */
+export const emenuDishName = (name: string) => name.trim().slice(0, 32);
 
 /**
- * 零点菜品的图、英文名、单位写到菜品（迁移 922）与电子菜单里只有这一个规格的那道菜。表里空着的不动（不把原来的图、英文清掉）。
+ * 零点菜品的图、英文名、单位写到菜品（迁移 922）与电子菜单里只有这一个规格的那道菜。
+ * 平时（新对上的菜）表里空着的不动（不把原来的图、英文清掉）；strict（勾了「覆盖餐厅原有的菜」）一律照表：
+ * 表里没有图、没有英文的清掉原来的，电子菜单那道菜的中文名也照表（店主 2026-12-10：名称、图片、英文一一对应）。单位表里没写或超过 4 个字的照旧。
  * 调用方已按 id 升序锁住这个收银项目；电子菜单的菜随后锁（FOR UPDATE，只有电子菜单自己的保存锁它，不会反过来先锁它再锁收银项目）
  */
-async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: number): Promise<string[]> {
+async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: number, strict: boolean): Promise<string[]> {
   const nameEn = (e.nameEn ?? '').trim();
   const unit = e.unit.trim().length <= DISH_UNIT_MAX ? e.unit.trim() : '';
   const imageId = e.imageId ?? null;
-  if (!nameEn && !unit && imageId === null) return [];
+  if (!strict && !nameEn && !unit && imageId === null) return [];
   const [it] = await tx<{ dishNameEn: string; dishUnit: string; dishImageId: number | null }[]>`
     SELECT dish_name_en, dish_unit, dish_image_id FROM service_items WHERE id = ${id}`;
   if (!it) return [];
   const changes: string[] = [];
+  const hadImage = it.dishImageId === null ? null : Number(it.dishImageId);
   const next = {
-    nameEn: nameEn || it.dishNameEn,
+    nameEn: strict ? nameEn : nameEn || it.dishNameEn,
     unit: unit || it.dishUnit,
-    imageId: imageId ?? (it.dishImageId === null ? null : Number(it.dishImageId)),
+    imageId: strict ? imageId : (imageId ?? hadImage),
   };
-  if (next.nameEn !== it.dishNameEn) changes.push(`英文名「${next.nameEn}」`);
+  if (next.nameEn !== it.dishNameEn) changes.push(next.nameEn ? `英文名「${next.nameEn}」` : '去掉了英文名（表里没有）');
   if (next.unit !== it.dishUnit) changes.push(`单位「${next.unit}」`);
-  if (next.imageId !== (it.dishImageId === null ? null : Number(it.dishImageId))) changes.push('换了图片');
+  if (next.imageId !== hadImage) changes.push(next.imageId === null ? '去掉了图片（表里没有）' : '换了图片');
   if (changes.length) {
     await tx`
       UPDATE service_items SET dish_name_en = ${next.nameEn}, dish_unit = ${next.unit}, dish_image_id = ${next.imageId}, updated_at = clock_timestamp()
       WHERE id = ${id}`;
   }
   // 电子菜单里这道菜（只有这一个规格的；大份 / 小份并成一道的不动，免得一个规格的表把整道菜改了）
-  const [ed] = await tx<{ id: number; nameEn: string; unit: string; imageId: number | null }[]>`
-    SELECT d.id, d.name_en, d.unit, d.image_id FROM emenu_dishes d JOIN emenu_dish_specs sp ON sp.dish_id = d.id
+  const [ed] = await tx<{ id: number; name: string; nameEn: string; unit: string; imageId: number | null }[]>`
+    SELECT d.id, d.name, d.name_en, d.unit, d.image_id FROM emenu_dishes d JOIN emenu_dish_specs sp ON sp.dish_id = d.id
     WHERE sp.item_id = ${id} AND (SELECT count(*) FROM emenu_dish_specs x WHERE x.dish_id = d.id) = 1
     FOR UPDATE OF d`;
   if (ed) {
-    const want = { nameEn: nameEn || ed.nameEn, unit: unit || ed.unit, imageId: imageId ?? (ed.imageId === null ? null : Number(ed.imageId)) };
-    if (want.nameEn !== ed.nameEn || want.unit !== ed.unit || want.imageId !== (ed.imageId === null ? null : Number(ed.imageId))) {
+    const edImage = ed.imageId === null ? null : Number(ed.imageId);
+    const want = {
+      name: strict ? emenuDishName(e.name) : ed.name,
+      nameEn: strict ? nameEn : nameEn || ed.nameEn,
+      unit: unit || ed.unit,
+      imageId: strict ? imageId : (imageId ?? edImage),
+    };
+    if (want.name !== ed.name || want.nameEn !== ed.nameEn || want.unit !== ed.unit || want.imageId !== edImage) {
       await tx`
-        UPDATE emenu_dishes SET name_en = ${want.nameEn}, unit = ${want.unit}, image_id = ${want.imageId}, version = version + 1, updated_by = ${actorId}, updated_at = now()
+        UPDATE emenu_dishes SET name = ${want.name}, name_en = ${want.nameEn}, unit = ${want.unit}, image_id = ${want.imageId},
+          version = version + 1, updated_by = ${actorId}, updated_at = now()
         WHERE id = ${ed.id}`;
       changes.push('电子菜单跟着改');
     }
@@ -101,7 +113,7 @@ async function dressDish(tx: Tx, id: number, e: PriceCatalogEntry, actorId: numb
 }
 
 /** 餐厅里的酒水、饮品类小分类（不下架）。不写成 /饮/：默认的菜品小分类「餐饮」也带「饮」 */
-const DRINK_GROUP = /酒|饮料|饮品|茶|咖啡/;
+export const DRINK_GROUP = /酒|饮料|饮品|茶|咖啡/;
 
 /**
  * 覆盖餐厅原有的菜（迁移 922，数据集勾了 replace_dishes、整份同步时）：餐厅里（不含酒水）在用的菜，没对上这份价目表里在用的零点菜品的，
@@ -230,7 +242,7 @@ export async function materializeCatalog(
   const overwrite = replacing;
   const dress = async (id: number, e: PriceCatalogEntry) => {
     if (e.sheet !== 'dish' || !sellable(e)) return;
-    const changes = await dressDish(tx, id, e, opts.staffId);
+    const changes = await dressDish(tx, id, e, opts.staffId, overwrite);
     if (changes.length) out.dressed.push({ itemId: id, name: e.name, changes });
   };
   for (const [key, { e, c }] of byKey) {
