@@ -64,6 +64,8 @@ test.describe('本机打印', () => {
   test('账号菜单有入口', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
     await login(page);
+    // 头像菜单 2026-11-24 起在门户页顶栏
+    await page.goto('/');
     await page.getByTestId('user-menu').click();
     await page.getByTestId('user-menu-print').click();
     await expect(page).toHaveURL(/\/print\/setup$/);
