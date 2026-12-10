@@ -23,9 +23,8 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 const tabNamed = (page: Page, name: string) => page.getByTestId('room-tabs').getByRole('tab', { name: new RegExp(`^${name}\\s`) });
 
 test.describe('房型的大类与板块（店主 2026-12-10）', () => {
-  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
-
-  test('后台按板块、大类列房型，改板块；房态页签按大类合并、下面一行细分房型，没有「其他」', async ({ page }) => {
+  test('后台按板块、大类列房型，改板块；房态页签按大类合并、下面一行细分房型，没有「其他」', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建房型、改板块（做完停用），只在门店电脑尺寸跑一次');
     await login(page);
     const s = String(Date.now()).slice(-4);
     const [G, A, B] = [`E2E大类${s}`, `E2E甲${s}`, `E2E乙${s}`];
