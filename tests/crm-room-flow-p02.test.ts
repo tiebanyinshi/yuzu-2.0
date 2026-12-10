@@ -349,6 +349,38 @@ describe('需求 12「项目安排」一次出单', () => {
     await release('S401');
   });
 
+  it('店主 2026-12-10 先轮排：没人空的那一位先开房候排（待排钟、不挂账、不派钟），钟房补排以后挂账派钟；候排的不能带技师', async () => {
+    const [a, b] = [await enter(), await enter()];
+    const lines = await lineCount();
+    const wait = { tagCode: b.tagCode, spaceId: spaceId.S403, itemId: foot, tier: 'standard', callType: 'rotation', awaitTech: true, expectedTotal: 19800 };
+    expect((await batch([{ ...wait, technicianId: tech['02'] }])).status).toBe(400);
+    expect((await batch([{ ...wait, callType: 'designated' }])).status).toBe(400);
+    // 候排的行写在前面：点钟的照样先派
+    const r = await batch([wait, row(a.tagCode, 'S401', tech['01']!)]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const s403 = await room('S403');
+    expect(s403).toMatchObject({ status: 'in_use', phase: 'await', techText: '待排钟' });
+    expect(s403.guests[0]).toMatchObject({ tagCode: b.tagCode, sessions: [], pending: { itemId: foot, quantity: 1 } });
+    expect((await room('S401')).guests[0]!.sessions[0]).toMatchObject({ techNo: '01', status: 'serving' });
+    const bill = async (visitId: number) => ((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body as { bill: { amountCents: number } }).bill.amountCents;
+    expect([await bill(a.visitId), await bill(b.visitId)]).toEqual([19800, 0]);
+    expect(await lineCount()).toBe(lines + 1);
+    const [audit] = await ctx.sql<{ detail: { rows: Record<string, unknown>[] } }[]>`SELECT detail FROM audit_logs WHERE action = 'room_center_batch_register' ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail.rows.some((x) => x.awaitTech === true && x.tag === b.tagCode)).toBe(true);
+    // 钟房补排技师：挂账、派钟，卡片上写技师
+    const assign = await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'POST', on('S403', 'assign'), {
+      clientKey: randomUUID(),
+      registrationId: s403.guests[0]!.registrationId,
+      technicianId: tech['02'],
+      callType: 'designated',
+      expectedTotal: 19800,
+    });
+    expect(assign.status, JSON.stringify(assign.body)).toBe(200);
+    expect((await room('S403')).guests[0]!.sessions[0]).toMatchObject({ techNo: '02' });
+    expect(await bill(b.visitId)).toBe(19800);
+    for (const code of ['S401', 'S403']) await release(code);
+  });
+
   it('任何一行不过整批不出：第 3 行超了核定人数 →「第 3 位：」、details.row = 3，前两行也没出', async () => {
     const [a, b, c] = [await enter(), await enter(), await enter()];
     const [lines, regs] = [await lineCount(), await regCount()];

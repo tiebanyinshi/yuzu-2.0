@@ -5,6 +5,7 @@
  * 超时、断网照「结果待确认」：按原编号查回、原样重提或确认作废（挂账一类，记着这几位客人）。
  * 第二份文档 P03（店主 2026-12-09，第 15 节）：改成一列一位客人的看板（RoomArrangeColumn），选房、选项目用弹窗（roomArrangePickers），
  * 敲字或按分类都能选，用不了的房间置灰写原因；出单前核对不过的列描红并滚到眼前；Ctrl + Enter 出单、「复制」同项目同房间再加一位。
+ * 店主 2026-12-10：技师默认轮排，没人空的不拦，先开房候排（钟房补排技师）；点钟在技师框里敲工号回车；过夜是「不过夜 / 过夜」两个按钮。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -102,7 +103,9 @@ export function RoomArrangePage() {
     if (found.length === 0) setConfirm(plan);
   };
   const submit = async (plan: PlannedRow[]) => {
-    const total = plan.reduce((s, p) => s + p.unit, 0);
+    // 候排的这次不挂账（补排技师时按技师定价挂）
+    const total = plan.reduce((s, p) => s + (p.awaitTech ? 0 : p.unit), 0);
+    const waiting = plan.filter((p) => p.awaitTech).length;
     sent.current = plan.map((p) => ({ id: rows[p.row - 1]!.id, tag: p.tagCode }));
     const r = await op.submit((key) => ({
       url: BATCH_URL,
@@ -115,14 +118,14 @@ export function RoomArrangePage() {
           spaceId: p.room.spaceId,
           itemId: p.item.id,
           ...(p.sendTier ? { tier: p.sendTier } : {}),
-          technicianId: p.tech.id,
+          ...(p.tech ? { technicianId: p.tech.id } : { awaitTech: true }),
           callType: p.callType,
           overnight: p.overnight,
           expectedTotal: p.unit,
         })),
       },
       tagCodes: plan.map((p) => p.tagCode),
-      summary: `项目安排 · ${plan.length} 位：${plan.map((p) => `${p.tagCode} ${roomName(p.room)}`).join('、')}`,
+      summary: `项目安排 · ${plan.length} 位${waiting ? `（${waiting} 位候排）` : ''}：${plan.map((p) => `${p.tagCode} ${roomName(p.room)}`).join('、')}`,
       amount: total,
       visitIds: plan.map((p) => p.visitId),
     }));
@@ -190,7 +193,7 @@ export function RoomArrangePage() {
       <div className="flex flex-wrap items-end gap-3">
         <div className="mr-auto min-w-0">
           <h1 className="text-[18px] font-semibold text-ink">项目安排</h1>
-          <p className="text-[12.5px] text-ink-3">几位客人一起来：一列一位，刷手牌、选房间、项目、技师，填完一次出单。技师不点名就按轮钟派。</p>
+          <p className="text-[12.5px] text-ink-3">几位客人一起来：一列一位，刷手牌、选房间、项目、技师，填完一次出单。技师默认轮排：没人空的先开房候排，钟房补排。</p>
         </div>
         <Field label="出单员工号" htmlFor="arrange-seller" className="w-40">
           <Input id="arrange-seller" value={seller} onChange={(e) => setSeller(e.target.value)} maxLength={32} data-testid="arrange-seller" />
@@ -244,7 +247,8 @@ export function RoomArrangePage() {
             onItem={() => setPicking({ id: r.id, what: 'item' })}
             onClearItem={() => patch(r.id, { itemId: null, tier: null })}
             onTier={(tier) => patch(r.id, { tier })}
-            onTech={(techId) => patch(r.id, { techId })}
+            onTech={(techId) => patch(r.id, { techId, techText: '' })}
+            onTechText={(techText) => patch(r.id, { techText })}
             onNight={(overnight) => patch(r.id, { overnight })}
             onCopy={() =>
               setRows((list) =>
@@ -292,7 +296,7 @@ export function RoomArrangePage() {
         open={confirm !== null}
         onClose={() => !op.busy && setConfirm(null)}
         title={`核对 ${confirm?.length ?? 0} 单`}
-        description="轮钟的技师按此刻的排位派；要换成点钟，返回改那一位的技师"
+        description="轮钟的技师按此刻的排位派，没人空的先开房候排、钟房补排技师；要换成点钟，返回改那一位的技师"
         width="max-w-2xl"
         footer={
           <>
@@ -313,17 +317,26 @@ export function RoomArrangePage() {
                 <span className="font-semibold">手牌 {p.tagCode}</span>
                 <span>{p.guest}</span>
                 <span>{p.item.name}</span>
-                <span>
-                  {techLabel(p.tech)}（{CALL_TYPE_LABELS[p.callType]}）
-                </span>
+                {p.tech ? (
+                  <span>
+                    {techLabel(p.tech)}（{CALL_TYPE_LABELS[p.callType]}）
+                  </span>
+                ) : (
+                  <Badge tone="yuzu">轮排 · 先开房候排</Badge>
+                )}
                 <span>{roomName(p.room)}</span>
                 {p.overnight && <Badge tone="lake">过夜</Badge>}
-                <span className="num ml-auto font-semibold">{formatYuan(p.unit)}</span>
+                {p.awaitTech ? <span className="ml-auto text-[12.5px] text-ink-3">钟房补排技师时挂账</span> : <span className="num ml-auto font-semibold">{formatYuan(p.unit)}</span>}
               </li>
             ))}
-            <li className="flex justify-between pt-2 font-semibold">
-              <span>合计 · {startNow ? '现在开始' : '稍后上钟'}</span>
-              <span className="num">{formatYuan(confirm.reduce((s, p) => s + p.unit, 0))}</span>
+            <li className="flex flex-wrap justify-between gap-x-3 pt-2 font-semibold">
+              <span>
+                合计 · {startNow ? '现在开始' : '稍后上钟'}
+                {confirm.some((p) => p.awaitTech) && (
+                  <span className="ml-2 text-[12.5px] font-normal text-ink-3">候排的 {confirm.filter((p) => p.awaitTech).length} 位不算在内，补排技师、技师到房以后开始</span>
+                )}
+              </span>
+              <span className="num">{formatYuan(confirm.reduce((s, p) => s + (p.awaitTech ? 0 : p.unit), 0))}</span>
             </li>
           </ul>
         )}
