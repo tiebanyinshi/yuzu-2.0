@@ -29,7 +29,7 @@
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
 - 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
-- 需求、里程碑、分工、迁移号登记 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
+- 需求、里程碑、分工 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；迁移号先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号，再在第 7 节补一行；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 发版记录（每个 PR 一份，合并前写进自己的 PR）、合并以后的飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)
@@ -70,7 +70,7 @@
 - 事务里不等外部调用、不做长时间的计算（8.1.3）：应用的数据库连接设了 `idle_in_transaction_session_timeout` 2 分钟，事务开着不动超过 2 分钟由数据库断开（放掉行锁，那一笔照旧「结果待确认」）；对外调用照旧在事务外。事务里的查询都要 `await`（`npm run check:code` 查）。
 - 写操作带操作编号（幂等键），服务端行锁 + 数据库约束兜底；**按固定顺序加锁**：每个模块的顺序在 [`docs/LOCKING.md`](docs/LOCKING.md)，写事务前先读总则和自己模块那一节，新的写入路径把顺序加进去。收款（充值、结账、反结账、退款单、退储值，以及客房的收退押金、退房）在锁业务行之前先对经办人未交班的班次加共享锁；收款开始时所在的班次在入账前已交班则整笔拒绝（`SHIFT_CLOSED`）。
 - 页面超时、断网或写请求遇到服务器出错（5xx，事务可能已经提交；v0.7.23 起前端统一按结果不确定处理）后进入「结果待确认」：提交前本机保存原编号与原请求并读回核对，**保存不了就不发请求**；只读查回查不到**不能**断定没生效，只能原样重提，或经服务端确认作废后再重新填写。原样重提被明确拒绝时同样不能断定之前那次请求不会生效，先作废原编号再下结论。作废登记绑定原业务类型，按该类型检查权限，只拦同类型的原请求。
-- 迁移只增不改：已发布到任何环境的迁移文件不修改，新变化写新的迁移。新迁移号先在 `docs/ROADMAP.md` 第 7 节登记再使用，避免两个开发会话撞号。给「确认作废」`op_fences`、操作编号 `idempotency_keys` 的类型约束加业务类型时，在当时的约束上追加（读出原表达式再 `OR` 上新类型，写法见 `162_customer_workbench.sql`），不照着某一份旧名单重建：几个分支的迁移在一个库里谁先跑不一定，固定名单会把别的迁移加的类型覆盖掉，那一类的「确认作废」就写不进去；`tests/op-fences-constraint.test.ts` 在迁移都跑完的库上逐个核对代码里登记的类型。
+- 迁移只增不改：已发布到任何环境的迁移文件不修改，新变化写新的迁移。新迁移号先在 Issue「迁移号登记」（#384）评论占号（评论一发所有会话马上看得到，店主 2026-12-10），再在 `docs/ROADMAP.md` 第 7 节补一行，然后才用，避免两个开发会话撞号。给「确认作废」`op_fences`、操作编号 `idempotency_keys` 的类型约束加业务类型时，在当时的约束上追加（读出原表达式再 `OR` 上新类型，写法见 `162_customer_workbench.sql`），不照着某一份旧名单重建：几个分支的迁移在一个库里谁先跑不一定，固定名单会把别的迁移加的类型覆盖掉，那一类的「确认作废」就写不进去；`tests/op-fences-constraint.test.ts` 在迁移都跑完的库上逐个核对代码里登记的类型。
 - 库结构（`docs/DB_REVIEW_V8147.md`）：新表写 `COMMENT ON TABLE`（金额列注明单位），新外键同时建索引，外键、CHECK 先 `NOT VALID` 再 `VALIDATE`，改完表重新生成 `docs/DATA_DICTIONARY.md`。新端口用 `lib/http-kit.ts`，定时任务用 `lib/throttle.ts` 的 `every`（`docs/BACKEND_REVIEW_V8148.md`）。
 - 会员钱包（`members` / `recharges` / `consumptions` / `reversals` / `ledger_entries`）是唯一的储值账本，其他模块需要扣储值时在同一事务内调用钱包记账，不另建余额。
 - 经营规则未定时内置模拟默认值并标「待确认」，记录在 `docs/PENDING_DECISIONS.md`。
