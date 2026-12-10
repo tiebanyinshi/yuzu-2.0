@@ -54,11 +54,12 @@ import {
   type EmenuLayout,
   type EmenuPageAdmin,
   type EmenuPeriod,
+  type EmenuReplaceResult,
   type EmenuPeriodKey,
   type EmenuRules,
 } from '@shared/emenu';
 import { formatYuan } from '@shared/money';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { cn, downloadUrl, formatDateTime } from '../../lib/utils';
 import { imagePayload } from '../../components/Images';
@@ -931,6 +932,7 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const [keyword, setKeyword] = useState('');
   const [filter, setFilter] = useState<DishFilter>('all');
   const [drafting, setDrafting] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   // 「英文还缺」里点了去补（8.1.6）：打开这道菜，光标放到英文名或英文介绍
   useEnFocus(['dishName', 'dishIntro'], (g) => {
     const d = data.dishes.find((x) => x.id === g.dishId);
@@ -974,6 +976,33 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
     }
   };
 
+  // 按价目表覆盖（品牌部菜单覆盖，店主 2026-12-10）：零点菜品每道一一对应，名称、英文、图片照表；表外的餐厅菜撤下
+  const replace = async () => {
+    setBusy(true);
+    try {
+      const next = await api.post<EmenuAdmin & { replaced: EmenuReplaceResult }>('/api/admin/emenu/replace');
+      apply(next);
+      setReplacing(false);
+      const r = next.replaced;
+      toast({
+        tone: 'success',
+        title: `电子菜单已按价目表覆盖：零点菜品 ${r.dishes} 道`,
+        body: [
+          `新建 ${r.created} 道、改了 ${r.updated} 道，表外的餐厅菜撤下 ${r.retired} 道；${r.pages} 页「三菜 · 等宽」。`,
+          r.pendingPrice ? `另有 ${r.pendingPrice} 道待定价（表里没有售价），补价、切换生效后再点一次。` : '',
+          r.notBuilt.length ? `${r.notBuilt.length} 道还没建成菜品（${r.notBuilt.slice(0, 3).join('、')}${r.notBuilt.length > 3 ? '……' : ''}），原因看价目表页。` : '',
+        ]
+          .filter(Boolean)
+          .join(''),
+      });
+    } catch (e) {
+      // 覆盖不带操作编号：再点一次结果一样（照表原地改，不会多建），没收到结果就让他再点
+      toast(e instanceof UncertainError ? { tone: 'info', title: '没收到覆盖的结果', body: '可能已经覆盖好了。再点一次「覆盖」，结果一样，不会多建菜。' } : { tone: 'error', title: errorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -999,6 +1028,9 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
         </Button>
         <Button variant="secondary" icon={<Wand2 className="size-4" />} onClick={() => setDrafting(true)} data-testid="emenu-admin-draft">
           从价目表生成初稿
+        </Button>
+        <Button variant="secondary" icon={<Wand2 className="size-4" />} onClick={() => setReplacing(true)} data-testid="emenu-admin-replace">
+          按价目表覆盖
         </Button>
         <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="emenu-admin-dish-new">
           添加菜品
@@ -1080,6 +1112,36 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
             把价目表里挂了出品档口、还没放进电子菜单的 <b className="num">{free.length}</b> 个项目各建成一道菜，按价目表的类别放进同名的分类，用「文字陈列」的版面每页 10 道排在后面。
           </p>
           <p>已经排好的页与菜品不动；生成后再补图片、英文名与介绍，换成带图的版面。可以重复点，只补新的。</p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={replacing}
+        onClose={() => setReplacing(false)}
+        title={
+          <span className="inline-flex items-center gap-2">
+            按价目表覆盖电子菜单
+            <PendingBadge title="怎么覆盖是先按默认做的，待店主确认（PENDING_DECISIONS.md BM7）" />
+          </span>
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setReplacing(false)}>
+              取消
+            </Button>
+            <Button variant="primary" loading={busy} onClick={replace} data-testid="emenu-admin-replace-go">
+              覆盖
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-[14px] text-ink-2">
+          <p>
+            用生效中的价目表里的<b>零点菜品</b>覆盖电子菜单：表里每道菜在电子菜单里对应一道，<b>中文名、英文名、图片照表</b>
+            （表里没有图或英文的就空着），按「餐段·分类」分类（早餐、午餐、晚餐的只在那一餐显示），每页 3 道、每道带图。
+          </p>
+          <p>表外的餐厅菜停用并撤出菜单页；酒水、饮料、茶、咖啡与水吧、果吧的菜不动。表里待定价的（没写售价）进不了电子菜单，补价后再点一次。</p>
+          <p className="text-[12.5px] text-ink-3">先在「价目与套餐 → 全品类价目表」把品牌部的表导入、勾「覆盖餐厅原有的菜」并切换生效，再点这里。可以重复点，结果一样。</p>
         </div>
       </Dialog>
     </div>
