@@ -62,6 +62,10 @@ describe('岗位职权数据（P04）', () => {
     // 883（成本卡按店主样稿重做）：「成本卡：全部」只留总经办
     const costAll = rows.filter((r) => r.permission === 'costcard.all').map((r) => r.positionKey);
     expect([...costAll].sort()).toEqual(['gmo']);
+    // 885（店主 2026-12-10 CC17）：「成本卡：每日用品」给除外联部以外 12 个部门的负责人与员工（总经办 883 已有）
+    const daily = rows.filter((r) => r.permission === 'costcard.daily' && r.positionKey !== 'gmo').map((r) => r.positionKey);
+    expect(daily).toHaveLength(24);
+    expect(daily.some((k) => k.startsWith('outreach.') || k.startsWith('security.'))).toBe(false);
     // 781（8.2.44 柚子饭堂职责）：改菜单、核餐给出品部两个岗位，柚子信箱给人力行政部两个岗位，总经办三项各记一条
     expect(log.slice(2).map((l) => [l.action, l.positionKey])).toEqual(
       [
@@ -114,6 +118,8 @@ describe('岗位职权数据（P04）', () => {
         'gmo',
         'outreach.lead',
         'outreach.staff',
+        // 885（每日用品给各个部门）：12 个部门的负责人与员工各一条
+        ...[...daily].sort(),
       ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();

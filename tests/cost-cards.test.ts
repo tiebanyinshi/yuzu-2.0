@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { itemLineCents, itemRefCents, type CostCard, type CostItem } from '../src/shared/cost-cards';
 import { FENCED_OPS } from '../src/server/lib/fences';
-import type { PositionKey } from '../src/shared/positions';
+import { COSTCARD_DAILY_DEPARTMENTS, type PositionKey } from '../src/shared/positions';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -45,7 +45,8 @@ describe('成本卡：权限按板块', () => {
     expect(of('costcard.dining')).toEqual(['dining.lead', 'dining.staff', 'gmo', 'kitchen.lead', 'kitchen.staff']);
     expect(of('costcard.ent')).toEqual(['ent.lead', 'ent.staff', 'gmo']);
     expect(of('costcard.kangmei')).toEqual(['gmo', 'kangmei.lead', 'kangmei.staff']);
-    expect(of('costcard.daily')).toEqual(['gmo']);
+    // 每日用品给各个部门（店主 2026-12-10 CC17，迁移 885）：除外联部以外 12 个部门的负责人与员工，加总经办
+    expect(of('costcard.daily')).toEqual(['gmo', ...COSTCARD_DAILY_DEPARTMENTS.flatMap((d) => [`${d}.lead`, `${d}.staff`])].sort());
     expect(of('costcard.price')).toEqual(['gmo', 'outreach.lead', 'outreach.staff']);
     expect(of('costcard.all')).toEqual(['gmo']);
   });
@@ -58,9 +59,9 @@ describe('成本卡：权限按板块', () => {
     expect((await card({ board: 'dining', name: 'x', lines: [{ itemId: 1, qtyMilli: 1000 }] }, buyer)).status).toBe(403);
     expect((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/prices')).status).toBe(403);
     expect((await addItem({ board: 'dining', name: '牛肉', unit: 'g', pack: '斤', sizeMilli: 500_000, priceCents: 6000 }, chef)).status).toBe(403);
-    // 没有任何成本卡权限的岗位（前厅部员工）进不来
-    await createStaff(ctx.sql, { username: 'cc-front', displayName: '前台小林', role: 'clerk', position: 'front.staff', password: PASSWORD, mustChangePassword: false });
-    expect((await api(ctx.app, await login(ctx.app, 'cc-front'), 'GET', '/api/erp/cost-cards/options')).status).toBe(403);
+    // 没有任何成本卡权限的岗位（保安部员工；前厅部 2026-12-10 起有每日用品）进不来
+    await createStaff(ctx.sql, { username: 'cc-guard', displayName: '保安小林', role: 'clerk', position: 'security.staff', password: PASSWORD, mustChangePassword: false });
+    expect((await api(ctx.app, await login(ctx.app, 'cc-guard'), 'GET', '/api/erp/cost-cards/options')).status).toBe(403);
   });
 });
 
@@ -92,10 +93,10 @@ describe('成本卡：填单换价（原料）', () => {
     await expect(ctx.sql`UPDATE cost_items SET name = '改名' WHERE id = ${item['牛肉']!.id}`).rejects.toThrow();
   });
 
-  it('看得到的原料：业务部门只看自己板块的，外联部看四个板块', async () => {
+  it('看得到的原料：业务部门只看自己板块的（加每日用品，店主 2026-12-10），外联部看四个板块', async () => {
     const names = async (cookie: string) => ((await api(ctx.app, cookie, 'GET', '/api/erp/cost-cards/options')).body.items as CostItem[]).map((i) => `${i.board}:${i.name}`);
-    expect(await names(chef)).toEqual(['dining:牛肉', 'dining:土豆', 'dining:生抽', 'dining:鸡蛋']);
-    expect(await names(tech)).toEqual(['kangmei:精油', 'kangmei:毛巾']);
+    expect(await names(chef)).toEqual(['daily:牙刷', 'dining:牛肉', 'dining:土豆', 'dining:生抽', 'dining:鸡蛋']);
+    expect(await names(tech)).toEqual(['daily:牙刷', 'kangmei:精油', 'kangmei:毛巾']);
     expect(await names(buyer)).toEqual(expect.arrayContaining(['dining:牛肉', 'ent:牛肉', 'kangmei:精油', 'daily:牙刷']));
   });
 

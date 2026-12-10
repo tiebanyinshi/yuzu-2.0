@@ -270,7 +270,7 @@ export const PERMISSIONS = {
   'linen.read': { roles: ['owner', 'store_manager'], duties: ['stock', 'cost', 'payable', 'approve'] },
   'linen.manage': { roles: ['owner', 'store_manager'], duties: ['stock'] },
   // 成本卡系统（店主 2026-12-09 按样稿重做，docs/COST_CARDS.md 第 10 节，CC15）：四个板块各一项，各部门只管自己板块的成本卡（建单、当日汇总一键出单、历史记录）；
-  // 餐饮部、出品部的岗位默认有餐饮，娱乐部有娱乐，康美部有康美；每日用品没有默认的部门（待确认），在后台「岗位权限」里给
+  // 餐饮部、出品部的岗位默认有餐饮，娱乐部有娱乐，康美部有康美；每日用品给除外联部、保安部以外的各个部门（店主 2026-12-10，COSTCARD_DAILY_DEPARTMENTS）
   'costcard.dining': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
   'costcard.ent': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
   'costcard.kangmei': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
