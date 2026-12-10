@@ -466,6 +466,23 @@ export const AREAS = [
     ],
   },
   {
+    // 硬件连接（v0.7.21）、网口打印机、USB 打印中继与本机打印设置（店主 2026-12-10，docs/HARDWARE.md 第 11 节）
+    name: '硬件、打印机与本机打印',
+    paths: [
+      'src/server/devices/**',
+      'src/server/modules/devices.ts',
+      'src/shared/devices.ts',
+      'src/shared/label-paper.ts',
+      'src/client/features/devices/**',
+      'src/client/features/print/**',
+      'src/client/features/admin/DevicesSection.tsx',
+      'src/client/features/assets/AssetLabelsPrintPage.tsx',
+      'src/client/public/tools/**',
+    ],
+    tests: ['tests/devices.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts'],
+    e2e: ['e2e/devices.spec.ts', 'e2e/netprint.spec.ts', 'e2e/local-print.spec.ts', 'e2e/print.spec.ts'],
+  },
+  {
     name: '后台、岗位权限、看板',
     paths: [
       'src/server/modules/admin.ts',

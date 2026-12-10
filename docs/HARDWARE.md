@@ -171,3 +171,38 @@ node dist/server/cli.js import-devices --quote                # 预览按采购�
 4. 模拟键盘：焦点不在输入框时，扫码枪（或很快地打一串号码再回车）在设备页扫一下，记录里出现「键盘」。
 
 真机到货后：网口打印机分好固定 IP 填进后台即可直连；USB 打印机接华科 G4，按 G4 给的端口登记；终端上的设备服务（APK）照第 3 节的协议做，做好之前模拟键盘模式的扫码枪、读卡器可以直接用。
+
+## 11. USB 线接在电脑上的打印机（店主 2026-12-10）
+
+店里两台 USB 打印机：**得力 GE231**（2 英寸标签机；自检页 `PL SET: ESCPOS`、`CODEPAGE: PC936[GB18030]`、`PRINT WIDTH: 48mm(MAX)`、`INTERFACE: USB`、`MEDIA TYPE: CONTINUITY`）与 **爱普生 TM-T83III**（型号 M352A，80mm 小票机；接口是「USB + 串口」还是「USB + 网口」看机器背面）。两种打印方式（`docs/SCHEDULE_FINISH.md` 第 7 节、`tunables.printMode`）下：
+
+| 打印方式              | TM-T83III（小票）                                 | GE231（标签）                                                                    |
+| --------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------- |
+| 本机打印（默认）      | 装驱动、Chrome 打印，原来就能用                   | 原来按 80mm 小票宽度连着排；这一版每台电脑设标签纸尺寸，一张标签一页（11.1）     |
+| 服务器直连（network） | 网口版填 IP 直连（第 2 节）；USB 版经中继（11.2） | 只有 USB：经中继（11.2）。ESC/POS 模式，登记时标签语言选 ESC/POS、尺寸填标签纸的 |
+
+### 11.1 本机打印：这台电脑的标签纸
+
+- 入口：账号菜单「本机打印」（`/print/setup`）、门店「设备」页右上角、标签打印页工具栏上的「改」。设置记在这台电脑的浏览器里（`localStorage` 的 `yuzu.print.labelPaper`、`yuzu.print.assetLabels`），不写库、不要权限，别的电脑不受影响。
+- 选了尺寸（预设 40×30、50×30、50×40、58×40、60×40、70×50，或自定义宽 20–120、高 15–200 毫米，`src/shared/label-paper.ts`）：杯贴、测试标签一张标签一页（CSS `@page` 设成标签尺寸、边距 0），字号与二维码按标签大小缩放；资产标签可选「标签机一张一个」（不选照旧 A4 三列）。没设的照旧按 80mm 排。
+- 页面上有「打印测试小票」「打印测试标签」（`/print/test-receipt`、`/print/test-label`）：测试标签打两张带细框的，用来看驱动里的纸张尺寸、间隙设对没有。
+- 驱动：纸张设成同一个尺寸，纸张类型选「间隙 / 标签纸」；GE231 自检页的 `MEDIA TYPE: CONTINUITY` 是连续纸，用间隙标签纸时按得力的说明书改成间隙纸并做一次走纸校准（**待真机确认**）。
+
+### 11.2 服务器直连：USB 打印中继
+
+服务器只会连 TCP 端口，USB 打印机要由它接着的那台电脑转一下：电脑上开一个小程序（中继）监听一个端口，收到什么原样（RAW）交给本机的打印队列。后台登记时**接法选「经打印服务器」，IP 填这台电脑的固定 IP，端口填中继的端口**，其余（排队、心跳、错误码、等恢复补打）与网口打印机一样（第 2 节）。
+
+- **Windows**（前台电脑）：`/tools/usb-print-relay.ps1`（后台登记表与本机打印页上有下载链接；PowerShell 5.1 系统自带，不装别的）。
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File usb-print-relay.ps1 -List                                   # 列出本机打印机的名字
+  powershell -NoProfile -ExecutionPolicy Bypass -File usb-print-relay.ps1 -Map "9101=EPSON TM-T83III Receipt;9102=Deli GE231" -AllowFrom 100.x.y.z -InstallStartup
+  powershell -NoProfile -ExecutionPolicy Bypass -File usb-print-relay.ps1 -Port 9101 -OpenFirewall               # 管理员身份运行一次：放行端口
+  ```
+  `-Printer 名字 -Port 9101` 只开一台；`-InstallStartup` 在「启动」文件夹放快捷方式，开机登录后自动开；`-AllowFrom` 只收这些 IP 的连接（填服务器或 Mac mini 的 Tailscale / 局域网 IP，逗号或分号隔开）；`-DryRunDir 目录` 不打印、存成文件（试接线用）。
+- **macOS / Linux**（例如 Mac mini 上接的 USB 打印机）：`node dist/server/cli.js device-usb-relay --port 9101 --printer CUPS队列名`（`lp -o raw`）；`--device /dev/usb/lp0` 直接写设备文件；`--dir 目录` 存成文件；`--allow IP,IP` 同上。
+- **怎么算打出**：服务器的心跳（`DLE EOT 1/2/4`、`ESC ! ?`）由中继按打印队列的状态直接回（Windows 看 `Get-Printer`：脱机 → 故障、缺纸、开盖；CUPS 看 `lpstat`），不打印。打印任务收到服务器发完（半关连接）才交给队列：交成功正常关连接（服务器记打出），交失败复位连接（服务器记 `DEVICE_INTERRUPTED`、不自动重发，与第 2 节一样）；中途断开、30 秒没发完的不打印。同一时间只接一个连接。**「打出」只说明交给了这台电脑的打印队列**，队列之后卡纸不会回报到柚子（待确认）。
+- **网络**：服务器要能连到这台电脑的端口。门店 Mac mini 测试服在同一局域网；阿里云正式服经 Tailscale 子网路由进门店局域网（`docs/RELEASE_V800.md` 第 2.3 节），没通之前正式服用「本机打印」。
+- **后台型号预设**：后台「设备」新登记时「按型号填」可选爱普生 TM-T83III、得力 GE231、芯烨 XP-C260M / XP-246B、爱普生 TM-L100，自动填种类、接法、纸宽、标签语言与尺寸（`DEVICE_MODEL_PRESETS`，`src/shared/devices.ts`），IP 与端口照填。
+- **测试**：`tests/usb-relay.test.ts`（真的起中继，用服务端的打印与心跳代码连过去：打印内容逐字节一致、心跳不打印、交队列失败记中断、中途断开与超时不打印、一次一个、白名单外不打印）；`e2e/local-print.spec.ts`（标签纸设置与一张一页）。
+
+**还没在真机上做过的**（开发环境没有 Windows 与这两台打印机）：Windows 中继脚本没在真的 PowerShell 上跑过；GE231 在服务器直连（ESC/POS 文本）时测试标签会不会跨两张标签；TM-T83III 的厂家驱动是否原样放行 RAW 数据（不出纸时把这台打印机的驱动换成「Generic / Text Only」再试）。到店第一次配置时按上面逐项试，结果记进 `PENDING_DECISIONS.md`「硬件连接」。

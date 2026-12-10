@@ -2,7 +2,7 @@
 // 按区域分组，在线 / 离线 / 故障 / 未知一眼看到，2 秒刷新；打印机可测试打印（结果待确认同 ERP 一套）；
 // 右侧「本机终端」：选这台终端是哪台、桥连没连上、最近的读卡与扫码（也收模拟键盘输入）。
 
-import { useLocation } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, CircleDashed, CircleOff, Printer, RefreshCw, ScanLine } from 'lucide-react';
@@ -64,6 +64,7 @@ const address = (d: Device) =>
 
 export function DevicesPage() {
   const can = useCan();
+  const navigate = useNavigate();
   const overview = useDeviceOverview();
   const [kind, setKind] = useState<KindFilter>('all');
   const [onlyTrouble, setOnlyTrouble] = useState(false);
@@ -80,7 +81,16 @@ export function DevicesPage() {
 
   return (
     <div className="space-y-4" data-testid="devices-page">
-      <PageHeader title="设备" subtitle="打印机、标签机、读卡器、扫码与终端，按区域一屏看全部状态（2 秒刷新）。离线变灰，故障标红，拔线 10 秒内能看到。" />
+      <PageHeader
+        title="设备"
+        subtitle="打印机、标签机、读卡器、扫码与终端，按区域一屏看全部状态（2 秒刷新）。离线变灰，故障标红，拔线 10 秒内能看到。"
+        actions={
+          // 本机打印（店主 2026-12-10）：这台电脑的标签纸、试打小票与标签（浏览器打印，不用登记设备）
+          <Button variant="secondary" icon={<Printer className="size-4" />} onClick={() => navigate('/print/setup')} data-testid="devices-local-print">
+            本机打印
+          </Button>
+        }
+      />
       <ErpPendingPanel types={['device_job', 'doc_print']} className="space-y-2" />
       {!o ? (
         <Skeleton className="h-64" />

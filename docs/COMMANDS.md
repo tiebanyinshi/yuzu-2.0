@@ -105,6 +105,9 @@ node dist/server/cli.js device-printer-mock [--port 9100] [--mode normal|paper_o
                                           # 模拟网口打印机：屏幕上显示打出来的中文；输入 mode <状态>、stop（拔线）、start（插回）
 node dist/server/cli.js device-bridge-mock [--terminal <终端编号>] [--port 17890]
                                           # 模拟终端设备服务（桥）：输入 card / scan / nfc <号码>、unplug / plug <设备键>、fail；用法见 docs/HARDWARE.md 第 10 节
+node dist/server/cli.js device-usb-relay --port 9101 (--printer <CUPS队列> | --device /dev/usb/lp0 | --dir <目录>) [--allow IP,IP]
+                                          # USB 打印中继（店主 2026-12-10）：把接在这台 Mac / Linux 上的 USB 打印机开成网络端口，后台接法选「经打印服务器」；
+                                          # Windows 用 /tools/usb-print-relay.ps1（-List、-Map "9101=打印机名;9102=打印机名"、-InstallStartup），见 docs/HARDWARE.md 第 11 节
 node dist/server/cli.js locker-bridge-mock [--port 9300] [--token <至少 32 位>]
                                           # 模拟柜锁桥（开柜、查柜门、发卡器读写清 M1 手牌、手机柜自选柜）：输入 card <芯片号>、remove、show、take <手机柜号> <芯片号>、free <手机柜号>、phones；接法见 docs/LOCKERS_V8149.md 第 6、7 节
 node scripts/check-ocr-assets.mjs [目录]   # 管家部本机 OCR 的第三方文件（8.0.12，docs/CONCIERGE.md「构建资源」）：按清单核对大小与 SHA-256；默认核对仓库里的，npm run build 的最后自动核对 dist 里的
@@ -159,6 +162,7 @@ E2E_BASE_URL=… npx playwright test e2e/dining-v8224.spec.ts --project=门店�
 E2E_BASE_URL=… npx playwright test e2e/kitchen-overview.spec.ts --project=门店电脑   # 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：餐饮页签「后厨总览」画出后厨、水吧果吧、自助餐，横条带读屏整句，标题点进厨房出品；只读，没开餐饮的库上跳过。集成：tests/kitchen-overview、kitchen-overview-unit
 E2E_BASE_URL=… npx playwright test e2e/kitchen-waste.spec.ts --project=门店电脑   # 备菜与损耗（8.4.7，店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：后台加一样备菜 → 后厨总览做好一批（绿、倒计时）→ 倒掉记一条「变质」损耗 → 撤销；只碰备菜，不扣演示库库存。集成：tests/kitchen-waste
 E2E_BASE_URL=… npx playwright test e2e/kitchen-pass.spec.ts --project=门店电脑   # 餐厅第 2 批（店主 2026-12-07，docs/DINING_BUFFET_ROOM.md 第 5.1 节）：后台「档口与出品」建总档口、挂分档口（列表分层、总档口的上级下拉锁住）→「传菜单」选区域列出各区域与「其他」、选传菜口列出总档口 → 保存后接口里是新方案（档口名带随机后缀，结束时停用新档口、传菜方案改回原来的）。集成：tests/kitchen-pass、kitchen-print
+E2E_BASE_URL=… npx playwright test e2e/local-print.spec.ts --project=门店电脑   # 本机打印（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：账号菜单进设置页，设 50 × 30 标签纸后测试标签一张一页、自定义尺寸校验、改回没设；只写浏览器 localStorage，不写库
 E2E_BASE_URL=… npx playwright test e2e/target-devices.spec.ts --project=门店电脑   # 三台目标设备（docs/DEVICES.md）：另开 1920×1080、1280×720、360×800、1355×903 的窗口核对主要页面不横向滚动、按钮在屏幕里（菜单里的菜、桌台与点菜单用合成数据，只读；临时打开餐饮，结束时恢复）
 E2E_BASE_URL=… npx playwright test e2e/ys-v8117.spec.ts --project=门店电脑   # 8.1.17 整体样式（docs/YUZU_REQ_V8117.md YS-1–YS-5）：在 1920×1080、1280×720、360×800、1355×903 四个尺寸上核对统一过的页面——没有小于 12 像素的字、关键金额不小于 16 像素、触屏上的热区补到 44 × 44（用鼠标不外扩）、不横向滚动；只读，统一过的页面加进 PAGES
 E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.config.ts   # 员工食堂（应用要开着员工端口、带 CANTEEN_CODE_SECRET，库里有 seed-demo 的店主）：门口终端配对与扫码、staff 域名的提示页（8.2.47 柚子饭堂网页停用后只剩这两条）
