@@ -91,7 +91,13 @@ function fixture() {
     verdict: (sha: string) => (raw(remote, 'ls-tree', '--name-only', sha).split('\n').includes('BROKEN') ? 'failure' : 'success'),
     /** 这次 CI 是不是全量（有没有「CI 结论（全量）」） */
     full: true,
+    /** 派发出去的全量先「跑着」几轮查询才出结论（默认 0：一派发就出结论） */
+    pending: 0,
+    /** 每查一次还在跑的全量时做点别的（模拟全量跑到一半有人直接合并） */
+    onPoll: null as null | ((run: Run, left: number) => void),
+    cancelled: [] as number[],
   };
+  const left = new Map<number, number>();
   const remoteSha = (ref: string) => {
     try {
       return raw(remote, 'rev-parse', '--verify', '--quiet', ref);
@@ -181,11 +187,21 @@ function fixture() {
       if (workflow !== 'ci.yml') return;
       const sha = remoteSha(`refs/heads/${ref}`);
       const id = state.runs.length + 1;
-      state.runs.push({ id, status: 'completed', conclusion: state.verdict(sha), html_url: `https://example.test/runs/${id}`, head_sha: sha, branch: ref });
+      left.set(id, state.pending);
+      state.runs.push({ id, status: state.pending > 0 ? 'in_progress' : 'completed', conclusion: state.verdict(sha), html_url: `https://example.test/runs/${id}`, head_sha: sha, branch: ref });
       state.onDispatch?.(ref, state.dispatched.filter((d) => d.workflow === 'ci.yml').length);
     },
     findRun: (_workflow: string, branch: string, sha: string) => state.runs.find((r) => r.branch === branch && r.head_sha === sha) ?? null,
-    run: (id: number) => state.runs.find((r) => r.id === id)!,
+    run: (id: number) => {
+      const run = state.runs.find((r) => r.id === id)!;
+      const remaining = left.get(id) ?? 0;
+      if (run.status !== 'completed') {
+        state.onPoll?.(run, remaining);
+        if (remaining <= 1) run.status = 'completed';
+        left.set(id, remaining - 1);
+      }
+      return run;
+    },
     runJobs: (id: number) => {
       const run = state.runs.find((r) => r.id === id)!;
       const jobs = [{ name: '静态检查 · 秒级用例 · 构建', status: 'completed', conclusion: 'success' }];
@@ -194,7 +210,13 @@ function fixture() {
       else jobs.push({ name: 'CI 结论（按改动挑选）', status: 'completed', conclusion: run.conclusion });
       return jobs;
     },
-    cancelRun: () => null,
+    cancelRun: (id: number) => {
+      state.cancelled.push(id);
+      const run = state.runs.find((r) => r.id === id)!;
+      run.status = 'completed';
+      run.conclusion = 'cancelled';
+      return null;
+    },
     deleteBranch: (branch: string) => {
       state.deletedBranches.push(branch);
       if (remoteSha(`refs/heads/${branch}`)) raw(remote, 'update-ref', '-d', `refs/heads/${branch}`);
@@ -302,6 +324,25 @@ describe('合并列车：规则', () => {
     expect(t.assembleChangelog(before, [{ name: '13.md', text: '- 只有一行\n' }], { version: '1.2.4' })).toContain('## v1.2.4 · #13\n\n- 只有一行\n\n## v1.2.3');
     // 没有碎片：一个字不改
     expect(t.assembleChangelog(before, [], { version: '1.2.4' })).toBe(before);
+    // 直接合并留下的碎片：已经随某个版本发出去的写那个版本（不写这一班的），排在这一班的下面、新的版本在上；
+    // 还没发出去的跟这一班的版本
+    const leftovers = [
+      { name: '7.md', text: '## 早先直接合并的\n\n- 丁\n' },
+      { name: '8.md', text: '## 下一版 · 后来直接合并的\n\n- 戊\n' },
+      { name: '9.md', text: '## 还没发出去的\n\n- 己\n' },
+      { name: '11.md', text: '## 这一班的\n\n- 甲\n' },
+    ];
+    const mixed = t.assembleChangelog(before, leftovers, { version: '1.2.6', order: [11], shipped: { '7.md': '1.2.4', '8.md': '1.2.5' } });
+    expect(mixed.split('\n').filter((l: string) => l.startsWith('## '))).toEqual([
+      '## v1.2.6 · 这一班的',
+      '## v1.2.6 · 还没发出去的',
+      '## v1.2.5 · 后来直接合并的',
+      '## v1.2.4 · 早先直接合并的',
+      '## v1.2.3 · 旧的一版',
+    ]);
+    // 这一班不出版本：自己的碎片写「下一版」，已经发出去的照旧写它的版本
+    const quiet = t.assembleChangelog(before, leftovers.slice(0, 1).concat(leftovers.slice(3)), { order: [11], shipped: { '7.md': '1.2.4' } });
+    expect(quiet.split('\n').filter((l: string) => l.startsWith('## '))).toEqual(['## 下一版 · 这一班的', '## v1.2.4 · 早先直接合并的', '## v1.2.3 · 旧的一版']);
   });
 });
 
@@ -545,6 +586,42 @@ describe('合并列车：编组、全量、到站', () => {
     expect(f.branches()).toEqual(['main']);
   });
 
+  it('全量还在跑的时候有人直接合并了：不等它跑完，取消这次全量、马上在新的 main 上重新编组（不白跑一整次）', async () => {
+    const f = fixture();
+    f.openPr(1, { 'src/a.js': 'export const a = 1;\n' });
+    f.state.pending = 5; // 每次全量要查 5 轮才出结论
+    let direct = '';
+    const polls: number[] = [];
+    f.state.onPoll = (run) => {
+      polls.push(run.id);
+      if (run.id === 1 && !direct) direct = f.directCommit('src/direct.js', 'export const direct = 1;\n'); // 第一次全量刚开始跑（查第 1 轮的时候）
+    };
+    await t.runTrain(f.ctx);
+    expect(f.ctx.history.map((h) => h.outcome)).toEqual(['stale', 'landed']);
+    // 第一次全量：只查了 1 轮，下一轮之前就发现 main 动了，取消，没有等满 5 轮
+    expect(f.state.cancelled).toEqual([1]);
+    expect(f.state.runs[0]!.conclusion).toBe('cancelled');
+    expect(polls.filter((id) => id === 1)).toHaveLength(1);
+    expect(polls.filter((id) => id === 2)).toHaveLength(5);
+    expect(f.logs.join('\n')).toContain('取消这次全量');
+    // 第二次在新的 main 上编组、跑完、到站；没测过的组合没上 main，没有孤儿标签与分支
+    expect(f.ciRuns().map((d) => d.inputs.train_base)).toEqual([f.remoteSha('v1.2.3^{commit}'), direct]);
+    expect(f.mainLog().slice(0, 3)).toEqual(['chore(release): v1.2.4 [skip ci]', 'Merge pull request #1 from fixture/claude/pr-1', '直接合并 src/direct.js']);
+    expect(f.state.runs[1]!.head_sha).toBe(f.remoteSha('refs/heads/main'));
+    expect(f.tags()).toEqual(['v1.2.3', 'v1.2.4']);
+    expect(f.branches()).toEqual(['main']);
+  });
+
+  it('全量跑着、main 没动：照常等到出结论，不取消', async () => {
+    const f = fixture();
+    f.openPr(1, { 'src/a.js': 'export const a = 1;\n' });
+    f.state.pending = 3;
+    await t.runTrain(f.ctx);
+    expect(f.ctx.history.map((h) => h.outcome)).toEqual(['landed']);
+    expect(f.state.cancelled).toEqual([]);
+    expect(f.ciRuns()).toHaveLength(1);
+  });
+
   it('上车以后分支又推了提交（接口里还是旧的头提交）：请下车，不把没测过的提交带上 main', async () => {
     const f = fixture();
     f.openPr(1, { 'src/a.js': 'export const a = 1;\n' });
@@ -627,6 +704,35 @@ describe('合并列车：编组、全量、到站', () => {
       'package-lock.json',
       'package.json',
     ]);
+  });
+
+  it('直接合并的 PR 留下的碎片：并进来时写它实际发出去的那个版本，不写这一班的；还没发出去的跟这一班', async () => {
+    const f = fixture();
+    // #7 直接合并，机器人随后提交了 v1.2.4 的版本号并打标（release-tag.yml 干的事）：碎片留在 main 上，已经随 v1.2.4 发出去
+    f.directCommit('changelog.d/7.md', '## 直接合并的那一件\n\n- 丁\n');
+    f.raw(f.dev, 'fetch', '--quiet', 'origin');
+    f.raw(f.dev, 'checkout', '--quiet', '--detach', 'origin/main');
+    f.write(f.dev, 'package.json', f.pkg('1.2.4'));
+    f.write(f.dev, 'package-lock.json', f.lock('1.2.4'));
+    f.raw(f.dev, 'commit', '--quiet', '-am', 'chore(release): v1.2.4 [skip ci]');
+    f.raw(f.dev, 'tag', '-a', 'v1.2.4', '-m', '柚子 yuzu v1.2.4');
+    f.raw(f.dev, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main', 'v1.2.4');
+    // #8 也是直接合并的，还没有哪个版本带着它
+    f.directCommit('changelog.d/8.md', '## 还没发出去的那一件\n\n- 戊\n');
+    // 这一班：#11 带着自己的碎片上车
+    f.openPr(11, { 'src/a.js': 'export const a = 1;\n', 'changelog.d/11.md': '## 这一班的\n\n- 甲\n' });
+    await t.runTrain(f.ctx);
+
+    expect(f.ctx.history.map((h) => [h.outcome, h.tag])).toEqual([['landed', 'v1.2.5']]);
+    expect(
+      f
+        .show('CHANGELOG.md')
+        .split('\n')
+        .filter((l) => l.startsWith('## ')),
+    ).toEqual(['## v1.2.5 · 这一班的', '## v1.2.5 · 还没发出去的那一件', '## v1.2.4 · 直接合并的那一件', '## v1.2.3 · 旧的一版']);
+    for (const name of ['7.md', '8.md', '11.md']) expect(f.has(`changelog.d/${name}`)).toBe(false);
+    // 只认标签的树里有没有这个文件：没有碎片的一班不受影响
+    expect(t.shippedVersions({ git: f.git, baseSha: f.remoteSha('v1.2.4^{commit}'), names: ['7.md', '8.md', 'nope.md'] })).toEqual({ '7.md': '1.2.4' });
   });
 
   it('试跑：只在本地编组，不推分支、不派发、不到站', async () => {

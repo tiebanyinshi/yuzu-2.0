@@ -109,19 +109,27 @@ const fragmentNumber = (name) => {
  * 把变更记录碎片并进 CHANGELOG.md。
  * fragments = [{ name, text }]；order = 这一班里 PR 的先后（越后合进来的越靠上，和原来「新的写在最上面」一样）；
  * version 有就把小标题写成「## vX.Y.Z · 标题」，没有（这一班不出版本）写「## 下一版 · 标题」。
+ * shipped = { 碎片文件名: 版本号 }：直接合并的 PR 留下的碎片已经随某个版本发出去了，小标题写那个版本，
+ * 不写这一班的（2026-12-10 第一班列车：#386 已随 v8.4.75 发出，并进来时写成了「下一版」）；排在这一班的下面，新的版本在上。
  * 碎片的第一行要是「## 标题」；不是的原样放进去、前面补一个小标题，不丢内容。
  */
-export function assembleChangelog(changelog, fragments, { version = '', order = [] } = {}) {
+export function assembleChangelog(changelog, fragments, { version = '', order = [], shipped = {} } = {}) {
   const usable = fragments.filter((f) => f.text.trim());
   if (!usable.length) return changelog;
+  const versionOf = (f) => (Object.hasOwn(shipped, f.name) ? shipped[f.name] : version);
+  // 这一班的 PR 在最上面（后合进来的在上）；然后是直接合并留下、还没发出去的（跟这一班的版本）；最后是已经发出去的
   const rank = (f) => {
-    const n = fragmentNumber(f.name);
-    const i = order.indexOf(n);
-    return i >= 0 ? order.length - i : order.length + 1;
+    const i = order.indexOf(fragmentNumber(f.name));
+    if (i >= 0) return order.length - i;
+    return order.length + (Object.hasOwn(shipped, f.name) ? 2 : 1);
   };
-  const sorted = [...usable].sort((a, b) => rank(a) - rank(b) || fragmentNumber(a.name) - fragmentNumber(b.name) || (a.name < b.name ? -1 : 1));
-  const prefix = version ? `v${version}` : '下一版';
+  const newerFirst = (a, b) => {
+    const [x, y] = [parseSemver(versionOf(a)), parseSemver(versionOf(b))];
+    return x && y ? y[0] - x[0] || y[1] - x[1] || y[2] - x[2] : 0;
+  };
+  const sorted = [...usable].sort((a, b) => rank(a) - rank(b) || newerFirst(a, b) || fragmentNumber(a.name) - fragmentNumber(b.name) || (a.name < b.name ? -1 : 1));
   const sections = sorted.map((f) => {
+    const prefix = versionOf(f) ? `v${versionOf(f)}` : '下一版';
     const text = f.text.replace(/\r\n/g, '\n').trim();
     const m = /^## +(.+)$/m.exec(text.split('\n')[0]);
     if (!m) return `## ${prefix} · #${fragmentNumber(f.name) === Number.MAX_SAFE_INTEGER ? f.name : fragmentNumber(f.name)}\n\n${text}`;
@@ -234,6 +242,27 @@ export function readFragments(dir) {
 }
 
 /**
+ * 起点（main）上已经有的碎片——直接合并的 PR 留下的——各自是随哪个版本发出去的：从新到旧看版本标签的树里有没有这个文件，
+ * 一直有到哪个标签为止，最早的那个就是它发出去的版本。还没有哪个标签带着它的不在结果里（跟这一班的版本号走）。
+ * 返回 { 碎片文件名: 'X.Y.Z' }。
+ */
+export function shippedVersions({ git, baseSha, names }) {
+  const out = {};
+  const present = names.filter((name) => git.try(['cat-file', '-e', `${baseSha}:${TRAIN.fragmentsDir}/${name}`]).ok);
+  if (!present.length) return out;
+  const tags = git(['tag', '--merged', baseSha, '--sort=-v:refname', '--list', 'v[0-9]*'])
+    .split('\n')
+    .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+  for (const name of present) {
+    for (const tag of tags) {
+      if (!git.try(['cat-file', '-e', `${tag}:${TRAIN.fragmentsDir}/${name}`]).ok) break;
+      out[name] = tag.slice(1);
+    }
+  }
+  return out;
+}
+
+/**
  * 版本号与变更记录：在编好组的工作目录上决定这一班出不出版本、出哪个，并把该提交的提交好。
  * 判断与 release-tag.yml 一样：package.json 的版本号还没打过标（PR 自己升了中版本）就直接用它；打过了就看距上一个标签
  * 有没有会进镜像的改动，有就递增末位。remoteTags 是远端已有的版本标签名（以远端为准，本地可能有没推上去的）。
@@ -286,7 +315,8 @@ export function prepareRelease({ git, remoteTags, prs, baseSha, trainId }) {
   const changelogPath = join(dir, TRAIN.changelog);
   if (fragments.length && existsSync(changelogPath)) {
     const before = readFileSync(changelogPath, 'utf8');
-    const after = assembleChangelog(before, fragments, { version: result.version, order: prs.map((p) => p.number) });
+    const shipped = shippedVersions({ git, baseSha, names: fragments.map((f) => f.name) });
+    const after = assembleChangelog(before, fragments, { version: result.version, order: prs.map((p) => p.number), shipped });
     if (after !== before) writeFileSync(changelogPath, after);
     for (const f of fragments) git(['rm', '--quiet', '-f', '--', `${TRAIN.fragmentsDir}/${f.name}`]);
     git(['add', '--', TRAIN.changelog]);
@@ -499,6 +529,15 @@ export async function attempt(ctx, wanted) {
         throw new Error(`全量 CI 超过 ${Math.round(cfg.ciTimeoutMs / 60000)} 分钟没出结论，已取消：${run.html_url}`);
       }
       await sleep(cfg.pollMs);
+      // 全量还在跑、main 已经动了（有人直接合并，或者机器人提交了版本号）：这个候选提交到不了站，不等它跑完。
+      // 2026-12-10 第一班列车：两次全量都跑完、通过了才发现 main 动过，各白跑一次。
+      const tip = remoteTip(git, cfg.baseBranch);
+      if (tip && tip !== baseSha) {
+        api.cancelRun(run.id);
+        cleanup();
+        log(`全量跑着的时候 ${cfg.baseBranch} 走到了 ${tip.slice(0, 8)}（有人直接合并，或者机器人提交了版本号）：取消这次全量 ${run.html_url}，在新的 ${cfg.baseBranch} 上重新编组`);
+        return { outcome: 'stale', riders, run };
+      }
       run = api.run(run.id);
     }
   } catch (e) {
@@ -552,6 +591,13 @@ export async function attempt(ctx, wanted) {
   }
   api.deleteBranch(branch);
   return { outcome: 'landed', riders, candidate, release, run };
+}
+
+/** 远端某个分支现在的头提交；查不到（网络抖了一下）返回空串，调用的一方当成没变 */
+function remoteTip(git, branch) {
+  const found = git.try(['ls-remote', 'origin', `refs/heads/${branch}`]);
+  const sha = found.ok ? (found.out.split('\n')[0] ?? '').split('\t')[0] : '';
+  return /^[0-9a-f]{40}$/.test(sha) ? sha : '';
 }
 
 /** 请下车：摘标签、留言说明 */
@@ -695,7 +741,7 @@ async function main() {
       api,
       git,
       repo,
-      cfg: { ...TRAIN, maxBatch, pollMs: 30_000, findPollMs: 10_000, findRunTimeoutMs: 3 * 60_000, ciTimeoutMs: 75 * 60_000, maxStale: 3 },
+      cfg: { ...TRAIN, maxBatch, pollMs: 30_000, findPollMs: 10_000, findRunTimeoutMs: 3 * 60_000, ciTimeoutMs: 75 * 60_000, maxStale: 8 },
       runId: process.env.TRAIN_RUN_ID || process.env.GITHUB_RUN_ID || String(started),
       dryRun,
       log,
