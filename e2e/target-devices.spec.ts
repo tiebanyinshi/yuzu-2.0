@@ -1011,6 +1011,7 @@ const RC_BOARD: RoomCenterBoard = {
   ],
   total: rcCounts(RC_ROOMS),
   rooms: RC_ROOMS,
+  tables: [],
   // 8.1.44：当天的预约单（合成）
   todayBookings: [
     {

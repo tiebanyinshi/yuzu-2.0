@@ -88,7 +88,8 @@ async function tearDown(page: Page, original: UsageRules | null, tag: string | n
   const board = await getJson<UsageBoard>(page, '/api/usages/board');
   for (const s of board.spaces) if (SPACES.includes(s.code) && s.usage) await send(page, 'post', `/api/usages/${s.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收拾' });
   const rc = await getJson<RoomCenterBoard>(page, '/api/room-center');
-  for (const r of rc.rooms)
+  // 店主 2026-12-10：台位单独列在 tables（不算房间）
+  for (const r of [...rc.tables, ...rc.rooms])
     if (SPACES.includes(r.code) && r.status === 'dirty' && r.spaceId !== null)
       await send(page, 'post', `/api/room-center/rooms/${r.spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
   if (original) {
