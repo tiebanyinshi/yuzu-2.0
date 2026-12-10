@@ -1113,7 +1113,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
     const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
     // 选中一间、滴卡以后还是那一间；这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）不选，照样核对不开单、不留卡号
-    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel');
+    // 只挑康美养生这一页上的（CRM 房态 P02 需求 11 起，派对房、轰趴房在「休闲娱乐」那一页，这一页点不到）
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel' && r.department === 'kangmei');
     const input = page.getByTestId('room-input');
     const message = page.getByTestId('reader-message');
     const h2 = page.getByTestId('room-detail').locator('h2');
@@ -1502,11 +1503,48 @@ async function checkSize(browser: Browser, viewport: { width: number; height: nu
   const page = await ctx.newPage();
   try {
     await login(page, 'linlan');
+    await ensureRoom(page);
     await page.goto(NEW_URL);
     await expect(page.getByTestId('room-desk')).toBeVisible();
     await expect(page.getByTestId('room-input')).toBeVisible();
     await expectFits(page);
+    await expectCodesVisible(page);
   } finally {
     await ctx.close();
   }
+}
+
+/**
+ * 第二份文档需求 2：每张卡片的房号整个看得到——不被外面截掉的框挡住、不被压窄（v8.4.63 卡片 160px 宽时房号、人数、状态挤一行，
+ * 房号被截没了；改前改后预览图对比与店主试用截图发现，docs/VERIFICATION.md 第 6 节）
+ */
+async function expectCodesVisible(page: Page) {
+  await expect(page.getByTestId(`room-${ROOM}`).getByTestId('rc-code')).toHaveText(ROOM);
+  const clipped = await page.$$eval('[data-testid="rc-code"]', (els) =>
+    els.flatMap((e) => {
+      const r = e.getBoundingClientRect();
+      let cut = e.scrollWidth > Math.ceil(r.width);
+      for (let a = e.parentElement; a && !cut && !a.matches('[data-testid^="rc-room-"]'); a = a.parentElement) {
+        const st = getComputedStyle(a);
+        const box = a.getBoundingClientRect();
+        if ((st.overflowX !== 'visible' || st.overflow !== 'visible') && (r.left < box.left - 0.5 || r.right > box.right + 0.5)) cut = true;
+      }
+      const card = e.closest('[data-testid^="rc-room-"]')!.getBoundingClientRect();
+      if (r.right > card.right + 0.5) cut = true;
+      return cut ? [`${e.textContent}（${Math.round(r.width)}px）`] : [];
+    }),
+  );
+  expect(clipped, `房号被截：${clipped.join('、')}`).toEqual([]);
+  // 店主 2026-12-10：房号在「几人间」左边（同一行，房号字号大一点），房态标签在卡片右下角
+  const card = page.getByTestId(`rc-room-${ROOM}`);
+  const boxOf = async (id?: string) => (await (id ? card.getByTestId(id) : card).boundingBox())!;
+  const box = await boxOf();
+  const code = await boxOf('rc-code');
+  const occ = await boxOf('rc-occupancy');
+  const chip = await boxOf('rc-status');
+  expect(code.x + code.width).toBeLessThanOrEqual(occ.x);
+  expect(Math.abs(code.y + code.height - (occ.y + occ.height))).toBeLessThan(8);
+  expect(code.height).toBeGreaterThan(occ.height);
+  expect(box.x + box.width - (chip.x + chip.width)).toBeLessThan(20);
+  expect(box.y + box.height - (chip.y + chip.height)).toBeLessThan(20);
 }
