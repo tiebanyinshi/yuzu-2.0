@@ -144,6 +144,7 @@
 - [`MEMBERSHIP_P3.md`](MEMBERSHIP_P3.md)：会员体系 v2 第三期：会员折扣、邀请体验与赠送会籍（v0.7.25）
 - [`MEMBERSHIP_V804.md`](MEMBERSHIP_V804.md)：会员体系整改（8.0.4 设计稿）
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
+- [`MERGE_FLOW.md`](MERGE_FLOW.md)：多会话并行开发：会话收尾、合并列车、登记不抢同一个文件（方案，店主 2026-12-10）
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
 - [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
@@ -367,7 +368,7 @@
 
 ## 发版记录（每次发版一份 PR 记录，发版当时的快照）
 
-- [`releases/README.md`](releases/README.md)：发版记录（每次发版一份 PR 记录）
+- [`releases/README.md`](releases/README.md)：发版记录（每个 PR 一份，合并前写进自己的 PR）
 - [`releases/staffmp-1.17.1.md`](releases/staffmp-1.17.1.md)：员工小程序 1.17.1 · 「我的考勤」忘打上班卡也能补上班卡（考勤 AT5）
 - [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
 - [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
