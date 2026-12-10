@@ -1425,7 +1425,10 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId(`arrange-room-option-${PAIR[0]}`)).toBeDisabled();
       await expect(page.getByTestId(`arrange-room-why-${PAIR[0]}`)).toContainText('已满：核定 2 人');
       await page.getByTestId(`arrange-room-option-${PAIR[1]}`).click();
-      await page.getByTestId('arrange-tech-1').selectOption(String(tech.id));
+      // 店主 2026-12-10：点钟在技师框里敲工号回车（不填就轮排）
+      await page.getByTestId('arrange-tech-1').fill(tech.techNo);
+      await page.getByTestId('arrange-tech-1').press('Enter');
+      await expect(page.getByTestId('arrange-tech-picked-1')).toContainText(`${TECH.techNo} 号`);
       // 出单前核对：第 3 位没选项目，页面先拦、标出第几位，一单都没出
       await page.getByTestId('arrange-submit').click();
       await expect(page.getByTestId('arrange-problems')).toContainText('第 3 位');
@@ -1467,10 +1470,11 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
       await typeEnter(page, PAIR[0]);
       await expect(page.getByTestId('room-acts')).toContainText('换项目');
-      // 需求 8：详情里每位客人一个过夜开关（带操作编号，与改房态同一类）
-      await expect(page.getByTestId(`room-detail-overnight-${a}`)).toHaveAttribute('aria-checked', 'false');
-      await page.getByTestId(`room-detail-overnight-${a}`).click();
-      await expect(page.getByTestId(`room-detail-overnight-${a}`)).toHaveAttribute('aria-checked', 'true');
+      // 需求 8：详情里每位客人过夜 / 不过夜（店主 2026-12-10 改成两个按钮，默认不过夜；带操作编号，与改房态同一类）
+      await expect(page.getByTestId(`room-detail-overnight-${a}-no`)).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId(`room-detail-overnight-${a}-yes`)).toHaveAttribute('aria-checked', 'false');
+      await page.getByTestId(`room-detail-overnight-${a}-yes`).click();
+      await expect(page.getByTestId(`room-detail-overnight-${a}-yes`)).toHaveAttribute('aria-checked', 'true');
       expect((await cardBySpace(page, ids[0]!)).guests.find((g) => g.tagCode === a)!.overnight).toBe(true);
       const ask = page.getByTestId('room-ask');
       // 换技师、换项目：打开的就是原来 F4、回车菜单里的那一步，带着这一单（不用再选哪一位）

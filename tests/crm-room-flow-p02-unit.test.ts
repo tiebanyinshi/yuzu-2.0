@@ -7,7 +7,7 @@ import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import { autoDirtyDue, normalizeRoomCenterRules, roomDepartmentOf } from '../src/shared/room-center-rules';
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
-import { blankRow, planArrange, roomPicks, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
+import { blankRow, planArrange, roomPicks, techByText, techHits, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
 import { bookingClash, notIdleText } from '../src/client/features/frontline/roomDeskCrm';
 
 const MIN = 60_000;
@@ -155,7 +155,7 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
   it('轮钟按排位派给空闲的；点了名的先拿走，轮钟跳过他；在钟上的不派', () => {
     const { plan, problems } = planArrange([row(1, 's-S401'), row(2, 's-S401', 2), row(3, 's-S403')], env());
     expect(problems).toEqual([]);
-    expect(plan.map((p) => [p.row, p.tech.id, p.callType, p.unit])).toEqual([
+    expect(plan.map((p) => [p.row, p.tech?.id, p.callType, p.unit])).toEqual([
       [1, 3, 'rotation', 19800],
       [2, 2, 'designated', 19800],
       [3, 1, 'rotation', 19800],
@@ -187,9 +187,25 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     expect(planArrange([blankRow('a')], env()).problems).toEqual([{ row: 1, text: expect.stringContaining('至少填一位') }]);
   });
 
-  it('轮钟的人不够：写「当前无可用技师」到那一行', () => {
+  // 店主 2026-12-10：轮钟没人空的不拦，那一位先开房候排（不带技师、钟房补排）；有空闲的照排位派
+  it('轮钟的人不够：多出来的那一位先开房候排，不报错', () => {
     const e = env({ techs: [tech(1, 1)] });
-    const { problems } = planArrange([row(1, 's-S401'), row(2, 's-S401')], e);
-    expect(problems).toEqual([{ row: 2, text: expect.stringContaining('当前无可用技师') }]);
+    const { plan, problems } = planArrange([row(1, 's-S401'), row(2, 's-S401')], e);
+    expect(problems).toEqual([]);
+    expect(plan.map((p) => [p.row, p.tech?.id ?? null, p.callType, p.awaitTech])).toEqual([
+      [1, 1, 'rotation', false],
+      [2, null, 'rotation', true],
+    ]);
+  });
+
+  it('点钟敲工号：08、#8、J8 都是 08 号，名字也认；技师框里敲了字没选定的拦下，不悄悄按轮排', () => {
+    const techs = [tech(1, 1), tech(8, 2), tech(18, 3)].map((t) => ({ ...t, techNo: String(t.id).padStart(2, '0'), name: `技师${t.id}` }) as BoardTechnician);
+    for (const q of ['08', '8', '#8', '＃08', 'J8', 'j08', '技师8']) expect(techByText(techs, q)?.id, q).toBe(8);
+    expect(techByText(techs, '9')).toBeNull();
+    expect(techByText(techs, '')).toBeNull();
+    expect(techHits(techs, '1').map((t) => t.id)).toEqual([1, 18]);
+    expect(techHits(techs, '技师1').map((t) => t.id)).toEqual([1, 18]);
+    const { problems } = planArrange([row(1, 's-S401', null, { techText: '99' })], env());
+    expect(problems).toEqual([{ row: 1, text: expect.stringContaining('技师「99」还没选定') }]);
   });
 });
