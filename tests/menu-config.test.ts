@@ -2,6 +2,7 @@
 // 只开了「餐饮设置」的人：改出品与桌台运营项、档口、平板点餐；和钱有关的规则、桌台、价目、电子菜单的版面都改不了（都直接调接口验）。
 // 只有「电子菜单」的人：改显示上的照常，平板点餐开关、点单密码、自助餐区、忌口与起菜方式被拒。全部是合成数据。
 
+import { existsSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OWNER_ONLY_DINING_RULES, type DiningAdmin } from '../src/shared/dining';
 import { EMENU_OPS_RULES, type DiningTabletAdmin, type EmenuAdmin } from '../src/shared/emenu';
@@ -91,6 +92,25 @@ describe('只有「餐饮设置」', () => {
     expect((await api(ctx.app, lead, 'PUT', '/api/admin/dining/items', { items: [] })).status).toBe(403);
     expect((await api(ctx.app, lead, 'GET', '/api/admin/emenu')).status).toBe(403);
     expect((await api(ctx.app, lead, 'POST', '/api/items', { name: '越权项目', category: '其他', price: 100 })).status).toBe(403);
+  });
+
+  // 审查 #363 第 1 轮 P1：房态点单卡在这一页上，读接口原来没放行「餐饮设置」，打开页面就报「取不回来」。
+  // 不逐个手写：从「餐饮」后台页和它引的卡片源码里扫出全部读接口，只开了「餐饮设置」的人逐个读得到；这一页以后加卡、读接口忘了放行，这里就红
+  it('「餐饮设置」页上每张卡读得到（从源码扫出读接口逐个核对）；房态点单只读、改不了', async () => {
+    const dir = 'src/client/features/admin/';
+    const page = readFileSync(`${dir}DiningSection.tsx`, 'utf8');
+    const files = ['DiningSection', ...[...page.matchAll(/from '\.\/([A-Za-z]+)'/g)].map((m) => m[1]!)].filter((f) => existsSync(`${dir}${f}.tsx`));
+    const reads = new Set<string>();
+    for (const f of files) for (const m of readFileSync(`${dir}${f}.tsx`, 'utf8').matchAll(/api\.get(?:<[^>]*>)?\(\s*(['`])(\/api\/[^'`?$]*)\1/g)) reads.add(m[2]!);
+    // 「桌台」页签只给「管理价目」（桌台、房型带低消与服务费），只开了「餐饮设置」的人看不到这个页签
+    const tablesOnly = ['/api/admin/dining/tables'];
+    expect([...reads].sort()).toEqual(expect.arrayContaining(['/api/admin/dining', '/api/admin/dining/tablet', '/api/admin/room-order-config', ...tablesOnly]));
+    for (const url of reads) {
+      const r = await api(ctx.app, lead, 'GET', url);
+      expect(r.status, `${url} ${JSON.stringify(r.body)}`).toBe(tablesOnly.includes(url) ? 403 : 200);
+    }
+    const cur = (await api<{ outlets: unknown }>(ctx.app, ctx.owner, 'GET', '/api/admin/room-order-config')).body;
+    expect((await api(ctx.app, lead, 'PUT', '/api/admin/room-order-config', { outlets: cur.outlets })).status).toBe(403);
   });
 
   it('平板点餐：只收经营项，别的项不动；和电子菜单同一个版本，晚保存的被拒绝', async () => {
