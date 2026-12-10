@@ -25,12 +25,14 @@ export interface ArrangeRow {
   /** 选的档（双价项目的专业 / 资深，或别的分档项目）；没选为 null：双价按技师等级或专业价，别的照默认 */
   tier: PriceTier | null;
   techId: number | null;
+  /** 技师框里敲了还没选定的字（店主 2026-12-10：点钟敲工号回车）；没选定就出单会拦下，不悄悄按轮排 */
+  techText: string;
   roomKey: string | null;
   /** 第二份文档需求 8：过夜，默认不过夜 */
   overnight: boolean;
 }
 
-export const blankRow = (id: string): ArrangeRow => ({ id, tag: '', guest: null, lookupError: null, itemId: null, tier: null, techId: null, roomKey: null, overnight: false });
+export const blankRow = (id: string): ArrangeRow => ({ id, tag: '', guest: null, lookupError: null, itemId: null, tier: null, techId: null, techText: '', roomKey: null, overnight: false });
 
 /** 核对通过以后的一行：提交给服务端的就是这些 */
 export interface PlannedRow {
@@ -40,11 +42,15 @@ export interface PlannedRow {
   visitId: number;
   guest: string;
   item: ServiceItem;
-  tech: BoardTechnician;
+  /** 候排（awaitTech）的为 null：轮钟此刻没有空闲、做得了的技师，先开房，钟房补排 */
+  tech: BoardTechnician | null;
   callType: CallType;
+  /** 店主 2026-12-10：轮钟没人空时不拦，先开房候排（不挂账、不派钟，房间进「待排钟」，钟房补排技师后卡片上写技师） */
+  awaitTech: boolean;
   room: RoomCard;
   /** 提交时带的档次；价格跟技师等级时不带 */
   sendTier: PriceTier | undefined;
+  /** 这一位的价钱；候排的是按默认档估的，补排技师时按技师定价挂账 */
   unit: number;
   overnight: boolean;
 }
@@ -177,7 +183,7 @@ export function itemByText(items: readonly ServiceItem[], q: string, category: s
 export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { plan: PlannedRow[]; problems: RowProblem[] } {
   const problems: RowProblem[] = [];
   const say = (row: number, text: string) => problems.push({ row, text });
-  const filled = rows.filter((r) => r.tag.trim() || r.itemId !== null || r.techId !== null || r.roomKey !== null);
+  const filled = rows.filter((r) => r.tag.trim() || r.itemId !== null || r.techId !== null || r.techText.trim() || r.roomKey !== null);
   if (filled.length === 0) return { plan: [], problems: [{ row: 1, text: '至少填一位：刷手牌、选房间与项目' }] };
   type Draft = { row: number; r: ArrangeRow; guest: RoomGuestLookup; item: ServiceItem; room: RoomCard; named: BoardTechnician | null };
   const drafts: Draft[] = [];
@@ -207,6 +213,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       return say(row, `${roomName(room)} 今天有预约（${room.booking!.bookingNo}），和这一单的时段重叠，请换一间`);
     }
     let named: BoardTechnician | null = null;
+    if (r.techId === null && r.techText.trim()) return say(row, `技师「${r.techText.trim()}」还没选定：在技师框里按回车选定，或清空按轮排`);
     if (r.techId !== null) {
       named = env.techs.find((t) => t.id === r.techId) ?? null;
       if (!named) return say(row, '点的技师不在名册里了，请重新选');
@@ -220,18 +227,15 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     drafts.push({ row, r, guest: g, item, room, named });
   });
   if (problems.length > 0) return { plan: [], problems };
-  // 轮钟：点了名的技师先拿走，其余按此刻的排位一个个派给空闲的（服务端照这个先后派）
+  // 轮钟：点了名的技师先拿走，其余按此刻的排位一个个派给空闲的（服务端照这个先后派）；
+  // 没人空的不拦（店主 2026-12-10）：先开房候排，有没有技师是钟房的事，补排以后卡片上写技师
   const used = new Set(drafts.flatMap((d) => (d.named ? [d.named.id] : [])));
   const plan: PlannedRow[] = [];
   for (const d of drafts) {
     let tech = d.named;
     if (!tech) {
       tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier)).find((t) => !used.has(t.id)) ?? null;
-      if (!tech) {
-        say(d.row, `当前无可用技师（轮钟）：「${d.item.name}」这时没有当班、空闲、做得了的技师，可以点一位、等技师下钟，或少排几位`);
-        continue;
-      }
-      used.add(tech.id);
+      if (tech) used.add(tech.id);
     }
     const dual = dualTierFor(d.item, d.named ? tech : null, d.r.tier);
     const picked = d.r.tier && tierAsked(d.item, env.rules) && d.item.prices.some((x) => x.tier === d.r.tier) ? d.r.tier : null;
@@ -249,6 +253,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       item: d.item,
       tech,
       callType: d.named ? 'designated' : 'rotation',
+      awaitTech: !tech,
       room: d.room,
       sendTier: price.sendTier,
       unit,
@@ -256,4 +261,30 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     });
   }
   return problems.length > 0 ? { plan: [], problems } : { plan, problems };
+}
+
+/** 技师框里敲的字（店主 2026-12-10）：去掉前面的 # 或 J，工号一样（不分大小写，数字的 8 与 08 算一样）或名字一样的那一位 */
+export function techByText<T extends Pick<BoardTechnician, 'techNo' | 'name'>>(techs: readonly T[], text: string): T | null {
+  const q = text
+    .trim()
+    .replace(/^[#＃jJ]/, '')
+    .trim();
+  if (!q) return null;
+  const up = q.toUpperCase();
+  const num = /^\d+$/.test(q) ? Number(q) : null;
+  return (
+    techs.find((t) => t.techNo.toUpperCase() === up) ?? (num !== null ? techs.find((t) => /^\d+$/.test(t.techNo) && Number(t.techNo) === num) : undefined) ?? techs.find((t) => t.name === q) ?? null
+  );
+}
+
+/** 敲着字时下面列出来的技师：工号开头对得上、或名字里有这几个字的，工号顺序 */
+export function techHits<T extends Pick<BoardTechnician, 'techNo' | 'name'>>(techs: readonly T[], text: string): T[] {
+  const q = text
+    .trim()
+    .replace(/^[#＃jJ]/, '')
+    .trim();
+  if (!q) return [];
+  const up = q.toUpperCase();
+  const trimmed = /^\d+$/.test(q) ? String(Number(q)) : null;
+  return techs.filter((t) => t.techNo.toUpperCase().startsWith(up) || (trimmed !== null && /^\d+$/.test(t.techNo) && String(Number(t.techNo)).startsWith(trimmed)) || t.name.includes(q));
 }

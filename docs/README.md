@@ -376,6 +376,7 @@
 - [`releases/pr-376.md`](releases/pr-376.md)：#376 · 包房技师终端改用小维智能面板（155 × 88 毫米，先按 1024 × 600 横屏）
 - [`releases/pr-378.md`](releases/pr-378.md)：#378 · 饭堂终端自动刷脸提速：站定以后约半秒到一秒出结果
 - [`releases/pr-382.md`](releases/pr-382.md)：#382 · SKU 维护收进信息管理；供应商证照由新增的人填，档案里只管理与审批
+- [`releases/pr-380.md`](releases/pr-380.md)：#380 · 项目安排与「这一单」先轮排（没人空的先开房候排）、技师框敲工号点钟、过夜两个按钮、台位不是房间
 - [`releases/staffmp-1.17.1.md`](releases/staffmp-1.17.1.md)：员工小程序 1.17.1 · 「我的考勤」忘打上班卡也能补上班卡（考勤 AT5）
 - [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
 - [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
