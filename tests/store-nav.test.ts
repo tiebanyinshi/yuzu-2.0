@@ -160,6 +160,29 @@ describe('主导航的业务域', () => {
 });
 
 describe('8.1.37：只有「餐饮台账」也进得了餐饮（Codex 审查 f260ca3）', () => {
+  // 重点观察：技师组 1280 × 720 不用滚动；来源 PR #355 视口冒烟（小屏电脑主导航多出一项要滚动）
+  it('包房终端不占技师组的一行：看得到技师管理的从它的页头进；只来响应呼叫的岗位侧栏留一个入口；地址按自己的权限准入、属于技师组', () => {
+    for (const perms of [OWNER, ['technician.dispatch'], ['technician.manage']] as Permission[][]) {
+      const tech = visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians');
+      expect(tech?.items.map((i) => i.to) ?? [], perms.join('+')).not.toContain('/crm/room-terminals');
+      expect(storePageDenied('/crm/room-terminals', canOf(perms)), perms.join('+')).toBe(false);
+    }
+    expect(storeDomainOf('/crm/room-terminals')).toBe('technicians');
+    // 进不了技师管理、要来响应呼叫的岗位（只管前台接待、只管客房；BT8）：侧栏留这一个入口，进得去
+    for (const perms of [['room.operate'], ['frontdesk.operate']] as Permission[][]) {
+      const tech = visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians');
+      expect(
+        tech?.items.map((i) => i.to),
+        perms.join('+'),
+      ).toEqual(['/crm/room-terminals']);
+      expect(storePageDenied('/crm/room-terminals', canOf(perms)), perms.join('+')).toBe(false);
+    }
+    expect(storePageDenied('/crm/room-terminals', canOf(['technician.board']))).toBe(true);
+    expect(storePageDenied('/crm/room-terminals', canOf(['frontdesk.read']))).toBe(true);
+    // 只管打扫的后勤（库存、采购、财务都带打扫权限）不多出这个入口
+    expect(storePageDenied('/crm/room-terminals', canOf(['room.housekeep']))).toBe(true);
+  });
+
   it('只给 dining.ledger：主导航有「餐饮」；什么都没有的没有', () => {
     const only = ['dining.ledger'] as Permission[];
     const nav = visibleStoreNav(canOf(only), session({ permissions: only }));

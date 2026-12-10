@@ -24,6 +24,7 @@ import {
   Megaphone,
   MessageSquareWarning,
   MonitorPlay,
+  TabletSmartphone,
   Printer,
   ReceiptText,
   ScanSearch,
@@ -162,6 +163,16 @@ const STORE_NAV: StoreNavDomain[] = [
       { to: '/crm/tech-board', label: '上钟轮播', icon: MonitorPlay, perm: ['technician.board', 'technician.dispatch', 'technician.announce'], when: (s) => s.technicians },
       // 技师管理（8.1.16 块 E，docs/TECHNICIANS_V8115.md）：技师名册、组别、班次与排班、休假；钟房的岗位能看、能替技师申请休假
       { to: '/crm/technicians', label: '技师管理', icon: IdCard, perm: ['technician.manage', 'technician.dispatch', 'technician.board'], when: (s) => s.technicians },
+      // 包房终端（店主 2026-12-09，docs/ROOM_TERMINAL.md 第 6 节）：技师房平板的后台——在线、申请、呼叫、暂停、绑定。
+      // 平时从「技师管理」页头进（技师组再多一项，1280 × 720 上主导航要滚动，DEVICES.md）；这里只给进不了技师管理的留一个入口
+      // （只管前台接待、客房的岗位来响应呼叫，BT8；打扫不算——后勤都带打扫权限，不多出门店入口）。登记在这里，地址的准入（与 GET /api/room-terminals 同一组权限）与所在的组（技师）照旧
+      {
+        to: '/crm/room-terminals',
+        label: '包房终端',
+        icon: TabletSmartphone,
+        perm: ['technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate'],
+        when: (s) => s.technicians && !canEnter('/crm/technicians', s.permissions),
+      },
     ],
   },
   {

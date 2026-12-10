@@ -6,9 +6,9 @@
 --     一份价目表是一次导入，跨版本认的是名称键：重新导入、只导一张表时同名的一项拿回原来的编码；改名时把新名称也登记到同一个编码；
 --   · price_catalog_entries.item_code：条目上记一份（列表、详情、导出直接读），同一份价目表里不重复。
 -- 存量条目的编码由应用启动时一次补上（程序算名称键，与对接同一个算法，迁移不改数据），补号记审计。
--- 外键、CHECK 先 NOT VALID，991 再 VALIDATE；外键各建索引。
+-- 外键、CHECK 先 NOT VALID，661 再 VALIDATE；外键各建索引。
 -- 风险已知：只建新表、加一列可空的列与一个部分唯一索引（新列全是空值，建索引很快），不改现有数据。
--- 回滚：先 docs/rollback/991_price_item_codes_validate.down.sql，再 docs/rollback/990_price_item_codes.down.sql。
+-- 回滚：先 docs/rollback/661_price_item_codes_validate.down.sql，再 docs/rollback/660_price_item_codes.down.sql。
 
 CREATE TABLE price_item_code_counters (
   sheet    text PRIMARY KEY,

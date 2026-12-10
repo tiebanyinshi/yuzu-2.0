@@ -135,7 +135,11 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'ar.manage': 'entry',
   // 布草的页面与列表接口都要「看」这一项，开单离不开它：跟着录入走（Codex 审查 036b336）
   'linen.read': 'entry',
-  'costcard.create': 'entry',
+  'costcard.dining': 'entry',
+  'costcard.ent': 'entry',
+  'costcard.kangmei': 'entry',
+  'costcard.daily': 'entry',
+  'costcard.price': 'entry',
   'costcard.all': 'cross',
   'linen.manage': 'entry',
   // 备用金申用（8.1.42，原来零采备用金的看与办两项并成一项）
@@ -144,6 +148,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'technician.dispatch': 'entry',
   'technician.announce': 'entry',
   'technician.board': 'entry',
+  'technician.roomTerminal': 'entry',
   // 看技师电话（技师 12.02）：门店管理者看，随部门负责人
   'technician.phone': 'dept',
   'dining.order': 'entry',
@@ -435,8 +440,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
   'male.staff': AREA_OP,
   'female.lead': [...AREA_OP, ...LEAD_COMMON, 'frontdesk.correct', 'auth.vipOverride'],
   'female.staff': AREA_OP,
-  'ent.lead': [...AREA_OP, ...LEAD_COMMON, 'technician.dispatch', 'technician.announce', 'technician.board', 'frontdesk.correct', 'technician.voidLate', 'technician.phone', 'costcard.create'],
-  'ent.staff': [...AREA_OP, 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.create'],
+  'ent.lead': [...AREA_OP, ...LEAD_COMMON, 'technician.dispatch', 'technician.announce', 'technician.board', 'frontdesk.correct', 'technician.voidLate', 'technician.phone', 'costcard.ent'],
+  'ent.staff': [...AREA_OP, 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
   'dining.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
@@ -457,8 +462,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'dining.returnTable',
     'inventory.read',
     'inventory.cost',
-    'costcard.create',
-    'costcard.all',
+    'costcard.dining',
   ],
   'dining.staff': [
     ...BASE_OWN,
@@ -474,7 +478,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'dining.voidFruit',
     'dining.kitchen',
     'emenu.view',
-    'costcard.create',
+    'costcard.dining',
   ],
   'kangmei.lead': [
     ...BASE_OWN,
@@ -491,7 +495,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'benefit.use',
     'frontdesk.correct',
     'coupon.issue',
-    'costcard.create',
+    'costcard.kangmei',
   ],
   'kangmei.staff': [
     ...BASE_OWN,
@@ -504,22 +508,10 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'dining.voidWater',
     'dining.voidFruit',
     'benefit.use',
-    'costcard.create',
+    'costcard.kangmei',
   ],
-  'kitchen.lead': [
-    ...BASE_OWN,
-    ...LEAD_COMMON,
-    ...DEPT_STOCK,
-    'dining.kitchen',
-    'inventory.read',
-    'inventory.cost',
-    'request.stock',
-    'canteen.menu',
-    'canteen.checkin',
-    'costcard.create',
-    'costcard.all',
-  ],
-  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate', 'canteen.menu', 'canteen.checkin', 'costcard.create'],
+  'kitchen.lead': [...BASE_OWN, ...LEAD_COMMON, ...DEPT_STOCK, 'dining.kitchen', 'inventory.read', 'inventory.cost', 'request.stock', 'canteen.menu', 'canteen.checkin', 'costcard.dining'],
+  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate', 'canteen.menu', 'canteen.checkin', 'costcard.dining'],
   'wellness.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
@@ -620,6 +612,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'inventory.approve',
     'request.review',
     'inventory.void',
+    'costcard.price',
   ],
   'outreach.staff': [
     ...BASE_OWN,
@@ -633,6 +626,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'linen.manage',
     'petty.use',
     'payment.request',
+    'costcard.price',
   ],
   'vip.lead': [
     ...BASE_OWN,
@@ -850,7 +844,7 @@ export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
 }
 
 /** 总经办成员的默认：除账号与基础数据外各列的全部权限，去掉只属于专用账号的几项 */
-const GMO_EXCLUDE: readonly Permission[] = ['member.lookup', 'studio.edit', 'location.report'];
+const GMO_EXCLUDE: readonly Permission[] = ['member.lookup', 'studio.edit', 'location.report', 'technician.roomTerminal'];
 function gmoDefaults(all: readonly Permission[]): Permission[] {
   const cols = positionOf('gmo').columns;
   return all.filter((p) => cols.includes(PERMISSION_COLUMN[p]) && !GMO_EXCLUDE.includes(p));

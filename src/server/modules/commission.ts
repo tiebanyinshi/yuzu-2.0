@@ -114,6 +114,8 @@ export interface CommissionLine {
   /** 钟单的上下钟时刻（没上钟为空） */
   startedAt: string | null;
   endedAt: string | null;
+  /** 包房终端暂停计时（迁移 990）：钟单暂停过的秒数（已结束的几次；下钟、结账时正在暂停的那一次已经并进来）。不按分钟的不用 */
+  pausedSeconds?: number | null;
 }
 
 /** 时段内结账（计正数）与反结账（计负数）的技师明细，结账那一刻账单上的（与部门构成同一口径） */
@@ -127,7 +129,7 @@ export async function settledTechnicianLines(db: Db, from: string, to: string): 
     SELECT k.sign, k.id AS checkout_id, k.checkout_no, k.created_at AS checkout_at, k.business_date::text AS business_date,
            h.code AS tag_code, l.technician_id, l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type,
            l.clock_extension AS extension, l.tech_star AS star, k.store_id::int AS store_id,
-           l.id AS line_id, l.session_id, i.category, i.duration_minutes AS duration, s.started_at, s.ended_at
+           l.id AS line_id, l.session_id, i.category, i.duration_minutes AS duration, s.started_at, s.ended_at, s.paused_seconds
     FROM k JOIN checkout_bills cb ON cb.checkout_id = k.id
     JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= k.created_at AND (l.voided_at IS NULL OR l.voided_at > k.created_at)
     JOIN visits v ON v.id = cb.visit_id JOIN hand_tags h ON h.id = v.tag_id
@@ -137,11 +139,14 @@ export async function settledTechnicianLines(db: Db, from: string, to: string): 
     ORDER BY k.created_at, k.id, l.id`;
 }
 
-/** 钟单的实际分钟：下钟 − 上钟，四舍五入到分钟（与下钟日志同一算法）；没上钟的 0（TK6）；结账时还没下钟的算到结账那一刻 */
-export function sessionMinutes(startedAt: string | null, endedAt: string | null, checkoutAt: string): number {
+/**
+ * 钟单的实际分钟：下钟 − 上钟 − 暂停的时间，四舍五入到分钟（与下钟日志同一算法）；没上钟的 0（TK6）；结账时还没下钟的算到结账那一刻。
+ * 暂停（包房终端，迁移 990，RT2）：暂停的时间不计入技师按分钟的提成
+ */
+export function sessionMinutes(startedAt: string | null, endedAt: string | null, checkoutAt: string, pausedSeconds: number | null = 0): number {
   if (!startedAt) return 0;
   const end = new Date(endedAt ?? checkoutAt).getTime();
-  return Math.max(0, Math.round((end - new Date(startedAt).getTime()) / 60_000));
+  return Math.max(0, Math.round((end - new Date(startedAt).getTime() - Math.max(0, Number(pausedSeconds ?? 0)) * 1000) / 60_000));
 }
 
 /** 计划分钟：项目时长 × 钟数；没设时长的为空 */
@@ -162,7 +167,7 @@ export function lineMinutes(lines: readonly CommissionLine[]): (number | null)[]
   });
   for (const idx of groups.values()) {
     const first = lines[idx[0]!]!;
-    const actual = sessionMinutes(first.startedAt, first.endedAt, first.checkoutAt);
+    const actual = sessionMinutes(first.startedAt, first.endedAt, first.checkoutAt, first.pausedSeconds ?? 0);
     const split = splitMinutes(
       actual,
       idx.map((i) => plannedOf(lines[i]!) ?? 0),

@@ -207,7 +207,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(noneRow!.none).toBe(2);
     const overview = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
     expect(overview.active).toBeNull();
-    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 215, actual: 33 } });
+    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 190, actual: 33 } });
     // 再导一份：替换原来的草稿（一家门店只有一份草稿）
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {
       fileName: '第二版.xlsx',
@@ -403,7 +403,7 @@ describe('价目表录入 第三批：编辑与校验', () => {
     // 店员不能改
     expect((await put(neu, { priceCents: 100 }, ctx.clerk)).status).toBe(403);
 
-    // 切换生效：条数与表格（215）对不上，要写原因
+    // 切换生效：条数与表格（190）对不上，要写原因
     const short = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { opKey: randomUUID(), draftId: draft.id });
     expect(short.status).toBe(422);
     expect(short.body.error.code).toBe('PRICE_COUNT_MISMATCH');

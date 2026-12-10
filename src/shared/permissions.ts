@@ -40,7 +40,7 @@
 
 import { applyAdjust, hasAllPermissions, positionDefaults, type PermissionAdjust, type PositionKey, type PositionOverrides } from './positions';
 
-export const ROLES = ['owner', 'store_manager', 'duty_manager', 'account_manager', 'clerk', 'backoffice', 'other_store', 'tablet', 'designer'] as const;
+export const ROLES = ['owner', 'store_manager', 'duty_manager', 'account_manager', 'clerk', 'backoffice', 'other_store', 'tablet', 'designer', 'room_terminal'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const DUTIES = ['stock', 'purchase', 'payable', 'approve', 'cost', 'request', 'legal', 'concierge', 'concierge_manager', 'kangmei'] as const;
@@ -269,9 +269,15 @@ export const PERMISSIONS = {
   // 8.0.20 布草洗涤（docs/ERP_V8020.md 第 4 节）
   'linen.read': { roles: ['owner', 'store_manager'], duties: ['stock', 'cost', 'payable', 'approve'] },
   'linen.manage': { roles: ['owner', 'store_manager'], duties: ['stock'] },
-  // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md，CC6、CC10 待确认）：建卡、出单、看全部卡与原料折算单价；餐饮、出品、娱乐、康美四个部门的岗位默认就有
-  'costcard.create': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost', 'purchase'] },
-  /** 作废别人建的卡（管理者）；第三批的管理者看板也用它 */
+  // 成本卡系统（店主 2026-12-09 按样稿重做，docs/COST_CARDS.md 第 10 节，CC15）：四个板块各一项，各部门只管自己板块的成本卡（建单、当日汇总一键出单、历史记录）；
+  // 餐饮部、出品部的岗位默认有餐饮，娱乐部有娱乐，康美部有康美；每日用品没有默认的部门（待确认），在后台「岗位权限」里给
+  'costcard.dining': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.ent': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.kangmei': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  'costcard.daily': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost'] },
+  /** 填单换价（新增、删除原料，改采购价）与价格浮动：样稿里「供应链」的两页，外联部默认就有 */
+  'costcard.price': { roles: ['owner', 'store_manager'], duties: ['cost', 'purchase'] },
+  /** 样稿里的「管理者」：四个板块的建单、汇总、历史都能看，删别人建的卡，也能填单换价；管理者看板也用它 */
   'costcard.all': { roles: ['owner', 'store_manager'], duties: ['cost'] },
   // 8.1.9 签赠（docs/GIFTS_V819.md 第 2.5 节，SZ2–SZ4）：台账、发放、能被选作授权人、维护知识库与配置
   'gift.read': { roles: ['owner', 'store_manager', 'account_manager'], duties: ['concierge', 'concierge_manager'] },
@@ -340,6 +346,11 @@ export const PERMISSIONS = {
   'technician.announce': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
   // 回测整改 P09（回测 4-2）：技师上钟轮播（只读大屏），可单独授给值班经理、排位员
   'technician.board': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /**
+   * 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，只能打开包房终端、只能操作后台绑给它的那一间房。
+   * 只给「包房终端」设备账号（与店主，便于查看）；不进岗位的默认权限
+   */
+  'technician.roomTerminal': { roles: ['owner', 'room_terminal'] },
   /** 餐饮点单：按手牌给在店客人点菜（挂账）、催单、上菜（S5 第一步，待确认：前台岗位都能做；下单还要能挂账） */
   'dining.order': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   /** 8.1.37：餐饮台账（全店每道菜、金额、退菜）——以前点单的都能看、能导出，改成值班经理及以上与餐饮、康美、前厅负责人 */
@@ -670,8 +681,12 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'asset.read': '资产与易耗：看资产卡片与盘点',
   'linen.read': '布草洗涤：看布草数量、单据与洗涤费对账',
   'linen.manage': '布草洗涤：维护品类，开送洗、收回、新增、报废单',
-  'costcard.create': '成本卡：从原料货架建成本卡（看得到原料折算单价）、一键出单、看历史',
-  'costcard.all': '成本卡：作废别人建的卡、看全公司成本卡汇总',
+  'costcard.dining': '成本卡：餐饮板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.ent': '成本卡：娱乐板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.kangmei': '成本卡：康美板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.daily': '成本卡：每日用品板块（建单算成本、当日汇总一键出单、历史记录）',
+  'costcard.price': '成本卡：填单换价（新增、删除原料，改采购价）、看价格浮动',
+  'costcard.all': '成本卡：管理者（四个板块都能建单、看汇总与历史，删别人建的卡，也能填单换价）',
   'gift.read': '签赠：看签赠台账（明细、按授权人、按个人、占比）',
   'gift.issue': '签赠：给会员发放签赠券（要选授权人）',
   'gift.authorize': '签赠：能被选作签赠的授权人',
@@ -703,6 +718,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'technician.phone': '看技师电话：技师管理、钟房里看技师的完整手机号（每次查看记审计）',
   'technician.announce': '上钟播报：看排位、手动叫号、由本机播报',
   'technician.board': '技师上钟轮播：只读大屏，看谁在上钟、上什么、排在哪',
+  'technician.roomTerminal': '包房技师终端：技师房里的平板，到房上钟、加钟、暂停计时、呼叫服务、提交换技师等申请（只能操作绑定的那间房）',
   'dining.order': '餐饮点单、催单、上菜',
   'dining.ledger': '餐饮台账：全店每道菜的明细、金额、退菜，导出',
   'dining.kitchen': '厨房出品屏：开始做、出餐、沽清',
@@ -794,6 +810,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'technician.phone',
       'technician.announce',
       'technician.board',
+      'technician.roomTerminal',
       'dining.order',
       'dining.ledger',
       'dining.kitchen',
@@ -876,7 +893,11 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'asset.manage',
       'linen.read',
       'linen.manage',
-      'costcard.create',
+      'costcard.dining',
+      'costcard.ent',
+      'costcard.kangmei',
+      'costcard.daily',
+      'costcard.price',
       'costcard.all',
     ],
   },

@@ -39,7 +39,7 @@ describe('1206-03 门票、夜间票、餐票不在价目表里管', () => {
     const set = (await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${draft.id}`)).body as PriceCatalogSet;
     expect(set.entries.map((e) => e.name)).not.toContain('12H 不含餐');
     expect(set.entries.some((e) => MOVED.includes(e.kind))).toBe(false);
-    expect(set.total).toEqual({ expected: 215, actual: before });
+    expect(set.total).toEqual({ expected: 190, actual: before });
     expect(set.counts.find((c) => c.sheet === 'store')).toMatchObject({ expected: 0, actual: 0 });
 
     // 不能新增门票、夜间票、餐票：写明去哪配

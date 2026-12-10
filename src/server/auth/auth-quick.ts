@@ -158,7 +158,7 @@ export async function listApprovers(db: Db, permission: Permission, excludeId: n
   const rows = await db<(ApproverRow & { hasPin: boolean; hasCard: boolean })[]>`
     SELECT ${APPROVER_COLUMNS(db)}, s.auth_pin_hash IS NOT NULL AS has_pin, s.auth_card_uid IS NOT NULL AS has_card
     FROM staff s
-    WHERE s.active AND NOT s.system AND s.role <> 'tablet' AND ${inCurrentStore(db)}
+    WHERE s.active AND NOT s.system AND s.role NOT IN ('tablet', 'room_terminal') AND ${inCurrentStore(db)}
     ORDER BY (s.role = 'owner') DESC, s.display_name, s.id`;
   const out: Approver[] = [];
   for (const r of rows) {
@@ -194,10 +194,11 @@ async function lockAuthQuick(tx: Tx, staffId: number, version: number, ctx: OpCo
   return s;
 }
 
-/** 生成授权密码、绑卡还要：在职、不是点餐平板 */
+/** 生成授权密码、绑卡还要：在职、不是点餐平板与包房终端（设备账号） */
 function assertIssuable(s: LockedStaff, what: string) {
   if (!s.active) throw new AppError(422, 'STAFF_INACTIVE', `这位员工已停用，不能${what}`);
   if (s.role === 'tablet') throw new AppError(422, 'NOT_FOR_TABLET', `「点餐平板」是设备账号，不能${what}`);
+  if (s.role === 'room_terminal') throw new AppError(422, 'NOT_FOR_TABLET', `「包房终端」是设备账号，不能${what}`);
 }
 
 /** 给一位员工生成（或重置）授权密码，返回这一次的密码（只在这里出现一次，库里只有摘要）；旧密码马上失效 */

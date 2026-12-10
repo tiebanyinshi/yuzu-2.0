@@ -3,9 +3,9 @@
 --     或者写一段供应商信息（档案里没有的：名称、联系人、电话），选填，最多 100 个字；随需求单走到审核、询价、转采购单，原样显示。
 --   · 需求 8：盘点单记下这次盘的库位（物料档案的「库位」，如 J-1；空字符串 = 没填库位的物料）；空数组 = 全部库位（升级前的盘点单都是全部）。
 --     盘点差异、盈亏的算法不动，库位只决定这张单盘哪些物料（服务端按物料档案的库位核对，不串库位）。
--- CHECK 先 NOT VALID，993 再 VALIDATE。
+-- CHECK 先 NOT VALID，663 再 VALIDATE。
 -- 风险已知：两处都是加一列带常量默认值的列（PostgreSQL 只改表定义，不重写表），不改现有数据。
--- 回滚：先 docs/rollback/993_erp_supply_p03_validate.down.sql，再 docs/rollback/992_erp_supply_p03.down.sql。
+-- 回滚：先 docs/rollback/663_erp_supply_p03_validate.down.sql，再 docs/rollback/662_erp_supply_p03.down.sql。
 
 ALTER TABLE purchase_request_lines ADD COLUMN supplier_info text NOT NULL DEFAULT '';
 ALTER TABLE purchase_request_lines ADD CONSTRAINT purchase_request_lines_supplier_info_check CHECK (char_length(supplier_info) <= 100) NOT VALID;

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
 import type { PriceTier } from '@shared/catalog';
 import { ZONE_LABELS } from '@shared/frontdesk';
-import { DEFAULT_CLOCKROOM_RULES, designatedToEndAt } from '@shared/clockroom';
+import { DEFAULT_CLOCKROOM_RULES, designatedToEndAt, plannedEndIso } from '@shared/clockroom';
 import type { BoardSession, BoardTechnician, ClockEventKind, ClockroomBoard, ClockroomRules, PendingLine, TechState } from '@shared/clockroom';
 import type { ClockSpace } from '@shared/floormap';
 import { isTechnicianBusinessType, spaceLabel, TECHNICIAN_BUSINESS_TYPES } from '@shared/spaces';
@@ -36,6 +36,8 @@ import { applyItemChange, assertCanVoidSession, mixedSessionMinutes, voidAnchor 
 import { awayInfo } from './clockroom-away';
 import { releaseQueued } from './room-center-queue';
 import { markPrepLateOnStart, prepDeadline } from './clockroom-prep';
+import { endPauseLocked, pausedSql } from './clockroom-pause';
+import type { SessionLine, SessionPostOptions } from './clockroom-types';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -192,44 +194,7 @@ export function queuePositions(statuses: Map<number, Status>, techs: Map<number,
 
 // ───────────────────────── 挂账时建钟单（frontdesk/bills.ts 调用） ─────────────────────────
 
-export interface SessionPostOptions {
-  /** 加钟：明细挂到这张上钟中的钟单 */
-  extendId?: number;
-  /** 加钟时另选一个项目（房态中心加钟＝再选一个项目，店主 2026-11-23，PC27）：项目可以与钟单的不同，计划时长按新项目的时长累加 */
-  extendAnyItem?: boolean;
-  /**
-   * 钟房派钟：立即上钟；轮钟不派给第一位时的原因；服务的房间（v0.7.16，可不选）；
-   * 预约到店派钟（8.0.8，A04）记预约编号；assign 为给前台已点、交给钟房派钟的明细补派（8.0.8，A01：不另挂一笔）；
-   * fixedTier：补派、转钟时价格档已经定了（不改金额），轮钟「该派给谁」只算这一档能做的技师；
-   * excludeId：转钟时原技师（刚按退钟回到原位）不算在轮钟「该派给谁」里，与转钟对话框一致（Codex 审查 9470097）
-   */
-  dispatch?: {
-    startNow: boolean;
-    skipReason?: string;
-    spaceId?: number;
-    bookingId?: number;
-    assign?: boolean;
-    fixedTier?: PriceTier;
-    excludeId?: number;
-    /** 计划时长（分钟）照给的算，不按项目 × 钟数：转钟时原钟单挂了不同项目（房态中心加钟另选项目，PC27），照原来各项目的时长合计 */
-    minutes?: number;
-    /** 8.2.37 第五项：要技师到房核对手牌才开始计时——钟单先是待上钟，不立即上钟（startNow 不管用） */
-    tagCheck?: boolean;
-    /** 12.08 第 2 批：泡池派的钟，门店开着准备期时先进「准备中」 */
-    prep?: boolean;
-  };
-  /** 按实际时间补录的纸质单：钟单直接记为已下钟，不动排位 */
-  backfill?: boolean;
-  /** 换项目（8.2.2，clockroom-change.ts）：同一位技师的这张钟单改成新挂的项目（原来的明细已作废），不另建钟单、不动排位 */
-  changeId?: number;
-}
-
-export interface SessionLine {
-  itemId: number;
-  quantity: number;
-  technicianId: number;
-  callType: CallType;
-}
+export type { SessionLine, SessionPostOptions } from './clockroom-types';
 
 interface ServiceSpace {
   id: number;
@@ -336,7 +301,7 @@ export async function attachSessions(
       }
       // 加的这段时间不能和这位技师的预约重叠（测试会话 ded1958 的 P2）
       const [cur] = await tx<{ endsAt: Date }[]>`
-        SELECT coalesce(started_at, ${at}) + make_interval(mins => minutes) AS ends_at FROM technician_sessions WHERE id = ${s.id}`;
+        SELECT coalesce(started_at, ${at}) + make_interval(mins => minutes) + ${pausedSql(tx, at)} AS ends_at FROM technician_sessions WHERE id = ${s.id}`;
       const from = new Date(cur!.endsAt).getTime();
       const t = (await loadTechnicians(tx, [s.technicianId])).get(s.technicianId);
       await assertTechnicianNotBooked(tx, {
@@ -483,7 +448,7 @@ export async function attachSessions(
     // 与技师预约不重叠（测试会话 ded1958 的 P2）：按这一钟计划的时段（马上上钟从此刻起，否则从这位技师手上的钟做完起）
     // 核对这位技师还占着时段的预约；这位客人自己约的不拦
     const [planned] = await tx<{ freeAt: Date | null }[]>`
-      SELECT max(coalesce(started_at, ${at}) + make_interval(mins => minutes)) AS free_at FROM technician_sessions
+      SELECT max(coalesce(started_at, ${at}) + make_interval(mins => minutes) + ${pausedSql(tx, at)}) AS free_at FROM technician_sessions
       WHERE technician_id = ${t.id} AND status IN ('waiting', 'serving')`;
     const from = start ? at.getTime() : Math.max(at.getTime(), planned?.freeAt ? new Date(planned.freeAt).getTime() : 0);
     // 扩钟（8.2.2）：上的就是约这位技师的客人，他别的预约（一位技师同时约几位客人）不拦
@@ -582,6 +547,8 @@ export async function syncSessionAfterVoid(tx: Tx, deps: Deps, sessionId: number
     return;
   }
   const rejected = s.status === 'serving';
+  // 包房终端暂停计时（迁移 990）：退钟时还在暂停的，这一次暂停一并结束（暂停只能在上钟中）
+  if (rejected) await endPauseLocked(tx, s.id, actor, at, '退钟时结束');
   await tx`
     UPDATE technician_sessions SET status = ${rejected ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${actor.id}, void_reason = ${reason}
     WHERE id = ${s.id}`;
@@ -619,6 +586,7 @@ export async function closeStale(tx: Tx, deps: Deps, technicianId: number, actor
   const today = await businessDate(tx, deps, at);
   for (const s of stale) {
     const end = s.closedAt ? new Date(s.closedAt) : at;
+    await endPauseLocked(tx, s.id, actor, end, '客人已离店，自动结束');
     await tx`UPDATE technician_sessions SET status = 'done', ended_at = ${end}, ended_by = ${actor.id} WHERE id = ${s.id}`;
     await logEvent(tx, { technicianId, sessionId: s.id, kind: 'finish', detail: { auto: '客人已离店' }, staffId: actor.id, businessDate: today, at });
   }
@@ -664,16 +632,20 @@ export async function startLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Acto
 async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at: Date, auto?: string, locate = true): Promise<boolean> {
   const start = s.startedAt ? new Date(s.startedAt) : at;
   const end = new Date(Math.max(at.getTime(), start.getTime()));
+  // 包房终端暂停计时（迁移 990）：下钟时还在暂停的，这一次暂停到下钟为止；记的实际分钟不算暂停的时间
+  await endPauseLocked(tx, s.id, actor, end, auto ? `${auto}，自动结束` : '下钟时结束');
+  const [paused] = await tx<{ pausedSeconds: number }[]>`SELECT paused_seconds FROM technician_sessions WHERE id = ${s.id}`;
   await tx`
     UPDATE technician_sessions SET status = 'done', started_at = ${start}, started_by = coalesce(started_by, ${actor.id}), ended_at = ${end}, ended_by = ${actor.id}
     WHERE id = ${s.id}`;
   const today = await businessDate(tx, deps, at);
-  const actual = Math.round((end.getTime() - start.getTime()) / 60_000);
+  const pausedSeconds = Number(paused?.pausedSeconds ?? 0);
+  const actual = Math.max(0, Math.round((end.getTime() - start.getTime() - pausedSeconds * 1000) / 60_000));
   await logEvent(tx, {
     technicianId: s.technicianId,
     sessionId: s.id,
     kind: 'finish',
-    detail: { minutes: actual, planned: s.minutes, ...(auto ? { auto } : {}) },
+    detail: { minutes: actual, planned: s.minutes, ...(pausedSeconds > 0 ? { pausedMinutes: Math.round(pausedSeconds / 60) } : {}), ...(auto ? { auto } : {}) },
     staffId: actor.id,
     businessDate: today,
     at,
@@ -1351,13 +1323,20 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
   const away = await awayInfo(db, today, statuses, (id) => queueKindOf(techs, id), rules.backToEnd);
   const bookingHints = await upcomingTechnicianBookings(db, at);
   const sessions = await db<
-    (Omit<BoardSession, 'plannedEnd' | 'guest' | 'space'> & { memberName: string | null; guestLabel: string; spaceId: number | null; spaceCode: string | null; spaceName: string | null })[]
+    (Omit<BoardSession, 'plannedEnd' | 'guest' | 'space'> & {
+      memberName: string | null;
+      guestLabel: string;
+      spaceId: number | null;
+      spaceCode: string | null;
+      spaceName: string | null;
+      pausedSeconds: number;
+    })[]
   >`
     SELECT s.id, s.session_no, s.technician_id, t.tech_no, t.name AS tech_name, s.visit_id, h.code AS tag_code, v.zone,
            m.name AS member_name, v.guest_label, s.item_id, i.name AS item_name, s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at,
            s.space_id, s.space_version, coalesce(sp.bed_no, sp.code) AS space_code, sp.display_name AS space_name,
            EXISTS (SELECT 1 FROM technician_session_changes c WHERE c.session_id = s.id OR c.new_session_id = s.id) AS changed,
-           (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check, s.prep_until, s.prep_late
+           (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check, s.prep_until, s.prep_late, s.paused_at, s.paused_seconds
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN visits v ON v.id = s.visit_id
     JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = s.item_id LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN spaces sp ON sp.id = s.space_id
@@ -1414,13 +1393,15 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
     rules,
     techRules,
     technicians: board,
-    sessions: sessions.map(({ memberName, guestLabel, spaceId, spaceCode, spaceName, ...s }) => ({
+    sessions: sessions.map(({ memberName, guestLabel, spaceId, spaceCode, spaceName, pausedSeconds, ...s }) => ({
       ...s,
       space: spaceId !== null ? { id: spaceId, code: spaceCode!, displayName: spaceName! } : null,
       createdAt: new Date(s.createdAt).toISOString(),
       startedAt: s.startedAt ? new Date(s.startedAt).toISOString() : null,
       prepUntil: s.prepUntil ? new Date(s.prepUntil).toISOString() : null,
-      plannedEnd: s.startedAt ? new Date(new Date(s.startedAt).getTime() + s.minutes * 60_000).toISOString() : null,
+      // 包房终端暂停计时（迁移 990）：计划下钟顺延暂停的时长（正在暂停的算到此刻）
+      plannedEnd: plannedEndIso({ startedAt: s.startedAt, minutes: s.minutes, pausedSeconds, pausedAt: s.pausedAt ?? null }, at.getTime()),
+      pausedAt: s.pausedAt ? new Date(s.pausedAt).toISOString() : null,
       guest: memberName ?? (guestLabel || `${ZONE_LABELS[s.zone].title}散客`),
     })),
     pending: pending.map(({ memberName, guestLabel, ...p }) => ({ ...p, guest: memberName ?? (guestLabel || `${ZONE_LABELS[p.zone].title}散客`) })),

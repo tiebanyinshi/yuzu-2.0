@@ -16,11 +16,12 @@ interface SetRow {
   activatedAt: string | null;
   activatedByName: string | null;
   retiredAt: string | null;
+  replaceDishes: boolean;
 }
 
 export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
-  audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version`;
+  audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version, name_en, category_en, image_id`;
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
@@ -59,12 +60,15 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
     active: Boolean(r.active),
     sourceRow: num(r.sourceRow),
     sortOrder: Number(r.sortOrder),
+    nameEn: String(r.nameEn ?? ''),
+    categoryEn: String(r.categoryEn ?? ''),
+    imageId: num(r.imageId),
   };
 }
 
 async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'active' | 'retired' }): Promise<SetRow[]> {
   return db<SetRow[]>`
-    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at
+    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at, s.replace_dishes
     FROM price_catalog_sets s JOIN staff c ON c.id = s.created_by LEFT JOIN staff a ON a.id = s.activated_by
     WHERE s.store_id = ${currentStoreId()}
       ${where.id !== undefined ? db`AND s.id = ${where.id}` : db``}
@@ -100,6 +104,7 @@ async function summaryOf(db: Db | Tx, s: SetRow): Promise<PriceCatalogSetSummary
     counts,
     total,
     notes: s.notes ?? {},
+    replaceDishes: Boolean(s.replaceDishes),
   };
 }
 
@@ -156,6 +161,9 @@ export const rowOf = (setId: number, e: PriceCatalogEntry) => ({
   active: e.active,
   source_row: e.sourceRow,
   sort_order: e.sortOrder,
+  name_en: e.nameEn ?? '',
+  category_en: e.categoryEn ?? '',
+  image_id: e.imageId ?? null,
 });
 
 /** 生效中的价目表，只含在用的条目（第四批：前台试算、开单取价）；还没有生效的一份时 set 为 null */

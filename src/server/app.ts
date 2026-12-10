@@ -190,6 +190,7 @@ import { registerFloorMapRoutes } from './modules/floormap';
 import { registerUsageRoutes } from './modules/usages';
 import { registerLeisureRoutes } from './modules/leisure';
 import { registerPoolRoutes } from './modules/pool';
+import { registerRoomTerminalRoutes } from './modules/room-terminal';
 import { registerBookingRoutes } from './modules/bookings';
 import { registerCountCardRoutes } from './modules/count-cards';
 import { registerMemberCardRoutes } from './modules/member-cards';
@@ -602,6 +603,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerUsageRoutes(app, deps);
   registerLeisureRoutes(app, deps);
   registerPoolRoutes(app, deps);
+  registerRoomTerminalRoutes(app, deps);
   registerBookingRoutes(app, deps);
   registerCountCardRoutes(app, deps);
   registerMemberCardRoutes(app, deps);

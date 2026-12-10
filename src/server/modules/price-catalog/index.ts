@@ -28,15 +28,29 @@ import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
 import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
+import type { Db, Tx } from '../../db';
+import { emenuImage, saveEmenuImage } from '../emenu';
 export { activePriceCatalog, backfillPriceItemCodes };
 
+/** 一份表最多多少张图（品牌部的零点总表 61 张） */
+const IMAGES_MAX = 500;
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
   xlsxBase64: z.string().min(1, '请选择 Excel 文件').max(6_000_000, '文件太大'),
   /** 只导这一张表（各模块单独的模板：门店 / 娱乐 / 房间 / 零点菜品 / 按摩及助浴）；不写是整份六张表 */
   sheet: z.enum(PRICE_SHEETS, '工作表不对').optional(),
+  /**
+   * 零点菜品的图：表格文件里的路径（xl/media/image13.jpeg）→ 上传后的图片编号。很大的表格在浏览器里先去掉图片本体再上传（xlsxBase64 里只剩表格），
+   * 图片逐张压缩上传（POST /api/admin/price-catalog/images），再按这里对回每一格；不写是还没上传（预览照样看，导入时表里有图的行报错）
+   */
+  images: z
+    .record(z.string().min(1).max(200), z.number().int().positive())
+    .refine((m) => Object.keys(m).length <= IMAGES_MAX, `图片最多 ${IMAGES_MAX} 张`)
+    .optional(),
 });
 const ImportInput = FileFields.extend({
+  /** 覆盖餐厅原有的菜：这份切换生效时，餐厅里没对上这份零点菜品的菜下架（只在导零点菜品、或整份导入时有意义） */
+  replaceDishes: z.boolean().default(false),
   /** 用户看过的那次预览的摘要：与这次读出来的不一样（换了文件）就不导 */
   previewDigest: z.string().regex(/^[0-9a-f]{64}$/, '请先预览，核对后再导入'),
   title: z.string().trim().max(60, '名称最多 60 个字').optional(),
@@ -46,7 +60,32 @@ const ImportInput = FileFields.extend({
 
 // ───────────────────────── 读文件 ─────────────────────────
 
-function previewOf(f: z.infer<typeof FileFields>): PriceImportPreview & { digest: string } {
+/**
+ * 零点菜品的图对回每一格：表里这一格有图（imageRef）就按「路径 → 图片编号」找上传好的那张；还没上传的，strict（导入、带了图片的预览）时报错——
+ * 有图的菜不能悄悄没图导进去，也不会拿别的格子的图顶上（只按这一格自己的路径对，不按先后）
+ */
+function attachImages(entries: PriceCatalogEntry[], issues: PriceImportPreview['issues'], images: Record<string, number> | undefined, strict: boolean, fileName: string): string[] {
+  const refs: string[] = [];
+  for (const e of entries) {
+    if (!e.imageRef) continue;
+    if (!refs.includes(e.imageRef)) refs.push(e.imageRef);
+    const id = images?.[e.imageRef];
+    e.imageId = id ?? null;
+    if (id === undefined && strict) {
+      issues.push({
+        file: fileName,
+        sheet: PRICE_SHEET_NAMES[e.sheet],
+        row: e.sourceRow,
+        field: '图片',
+        message: `「${e.name}」的图片还没有上传（${e.imageRef}），请重新选文件再预览`,
+        level: 'error',
+      });
+    }
+  }
+  return refs;
+}
+
+function previewOf(f: z.infer<typeof FileFields>, opts: { strict?: boolean } = {}): PriceImportPreview & { digest: string } {
   const buf = Buffer.from(f.xlsxBase64, 'base64');
   if (!/\.xlsx$/i.test(f.fileName)) throw unprocessable('IMPORT_FILE_INVALID', '只能导入 Excel（.xlsx）；老版本的 .xls 请另存为 .xlsx');
   let book;
@@ -58,6 +97,7 @@ function previewOf(f: z.infer<typeof FileFields>): PriceImportPreview & { digest
     if (error instanceof XlsxReadError || error instanceof PriceFileError) throw unprocessable('IMPORT_FILE_INVALID', error.message);
     throw error;
   }
+  const imageRefs = attachImages(parsed.entries, parsed.issues, f.images, opts.strict === true || f.images !== undefined, f.fileName);
   // 只导一张表：条数对照只列这一张（别的表照旧，不算差了几项）
   const all = priceCounts(parsed.entries);
   const counts = f.sheet ? all.counts.filter((c) => c.sheet === f.sheet) : all.counts;
@@ -75,6 +115,7 @@ function previewOf(f: z.infer<typeof FileFields>): PriceImportPreview & { digest
     total,
     notes: parsed.notes,
     ...(f.sheet ? { sheet: f.sheet } : {}),
+    ...(imageRefs.length ? { imageRefs } : {}),
   };
   const digest = createHash('sha256')
     .update(JSON.stringify({ sheet: f.sheet ?? null, entries: parsed.entries, notes: parsed.notes }))
@@ -84,11 +125,28 @@ function previewOf(f: z.infer<typeof FileFields>): PriceImportPreview & { digest
 
 // ───────────────────────── 导入成草稿 ─────────────────────────
 
+/** 带过来的图片编号都要在图片表里（不存在的拒绝，不等到写条目时撞外键） */
+async function assertImages(db: Db | Tx, entries: PriceCatalogEntry[]): Promise<void> {
+  const ids = [...new Set(entries.map((e) => e.imageId).filter((v): v is number => typeof v === 'number'))];
+  if (!ids.length) return;
+  const found = new Set((await db<{ id: number }[]>`SELECT id FROM emenu_images WHERE id IN ${db(ids)}`).map((r) => Number(r.id)));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) throw unprocessable('IMAGE_MISSING', `有 ${missing.length} 张图片在系统里找不到（编号 ${missing.slice(0, 5).join('、')}），请重新选文件再预览`);
+}
+
+export async function previewPriceCatalog(deps: Deps, raw: unknown): Promise<PriceImportPreview & { digest: string }> {
+  const p = previewOf(parse(FileFields, raw));
+  await assertImages(deps.sql, p.entries);
+  return p;
+}
+
 export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContext): Promise<PriceCatalogSet> {
   const f = parse(ImportInput, raw);
-  const p = previewOf(f);
+  const p = previewOf(f, { strict: true });
   if (p.digest !== f.previewDigest) throw unprocessable('IMPORT_STALE', '这份文件与预览时的不一样，请重新预览、核对后再导入');
   if (p.errorCount > 0) throw unprocessable('IMPORT_INVALID', `有 ${p.errorCount} 处问题，整份没有导入；请按预览里写的工作表、行号改好再导`);
+  if (f.replaceDishes && f.sheet && f.sheet !== 'dish') throw unprocessable('IMPORT_INVALID', '「覆盖餐厅原有的菜」只在导零点菜品时用');
+  await assertImages(deps.sql, p.entries);
   const id = await deps.sql.begin(async (tx) => {
     // 同一个操作编号排队；已经做过的返回第一次的那份草稿（草稿后来被替换或放弃的拒绝，不再替换别人新导的）
     await lockOpKey(tx, f.opKey);
@@ -125,12 +183,12 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
     const title = (f.title || (f.sheet ? `${baseTitle.replace(/（导入[^）]*）$/, '') || '价目表'}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)).slice(0, 60);
     const [set] = await tx<{ id: number }[]>`
-      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by)
-      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json({ ...keptNotes, ...p.notes })}, ${ctx.actor.id}) RETURNING id`;
+      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes)
+      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json({ ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
-    // 项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
-    const coded = await assignItemCodes(tx, [...kept, ...p.entries], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
+    // 只用来对图的路径不进库。项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
+    const coded = await assignItemCodes(tx, [...kept, ...p.entries.map(({ imageRef: _ref, ...e }) => e)], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
     const rows = coded.entries;
     for (let i = 0; i < rows.length; i += 100) {
       await tx`INSERT INTO price_catalog_entries ${tx(rows.slice(i, i + 100).map((e) => rowOf(setId, e)) as never[])}`;
@@ -149,6 +207,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
         ...(f.sheet ? { sheet: f.sheet } : {}),
         replacedDraft: old ? Number(old.id) : null,
         newItemCodes: coded.created.length,
+        ...(f.replaceDishes ? { replaceDishes: true } : {}),
+        images: p.entries.filter((e) => e.imageId).length,
       },
       ip: ctx.ip,
     });
@@ -212,7 +272,18 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     attachment(reply, sheet ? `${PRICE_SHEET_NAMES[sheet]}.xlsx` : `${set.title}（导入格式）.xlsx`, XLSX);
     return reply.send(buildWorkbook(sheet ? [{ ...priceSheet(sheet, set.entries, name), active: true }] : priceSheets(set.entries, name, set.notes)));
   });
-  app.post('/api/admin/price-catalog/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewOf(parse(FileFields, req.body)));
+  app.post('/api/admin/price-catalog/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewPriceCatalog(deps, req.body));
+  // 零点菜品的图：页面从表格里取出一张、压缩好再传（与电子菜单、菜品管理同一张图片表，按内容去重）；预览、条目里按编号看
+  app.post('/api/admin/price-catalog/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => {
+    const img = await saveEmenuImage(deps.sql, deps.config, req.body, req.actor);
+    reply.code(201);
+    return { id: img.id };
+  });
+  app.get('/api/admin/price-catalog/images/:id', { preHandler: manage }, async (req, reply) => {
+    const img = await emenuImage(deps.sql, deps.config, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id, req.actor.id);
+    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
+    return reply.send(img.data);
+  });
   app.post('/api/admin/price-catalog/import', { preHandler: manage, bodyLimit }, async (req, reply) => {
     const set = await importPriceCatalog(deps, req.body, ctxOf(req));
     reply.code(201);
