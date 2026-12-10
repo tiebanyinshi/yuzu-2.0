@@ -57,6 +57,26 @@ describe('合并前核对', () => {
     expect(m.ciVerdict([run("CI 结论（${{ needs.plan.outputs.mode == 'full' && '全量' }}）", 'completed', 'success')])).toBeNull();
   });
 
+  it('上车（交给合并列车）：不看落不落后；草稿、CI 没过、改到工作流文件、别的仓库的分支不能上', () => {
+    const here = { repo: { full_name: 'tiebanyinshi/yuzu-2.0' } };
+    const mine = pr({ head: { sha: 'a', ...here }, base: { ref: 'main', ...here } });
+    expect(m.queueBlockers({ pr: mine, checkRuns: green, files: ['src/a.ts', '.github/actions/npm-ci/action.yml'] })).toEqual([]);
+    expect(m.queueBlockers({ pr: pr({ draft: true }), checkRuns: green }).join()).toContain('草稿');
+    expect(m.queueBlockers({ pr: mine, checkRuns: [run('CI 结论（全量）', 'completed', 'failure')] }).join()).toContain('failure');
+    expect(m.queueBlockers({ pr: mine, checkRuns: [run('CI 结论（草稿快检）', 'completed', 'success')] }).join()).toContain('没有非草稿');
+    expect(m.queueBlockers({ pr: mine, checkRuns: green, files: ['.github/workflows/ci.yml'] }).join()).toContain('--direct');
+    expect(m.queueBlockers({ pr: pr({ head: { sha: 'a', repo: { full_name: 'someone/fork' } }, base: { ref: 'main', ...here } }), checkRuns: green }).join()).toContain('不在本仓库');
+  });
+
+  it('方式：写了 --queue / --direct / --off 照写的来，不写看 TRAIN_DEFAULT；写两个报错', () => {
+    expect(m.mergeMode(['383', '--queue'], false)).toBe('queue');
+    expect(m.mergeMode(['383', '--direct'], true)).toBe('direct');
+    expect(m.mergeMode(['383', '--off'], true)).toBe('off');
+    expect(m.mergeMode(['383'], false)).toBe('direct');
+    expect(m.mergeMode(['383', '--dry'], true)).toBe('queue');
+    expect(() => m.mergeMode(['383', '--queue', '--direct'])).toThrow('只能写一个');
+  });
+
   it('同一提交上跑过几轮：看最后开始的那一轮', () => {
     const runs = [run('CI 结论（按改动挑选）', 'completed', 'success', '2026-12-10T05:00:00Z'), run('CI 结论（按改动挑选）', 'completed', 'failure', '2026-12-10T06:00:00Z')];
     expect(m.ciVerdict(runs).conclusion).toBe('failure');

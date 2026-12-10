@@ -155,7 +155,14 @@ export const FRONT_LINE_TITLE = '【前端线】';
 
 /** 前端线自己的目录与文件：三页的页面与部件、自己的文档、用例 */
 const FRONT_FREE_DIRS = ['src/client/features/frontline/'];
-const FRONT_FREE_PATTERNS = [/^docs\/FRONTLINE[^/]*\.md$/, /^docs\/HANDOFF_FRONTLINE[^/]*\.md$/, /^tests\/frontline-[^/]+\.test\.ts$/, /^e2e\/frontline-[^/]+\.spec\.ts$/];
+// changelog.d/<PR 号>.md：这个 PR 自己的变更记录碎片（2026-12-10，代替在 CHANGELOG.md 顶上加一段；说明那一份 README.md 不算）
+const FRONT_FREE_PATTERNS = [
+  /^docs\/FRONTLINE[^/]*\.md$/,
+  /^docs\/HANDOFF_FRONTLINE[^/]*\.md$/,
+  /^tests\/frontline-[^/]+\.test\.ts$/,
+  /^e2e\/frontline-[^/]+\.spec\.ts$/,
+  /^changelog\.d\/\d+[^/]*\.md$/,
+];
 /** 前端线的登记处：路由、侧栏、点单页签与扫码付的挂接，版本号与变更记录，排期与待确认；只加挂接的几行，主线复核 */
 export const FRONT_REGISTRY = new Map([
   ['src/client/App.tsx', '页面路由'],

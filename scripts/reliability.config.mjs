@@ -413,13 +413,14 @@ export const RELIABILITY = [
       'scripts/reliability*.mjs',
       'scripts/scorecard.mjs',
       'scripts/review-*.mjs',
+      'scripts/merge-pr.mjs',
       'playwright*.config.ts',
       'vitest*.config.ts',
     ],
     except: ['.github/pull_request_template.md'],
     check:
-      '只许把规则加严或补全，不许为了快把高风险的挪出去；汇总 job 的检查名不变，「一项不少、没有失败、没有重试后才通过」的核对不削弱；几条通道同时迁移要 `max_locks_per_transaction` 512；装浏览器按 Playwright 的清单核对系统库与中文字体（只看打不打得开会漏字体）；工作流里从 PR 读到的值不直接拼进命令。规则脚本的用例跟着改。',
-    source: 'docs/TESTING.md 第 6.7、7.6 节（#123 三轮 CI 踩到的三件事、#166 锁表）；docs/VERIFICATION.md 第 5 节',
+      '只许把规则加严或补全，不许为了快把高风险的挪出去；汇总 job 的检查名不变，「一项不少、没有失败、没有重试后才通过」的核对不削弱；几条通道同时迁移要 `max_locks_per_transaction` 512；装浏览器按 Playwright 的清单核对系统库与中文字体（只看打不打得开会漏字体）；工作流里从 PR 读到的值不直接拼进命令；合并列车（能写仓库的工作流）只跑 `main` 上的脚本、不执行 PR 的代码，`main` 只快进不强推，候选提交全量通过才到站。规则脚本的用例跟着改。',
+    source: 'docs/TESTING.md 第 6.7、7.6 节（#123 三轮 CI 踩到的三件事、#166 锁表）；docs/VERIFICATION.md 第 5 节；docs/MERGE_FLOW.md 第 3.2 节',
   },
   {
     id: 'R32',
