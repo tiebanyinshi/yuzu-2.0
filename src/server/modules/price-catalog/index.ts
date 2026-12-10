@@ -30,6 +30,8 @@ import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, r
 import type { Db, Tx } from '../../db';
 import { emenuImage, saveEmenuImage } from '../emenu';
 export { activePriceCatalog };
+// 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
+export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;

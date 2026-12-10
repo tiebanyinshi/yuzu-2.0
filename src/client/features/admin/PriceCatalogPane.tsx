@@ -783,7 +783,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
         (target === 'all'
           ? `已存成草稿「${set.title}」：${set.total.actual} 项。核对下面的条数与价格，确认后再切换生效。`
           : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`) +
-          (replace.replaceDishes ? '切换生效时，餐厅里没对上这份零点菜品的菜会下架（不删）。' : ''),
+          (replace.replaceDishes ? '切换生效时，餐厅里没对上这份零点菜品的菜会下架（不删）。生效后到「电子菜单 → 菜品图文」点「按价目表覆盖」，电子菜单的菜名、英文、图片就一道道照这份表换。' : ''),
       );
       setPreview(null);
       setFile(null);
@@ -884,7 +884,10 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
           <input type="checkbox" className="mt-0.5 size-4" checked={replaceDishes} disabled={busy !== null} onChange={(e) => setReplaceDishes(e.target.checked)} />
           <span>
             <span className="font-bold">覆盖餐厅原有的菜</span> <Badge tone="ember">待确认</Badge>
-            <span className="block text-ink-3">切换生效时，餐厅里（不含酒水）没对上这份零点菜品的菜一律下架，不删；已开的单照旧。表格里的图片、英文名、单位写到菜品与电子菜单。</span>
+            <span className="block text-ink-3">
+              切换生效时，餐厅里（不含酒水）没对上这份零点菜品的菜一律下架，不删；已开的单照旧。表格里的图片、英文名、单位照表写到菜品（表里没有的清掉）；电子菜单生效后到「电子菜单 →
+              菜品图文」点「按价目表覆盖」。
+            </span>
           </span>
         </label>
       )}
