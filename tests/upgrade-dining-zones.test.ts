@@ -9,6 +9,9 @@ import { migrate } from '../src/server/migrate';
 import { schemaWhere, TEST_DB } from './helpers';
 
 const MINE = '924_dining_zones.sql';
+// 建在分区表上的后续迁移（第 3a 批，外键指向 dining_zones）：不能先于 924 执行，旧库里也不放，升级时跟在 924 后面一起补
+const AFTER_MINE = ['925_menu_category_rules.sql', '926_menu_category_rules_validate.sql'];
+const oldSchema = (f: string) => f !== MINE && !AFTER_MINE.includes(f);
 let sql: Sql;
 
 beforeAll(() => {
@@ -22,7 +25,7 @@ const zonesOf = async (store: number) => sql<{ name: string; active: boolean; bu
 
 describe('迁移 924：分区列表与自助开关', () => {
   it('四个分区在前，别的区名跟在后面；自助开关照电子菜单原来勾的；原来的数据不动', async () => {
-    await schemaWhere(sql, (f) => f !== MINE);
+    await schemaWhere(sql, oldSchema);
     const [entity] = await sql<{ id: number }[]>`SELECT id FROM legal_entities ORDER BY id LIMIT 1`;
     const [s2] = await sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('ZB2', '二店', ${entity!.id}) RETURNING id`;
     const [s3] = await sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('ZB3', '三店', ${entity!.id}) RETURNING id`;
@@ -41,7 +44,7 @@ describe('迁移 924：分区列表与自助开关', () => {
     await sql`INSERT INTO store_settings (store_id, key, value) VALUES (${s2!.id}, 'emenu_rules', ${sql.json({ buffetEnabled: false, buffetAreas: ['二楼'] })})`;
     const tablesBefore = await sql`SELECT store_id, name, area FROM dining_tables ORDER BY id`;
 
-    expect(await migrate(sql)).toEqual([MINE]);
+    expect(await migrate(sql)).toEqual([MINE, ...AFTER_MINE]);
 
     const four = ['散桌', '景观包厢', '休闲水吧区', '休息果吧区'].map((name) => ({ name, active: true, buffet: false }));
     expect(await zonesOf(1)).toEqual([
@@ -63,9 +66,9 @@ describe('迁移 924：分区列表与自助开关', () => {
   });
 
   it('电子菜单设置从没存过（按原来的默认：开着、一个区都没勾）：一个自助区都不开', async () => {
-    await schemaWhere(sql, (f) => f !== MINE);
+    await schemaWhere(sql, oldSchema);
     await sql`INSERT INTO dining_tables (name, area, seats) VALUES ('A1', '散桌', 4)`;
-    expect(await migrate(sql)).toEqual([MINE]);
+    expect(await migrate(sql)).toEqual([MINE, ...AFTER_MINE]);
     expect((await zonesOf(1)).filter((z) => z.buffet)).toEqual([]);
     expect((await zonesOf(1)).map((z) => z.name)).toEqual(['散桌', '景观包厢', '休闲水吧区', '休息果吧区']);
   });
