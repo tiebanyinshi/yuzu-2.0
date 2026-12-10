@@ -57,6 +57,7 @@ import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } 
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
 import { activeBuffetAreas, assertBuffetDishes, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
+import { assertZoneOpen, ensureZone, zoneOrder } from './dining-zones';
 
 // ───────────────────────── 后台：桌台 ─────────────────────────
 
@@ -85,6 +86,8 @@ export async function tablesAdmin(db: Db): Promise<TablesAdmin> {
 async function saveTable(deps: Deps, id: number | null, raw: unknown, ctx: OpContext) {
   const t = parse(TableInput, raw);
   await deps.sql.begin(async (tx) => {
+    // 菜单配置第 2 批：区名不在分区列表里的补进列表（先取分区的锁，再锁桌台；与分区改名同一个先后）
+    await ensureZone(tx, t.area, ctx.actor.id);
     // 8.2.4：挂的房型要是这家店的、在用的（原来就挂着的停用房型照留）
     if (t.roomTypeId) await assertRoomTypeUsable(tx, t.roomTypeId, id);
     const [dup] = await tx<{ id: number }[]>`
@@ -159,6 +162,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
     serverTime: now.toISOString(),
     businessDate: await businessDate(db as Tx, deps, now),
     buffetAreas: await activeBuffetAreas(db),
+    zones: await zoneOrder(db),
     tables: rows.map(({ sessionId, ...t }) => ({
       ...t,
       maintenanceUntil: t.maintenanceUntil ? new Date(t.maintenanceUntil).toISOString() : null,
@@ -345,6 +349,7 @@ export async function lockTableForOpen(tx: Tx, tableId: number): Promise<TableFo
 
 /**
  * 开一次台（桌台已锁、核对过能开）：建账单与开台；桌在自助餐区的是自助桌（餐厅第 3 批，ZB24）。
+ * 菜单配置第 2 批：桌所在的分区停用了的拒绝（点单页开台、拼台、平板只填桌号自动开台都走这里；只读，不锁分区）。
  * 不写操作编号、不写审计：点单页的开台（table_open）与平板只填桌号时自动开台（随那一单的 table_post）各写各的
  */
 export async function openSessionTx(
@@ -354,6 +359,7 @@ export async function openSessionTx(
   input: { guests: number; guestLabel: string; memberId?: number; share?: true; openKey: string },
   ctx: { actor: { id: number }; at: Date },
 ): Promise<{ id: number; sessionNo: string; kind: SessionKind; date: string }> {
+  await assertZoneOpen(tx, t, '开台');
   const kind = await sessionKindFor(tx, t.area);
   const date = await businessDate(tx, deps, ctx.at);
   const billNo = await nextDocNo(tx, 'bill', 'ZD', date);
@@ -418,6 +424,8 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
     if (s.tableId !== peek.tableId) throw conflict('SESSION_CHANGED', '这桌刚刚被其他终端转台了，请刷新后重试');
     if (!to.active) throw conflict('TABLE_INACTIVE', `桌台「${to.name}」已停用，请换一张桌`);
     assertTableUsable(to, '换台');
+    // 菜单配置第 2 批：停用的分区里的桌不能换过去（只读，不锁分区）
+    await assertZoneOpen(tx, to, '换台');
     // 餐厅第 3 批（ZB24）：自助桌只换到自助餐区、收费台只换到收费区
     await assertSameKindTable(tx, s.kind, to);
     const [busy] = await tx<{ sessionNo: string }[]>`SELECT session_no FROM table_sessions WHERE table_id = ${to.id} AND status = 'open' AND parked_at IS NULL`;

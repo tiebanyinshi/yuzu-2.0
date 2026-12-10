@@ -106,6 +106,7 @@ describe('后台「餐饮」', () => {
       'dining_rules.enabled',
       'dining_rules.trackServed',
       'dining_rules.warnMinutes',
+      'dining_zones.buffet', // 菜单配置第 2 批：自助餐区挪到「餐饮设置 → 分区」，规则总表跟着进餐饮一组
       'mp_food_max_quantity',
       'mp_food_max_total_cents',
     ]); // 8.0.7：扫码点餐的上限（N1）可调

@@ -48,12 +48,7 @@ export interface EmenuRules {
    * 分类勾了在哪几段供应的，只在那几段显示（没勾的是全天）。
    */
   periods: EmenuPeriod[];
-  /**
-   * 自助餐（餐厅第 3 批，ZB18/ZB19）：全店一个开关（默认开），勾哪几个桌台区域是自助餐区（默认一个都没勾，什么都不变）。
-   * 自助餐区的桌开台就是自助桌：平板上只填桌号也能下单、餐厅的菜不收钱、吃完清台不经收银
-   */
-  buffetEnabled: boolean;
-  buffetAreas: string[];
+  // 自助餐（餐厅第 3 批的全店开关与勾的区域）菜单配置第 2 批起是分区上的开关（MC10，DiningZone.buffet），不再存在这里
 }
 
 export type EmenuTextSize = 'large' | 'design';
@@ -86,7 +81,7 @@ export const DEFAULT_EMENU_PERIODS: readonly EmenuPeriod[] = [
  * 平板点餐的经营项（菜单配置第 1 批，店主 2026-12-10 MC23，docs/MENU_CONFIG.md 第 4.1 节）：在后台「餐饮 → 餐饮设置」里改，要「餐饮设置」权限；
  * 电子菜单里只留设计师用的（起始页、版面、中英、动效、字号、时段……）。只有「电子菜单」权限的人改到这几项服务端拒绝
  */
-export const EMENU_OPS_RULES = ['enabled', 'requirePin', 'buffetEnabled', 'buffetAreas', 'avoidOptions', 'serveOptions'] as const satisfies readonly (keyof EmenuRules)[];
+export const EMENU_OPS_RULES = ['enabled', 'requirePin', 'avoidOptions', 'serveOptions'] as const satisfies readonly (keyof EmenuRules)[];
 export type EmenuOpsRules = Pick<EmenuRules, (typeof EMENU_OPS_RULES)[number]>;
 
 /** 后台「餐饮设置 → 平板点餐」读的那一份（不带菜单、版面） */
@@ -97,8 +92,6 @@ export interface DiningTabletAdmin {
   rulesUpdatedAt: string | null;
   rulesUpdatedBy: string | null;
   diningEnabled: boolean;
-  /** 桌台（勾自助餐区用） */
-  tables: { name: string; area: string }[];
   tabletAccounts: number;
   pinHolders: number;
 }
@@ -119,12 +112,7 @@ export const DEFAULT_EMENU_RULES: EmenuRules = {
   requirePin: false,
   textSize: 'large',
   periods: DEFAULT_EMENU_PERIODS.map((p) => ({ ...p })),
-  buffetEnabled: true,
-  buffetAreas: [],
 };
-
-/** 自助餐区最多勾几个 */
-export const EMENU_MAX_BUFFET_AREAS = 20;
 
 /** 点单密码：6 位数字（设计稿「密码 ******」） */
 export const EMENU_PIN_LENGTH = 6;

@@ -6,7 +6,7 @@
 // 存传菜方案——操作编号（咨询锁）→ 这家店的方案一行（没有先插入，再 FOR UPDATE）→ 删了重插传菜口、区域打印机。
 
 import { z } from 'zod';
-import { TABLE_ZONES, type KitchenPassConfig } from '@shared/dining';
+import type { KitchenPassConfig } from '@shared/dining';
 import { KITCHEN_AREA_OTHER, KITCHEN_AREA_OTHER_LABEL, KITCHEN_PASS_MODE_LABELS, KITCHEN_PASS_MODES, type KitchenPassMode } from '@shared/kitchen-print';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
@@ -48,14 +48,17 @@ export async function lockStationForParent(tx: Tx, id: number | null, parentId: 
 /** 后台「档口与出品」：这家店的传菜方案与各自配的打印机 */
 export async function kitchenPassConfig(db: Db): Promise<KitchenPassConfig> {
   const store = currentStoreId();
-  const [[setting], passPrinters, areaPrinters, tableAreas] = await Promise.all([
+  const [[setting], passPrinters, areaPrinters, tableAreas, zones0] = await Promise.all([
     db<{ mode: KitchenPassMode; version: number; updatedAt: Date; updatedBy: string }[]>`
       SELECT ps.mode, ps.version, ps.updated_at, st.display_name AS updated_by FROM kitchen_pass_settings ps JOIN staff st ON st.id = ps.updated_by WHERE ps.store_id = ${store}`,
     db<{ stationId: number; deviceId: number }[]>`SELECT station_id, device_id FROM kitchen_pass_printers WHERE store_id = ${store} ORDER BY station_id`,
     db<{ area: string; deviceId: number }[]>`SELECT area, device_id FROM kitchen_area_printers WHERE store_id = ${store} ORDER BY area`,
     db<{ area: string }[]>`SELECT DISTINCT area FROM dining_tables WHERE store_id = ${store} AND active AND area <> '' ORDER BY area`,
+    // 菜单配置第 2 批：分区列表（后台排的顺序；停用的不列，除非配过打印机）
+    db<{ name: string; active: boolean }[]>`SELECT name, active FROM dining_zones WHERE store_id = ${store} ORDER BY sort_order, id`,
   ]);
-  const zones: string[] = [...TABLE_ZONES];
+  const printerAreas = new Set(areaPrinters.map((r) => r.area));
+  const zones: string[] = zones0.filter((z) => z.active || printerAreas.has(z.name)).map((z) => z.name);
   for (const a of [...tableAreas.map((r) => r.area), ...areaPrinters.map((r) => r.area)]) if (a !== KITCHEN_AREA_OTHER && !zones.includes(a)) zones.push(a);
   return {
     mode: setting?.mode ?? 'none',

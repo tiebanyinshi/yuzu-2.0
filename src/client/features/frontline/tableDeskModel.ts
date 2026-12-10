@@ -63,11 +63,14 @@ export interface Zone {
   label: string;
   tables: Tile[];
 }
-/** 分区：柚子的四个分区（有桌的）在前，别的区域按名字跟在后面（没写区域的叫「未分区」） */
-export function zonesOf(tables: readonly Tile[]): Zone[] {
-  const list: Zone[] = TABLE_ZONES.map((z) => ({ key: z, label: z, tables: tables.filter((t) => t.area === z) })).filter((z) => z.tables.length > 0);
+/**
+ * 分区：按「餐饮设置 → 分区」的顺序（有桌的）在前，别的区域按出现的先后跟在后面（没写区域的叫「未分区」）。
+ * order 是桌台页接口带的分区顺序（菜单配置第 2 批）；没带时照柚子默认的四个分区排
+ */
+export function zonesOf(tables: readonly Tile[], order: readonly string[] = TABLE_ZONES): Zone[] {
+  const list: Zone[] = order.map((z) => ({ key: z, label: z, tables: tables.filter((t) => t.area === z) })).filter((z) => z.tables.length > 0);
   const others = new Map<string, Tile[]>();
-  for (const t of tables) if (!(TABLE_ZONES as readonly string[]).includes(t.area)) others.set(t.area, [...(others.get(t.area) ?? []), t]);
+  for (const t of tables) if (!order.includes(t.area)) others.set(t.area, [...(others.get(t.area) ?? []), t]);
   for (const [area, list2] of others) list.push({ key: area || '-', label: area || '未分区', tables: list2 });
   return list;
 }

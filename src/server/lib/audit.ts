@@ -233,6 +233,9 @@ export type AuditAction =
   | 'items_slot_updated'
   | 'dish_limit_set'
   | 'dining_table_saved'
+  // 菜单配置第 2 批：分区（增改、停用、自助开关、排序、删除）
+  | 'dining_zone_saved'
+  | 'dining_zone_deleted'
   | 'table_open'
   | 'table_update'
   | 'table_move'

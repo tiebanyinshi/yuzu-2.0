@@ -218,6 +218,7 @@ import { registerCustomerRoutes } from './modules/customer/routes';
 import { registerPatrolAdminRoutes } from './modules/patrol/routes';
 import { registerTablesV8115Routes } from './modules/tables-v8115';
 import { registerBuffetTableRoutes } from './modules/buffet-tables';
+import { registerDiningZoneRoutes } from './modules/dining-zones';
 import { registerRoomCloseRoutes } from './modules/room-close';
 import { registerDishRoutes } from './modules/dishes';
 import { registerDishCostRoutes } from './modules/dish-cost';
@@ -638,6 +639,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   // 8.1.15 块 B（docs/DINING_V8115.md）：桌台动作——清台、维修、恢复、并台、拆台、桌台历史
   registerTablesV8115Routes(app, deps);
   registerBuffetTableRoutes(app, deps);
+  // 菜单配置第 2 批：分区列表与自助开关
+  registerDiningZoneRoutes(app, deps);
   registerRoomCloseRoutes(app, deps);
   // 菜品管理（8.1.15，docs/DISHES_V8115.md）：菜品表、新增 / 编辑、上下架、改价与改价记录、Excel 导出与导入
   registerDishRoutes(app, deps);

@@ -18,7 +18,6 @@ import {
   MAX_TABLE_AREA,
   MAX_TABLE_NAME,
   OWNER_ONLY_DINING_RULES,
-  TABLE_ZONES,
   type DiningAdmin,
   type DiningRules,
   type DiningTable,
@@ -47,6 +46,7 @@ import { roomTypeText, RoomTypesCard } from './RoomTypesCard';
 import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
 import { MealPeriodsEditor, mealPeriodsProblem } from './MealPeriodsEditor';
 import { BuffetTraysCard } from './BuffetTraysCard';
+import { useDiningZones, ZonesCard } from './ZonesCard';
 import { PrepItemsCard } from './PrepItemsCard';
 import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
 
@@ -77,6 +77,7 @@ export function DiningSection() {
       {has('settings') && (
         <SubPane tab="settings" className="space-y-5">
           <RulesCard />
+          <ZonesCard />
           <StationsCard />
           <KitchenPassSection />
           <GroupStationsSection />
@@ -368,7 +369,7 @@ function RulesCard() {
           />,
           true,
         )}
-        <MealPeriodsEditor value={draft.mealPeriods} onChange={(mealPeriods) => set({ mealPeriods })} editable={full} />
+        <MealPeriodsEditor value={draft.mealPeriods} saved={admin.data.rules.mealPeriods} onChange={(mealPeriods) => set({ mealPeriods })} timesEditable={editable} pricesEditable={full} />
         <OutletGroupsEditor value={draft.outletGroups} onChange={(outletGroups) => set({ outletGroups })} editable={editable} items={admin.data.items} saved={admin.data.rules.outletGroups} />
         {row(
           '小额退菜上限',
@@ -415,8 +416,8 @@ function RulesCard() {
               variant="ghost"
               disabled={busy}
               onClick={() => {
-                // 小分类不跟着恢复（还有菜在用的改不回去），在上面单独改；只有「餐饮设置」的人恢复时，和钱有关的几项照旧
-                const kept = full ? {} : Object.fromEntries(OWNER_ONLY_DINING_RULES.map((k) => [k, draft[k]]));
+                // 小分类不跟着恢复（还有菜在用的改不回去），在上面单独改；只有「餐饮设置」的人恢复时，和钱有关的几项照旧（餐段带着餐费，也照旧）
+                const kept = full ? {} : { ...Object.fromEntries(OWNER_ONLY_DINING_RULES.map((k) => [k, draft[k]])), mealPeriods: draft.mealPeriods };
                 setDraft({ ...DEFAULT_DINING_RULES, enabled: draft.enabled, outletGroups: draft.outletGroups, groupStations: draft.groupStations, ...kept });
                 setFreeText(null);
               }}
@@ -752,12 +753,14 @@ function TableDialog({ target, roomTypes, onClose }: { target: DiningTable | 'ne
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<typeof target>(null);
-  if (target !== opened) {
+  // 菜单配置第 2 批：分区从「餐饮设置 → 分区」来（停用的不给选新桌；这张桌原来的照列出来）
+  const zones = useDiningZones(!!target).data?.zones;
+  if (target !== opened && (target === null || zones)) {
     setOpened(target);
     const t = target && target !== 'new' ? target : null;
     setName(t?.name ?? '');
-    // 新桌默认「散桌」（8.1.7，CF5）
-    setArea(t ? t.area : TABLE_ZONES[0]);
+    // 新桌默认排第一的分区（8.1.7，CF5；第 2 批起按分区列表）
+    setArea(t ? t.area : (zones?.find((z) => z.active)?.name ?? ''));
     setSeats(String(t?.seats ?? 4));
     setSortOrder(String(t?.sortOrder ?? 0));
     setActive(t?.active ?? true);
@@ -821,15 +824,19 @@ function TableDialog({ target, roomTypes, onClose }: { target: DiningTable | 'ne
         <Field label="桌号" htmlFor="table-name" hint={`最多 ${MAX_TABLE_NAME} 字，例如 A1、包间 1`}>
           <Input id="table-name" value={name} maxLength={MAX_TABLE_NAME} onChange={(e) => setName(e.target.value)} data-autofocus data-testid="dining-table-name" />
         </Field>
-        <Field label="分区" htmlFor="table-area" hint="桌台页上面一排分区卡片，点一个只看这个区的桌（8.1.7）">
+        <Field label="分区" htmlFor="table-area" hint="分区在「餐饮设置 → 分区」里加、改名、排序、开自助餐">
           <Select id="table-area" value={area} onChange={(e) => setArea(e.target.value)} data-testid="dining-table-area">
-            {TABLE_ZONES.map((z) => (
-              <option key={z} value={z}>
-                {z}
-              </option>
-            ))}
-            {/* 原来写了别的区域的桌：照旧能留着，改了以后就不再出现（CF5） */}
-            {opened && opened !== 'new' && opened.area && !(TABLE_ZONES as readonly string[]).includes(opened.area) && <option value={opened.area}>{opened.area}（原区域）</option>}
+            {(zones ?? [])
+              .filter((z) => z.active || (opened && opened !== 'new' && opened.area === z.name))
+              .map((z) => (
+                <option key={z.id} value={z.name}>
+                  {z.name}
+                  {z.active ? '' : '（已停用）'}
+                  {z.buffet ? ' · 自助餐' : ''}
+                </option>
+              ))}
+            {/* 区名不在分区列表里的老桌：照旧能留着，改了以后就不再出现（CF5） */}
+            {opened && opened !== 'new' && opened.area && !(zones ?? []).some((z) => z.name === opened.area) && <option value={opened.area}>{opened.area}（原区域）</option>}
             <option value="">不分区</option>
           </Select>
         </Field>

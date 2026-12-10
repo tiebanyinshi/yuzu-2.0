@@ -79,15 +79,20 @@ export const MAX_DINING_GROUPS = 12;
  * 餐饮规则里和钱有关、照旧只有「修改经营规则设置」能改的几项（菜单配置第 1 批，店主 2026-12-10 MC24，docs/MENU_CONFIG.md 第 4.1 节）。
  * 只有「餐饮设置」的人改别的项照常，改到这几项服务端拒绝；页面上这几项对他们只读
  */
-export const OWNER_ONLY_DINING_RULES = [
-  'enabled',
-  'voidFreeCents',
-  'serviceFeeBp',
-  'serviceFeeScope',
-  'returnWindowMinutes',
-  'firstCupFree',
-  'mealPeriods',
-] as const satisfies readonly (keyof DiningRules)[];
+export const OWNER_ONLY_DINING_RULES = ['enabled', 'voidFreeCents', 'serviceFeeBp', 'serviceFeeScope', 'returnWindowMinutes', 'firstCupFree'] as const satisfies readonly (keyof DiningRules)[];
+
+/**
+ * 餐段（菜单配置第 2 批，MC9、MC24）：起止时间归「餐饮设置」，每段的餐费与「单独卖」照旧只有「修改经营规则设置」能改。
+ * 两份餐段的餐费或单独卖不一样时返回不一样的那几段（按 key 对，顺序不论）
+ */
+export function mealPriceChanges(before: readonly import('./dining-meals').MealPeriod[], after: readonly import('./dining-meals').MealPeriod[]): import('./dining-meals').MealPeriodKey[] {
+  const keys = new Set([...before, ...after].map((p) => p.key));
+  return [...keys].filter((k) => {
+    const a = before.find((p) => p.key === k);
+    const b = after.find((p) => p.key === k);
+    return !a || !b || a.price !== b.price || (a.sellAlone ?? true) !== (b.sellAlone ?? true);
+  });
+}
 
 export const DEFAULT_DINING_RULES: DiningRules = {
   // 8.0.20：功能开关都默认开（店主 2026-11-14，docs/PENDING_DECISIONS.md KG1–KG4）；要关在设置页关
@@ -504,7 +509,7 @@ export interface KitchenPassConfig {
   passPrinters: { stationId: number; deviceId: number }[];
   /** 方案「区域」：各区域配哪台（area 为空串是「其他」） */
   areaPrinters: { area: string; deviceId: number }[];
-  /** 可以配的区域：四个分区，加上本店桌台还在用的别的区域（「其他」另列） */
+  /** 可以配的区域：「餐饮设置 → 分区」里开着的分区（按排序；停用了但配过打印机的也列出来），加上本店桌台、打印机还在用的别的区名（「其他」另列） */
   areas: string[];
   /** 每存一次加 1：存的时候带上，对不上（别人先存了）拒绝 */
   version: number;
@@ -527,6 +532,36 @@ export const MAX_TABLE_AREA = 12;
  * 原来写了别的区域的照旧（桌台页排在「其他区域」），接口照旧接受 12 个字以内的任何区域
  */
 export const TABLE_ZONES = ['散桌', '景观包厢', '休闲水吧区', '休息果吧区'] as const;
+
+/**
+ * 菜单配置第 2 批（店主 2026-12-10 MC10、MC12，docs/MENU_CONFIG.md 第 3.6 节）：分区列表在后台「餐饮设置 → 分区」里
+ * 加、改名、排序、停用；每个分区一个「自助餐」开关。升级时原来写死的四个（TABLE_ZONES）、桌台在用的别的区名、
+ * 电子菜单里勾过的自助餐区都搬进来（迁移 924）。桌台照旧把分区名存在自己的「区域」里，改名时一起改。
+ */
+export interface DiningZone {
+  id: number;
+  name: string;
+  sortOrder: number;
+  /** 停用的分区里的桌不能开台、不能换台过去（已经开着的照旧） */
+  active: boolean;
+  /** 自助餐：开着的分区开台就是自助桌（开台时定、之后不变） */
+  buffet: boolean;
+  /** 这个分区里的桌（停用的桌也算）；有桌的分区不能删 */
+  tableCount: number;
+  /** 其中开着（用餐中）的桌 */
+  openCount: number;
+}
+
+export interface DiningZonesAdmin {
+  zones: DiningZone[];
+  /** 桌台在用、不在列表里的区名（升级以后在库里直接改出来的那种）：后台提示「加进列表」 */
+  unlisted: string[];
+  /** 自助开关现在起不起作用：餐饮功能、桌台点单都开着才起作用 */
+  buffetLive: boolean;
+}
+
+/** 一家店最多几个分区 */
+export const MAX_DINING_ZONES = 30;
 /** 一次最多合并结几桌 */
 export const MAX_TABLES_PER_CHECKOUT = 10;
 
@@ -572,8 +607,10 @@ export interface TableSessionBrief {
 export interface TablesBoard {
   serverTime: string;
   businessDate: string;
-  /** 餐厅第 3 批：现在生效的自助餐区（后台电子菜单「自助餐」勾的、电子菜单与桌台点单都开着）；这些区开的台是自助桌 */
+  /** 餐厅第 3 批：现在生效的自助餐区（菜单配置第 2 批起是开了自助的分区，餐饮功能与桌台点单都开着时）；这些区开的台是自助桌 */
   buffetAreas?: string[];
+  /** 菜单配置第 2 批：分区按后台排的顺序（停用的也在，桌台页按它分组排；没有这一项的按原来写死的四个） */
+  zones?: { name: string; active: boolean; buffet: boolean }[];
   /** shared：拼台（8.1.39）——同一张桌上另外几拨客人的单（各点各的、各结各的）；没拼台的为空 */
   tables: (DiningTable & TableStateInfo & { session: TableSessionBrief | null; shared?: { id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[] })[];
 }

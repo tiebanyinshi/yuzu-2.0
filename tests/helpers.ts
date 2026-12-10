@@ -619,6 +619,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '921_org_layout_op_validate.sql',
   '922_menu_replace.sql',
   '923_menu_replace_validate.sql',
+  '924_dining_zones.sql',
   '930_shift_blind_default.sql',
   '931_pay_refund_offline_method.sql',
   '932_pay_refund_offline_validate.sql',

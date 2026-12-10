@@ -840,20 +840,24 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     dflt: emd.periods,
     metaKey: 'emenu_rules',
   });
-  // 自助餐（餐厅第 3 批，ZB18/ZB19）：全店一个开关与勾的桌台区域
-  const buffetText = (r: typeof em) => (!r.buffetEnabled ? '关' : r.buffetAreas.length ? `自助餐区：${r.buffetAreas.join('、')}` : '开着，还没勾自助餐区（什么都不变）');
-  add({
-    key: 'emenu_rules.buffet',
-    group: 'emenu',
+  // 自助餐区（餐厅第 3 批的全店开关与勾的区域；菜单配置第 2 批起是分区上的开关，MC10）：开了自助、没停用的分区
+  const buffetZones = await db<{ name: string }[]>`
+    SELECT name FROM dining_zones WHERE store_id = ${currentStoreId()} AND buffet AND active ORDER BY sort_order, id`;
+  const [zoneMeta] = await db<{ updatedAt: string; updatedBy: string }[]>`
+    SELECT z.updated_at, st.display_name AS updated_by FROM dining_zones z JOIN staff st ON st.id = z.updated_by
+    WHERE z.store_id = ${currentStoreId()} ORDER BY z.updated_at DESC LIMIT 1`;
+  entries.push({
+    key: 'dining_zones.buffet',
+    group: 'dining',
     label: '自助餐区',
-    value: buffetText(em),
-    defaultValue: buffetText(emd),
+    value: buffetZones.length ? `自助餐区：${buffetZones.map((z) => z.name).join('、')}` : '没有分区开自助餐',
+    defaultValue: '没有分区开自助餐',
     pending: true,
-    section: 'emenu',
-    hint: '勾了的区域里的桌开台就是自助桌：平板只填桌号能点、餐厅的菜不收钱、吃完清台不经收银',
-    current: { enabled: em.buffetEnabled, areas: em.buffetAreas },
-    dflt: { enabled: emd.buffetEnabled, areas: emd.buffetAreas },
-    metaKey: 'emenu_rules',
+    section: 'dining',
+    hint: '「餐饮设置 → 分区」里开了自助的分区，桌开台就是自助桌：平板只填桌号能点、餐厅的菜不收钱、吃完清台不经收银',
+    isDefault: buffetZones.length === 0,
+    updatedAt: zoneMeta ? new Date(zoneMeta.updatedAt).toISOString() : null,
+    updatedBy: zoneMeta?.updatedBy ?? null,
   });
   // ── 客房（S7，v0.7.4）──
   const rm = await loadRoomRules(db);
@@ -1467,6 +1471,8 @@ const CHANGE_ACTIONS = [
   'items_technician_updated',
   'kitchen_station_saved',
   'kitchen_pass_saved',
+  'dining_zone_saved',
+  'dining_zone_deleted',
   'items_station_updated',
   'items_slot_updated',
   'room_type_saved',
@@ -1576,6 +1582,10 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return typeof detail.summary === 'string' ? detail.summary : '保存了出品档口';
     case 'kitchen_pass_saved':
       return typeof detail.summary === 'string' ? detail.summary : '保存了传菜方案';
+    case 'dining_zone_saved':
+      return typeof detail.summary === 'string' ? detail.summary : '保存了分区';
+    case 'dining_zone_deleted':
+      return typeof detail.summary === 'string' ? detail.summary : '删除了分区';
     case 'items_station_updated':
       return '调整了菜品的出品档口';
     case 'items_slot_updated':

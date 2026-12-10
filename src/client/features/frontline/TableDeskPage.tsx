@@ -127,10 +127,17 @@ export function TableDeskPage() {
   const dirtyAlert = rules?.dirtyAlertMinutes ?? DEFAULT_DINING_RULES.dirtyAlertMinutes;
   const shift = useShiftReady(on && can('frontdesk.checkout'));
   const tables = useMemo(() => boardQ.data?.tables ?? [], [boardQ.data]);
-  /** 餐厅第 3 批：自助餐区（后台电子菜单「自助餐」勾的）——这些区开的台是自助桌 */
+  /** 餐厅第 3 批：自助餐区（菜单配置第 2 批起是「餐饮设置 → 分区」里开了自助餐的）——这些区开的台是自助桌 */
   const buffetAreas = useMemo(() => boardQ.data?.buffetAreas ?? [], [boardQ.data]);
   const inBuffetArea = (t: Tile) => buffetAreas.includes(t.area);
-  const zones = useMemo(() => zonesOf(tables), [tables]);
+  const zones = useMemo(
+    () =>
+      zonesOf(
+        tables,
+        boardQ.data?.zones?.map((z) => z.name),
+      ),
+    [tables, boardQ.data],
+  );
   const [zone, setZone] = useState<string | null>(null);
   const shown = zone ? zones.filter((z) => z.key === zone) : zones;
   const visible = shown.flatMap((z) => z.tables);

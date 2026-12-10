@@ -1,5 +1,6 @@
 // 后台「餐饮 → 餐饮设置」的平板点餐（菜单配置第 1 批，店主 2026-12-10 MC23、MC24，docs/MENU_CONFIG.md 第 4.1 节）：
-// 平板点餐开关、点单密码、自助餐区、忌口与起菜方式从电子菜单的设置挪过来，要「餐饮设置」权限；电子菜单那边只留设计师用的。
+// 平板点餐开关、点单密码、忌口与起菜方式从电子菜单的设置挪过来，要「餐饮设置」权限；电子菜单那边只留设计师用的。
+// 自助餐区（第 1 批也在这里）菜单配置第 2 批起是「分区」卡里每个分区的开关（MC10）。
 // 和电子菜单的设置存在同一份里、同一个版本：两边谁先保存谁的算，后保存的被拒绝（照电子菜单原来的做法只交改过的项）。
 
 import { useState, type ReactNode } from 'react';
@@ -133,28 +134,6 @@ export function TabletOpsCard() {
           true,
         )}
         {row(
-          '自助餐',
-          <>
-            勾了的区域是自助餐区：这些区域的桌开台就是<b>自助桌</b>——平板上只填桌号、手牌可以不填，餐厅的菜照价记、自动折成
-            0（水吧、果吧的要收钱，请记到手牌上），吃完在桌台页点「清台」，不用到收银台。没勾的区域照旧收费结账。区域是「桌台」页签里建桌时填的。
-            {draft.buffetEnabled && draft.buffetAreas.length === 0 && <b className="text-clay"> 还没勾自助餐区：现在什么都不变。</b>}
-          </>,
-          <div className="flex w-full max-w-[420px] flex-col gap-2.5" data-testid="dining-tablet-buffet">
-            <Segmented
-              ariaLabel="自助餐"
-              value={draft.buffetEnabled ? 'on' : 'off'}
-              onChange={(v) => set({ buffetEnabled: v === 'on' })}
-              options={[
-                { value: 'off', label: '关闭' },
-                { value: 'on', label: '开启' },
-              ]}
-            />
-            {draft.buffetEnabled && <BuffetAreas tables={data.tables} value={draft.buffetAreas} onChange={(buffetAreas) => set({ buffetAreas })} />}
-          </div>,
-          true,
-          true,
-        )}
-        {row(
           '忌口（多选）',
           '客人下单前在「备注」里勾选，写在这一单每道菜的口味备注上，厨房屏看得到。英文在「电子菜单」的设置里填。',
           <OptionList label="忌口" value={draft.avoidOptions} max={EMENU_MAX_AVOID_OPTIONS} onChange={(v) => set({ avoidOptions: v })} testId="dining-tablet-avoid" />,
@@ -247,25 +226,6 @@ function OptionList({ label, value, max, onChange, testId }: { label: string; va
           {value.length} / {max}
         </span>
       </div>
-    </div>
-  );
-}
-
-/** 自助餐区（餐厅第 3 批）：勾桌台的区域；之前勾过、现在没有桌在这个区域的照列出来，标「没有桌了」，可以取消 */
-function BuffetAreas({ tables, value, onChange }: { tables: { name: string; area: string }[]; value: string[]; onChange: (v: string[]) => void }) {
-  const areas = [...new Set(tables.map((t) => t.area).filter(Boolean))];
-  const gone = value.filter((a) => !areas.includes(a));
-  const toggle = (a: string) => onChange(value.includes(a) ? value.filter((x) => x !== a) : [...value, a]);
-  if (areas.length + gone.length === 0) return <p className="text-[13px] text-ink-3">桌台都没填区域：先在「桌台」页签里给桌填区域，再回来勾。</p>;
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2">
-      {[...areas, ...gone].map((a) => (
-        <label key={a} className="flex min-h-9 items-center gap-2 text-[13.5px] font-semibold">
-          <input type="checkbox" className="size-4 accent-pine" checked={value.includes(a)} onChange={() => toggle(a)} data-testid={`dining-tablet-buffet-area-${a}`} />
-          {a}
-          <span className="text-[12px] font-normal text-ink-3">{gone.includes(a) ? '没有桌了' : `${tables.filter((t) => t.area === a).length} 张桌`}</span>
-        </label>
-      ))}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import {
   DEFAULT_DINING_RULES,
   OWNER_ONLY_DINING_RULES,
+  mealPriceChanges,
   KITCHEN_STATUSES,
   MAX_STATION_NAME,
   MAX_VOID_FREE_CENTS,
@@ -67,7 +68,7 @@ import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
-import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
+import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS } from '@shared/dining-meals';
 import { kitchenPassConfig, lockStationForParent, saveKitchenPass } from './kitchen-pass';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
@@ -799,7 +800,6 @@ const OWNER_ONLY_RULE_LABELS: Record<(typeof OWNER_ONLY_DINING_RULES)[number], s
   serviceFeeScope: '服务费用在哪些桌',
   returnWindowMinutes: '返台时限',
   firstCupFree: '水吧首杯免费',
-  mealPeriods: '餐段与餐费',
 };
 const RulesInput = z.object({
   enabled: z.boolean(),
@@ -898,6 +898,9 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
           const was = parse(RulesInput, before);
           const touched = OWNER_ONLY_DINING_RULES.filter((k) => JSON.stringify(parsed[k]) !== JSON.stringify(was[k]));
           if (touched.length) throw forbidden(`${touched.map((k) => OWNER_ONLY_RULE_LABELS[k]).join('、')}只有能「修改经营规则设置」的人能改`);
+          // 菜单配置第 2 批（MC9、MC24）：餐段的起止时间归「餐饮设置」，餐费与「单独卖」照旧只有店主
+          const priced = mealPriceChanges(was.mealPeriods, parsed.mealPeriods);
+          if (priced.length) throw forbidden(`${priced.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}的餐费、单独卖只有能「修改经营规则设置」的人能改（起止时间可以改）`);
         }
         // 8.1.39（R4）：删掉、改名的小分类还有菜在用的不让存
         await assertGroupsUnused(tx, before, parsed);
