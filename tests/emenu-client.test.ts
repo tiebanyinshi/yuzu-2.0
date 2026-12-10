@@ -161,8 +161,8 @@ describe('中 / EN：每样内容取哪一份', () => {
     expect(optionLabel('不加香菜', 'zh', { 不加香菜: 'No coriander' })).toBe('不加香菜');
   });
 
-  it('切到英文：录了英文的英文为主、中文名缩成小字；介绍、小字、属性行、单位、规格用英文', () => {
-    expect(dishNames(dish, 'en')).toEqual({ main: 'Clay Pot Baked Stream Eel', sub: '砂锅焗溪鳗', mainEn: true });
+  it('切到英文：只有英文，下面不再带中文小字（8.4.x EE1）；介绍、小字、属性行、单位、规格用英文', () => {
+    expect(dishNames(dish, 'en')).toEqual({ main: 'Clay Pot Baked Stream Eel', sub: '', mainEn: true });
     expect(dishTagline(dish, 'en')).toEqual({ text: 'Pan-fried', en: true });
     expect(dishDescription(dish, 'en')).toEqual({ text: 'Slow-baked.', en: true });
     expect(dishAttrs(dish, 'en')).toEqual({ list: ['Origin: France'], en: true });
@@ -171,15 +171,22 @@ describe('中 / EN：每样内容取哪一份', () => {
     expect(dishUnit({ unit: '份', unitEn: 'pot' }, 'en')).toEqual({ text: 'pot', en: true });
   });
 
-  it('没录英文的地方显示中文，不留空白（EN4）', () => {
+  it('没录英文：名字照旧显示中文（不能空着，EE2）；小字、介绍、属性行、没有英文的单位不显示（原来的 EN4 显示中文）', () => {
     expect(dishNames(bare, 'en')).toEqual({ main: '小炒黑猪肉', sub: '', mainEn: false });
-    expect(dishTagline(bare, 'en')).toEqual({ text: '例份', en: false });
-    expect(dishDescription(bare, 'en')).toEqual({ text: '现炒。', en: false });
-    expect(dishAttrs(bare, 'en')).toEqual({ list: ['微辣'], en: false });
-    // 内置里有「盅」；没有的单位显示中文
+    expect(dishTagline(bare, 'en')).toEqual({ text: '', en: true });
+    expect(dishDescription(bare, 'en')).toEqual({ text: '', en: true });
+    expect(dishAttrs(bare, 'en')).toEqual({ list: [], en: true });
+    // 内置里有「盅」；没有的单位不显示（价格后面连斜杠一起不画）
     expect(dishUnit(bare, 'en')).toEqual({ text: 'cup', en: true });
-    expect(dishUnit({ unit: '尾', unitEn: '' }, 'en')).toEqual({ text: '尾', en: false });
-    expect(namePair('西式午餐', '  ', 'en')).toEqual({ main: '西式午餐', sub: '  ', mainEn: false });
+    expect(dishUnit({ unit: '尾', unitEn: '' }, 'en')).toEqual({ text: '', en: true });
+    expect(namePair('西式午餐', '  ', 'en')).toEqual({ main: '西式午餐', sub: '', mainEn: false });
+    // 本来就没有汉字的照样显示（「BBQ」「XO」「500g」）
+    expect(namePair('BBQ', '', 'en')).toEqual({ main: 'BBQ', sub: '', mainEn: true });
+    expect(dishTagline({ tagline: 'XO', taglineEn: '' }, 'en')).toEqual({ text: 'XO', en: true });
+    expect(dishAttrs({ attrs: ['500g', '产地：法国'], attrsEn: [] }, 'en')).toEqual({ list: ['500g'], en: true });
+    // 切回中文与原来一样
+    expect(dishTagline(bare, 'zh')).toEqual({ text: '例份', en: false });
+    expect(namePair('西式午餐', 'Western Lunch', 'zh')).toEqual({ main: '西式午餐', sub: 'Western Lunch', mainEn: false });
   });
 
   it('单位、规格、忌口：后台填的 → 内置的 → 中文', () => {
@@ -198,7 +205,7 @@ describe('中 / EN：每样内容取哪一份', () => {
 
   it('售罄、下架、时段不可售按语言排主次；缺英文的判断', () => {
     expect(blockLabel('sold_out', 'zh')).toEqual({ main: '已售罄', sub: 'Sold Out', mainEn: false });
-    expect(blockLabel('sold_out', 'en')).toEqual({ main: 'Sold Out', sub: '已售罄', mainEn: true });
+    expect(blockLabel('sold_out', 'en')).toEqual({ main: 'Sold Out', sub: '', mainEn: true });
     expect(blockLabel('closed', 'en').main).toBe('Not Available Now');
     expect(dishMissingEnglish(dish)).toBe(false);
     expect(dishMissingEnglish(bare)).toBe(true);
@@ -229,10 +236,10 @@ describe('中 / EN：每样内容取哪一份', () => {
     expect(errorEn('PRICE_CHANGED')).toMatch(/price/i);
     expect(errorEn('SOMETHING_NEW')).toBeNull();
     for (const code of ['PIN_INVALID', 'DISH_SOLD_OUT', 'TAG_CHANGED', 'OFFLINE']) expect(errorEn(code), code).not.toMatch(/[一-鿿]/);
-    // 服务员那一步的字两种语言各一份：中文时只有中文；英文时英文在上、中文在下一行（显示时第二行小一号）
+    // 服务员那一步的字两种语言各一份：中文时只有中文；英文时只有英文（8.4.x EE4，原来英文下面还有一行中文）
     const note = both((t, l) => t.stillPending(l === 'en' ? 'Wrong order PIN' : '点单密码不对'));
     expect(bothText(note, 'zh')).toBe('点单密码不对（原来那一单仍待确认）');
-    expect(bothText(note, 'en')).toBe('Wrong order PIN (the earlier order is still unconfirmed)\n点单密码不对（原来那一单仍待确认）');
+    expect(bothText(note, 'en')).toBe('Wrong order PIN (the earlier order is still unconfirmed)');
     expect(zh.pendingAmount(2, '88.00')).toBe('2 份 ¥88.00');
     expect(en.pendingAmount(1, '28.00')).toBe('1 item · ¥28.00');
     // 返回 / 退出（8.1.15）：英文那一份里没有中文；份数的单复数
