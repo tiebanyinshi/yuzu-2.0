@@ -1,5 +1,6 @@
 // 餐厅第 3 批（docs/DINING_BUFFET_ROOM.md 第 5.2 节）· 自助桌：
 //   · 后台「电子菜单 → 设置」里一个「自助餐」开关（全店一个，ZB18），勾哪几个桌台区域是自助餐区（ZB19）；
+//     菜单配置第 2 批（MC10）起改成分区上的开关（dining_zones.buffet，后台「餐饮设置 → 分区」，dining-zones.ts），迁移 924 照原来的勾选搬过去；
 //   · 自助餐区的桌开台就是自助桌（table_sessions.kind = 'buffet'，开台时定、之后不变，ZB24）；
 //   · 自助桌只点餐厅的菜（ZB22），照价记明细、同一笔里自动折成 0「自助」（与进门登记过这一餐的手牌客人同一条规则，ZB23）；
 //   · 吃完「清台」：账单与开台一起结束（不生成结账单、不进收银），还有没上的菜时列出来，写原因全部退掉才能清（ZB13、ZB25）；
@@ -12,7 +13,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { diningSlotOf } from '@shared/dining';
 import type { TableActionResult } from '@shared/dining-v8115';
-import { DEFAULT_EMENU_RULES, type EmenuRules } from '@shared/emenu';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -20,7 +20,6 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { currentStoreId } from '../lib/store-context';
-import { settingRow } from '../lib/store-settings';
 import { idParam, parse } from '../lib/validate';
 import { cancelKitchenItem, loadDiningRules, lockKitchenForVoid } from './dining';
 import { loadDiningOutlets } from './dining-v8139';
@@ -30,16 +29,15 @@ import { actionResult, assertSessionsStayed, insertEvent, lockTablesOfSessions, 
 export type SessionKind = 'regular' | 'buffet';
 
 /**
- * 现在生效的自助餐区：「自助餐」开关开着、餐饮功能与桌台点单都开着时是勾的那几个区域，否则为空。
- * 设置存在电子菜单的设置里（emenu_rules），这里直接读那一行（不经 emenu/core.ts，免得互相引用）
+ * 现在生效的自助餐区：餐饮功能与桌台点单都开着时，是这家店开了自助、没停用的分区（按分区的排序），否则为空。
+ * 菜单配置第 2 批（MC10）起读分区表（dining_zones.buffet）；原来存在电子菜单设置里的开关与勾的区域由迁移 924 搬过来
  */
 export async function activeBuffetAreas(db: Db): Promise<string[]> {
-  const row = await settingRow<Partial<EmenuRules>>(db, 'emenu_rules');
-  const enabled = row?.value?.buffetEnabled ?? DEFAULT_EMENU_RULES.buffetEnabled;
-  const areas = row?.value?.buffetAreas ?? DEFAULT_EMENU_RULES.buffetAreas;
-  if (!enabled || areas.length === 0) return [];
   const dining = await loadDiningRules(db);
-  return dining.enabled && dining.tablesEnabled ? areas : [];
+  if (!dining.enabled || !dining.tablesEnabled) return [];
+  const rows = await db<{ name: string }[]>`
+    SELECT name FROM dining_zones WHERE store_id = ${currentStoreId()} AND buffet AND active ORDER BY sort_order, id`;
+  return rows.map((r) => r.name);
 }
 
 /** 这张桌开台是哪一种（ZB24）：桌在自助餐区的是自助桌 */
