@@ -27,13 +27,17 @@ export function statusOf(s: Space, room: RoomCard | undefined): DeskStatus {
   return 'free';
 }
 
-/** 一台的卡片：台号、状态、在用的手牌、已用多久、加钟几次、现在结多少；空闲的写「可开台」，待清的写「可开台 · 还没收拾」，维修的写原因 */
+/**
+ * 一台的卡片：台号、在用的手牌、已用多久、加钟几次、现在结多少；空闲的写「可开台」，待清的写「可开台 · 还没收拾」，维修的写原因。
+ * 店主 2026-12-10：照房态卡片的排法（RoomCard）——第一行台号（加粗、大一点）+ 几位 / 几人，第二行业态（台的类型）与名字，状态在右下角
+ */
 export function SpaceCard({ space: s, room, now, selected, just, onPick }: { space: Space; room: RoomCard | undefined; now: number; selected: boolean; just: boolean; onPick: () => void }) {
   const st = statusOf(s, room);
   const u = s.usage;
   const minutes = u ? usageMinutes(u, now) : 0;
   const p = u?.pricing ?? s.pricing;
   const soon = !u && bookedSoon(room, now);
+  const people = u ? (u.guests > 0 ? `${u.guests} 位` : null) : s.capacity && s.capacity > 0 ? `${s.capacity} 人` : null;
   return (
     <button
       type="button"
@@ -49,10 +53,15 @@ export function SpaceCard({ space: s, room, now, selected, just, onPick }: { spa
         selected && 'ring-2 ring-yuzu ring-offset-1',
       )}
     >
-      <span className="flex w-full items-center gap-2">
-        <b className="num text-[20px] leading-tight">{s.code}</b>
-        <StatusChip status={st} compact />
-        {just && <span className="ml-auto rounded-full bg-yuzu px-2 py-0.5 text-[12px] font-bold text-ink">刚刚</span>}
+      <span className={cn('flex min-w-0 flex-wrap items-baseline gap-x-2', just && 'pr-12')}>
+        <b className="num shrink-0 text-[16px] leading-6 text-ink" data-testid="leisure-code">
+          {s.code}
+        </b>
+        {people && <span className="num shrink-0 text-[13px] text-ink-2">{people}</span>}
+      </span>
+      {just && <span className="absolute top-2.5 right-3 rounded-full bg-yuzu px-2 py-0.5 text-[12px] font-bold text-ink">刚刚</span>}
+      <span className="min-w-0 truncate text-[12px] text-ink-3" data-testid="leisure-area">
+        {[s.businessType, s.displayName && s.displayName !== s.code && s.displayName !== s.businessType ? s.displayName : null, s.floorCode || null].filter(Boolean).join(' · ')}
       </span>
       {u ? (
         <>
@@ -61,32 +70,34 @@ export function SpaceCard({ space: s, room, now, selected, just, onPick }: { spa
             已用 {durationText(minutes)}
             {p && extraSteps(minutes, p) > 0 ? ` · 加钟 ${extraSteps(minutes, p)}` : ''}
           </span>
-          {p && (
-            <span className="mt-auto self-end text-[12.5px] text-ink-2">
-              现在结 <Money cents={usageEstimate(minutes, p)} className="text-[18px] font-bold text-ink" />
-            </span>
-          )}
         </>
       ) : (
         <>
-          <span className="mt-1 truncate text-[12.5px] text-ink-2">
-            {s.displayName}
-            {s.floorCode ? ` · ${s.floorCode}` : ''}
-          </span>
           {st === 'maintenance' && room?.maintenance && (
-            <span className="text-[12.5px] text-ink-2">
+            <span className="mt-1 text-[12.5px] text-ink-2">
               {room.maintenance.reason}，预计 {formatTime(room.maintenance.expectedAt)} 修好
             </span>
           )}
           {room?.booking && (
-            <span className={cn('text-[12.5px] font-semibold', soon ? 'text-ember-deep' : 'text-ink-3')} data-testid={`leisure-booked-${s.code}`}>
+            <span className={cn('mt-1 text-[12.5px] font-semibold', soon ? 'text-ember-deep' : 'text-ink-3')} data-testid={`leisure-booked-${s.code}`}>
               {formatTime(room.booking.startsAt)} 有预订
             </span>
           )}
-          {st === 'free' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.free.text)}>可开台</span>}
-          {st === 'dirty' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.dirty.text)}>可开台 · 还没收拾</span>}
         </>
       )}
+      {/* 底行：左边现在结多少 / 可开台，右下角是状态（放不下时状态换到下一行，照样靠右） */}
+      <span className="mt-auto flex flex-wrap items-end gap-x-2 gap-y-1 pt-1">
+        {u && p ? (
+          <span className="text-[12.5px] whitespace-nowrap text-ink-2">
+            现在结 <Money cents={usageEstimate(minutes, p)} className="text-[18px] font-bold text-ink" />
+          </span>
+        ) : st === 'free' ? (
+          <span className={cn('text-[13px] font-bold whitespace-nowrap', STATUS_META.free.text)}>可开台</span>
+        ) : st === 'dirty' ? (
+          <span className={cn('text-[13px] font-bold whitespace-nowrap', STATUS_META.dirty.text)}>可开台 · 还没收拾</span>
+        ) : null}
+        <StatusChip status={st} compact className="ml-auto" />
+      </span>
     </button>
   );
 }

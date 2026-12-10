@@ -380,6 +380,7 @@ export const AREAS = [
     ],
     e2e: [
       'e2e/frontline-rooms.spec.ts',
+      'e2e/room-categories.spec.ts',
       'e2e/frontline-cashier.spec.ts',
       'e2e/room-center-v8237.spec.ts',
       'e2e/room-orders-820.spec.ts',

@@ -36,7 +36,7 @@ test.describe('福田店整改 2026-11-26', () => {
     await login(page, 'linlan');
 
     // 后台「房态中心规则」：默认 15 分钟；改成 20 保存，房态中心看板跟着变；再改回 15
-    await page.goto('/admin/spaces/room-categories');
+    await page.goto('/admin/spaces/room-rules');
     const rulesCard = page.getByTestId('room-center-rules');
     await expect(rulesCard).toBeVisible();
     await expect(rulesCard.getByTestId('rc-rule-revokeMinutes')).toHaveValue('15');

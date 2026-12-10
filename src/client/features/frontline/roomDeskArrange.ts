@@ -576,9 +576,11 @@ export function useArrange(c: ArrangeCtx) {
           // 第二份文档需求 7：手牌号、姓名、性别、联系方式只在这一行写一次（下面的客人信息不再重复）
           v: [order.guest.tagCode, order.guest.guest, order.guest.profile.gender, order.guest.profile.phone ?? '没有联系方式', order.guest.memberGradeLabel].filter(Boolean).join(' · '),
           ok: true,
+          // 店主 2026-12-10：手牌、入场与客人的消费、备注合成一块放在最上面（另一个底色），和下面的安排分开
+          head: true,
         },
         // 1205-13：滴手牌看得到入场时间与在场时长
-        ...(order.guest.checkedInAt ? [{ k: '入场', v: `${formatTime(order.guest.checkedInAt)} · 在场 ${stayLabel(order.guest.checkedInAt, serverNowMs())}`, ok: true }] : []),
+        ...(order.guest.checkedInAt ? [{ k: '入场', v: `${formatTime(order.guest.checkedInAt)} · 在场 ${stayLabel(order.guest.checkedInAt, serverNowMs())}`, ok: true, head: true }] : []),
         { k: '项目', v: item ? `${item.name} · ${item.durationMinutes ?? '—'} 分钟${price?.unit != null ? ` · ${formatYuan(price.unit)}` : ''}` : '还没定：敲项目名或首字母', ok: !!item },
         { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
         // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）

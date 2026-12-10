@@ -176,10 +176,32 @@ export const isWormholeType = (rules: Pick<RoomCenterRules, 'wormhole'>, busines
  * 房型勾了的归休闲娱乐；其余（休息大厅、按摩房、足浴房、娱乐室即棋牌房、SPA 房、客房）归康美养生。
  * 第一份文档时「使用计费」的都归休闲娱乐，这一版起不看计费方式（娱乐室也按使用单计时，归康美养生）
  */
-export type RoomDepartment = 'kangmei' | 'leisure';
-export function roomDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, room: { businessType: string; categoryId: number | null }): RoomDepartment {
+export const ROOM_DEPARTMENTS = ['kangmei', 'leisure'] as const;
+export type RoomDepartment = (typeof ROOM_DEPARTMENTS)[number];
+/** 店主 2026-12-10：房型上单独设的板块在先（后台房型里选，或房型台账的「CRM模块」写了这两个名字之一） */
+export function roomDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, room: { businessType: string; categoryId: number | null; categoryDepartment?: RoomDepartment | null }): RoomDepartment {
+  if (room.categoryDepartment) return room.categoryDepartment;
   if (room.categoryId !== null && rules.leisure.categoryIds.includes(room.categoryId)) return 'leisure';
   return rules.leisure.businessTypes.includes(room.businessType) ? 'leisure' : 'kangmei';
+}
+
+/** 两个板块的名字（也是存进房型「CRM模块」那一列的字） */
+export const DEPARTMENT_NAMES: Record<RoomDepartment, string> = { kangmei: '康美养生', leisure: '休闲娱乐' };
+/** 房型的「CRM模块」→ 单独设的板块：写的正是两个板块之一的才算；空着、旧默认「房态中心」、别的字都不算（按业态分） */
+export function departmentOfModule(module: string): RoomDepartment | null {
+  const t = module.trim();
+  return t === DEPARTMENT_NAMES.kangmei ? 'kangmei' : t === DEPARTMENT_NAMES.leisure ? 'leisure' : null;
+}
+
+/**
+ * 一个房型在哪个板块（一间房都没有时页签放哪一页、房间分在两边时后台列在哪一栏）：单独设了的照设的；勾过的（旧的「按部门划分」里勾房型）归休闲娱乐；
+ * 管的业态里有在休闲娱乐清单里的归休闲娱乐；其余归康美养生
+ */
+export function categoryDepartmentOf(rules: Pick<RoomCenterRules, 'leisure'>, c: { id: number; businessTypes: readonly string[]; department: RoomDepartment | null }): RoomDepartment {
+  if (c.department) return c.department;
+  if (rules.leisure.categoryIds.includes(c.id)) return 'leisure';
+  // 管的业态里有归休闲娱乐的就算休闲娱乐（旧默认「派对房」管派对房、娱乐室，店主 2026-12-10：派对房属于休闲娱乐）
+  return c.businessTypes.some((t) => rules.leisure.businessTypes.includes(t)) ? 'leisure' : 'kangmei';
 }
 
 /**

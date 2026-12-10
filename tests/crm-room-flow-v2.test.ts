@@ -1,10 +1,10 @@
 // CRM 房态第二份文档（店主 2026-12-09《房态优化需求开发文档》，docs/CRM_ROOM_FLOW.md 第 13–16 节）服务端：
 // 需求 8 详情里直接切换过夜 / 不过夜（随登记单保存、留痕、过夜的不自动转待清）；需求 3 部门归属（轰趴房、电竞房归休闲娱乐，娱乐室归康美养生，
-// 第一份文档时存的清单读出来补上派对房、宠物轰趴房）。全部是合成数据。
+// 第一份文档时存的清单读出来补上派对房、宠物轰趴房）；店主 2026-12-10 房型的大类与板块（迁移 981，docs/CRM_ROOM_FLOW.md 第 18 节）。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
+import type { RoomCategoriesAdmin, RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
@@ -183,5 +183,98 @@ describe('需求 3 部门：康美养生与休闲娱乐', () => {
     expect((await room('P502')).department).toBe('kangmei');
     await rules({ leisure: { categoryIds: [], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 } });
     expect((await room('P502')).department).toBe('leisure');
+  });
+});
+
+describe('店主 2026-12-10 房型的大类与板块', () => {
+  const admin = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin;
+  const cat = async (name: string) => (await admin()).categories.find((c) => c.name === name)!;
+  const put = async (name: string, patch: Record<string, unknown>, who = ctx.owner) => {
+    const c = await cat(name);
+    return api(ctx.app, who, 'PUT', `/api/admin/room-categories/${c.id}`, {
+      name: c.name,
+      source: c.source,
+      businessTypes: c.businessTypes,
+      sortOrder: c.sortOrder,
+      active: c.active,
+      version: c.version,
+      ...patch,
+    });
+  };
+  const moduleOf = async (name: string) => (await ctx.sql<{ crmModule: string }[]>`SELECT crm_module FROM room_categories WHERE name = ${name}`)[0]!.crmModule;
+
+  it('看板不出「其他」页签；房型带大类（没设是自己的名字）与板块（空房型按业态：宠物轰趴房在休闲娱乐）；后台每个房型几间、在哪个板块与看板对得上', async () => {
+    const b = await board();
+    expect(b.categories.map((c) => c.key)).not.toContain('other');
+    expect(b.categories.map((c) => c.name)).not.toContain('其他');
+    const view = (name: string) => b.categories.find((c) => c.name === name)!;
+    expect(view('宠物轰趴房')).toMatchObject({ group: '宠物轰趴房', department: 'leisure' });
+    expect(view('SPA 房')).toMatchObject({ group: 'SPA 房', department: 'kangmei' });
+    const a = await admin();
+    const place = (name: string) => a.placement.find((p) => p.id === a.categories.find((c) => c.name === name)!.id)!;
+    for (const c of a.categories.filter((x) => x.active && x.source !== 'hotel')) {
+      expect(place(c.name).rooms, c.name).toBe(b.rooms.filter((r) => r.categoryKey === `c${c.id}`).length);
+    }
+    expect(place('SPA 房')).toMatchObject({ rooms: 2, department: 'kangmei' });
+    // 旧默认「派对房」管派对房、娱乐室：没单独设板块，房间按业态分在两边；房型本身算休闲娱乐（后台列在那一栏）
+    expect(place('派对房')).toMatchObject({ rooms: 2, department: 'split', home: 'leisure' });
+    expect(place('SPA 房').home).toBe('kangmei');
+    expect(place('客房').department).toBe('kangmei');
+    expect(a.leisureTypes).toEqual(['派对房', '宠物轰趴房', '电竞房']);
+    expect(a.categories.every((c) => c.groupName === '' && c.department === null)).toBe(true);
+  });
+
+  it('后台设板块：照设的分（压过业态）、存进「CRM模块」、留痕；不带不动；设回「按业态」清掉，导入写的「房态中心」照留', async () => {
+    expect((await put('派对房', { department: 'leisure' })).status).toBe(200);
+    expect([(await room('P501')).department, (await room('Q501')).department]).toEqual(['leisure', 'leisure']);
+    expect(await moduleOf('派对房')).toBe('休闲娱乐');
+    expect((await cat('派对房')).department).toBe('leisure');
+    const a = await admin();
+    expect(a.placement.find((p) => p.id === a.categories.find((c) => c.name === '派对房')!.id)!.department).toBe('leisure');
+    const [audit] = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = 'room_category' ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail).toMatchObject({ change: 'update', name: '派对房', department: 'leisure' });
+    // 不带 department：板块不动
+    expect((await put('派对房', { sortOrder: 61 })).status).toBe(200);
+    expect(await moduleOf('派对房')).toBe('休闲娱乐');
+    // 宠物轰趴房设到康美养生：单独设的压过「归休闲娱乐的业态」
+    expect((await put('宠物轰趴房', { department: 'kangmei' })).status).toBe(200);
+    expect((await room('P502')).department).toBe('kangmei');
+    expect((await board()).categories.find((c) => c.name === '宠物轰趴房')!.department).toBe('kangmei');
+    // 设回按业态（null）：清掉单独设的；房型台账导入写的「房态中心」不是板块名，照留，照样按业态分
+    expect((await put('宠物轰趴房', { department: null })).status).toBe(200);
+    expect(await moduleOf('宠物轰趴房')).toBe('');
+    expect((await room('P502')).department).toBe('leisure');
+    await ctx.sql`UPDATE room_categories SET crm_module = '房态中心' WHERE name = '派对房'`;
+    expect((await cat('派对房')).department).toBeNull();
+    expect([(await room('P501')).department, (await room('Q501')).department]).toEqual(['leisure', 'kangmei']);
+    expect((await put('派对房', { department: null })).status).toBe(200);
+    expect(await moduleOf('派对房')).toBe('房态中心');
+    expect((await put('派对房', { department: 'other' })).status).toBe(400);
+    expect((await put('派对房', { department: 'leisure' }, ctx.clerk)).status).toBe(403);
+  });
+
+  it('大类：存去掉首尾空格的、最多 12 字；看板上同一个大类的房型 group 一样；新建时也能带大类、板块；空字符串回到自己一类', async () => {
+    expect((await put('SPA 房', { groupName: '  理疗房  ' })).status).toBe(200);
+    expect((await cat('SPA 房')).groupName).toBe('理疗房');
+    expect((await put('SPA 房', { groupName: '一二三四五六七八九十一二三' })).status).toBe(400);
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', {
+      name: '电竞房',
+      source: 'party',
+      businessTypes: ['电竞房'],
+      sortOrder: 90,
+      groupName: '理疗房',
+      department: 'kangmei',
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    const b = await board();
+    expect(b.categories.filter((c) => c.group === '理疗房').map((c) => c.name)).toEqual(['SPA 房', '电竞房']);
+    // 电竞房在「归休闲娱乐的业态」里，但房型设了康美养生：空房型的页签放在康美养生
+    expect(b.categories.find((c) => c.name === '电竞房')!.department).toBe('kangmei');
+    expect(await moduleOf('电竞房')).toBe('康美养生');
+    expect((await put('SPA 房', { groupName: '' })).status).toBe(200);
+    expect((await board()).categories.find((c) => c.name === 'SPA 房')!.group).toBe('SPA 房');
+    // 收尾：别的用例照默认
+    expect((await put('电竞房', { active: false })).status).toBe(200);
+    expect((await put('派对房', { sortOrder: 60 })).status).toBe(200);
   });
 });

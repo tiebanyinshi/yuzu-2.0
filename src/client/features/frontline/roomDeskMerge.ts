@@ -85,14 +85,51 @@ export const ALL_TABS = 'all';
 export type RoomView = 'cards' | 'map';
 export type RoomFilterUrl = { tab: string; status: RoomStatus | null; overnight: boolean; zone: number | 'none' | null; view: RoomView };
 
-/** 地址上的筛选：tab 是房型的键，hotel / party 是第一个客房 / 派对房页签；对不上的一律当没写 */
-export function filtersFromUrl(p: URLSearchParams, cats: readonly Pick<RoomCategoryView, 'key' | 'source'>[], zoneIds: readonly number[]): RoomFilterUrl {
+/** 页签上要的房型几样（地址、大类合页签都用）：group 没有的（旧数据、合成的看板）就是房型自己 */
+type TabCat = Pick<RoomCategoryView, 'key' | 'source'> & { group?: string; department?: RoomCard['department'] };
+const groupOf = (c: TabCat) => c.group ?? c.key;
+
+/** 大类页签的键（店主 2026-12-10）：「g:」+ 大类名；只有一个房型的大类不用它，照旧用房型的键 */
+export const GROUP_TAB_PREFIX = 'g:';
+
+/** 一个页签管哪几个房型（键）：「全部」为 null；大类页签是这个大类里的房型；房型页签是它自己 */
+export function tabKeys(tab: string, cats: readonly TabCat[]): string[] | null {
+  if (tab === ALL_TABS) return null;
+  if (!tab.startsWith(GROUP_TAB_PREFIX)) return [tab];
+  const name = tab.slice(GROUP_TAB_PREFIX.length);
+  return cats.filter((c) => groupOf(c) === name).map((c) => c.key);
+}
+
+/** 地址上（或要换到）的页签认不认得：房型的键要有这个房型；大类的键这个大类要有两个以上的房型（只有一个的换成那个房型的键）；认不得的为「全部」 */
+export function resolveTab(tab: string | null | undefined, cats: readonly TabCat[]): string {
+  if (!tab || tab === ALL_TABS) return ALL_TABS;
+  if (!tab.startsWith(GROUP_TAB_PREFIX)) return cats.some((c) => c.key === tab) ? tab : ALL_TABS;
+  const keys = tabKeys(tab, cats)!;
+  return keys.length === 0 ? ALL_TABS : keys.length === 1 ? keys[0]! : tab;
+}
+
+export type RoomTabGroup<C> = { key: string; name: string; n: number; members: C[] };
+/**
+ * 房型页签按大类合并（店主 2026-12-10：按摩房下分按摩中式房、按摩泰式房……）：大类按里面第一个房型的先后排；
+ * 只有一个房型的大类页签就是那个房型（名字、键都用它的），两个以上的写大类名、键用「g:大类」，members 是里面的房型
+ */
+export function groupTabs<C extends { key: string; name: string; group?: string; counts: { total: number } }>(cats: readonly C[]): RoomTabGroup<C>[] {
+  const groups = new Map<string, C[]>();
+  for (const c of cats) groups.set(c.group ?? c.key, [...(groups.get(c.group ?? c.key) ?? []), c]);
+  return [...groups].map(([name, members]) => {
+    const n = members.reduce((sum, m) => sum + m.counts.total, 0);
+    return members.length === 1 ? { key: members[0]!.key, name: members[0]!.name, n, members: [] } : { key: `${GROUP_TAB_PREFIX}${name}`, name, n, members };
+  });
+}
+
+/** 地址上的筛选：tab 是房型的键（或大类的「g:大类」），hotel / party 是第一个客房 / 派对房页签；对不上的一律当没写 */
+export function filtersFromUrl(p: URLSearchParams, cats: readonly TabCat[], zoneIds: readonly number[]): RoomFilterUrl {
   const t = p.get('tab');
   const wanted = t === 'hotel' || t === 'party' ? cats.find((c) => c.source === t)?.key : t;
   const s = p.get('status');
   const z = p.get('zone');
   return {
-    tab: wanted && cats.some((c) => c.key === wanted) ? wanted : ALL_TABS,
+    tab: resolveTab(wanted, cats),
     status: (ROOM_STATUSES as readonly string[]).includes(s ?? '') ? (s as RoomStatus) : null,
     overnight: p.get('overnight') === '1',
     zone: z === 'none' ? 'none' : zoneIds.some((id) => String(id) === z) ? Number(z) : null,
@@ -102,17 +139,17 @@ export function filtersFromUrl(p: URLSearchParams, cats: readonly Pick<RoomCateg
 
 /**
  * 第二份文档需求 3：康美养生、休闲娱乐分成两页以后，旧链接（预约、别的页带过来的 ?tab=party 等）上的房型页签在这一页一间都没有、
- * 全在另一个部门：返回那个部门，页面带着地址上的筛选跳过去；别的为 null
+ * 全在另一个部门：返回那个部门，页面带着地址上的筛选跳过去；别的为 null。
+ * 店主 2026-12-10：一间房都没有的房型按它的板块放页签，所以没有房间时看房型的板块（宠物轰趴房空着也在休闲娱乐）
  */
-export function tabElsewhere(
-  p: URLSearchParams,
-  board: { categories: readonly Pick<RoomCategoryView, 'key' | 'source'>[]; rooms: readonly Pick<RoomCard, 'categoryKey' | 'department'>[] },
-  dept: RoomCard['department'],
-) {
+export function tabElsewhere(p: URLSearchParams, board: { categories: readonly TabCat[]; rooms: readonly Pick<RoomCard, 'categoryKey' | 'department'>[] }, dept: RoomCard['department']) {
   const { tab } = filtersFromUrl(p, board.categories, []);
-  if (tab === ALL_TABS) return null;
-  const rooms = board.rooms.filter((r) => r.categoryKey === tab);
-  return rooms.length > 0 && !rooms.some((r) => r.department === dept) ? rooms[0]!.department : null;
+  const keys = tabKeys(tab, board.categories);
+  if (keys === null) return null;
+  const rooms = board.rooms.filter((r) => keys.includes(r.categoryKey));
+  if (rooms.length > 0) return rooms.some((r) => r.department === dept) ? null : rooms[0]!.department;
+  const homes = board.categories.flatMap((c) => (keys.includes(c.key) && c.department ? [c.department] : []));
+  return homes.length > 0 && !homes.includes(dept) ? homes[0]! : null;
 }
 
 /** 顶部「结果待确认」的「去处理」带来的那几样（PendingBanner）、预约页「去开房」带来的预约（?booking=，R-19）：页面认过以后从地址上去掉 */

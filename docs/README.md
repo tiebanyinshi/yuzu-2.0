@@ -369,6 +369,8 @@
 ## 发版记录（每次发版一份 PR 记录，发版当时的快照）
 
 - [`releases/README.md`](releases/README.md)：发版记录（每个 PR 一份，合并前写进自己的 PR）
+- [`releases/pr-357.md`](releases/pr-357.md)：#357 · 房态卡片重排：房号在几人间左边、房态在右下角
+- [`releases/pr-370.md`](releases/pr-370.md)：#370 · 房型分大类与板块、去掉「其他」页签、休闲娱乐台位卡片、空间台账整理、「这一单」客人信息合成一块
 - [`releases/pr-376.md`](releases/pr-376.md)：#376 · 包房技师终端改用小维智能面板（155 × 88 毫米，先按 1024 × 600 横屏）
 - [`releases/staffmp-1.17.1.md`](releases/staffmp-1.17.1.md)：员工小程序 1.17.1 · 「我的考勤」忘打上班卡也能补上班卡（考勤 AT5）
 - [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入

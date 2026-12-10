@@ -15,6 +15,7 @@ import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Kbd, Notice } from '../../components/ui';
 import { GuestNoteStrip } from '../frontdesk/guest';
+import { GUEST_LABEL } from './roomDeskGuest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
@@ -33,54 +34,76 @@ export function RecentBox({ text, onClick }: { text: string; onClick: () => void
   );
 }
 
-/** 「这一单 · 安排项目」：手牌、项目、房间、技师、出单几行，现在缺哪一样那一行亮着 */
+type OrderRow = { k: string; v: string; ok: boolean; act?: () => void; head?: boolean };
+
+/**
+ * 「这一单 · 安排项目」：手牌、项目、房间、技师、出单几行，现在缺哪一样那一行亮着。
+ * 店主 2026-12-10：客人的信息（head 的几行：手牌、入场；偏好与风险；这次的消费、前台备注）合成一块放在最上面，另一个底色，和下面的安排分开
+ */
 export function OrderBox({
   rows,
   need,
   at,
   note,
   visitId,
+  guest,
   children,
 }: {
-  /** act：这一行点一下就改（第二份文档需求 8 的「过夜」：点了切换过夜 / 不过夜） */
-  rows: { k: string; v: string; ok: boolean; act?: () => void }[];
+  /** act：这一行点一下就改（第二份文档需求 8 的「过夜」：点了切换过夜 / 不过夜）；head：客人信息，放在最上面那一块 */
+  rows: OrderRow[];
   need: string | null;
   /** 现在在哪一步（CRM 房态 P01 需求 7：Esc 退回到的那一步也高亮，填过的照样显示） */
   at?: string | null;
   note?: ReactNode;
   /** 这一单的客人：客人的类别、偏好与前台备注（8.3.23，柚子旧版派钟框也显示） */
   visitId?: number;
+  /** 客人信息块里接在手牌、入场后面的（这次的消费与前台备注） */
+  guest?: ReactNode;
   children?: ReactNode;
 }) {
+  const head = rows.filter((r) => r.head);
   return (
     <div className="rounded-[14px] border border-pine bg-card px-4 py-3" data-testid="room-order">
       <h2 className="text-[15px] font-bold">这一单 · 安排项目</h2>
+      {(head.length > 0 || guest) && (
+        <section className="mt-2 grid gap-1 rounded-lg border border-line bg-paper-2 px-3 py-2 text-[13px]" aria-label="客人信息" data-testid="room-order-guest">
+          {head.map((r) => (
+            <p key={r.k} className="flex gap-2" data-testid={`room-order-${r.k}`}>
+              <span className={GUEST_LABEL}>{r.k}</span>
+              <span className="min-w-0 flex-1 text-ink">{r.v}</span>
+            </p>
+          ))}
+          <GuestNoteStrip visitId={visitId} remarks={!guest} className="my-0.5" />
+          {guest}
+        </section>
+      )}
       <ul className="mt-2 grid gap-1 text-[13px]">
-        {rows.map((r) => (
-          <li
-            key={r.k}
-            className={cn('flex gap-3 rounded-md px-2 py-1', (!r.ok && need === r.k) || at === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')}
-            data-testid={`room-order-${r.k}`}
-            aria-current={at === r.k ? 'step' : undefined}
-          >
-            <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
-            {r.act ? (
-              <button
-                type="button"
-                onClick={r.act}
-                className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
-                data-testid={`room-order-${r.k}-toggle`}
-              >
-                <span className="min-w-0 truncate">{r.v}</span>
-                <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
-              </button>
-            ) : (
-              <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
-            )}
-          </li>
-        ))}
+        {rows
+          .filter((r) => !r.head)
+          .map((r) => (
+            <li
+              key={r.k}
+              className={cn('flex gap-3 rounded-md px-2 py-1', (!r.ok && need === r.k) || at === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')}
+              data-testid={`room-order-${r.k}`}
+              aria-current={at === r.k ? 'step' : undefined}
+            >
+              <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
+              {r.act ? (
+                <button
+                  type="button"
+                  onClick={r.act}
+                  className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
+                  data-testid={`room-order-${r.k}-toggle`}
+                >
+                  <span className="min-w-0 truncate">{r.v}</span>
+                  <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
+                </button>
+              ) : (
+                <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
+              )}
+            </li>
+          ))}
       </ul>
-      <GuestNoteStrip visitId={visitId} className="mt-2" />
       {note && <p className="mt-2 text-[12px] text-ink-3">{note}</p>}
       {children}
     </div>
