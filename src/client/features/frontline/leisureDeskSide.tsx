@@ -5,6 +5,7 @@
 import type { ReactNode } from 'react';
 import type { RoomCard } from '@shared/room-center';
 import { formatYuan } from '@shared/money';
+import { PLAY_PASS_RULE_TEXTS } from '@shared/play-pass';
 import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -271,7 +272,7 @@ export function TodayBox({ list }: { list: UsageDetail[] }) {
 const RULES = [
   '刷手牌：没在用的手牌右下问开哪一台，回车开最近的空台，再问一句备注（选填，直接回车不写；人数记 1 位）；在用的手牌直接问结束计时。也可以先选台、回车，再刷手牌。',
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；同一次操作（开台、结束、撤单）里再刷这一张只提示「本次已刷」；卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
-  '同一张手牌只能开一台：已经在用一台的，先结束那一台。',
+  '同一张手牌同时只能一个项目：已经在用一台的，先结束那一台；也不能录新生乐园门票（F7）。',
   '锁牌外出的手牌、没有在店客人的手牌不能开台；维修中的台不能开。',
   '一小时内有预订的台：开台前问一句「确认占用」，确认的记进操作日志；是预订的客人到了，请从「预约」点到店开单。',
   '结束时按时长算钱，挂到手牌（有加钟价的分基础一行、加钟一行，按单位计费的一行），最后在收银台一起结。没结束就去结账，收银台会拦下：结账框里点「结束使用并挂房费」就能接着结，或者先在这一页按 F6 结束。',
@@ -284,10 +285,17 @@ export function RulesBox() {
   return (
     <details className={box} data-testid="leisure-rules">
       <summary className="cursor-pointer text-[13px] font-bold">
-        这一页的规矩 <span className="font-normal text-ink-3">{RULES.length} 条，点开看</span>
+        这一页的规矩 <span className="font-normal text-ink-3">{RULES.length + PLAY_PASS_RULE_TEXTS.length - 1} 条，点开看</span>
       </summary>
       <ol className="mt-1.5 grid list-decimal gap-1 pl-5 text-[12.5px] text-ink-2">
         {RULES.map((r) => (
+          <li key={r}>{r}</li>
+        ))}
+      </ol>
+      {/* 畅玩券（2026-12-10，docs/PLAY_PASS.md）：规则在后台「价目与套餐 → 畅玩券」；第一条（一张手牌一个项目）上面已经写了 */}
+      <p className="mt-2 text-[12.5px] font-bold text-ink-2">畅玩券（后台「价目与套餐 → 畅玩券」）</p>
+      <ol className="mt-1 grid list-decimal gap-1 pl-5 text-[12.5px] text-ink-2" data-testid="leisure-pass-rules">
+        {PLAY_PASS_RULE_TEXTS.slice(1).map((r) => (
           <li key={r}>{r}</li>
         ))}
       </ol>

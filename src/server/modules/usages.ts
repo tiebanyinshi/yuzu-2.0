@@ -6,6 +6,8 @@
 //   · 计费（v0.7.28，N2，docs/SCHEDULE_FINISH.md 第 3 节）：业态设了计费的，结束使用时按时长把房费（与开台费）挂到使用人的手牌账单上，
 //     明细是价目表里的项目（部门按项目的分类），space_usage_charges 记下是哪张使用单的；使用人结账前要先结束（不自动结束、不漏收）；
 //     撤单、撤销来访不收；没设计费的业态与 v0.7.19 一样。
+//   · 畅玩券（店主 2026-12-10，WQ5，docs/PLAY_PASS.md）：休闲娱乐里「免费」的那几类，选了票种的客人结束时挂的几行随门票结
+//     （记原价、同一笔里自动折成 0），结账时按每张票有没有畅玩券定另收什么（play-pass-data.ts）。
 // 写操作带操作编号（断网时走「结果待确认」，可以确认作废）。
 // 加锁顺序：开单：来访（FOR NO KEY UPDATE，挡住同时结账、撤销；8.3.47 起同一张手牌的两次开单也在这里排队）→ 空间一行（与空间台账的编辑串行）→ 当前位置；
 //          结束、撤单：使用单一行 → 当前位置；结束计费的使用单：来访 → 账单 → 使用单一行 → 当前位置（与结账同一个顺序）；
@@ -48,6 +50,7 @@ import { docDateSchema } from './inventory/common';
 import { assertBillUnlocked, assertCanFix, businessDate, hashRequest, type LockedVisit, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { assertVisitWritable } from './frontdesk/index';
 import { loadPricedItems } from './pricing';
+import { loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
 import { saveRuleSetting } from '../lib/rule-settings';
@@ -533,6 +536,7 @@ async function chargeUsage(
     }
   }
   if (lines.length > 0 && a.visit) assertBillUnlocked(a.visit);
+  const posted: { lineId: number; amount: number }[] = [];
   for (const l of lines) {
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
@@ -541,10 +545,16 @@ async function chargeUsage(
     await tx`
       INSERT INTO space_usage_charges (usage_id, kind, line_id, minutes, charged_minutes)
       VALUES (${usage.id}, ${l.kind}, ${row!.id}, ${l.kind === 'open_fee' ? 0 : minutes}, ${l.charged})`;
+    posted.push({ lineId: Number(row!.id), amount: l.amount });
   }
   if (lines.length > 0) {
     const total = lines.reduce((s, l) => s + l.amount, 0);
     await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${a.billId}`;
+    // 畅玩券（WQ5）：休闲娱乐里「免费」的那几类随门票结（选了票种的客人；规则不生效的照价收）
+    const pass = await loadPlayPass(tx);
+    if (pass.active && pass.freeTypes.includes(usage.businessType)) {
+      await zeroForPlayPass(tx, pass, { visitId: Number(usage.visitId), billId: a.billId, date: a.date, at: a.at, opKey: a.key, staffId: a.actor.id, lines: posted });
+    }
   }
   return { minutes, chargedMinutes: fee.amount > 0 ? fee.chargedMinutes : 0, amount: fee.amount, openFee };
 }

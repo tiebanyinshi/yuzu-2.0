@@ -34,6 +34,7 @@ import { useSession } from '../../lib/session';
 import { StorePricesCard } from './StorePricesCard';
 import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
+import { PlayPassCard } from './PlayPassCard';
 import { OfficialTablePane } from './OfficialTablePane';
 import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
 import type { ItemRooms } from '@shared/room-waits';
@@ -50,6 +51,8 @@ const CATALOG_TABS = [
   // 汤崎技师项目正式表（店主 2026-12-08，docs/TECH_COMMISSION_1208.md 第 6 节）：时长、单钟/双钟、分类快捷键
   { key: 'official', label: '技师项目正式表' },
   { key: 'tickets', label: '门票' },
+  // 6 小时浴票 + 畅玩券（店主 2026-12-10，docs/PLAY_PASS.md）：规则、说明、统计
+  { key: 'pass', label: '畅玩券' },
   { key: 'plans', label: '充值套餐' },
 ];
 
@@ -65,7 +68,7 @@ export function CatalogTab() {
   const tabs = session.store.id === 1 ? CATALOG_TABS : [...CATALOG_TABS.slice(0, -1), STORE_PRICE_TAB, ...CATALOG_TABS.slice(-1)];
 
   return (
-    <AdminPage section="catalog" description="消费项目（多档价格）、门票票种与票价、充值套餐、价目表导入。" tabs={tabs}>
+    <AdminPage section="catalog" description="消费项目（多档价格）、门票票种与票价、畅玩券规则、充值套餐、价目表导入。" tabs={tabs}>
       {session.store.id !== 1 && (
         <SubPane tab="store">
           <StorePricesCard />
@@ -142,6 +145,9 @@ export function CatalogTab() {
       </SubPane>
       <SubPane tab="tickets">
         <TicketTypesCard />
+      </SubPane>
+      <SubPane tab="pass">
+        <PlayPassCard />
       </SubPane>
       <SubPane tab="plans">
         <Card className="p-5">

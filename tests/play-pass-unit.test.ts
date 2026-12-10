@@ -1,0 +1,233 @@
+// 6 小时浴票 + 畅玩券（店主 2026-12-10，WQ1–WQ18，docs/PLAY_PASS.md）的纯函数部分：pickTicket 的 6 小时票、每张票的畅玩券、随票娱乐费。
+// 秒级，不要数据库。价钱是编的：12 小时浴票 168、24 小时浴票 298、6 小时浴票+畅玩券 168、畅玩券 99、含餐 24 小时 398。
+
+import { describe, expect, it } from 'vitest';
+import { ticketFace, ticketPriceText, ticketTiers } from '../src/shared/checkout';
+import { leisureExtraLineName, passCharged, pickTicket, ticketExtraLines, ticketExtraOf, type PickInput, type PickPlayPass, type PickTicketType } from '../src/shared/ticket-pick';
+
+const sh = (s: string) => new Date(`${s}+08:00`);
+const t = (id: number, name: string, hours: 6 | 12 | 24, price: number, over: Partial<PickTicketType> = {}): PickTicketType => ({
+  id,
+  name,
+  hours,
+  ...ticketTiers(hours, price, 0),
+  mealPeriods: [],
+  mealPrices: {},
+  window: null,
+  sortOrder: id * 10,
+  ...over,
+});
+const H12 = t(1, '12小时浴票', 12, 16800);
+const H24 = t(2, '24小时浴票', 24, 29800);
+const SIX = t(3, '6小时浴票+畅玩券', 6, 16800);
+const MEAL24 = t(4, '24小时含餐', 24, 39800, { meals12h: 3, meals24h: 3, mealPeriods: ['breakfast', 'lunch', 'supper'] });
+const ALL = [H12, H24, SIX, MEAL24];
+const PASS = 9900;
+
+const play = (over: Partial<PickPlayPass> = {}): PickPlayPass => ({ price: PASS, autoSwap: true, leisure: [], parks: [], manual: [], ...over });
+const pick = (over: Partial<PickInput> & Pick<PickInput, 'checkedInAt' | 'end'>) =>
+  pickTicket({
+    graceMinutes: 30,
+    segmentsDelta: 0,
+    booked: H12,
+    candidates: ALL,
+    auto: true,
+    floor: false,
+    meals: [],
+    periods: { lunch: { price: 19900, sellAlone: false } },
+    playPass: play(),
+    ...over,
+  });
+const leisure = (at: string, amount: number, type = '网吧') => ({ at: sh(at), amount, type });
+
+describe('6 小时票（WQ1、WQ2）', () => {
+  it('存成两档一样的价；选票种写「6 小时 ¥168（含畅玩券）」', () => {
+    expect(ticketTiers(6, 16800, 2)).toEqual({ price12h: 16800, price24h: 16800, meals12h: 2, meals24h: 2 });
+    expect(ticketFace(SIX)).toEqual({ price: 16800, meals: 0 });
+    expect(ticketPriceText({ ...SIX, windowStart: null, windowEnd: null })).toBe('6 小时 ¥168.00（含畅玩券）');
+  });
+
+  it('买套餐、4 小时走：收套餐价，娱乐 ¥120 全免（含在套餐的畅玩券里）', () => {
+    const p = pick({ booked: SIX, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T14:00:00'), playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 12000)] }) });
+    expect(p).toMatchObject({ typeId: 3, amount: 16800, ticketAmount: 16800, leisureAmount: 0, tierLabel: '6 小时票' });
+    expect(p.cards[0]).toMatchObject({ pass: { source: 'package', amount: 0 }, leisure: { amount: 12000, charged: 0, types: ['网吧'] } });
+    expect(p.reason).toContain('娱乐 ¥120.00 含在套餐的畅玩券里');
+  });
+
+  it('宽限之内（6 小时 20 分）还算套餐；过了宽限换 12 小时票', () => {
+    const inAt = sh('2026-12-10T10:00:00');
+    expect(pick({ booked: SIX, checkedInAt: inAt, end: sh('2026-12-10T16:20:00') }).typeId).toBe(3);
+    const over = pick({ booked: SIX, checkedInAt: inAt, end: sh('2026-12-10T16:40:00') });
+    expect(over).toMatchObject({ typeId: 1, amount: 16800, ticketAmount: 16800, leisureAmount: 0 });
+    expect(over.cards[0]!.pass).toBeNull();
+    expect(over.reason).toContain('超过 6 小时，「6小时浴票+畅玩券」换成 12 小时的票');
+  });
+
+  it('套餐超过 6 小时、没玩娱乐：只收 12 小时票，不收畅玩券（WQ3「没玩就不收」）', () => {
+    const p = pick({ booked: SIX, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00') });
+    expect(p).toMatchObject({ typeId: 1, amount: 16800 });
+    expect(passCharged(p.cards)).toBe(false);
+  });
+
+  it('套餐超过 6 小时、玩了 ¥120：12 小时票 + 畅玩券 99 并进门票；玩了 ¥39：12 小时票 + 随票娱乐费 39', () => {
+    const base = { booked: SIX, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00') };
+    const big = pick({ ...base, playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 8000), leisure('2026-12-10T13:00:00', 4000, 'PS5')] }) });
+    expect(big).toMatchObject({ typeId: 1, amount: 16800 + PASS, ticketAmount: 16800 + PASS, leisureAmount: 0 });
+    expect(big.cards[0]!.pass).toEqual({ source: 'auto', amount: PASS });
+    expect(passCharged(big.cards)).toBe(true);
+    expect(big.reason).toContain('娱乐 ¥120.00 超过券价，自动收一张畅玩券');
+
+    const small = pick({ ...base, playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 3900)] }) });
+    expect(small).toMatchObject({ typeId: 1, amount: 16800 + 3900, ticketAmount: 16800, leisureAmount: 3900 });
+    expect(small.reason).toContain('娱乐 ¥39.00 不到券价，照实收随票娱乐费');
+  });
+
+  it('超过 6 小时、吃了午餐：换成含餐的 24 小时票（门票再换档），玩了的另算畅玩券', () => {
+    const p = pick({
+      booked: SIX,
+      checkedInAt: sh('2026-12-10T10:00:00'),
+      end: sh('2026-12-10T20:00:00'),
+      meals: [{ period: 'lunch', at: sh('2026-12-10T12:00:00') }],
+      playPass: play({ leisure: [leisure('2026-12-10T14:00:00', 12000)] }),
+    });
+    // 午餐不单独卖：先找含午餐的票 → 含餐 24 小时 398 + 券 99（娱乐 ¥120 超过券价）
+    expect(p).toMatchObject({ typeId: 4, amount: 39800 + PASS, ticketAmount: 39800 + PASS, mealAmount: 0 });
+    expect(p.cards[0]!.pass).toEqual({ source: 'auto', amount: PASS });
+  });
+
+  it('入场选了套餐、不自动判定的，超过 6 小时也换 12 / 24 小时的票；一种都没有才按每 6 小时一张收', () => {
+    const base = { booked: SIX, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00') };
+    expect(pick({ ...base, auto: false })).toMatchObject({ typeId: 1, amount: 16800 });
+    const alone = pick({ ...base, auto: false, candidates: [] });
+    expect(alone).toMatchObject({ typeId: 3, amount: 16800 * 2, tierLabel: '6 小时票 × 2' });
+  });
+});
+
+describe('买 12 / 24 小时票、6 小时内走（WQ7）', () => {
+  const day = { checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T14:00:00') };
+
+  it('没玩娱乐：照原来的 12 小时票（与套餐同价，取入场选的）', () => {
+    expect(pick(day)).toMatchObject({ typeId: 1, amount: 16800 });
+  });
+
+  it('玩了（哪怕 ¥39）：套餐同价更省，改按套餐收、娱乐免费', () => {
+    const p = pick({ ...day, playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 3900)] }) });
+    expect(p).toMatchObject({ typeId: 3, amount: 16800, leisureAmount: 0 });
+  });
+
+  it('12 小时票比套餐便宜时：比一比，取应收少的', () => {
+    const cheap = { ...H12, price12h: 12800, price24h: 25600 };
+    const few = pick({ ...day, booked: cheap, candidates: [cheap, H24, SIX], playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 3900)] }) });
+    expect(few).toMatchObject({ typeId: 1, amount: 12800 + 3900 });
+    const lots = pick({ ...day, booked: cheap, candidates: [cheap, H24, SIX], playPass: play({ leisure: [leisure('2026-12-10T11:00:00', 12000)] }) });
+    expect(lots).toMatchObject({ typeId: 3, amount: 16800 });
+  });
+});
+
+describe('畅玩券跟着门票、一张票一张（WQ4–WQ6、WQ15）', () => {
+  it('24 小时票 + 单独买的畅玩券：前 24 小时玩的全免；在店 26 小时，最后 2 小时玩了 1 小时 → 第二张按套餐（WQ2 的 2B）', () => {
+    const p = pick({
+      booked: H24,
+      checkedInAt: sh('2026-12-10T10:00:00'),
+      end: sh('2026-12-11T12:00:00'),
+      playPass: play({
+        manual: [{ at: sh('2026-12-10T10:05:00') }],
+        leisure: [leisure('2026-12-10T12:00:00', 16000), leisure('2026-12-11T10:30:00', 3900)],
+      }),
+    });
+    expect(p.cards).toHaveLength(2);
+    expect(p.cards[0]).toMatchObject({ typeId: 2, pass: { source: 'manual', amount: 0 }, leisure: { amount: 16000, charged: 0 } });
+    expect(p.cards[1]).toMatchObject({ typeId: 3, pass: { source: 'package', amount: 0 } });
+    expect(p.amount).toBe(29800 + 16800);
+  });
+
+  it('在店 26 小时、最后 2 小时没玩：第二张照 12 小时票（与套餐同价取不含券的那一张也一样的钱）', () => {
+    const p = pick({ booked: H24, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-11T12:00:00') });
+    expect(p.amount).toBe(29800 + 16800);
+    expect(passCharged(p.cards)).toBe(false);
+  });
+
+  it('录了新生乐园门票：一定收一张畅玩券；套餐含了的不重复收', () => {
+    const base = { checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00'), playPass: play({ parks: [{ at: sh('2026-12-10T11:00:00') }] }) };
+    const p = pick(base);
+    expect(p).toMatchObject({ typeId: 1, amount: 16800 + PASS });
+    expect(p.cards[0]!.pass).toEqual({ source: 'park', amount: PASS });
+    expect(p.reason).toContain('去了新生乐园，收一张畅玩券');
+    const short = pick({ ...base, end: sh('2026-12-10T14:00:00') });
+    expect(short).toMatchObject({ typeId: 3, amount: 16800 });
+  });
+
+  it('单独买了畅玩券的那一张不再按套餐（免得收两张）', () => {
+    const p = pick({
+      checkedInAt: sh('2026-12-10T10:00:00'),
+      end: sh('2026-12-10T14:00:00'),
+      playPass: play({ manual: [{ at: sh('2026-12-10T10:10:00') }], leisure: [leisure('2026-12-10T11:00:00', 12000)] }),
+    });
+    expect(p).toMatchObject({ typeId: 1, amount: 16800, leisureAmount: 0 });
+    expect(p.cards[0]!.pass).toEqual({ source: 'manual', amount: 0 });
+  });
+
+  it('每张票分开算：第一张玩了 ¥120 收一张，第二张玩了 ¥39 照实收', () => {
+    const p = pick({
+      booked: H24,
+      checkedInAt: sh('2026-12-10T10:00:00'),
+      end: sh('2026-12-11T20:00:00'),
+      playPass: play({ leisure: [leisure('2026-12-10T12:00:00', 12000), leisure('2026-12-11T12:00:00', 3900, 'PS5')] }),
+    });
+    expect(p.cards).toHaveLength(2);
+    expect(p.cards[0]).toMatchObject({ pass: { source: 'auto', amount: PASS } });
+    expect(p.cards[1]).toMatchObject({ pass: null, leisure: { charged: 3900, types: ['PS5'] } });
+    expect(p).toMatchObject({ ticketAmount: 29800 + PASS + 16800, leisureAmount: 3900 });
+    expect(leisureExtraLineName(p.cards)).toBe('随票娱乐费 · PS5');
+  });
+
+  it('一次开台跨两张票：按开台的时间算在前一张（WQ14）', () => {
+    const p = pick({ booked: H24, checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-11T20:00:00'), playPass: play({ leisure: [leisure('2026-12-11T09:00:00', 12000)] }) });
+    expect(p.cards[0]).toMatchObject({ pass: { source: 'auto', amount: PASS } });
+    expect(p.cards[1]!.leisure).toBeNull();
+  });
+
+  it('自动换关着：娱乐费照实收（录了新生乐园的照样收券）', () => {
+    const p = pick({ checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00'), playPass: play({ autoSwap: false, leisure: [leisure('2026-12-10T11:00:00', 12000)] }) });
+    expect(p).toMatchObject({ amount: 16800 + 12000, leisureAmount: 12000 });
+  });
+
+  it('规则不生效（没有 playPass）：与原来一样，6 小时票只在短的那一张、没有畅玩券字段', () => {
+    const p = pick({ checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00'), playPass: null });
+    expect(p).toMatchObject({ typeId: 1, amount: 16800, leisureAmount: 0 });
+    expect(p.cards[0]).not.toHaveProperty('pass');
+  });
+});
+
+describe('页面、小票上的另收几行', () => {
+  it('随票餐费在前、随票娱乐费在后；合计两样都算', () => {
+    const view = {
+      pick: {
+        cards: [
+          {
+            typeId: 1,
+            name: '12小时浴票',
+            segments: 1 as const,
+            night: false,
+            base: 16800,
+            meals: [{ period: 'dinner' as const, included: false, price: 39900, notCovered: false }],
+            amount: 0,
+            pass: null,
+            leisure: { amount: 3900, charged: 3900, types: ['网吧'] },
+          },
+        ],
+        reason: '',
+        auto: true,
+        mealAmount: 39900,
+        leisureAmount: 3900,
+        downgradeTotal: null,
+      },
+    };
+    expect(ticketExtraLines(view)).toEqual([
+      { kind: 'meal', name: '随票餐费 · 晚餐', amount: 39900 },
+      { kind: 'leisure', name: '随票娱乐费 · 网吧', amount: 3900 },
+    ]);
+    expect(ticketExtraOf(view)).toBe(43800);
+    expect(ticketExtraLines({ pick: { ...view.pick, mealAmount: 0, leisureAmount: 0 } })).toEqual([]);
+  });
+});

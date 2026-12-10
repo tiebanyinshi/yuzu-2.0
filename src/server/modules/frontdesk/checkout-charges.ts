@@ -7,6 +7,8 @@
 //     随单项打折一起进「单项折扣」那一笔（报表、日结算优惠）；反结账撤下、服务费那一行作废，重新结账按那时重算。
 //   · 随票餐费（1206-07，charge_kind meal_extra）：按实际定票种以后票里没含、另收的餐，结账时每位客人一行（餐饮），与服务费一样随结账挂、
 //     反结账作废；算服务费（全场消费加 10%，与原来入口照价收的餐一样），不进会员折扣、券、次卡的明细（couponLines 排除，核对时它还没挂上）。
+//   · 随票娱乐费（店主 2026-12-10，WQ9，charge_kind leisure_extra）：这张票没有畅玩券、随门票结的娱乐费不到券价时照实另收，结账时每位客人一行，
+//     与随票餐费一样随结账挂、反结账作废、算服务费、不打会员折扣、不用券和次卡。
 // 都在结账已有的锁里（班次 → 同行组 → 来访 → 账单）读写，不另加锁（docs/LOCKING.md 第 1 节）。
 
 import { checkoutRoundOff, visitFeeBase, withServiceFees, type RoundOffCandidate, type RoundOffMode, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
@@ -50,7 +52,7 @@ export async function serviceFeePlanOf(db: Db, bp: number, visits: { visitId: nu
 export async function checkoutServiceFeePlan(
   db: Db,
   bp: number,
-  priced: { id: number; billId: number; ticket: { amount: number }; pick?: { mealAmount: number } }[],
+  priced: { id: number; billId: number; ticket: { amount: number }; pick?: { mealAmount: number; leisureAmount?: number } }[],
   ticketDiscounts: Map<number, { discount: number }>,
   roomFees: { visitId: number; quote: { amount: number } }[],
 ): Promise<ServiceFeePlan> {
@@ -60,7 +62,7 @@ export async function checkoutServiceFeePlan(
     priced.map((r) => ({
       visitId: Number(r.id),
       billId: Number(r.billId),
-      mealExtra: r.pick?.mealAmount ?? 0,
+      mealExtra: (r.pick?.mealAmount ?? 0) + (r.pick?.leisureAmount ?? 0),
       ticketNet: r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0),
       roomFee: roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0),
     })),
@@ -135,6 +137,16 @@ export async function insertServiceFeeLine(tx: Tx, a: { billId: number; amount: 
   return line!.id;
 }
 
+/** 随票娱乐费那一行（2026-12-10，WQ9，charge_kind leisure_extra，来源「其他」，与本次结账共用操作编号）：返回明细编号 */
+export async function insertLeisureExtraLine(tx: Tx, a: { billId: number; amount: number; name: string; key: string; date: string; staffId: number; at: Date }): Promise<number> {
+  const [line] = await tx<{ id: number }[]>`
+    INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, charge_kind)
+    VALUES (${a.billId}, 'other', NULL, ${a.name}, ${a.amount}, 1, ${a.amount}, ${a.key}, ${a.date}, ${a.staffId}, ${a.at}, 'leisure_extra')
+    RETURNING id`;
+  await tx`UPDATE bills SET amount_cents = amount_cents + ${a.amount}, line_count = line_count + 1 WHERE id = ${a.billId}`;
+  return line!.id;
+}
+
 /** 随票餐费那一行（1206-07，charge_kind meal_extra，与本次结账共用操作编号）：返回明细编号 */
 export async function insertMealExtraLine(tx: Tx, a: { billId: number; amount: number; name: string; key: string; date: string; staffId: number; at: Date }): Promise<number> {
   const [line] = await tx<{ id: number }[]>`
@@ -183,13 +195,13 @@ export function lineDiscountRef(lines: number, roundOff: number): string {
 }
 
 /**
- * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
+ * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费、随票娱乐费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
  */
 export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billIds: number[]; voidText: string; staffId: number; at: Date }): Promise<void> {
   const fees = await tx<{ id: number; billId: number; amount: number }[]>`
     SELECT id, bill_id, amount FROM bill_lines
     WHERE post_key = ${a.clientKey} AND status = 'active' AND bill_id IN ${tx(a.billIds)}
-      AND ((charge_kind = 'service_fee' AND source = 'other') OR (charge_kind = 'meal_extra' AND source = 'dining'))
+      AND ((charge_kind = 'service_fee' AND source = 'other') OR (charge_kind = 'meal_extra' AND source = 'dining') OR (charge_kind = 'leisure_extra' AND source = 'other'))
     ORDER BY id FOR UPDATE`;
   for (const l of fees) {
     await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${a.voidText}, voided_by = ${a.staffId}, voided_at = ${a.at} WHERE id = ${l.id}`;

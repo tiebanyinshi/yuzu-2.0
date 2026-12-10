@@ -48,7 +48,10 @@ export async function legacySwitchesOff(sql: Sql): Promise<void> {
     ('purchase_rules', ${sql.json({ stockCheckEnabled: false })}),
     -- 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md）：开着时发牌会把会员当天待到店的预约顺带标成「已到店」，
     -- 之前的预约用例是发牌以后再点到店；这里关上，风控的行为由 tests/frontdesk-risk.test.ts 打开了验证
-    ('frontdesk_risk_rules', ${sql.json(off)})
+    ('frontdesk_risk_rules', ${sql.json(off)}),
+    -- 畅玩券（2026-12-10，docs/PLAY_PASS.md）：开着时选了票种的客人玩休闲娱乐记原价、折成 0 随门票结；之前的娱乐用例按照价挂账编写，
+    -- 这里关上，畅玩券的行为由 tests/play-pass*.test.ts 打开了验证
+    ('play_pass_rules', ${sql.json(off)})
     ON CONFLICT (key) DO NOTHING`;
 }
 
@@ -588,6 +591,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '871_item_rooms.sql',
   '872_room_wait_fence.sql',
   '873_room_wait_fence_validate.sql',
+  '878_play_pass.sql',
+  '879_play_pass_validate.sql',
   '880_cost_cards.sql',
   '881_cost_cards_validate.sql',
   '882_material_price_changes.sql',

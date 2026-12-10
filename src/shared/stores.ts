@@ -21,6 +21,8 @@ export const STORE_SCOPED_SETTING_KEYS = [
   'room_rules',
   'booking_rules',
   'usage_rules',
+  // 6 小时浴票 + 畅玩券（2026-12-10，docs/PLAY_PASS.md）
+  'play_pass_rules',
   'technician_rules',
   'clockroom_rules',
   'location_rules',

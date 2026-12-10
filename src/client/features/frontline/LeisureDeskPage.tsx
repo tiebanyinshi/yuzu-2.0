@@ -60,10 +60,14 @@ import { createDigitHold } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
 
 const boardKey = ['usages', 'board'] as const;
+const PARK_URL = '/api/leisure/park-tickets';
+type ParkTicket = { visitId: number; tagCode: string; name: string; amount: number };
 /** 底部一排键（照 demo 的键位：Enter 开台或结束、F6 结束计时、F8 撤单、方向键选台、Tab 换一类、Esc 返回） */
 const KEYS = [
   { key: 'Enter', name: '开台 / 结束' },
   { key: 'F6', name: '结束计时' },
+  // 畅玩券（2026-12-10，WQ6、WQ10，docs/PLAY_PASS.md）：录新生乐园门票，随门票结
+  { key: 'F7', name: '新生乐园门票' },
   { key: 'F8', name: '撤单' },
   { key: 'ArrowRight', label: '↑↓←→', name: '选台' },
   { key: 'Tab', name: '换一类' },
@@ -204,6 +208,20 @@ export function LeisureDeskPage() {
     pick: (f) => (f.type === 'usage_cancel' ? f.usage : null),
   });
   const waitOp = !waiting ? null : waiting.type === 'usage_open' ? open : waiting.type === 'usage_end' ? end : cancel;
+  // 录新生乐园门票（挂账，操作编号类型 bill_post）：没收到结果的单独一块处理
+  const park = useQuery({
+    queryKey: ['leisure', 'park'],
+    queryFn: () => api.get<{ active: boolean; parkItem: { id: number; name: string; price: number } | null; passPrice: number | null }>('/api/leisure/park'),
+  });
+  const parkWaiting = useMemo(() => allPending.find((p) => p.type === 'bill_post' && p.url === PARK_URL) ?? null, [allPending]);
+  const parkOp = useFrontdeskOp<ParkTicket>({
+    type: 'bill_post',
+    visitId: null,
+    url: PARK_URL,
+    staffName,
+    pick: (f) => (f.type === 'bill_post' ? { visitId: f.visit.id, tagCode: f.visit.tag.code, name: park.data?.parkItem?.name ?? '新生乐园门票', amount: 0 } : null),
+  });
+  const canPark = can('frontdesk.operate');
   const [pendHidden, setPendHidden] = useState(false);
   /**
    * 提交以前先把操作编号挂到要动的那一台（或那张使用单）上：等页面按新的对象重画一次，再用那一次的 submit。
@@ -266,13 +284,14 @@ export function LeisureDeskPage() {
       ['开台', open],
       ['结束', end],
       ['撤单', cancel],
+      ['录新生乐园门票', parkOp],
     ] as const) {
       if (o.state.phase !== 'error') continue;
       if (name === '开台' && o.state.code === 'SPACE_BOOKED' && live.current.focus.spaceId) forceAsk.current.add(live.current.focus.spaceId);
       say(`${name}没成`, o.state.message, name === '开台' ? live.current.focus.spaceId : (all.find((s) => s.usage?.id === live.current.focus.usageId)?.id ?? null), 'error');
       o.clearError();
     }
-  }, [open.state, end.state, cancel.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open.state, end.state, cancel.state, parkOp.state]); // eslint-disable-line react-hooks/exhaustive-deps
   // 出现一笔没收到结果的：「刚刚」写一句、右下打开处理；处理完了（作废的不会回调）也写一句
   const lastWait = useRef<string | null>(null);
   const resolvedKey = useRef<string | null>(null);
@@ -294,6 +313,11 @@ export function LeisureDeskPage() {
   }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const blocked = () => {
+    if (parkWaiting) {
+      setPendHidden(false);
+      no('先处理右下「结果待确认」那一笔新生乐园门票', '查回、按原内容重提或确认作废；处理完之前不能做别的写操作');
+      return true;
+    }
     if (!waiting) return false;
     setPendHidden(false);
     no('先处理右下「结果待确认」那一步', '查回、按原内容重提或确认作废；处理完之前不能做别的写操作');
@@ -480,6 +504,37 @@ export function LeisureDeskPage() {
     say(`${d.spaceCode} 撤单了：手牌 ${d.tagCode}，不收费`, `原因：${reason.trim()}；记进操作日志 · 使用单 ${d.usageNo}`, s.id);
   };
 
+  /**
+   * 录新生乐园门票（F7，WQ6、WQ10）：刷手牌，记原价、随门票结；这张票没有畅玩券的结账时收一张畅玩券（套餐含的不重复收）。
+   * 一张手牌同时只一个项目：还开着一台的先结束那一台（服务端锁住来访再核对一遍）
+   */
+  const parkFlow = async () => {
+    if (blocked()) return;
+    if (!canPark) return no('录新生乐园门票要「接待发牌、挂账」权限', '找前台或店长');
+    const item = park.data?.parkItem;
+    if (!park.data?.active || !item) return no('新生乐园门票还不能录', '店主在后台「价目与套餐 → 畅玩券」打开规则、选好「新生乐园门票是哪一项」');
+    askingTag.current = true;
+    const v = await kit
+      .askFor({
+        title: `录新生乐园门票 · ${item.name} ${formatYuan(item.price)}`,
+        prompt: `刷客人的手牌（或输牌号），回车就录。随门票结：这张票没有畅玩券的，结账时收一张畅玩券${park.data.passPrice ? ` ${formatYuan(park.data.passPrice)}` : ''}`,
+        placeholder: '手牌号',
+      })
+      .finally(() => {
+        askingTag.current = false;
+      });
+    if (!v?.trim()) return;
+    const tag = toTag(v);
+    if (!tag) return;
+    const using = all.find((s) => s.usage?.tagCode === tag);
+    if (using) return no(`手牌 ${tag} 还在用 ${using.code}`, '一张手牌同时只能一个项目：先结束那一台，再录新生乐园门票');
+    return inFlow(tag, async () => {
+      const r = await parkOp.submit((key) => ({ url: PARK_URL, body: { clientKey: key, tagCode: tag }, tagCodes: [tag], summary: `录新生乐园门票（手牌 ${tag}）`, amount: null }));
+      if (!r) return;
+      say(`手牌 ${r.tagCode} 录了「${r.name}」`, `原价 ${formatYuan(r.amount)} 随门票结；这张票没有畅玩券的，结账时收一张畅玩券（套餐含的不重复收）`, null);
+    });
+  };
+
   /** 刷手牌（或敲牌号）：在用的直接问结束，没在用的问开哪一台 */
   const swipe = async (tag: string) => {
     const using = all.find((s) => s.usage?.tagCode === tag);
@@ -616,7 +671,8 @@ export function LeisureDeskPage() {
       if (/^F([1-9]|1[0-2])$/.test(e.key)) {
         e.preventDefault();
         if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        if (e.key !== 'F6' && e.key !== 'F8') return no(`${e.key} 在这一页没有用`, '看底下的快捷键：F6 结束计时、F8 撤单');
+        if (e.key === 'F7') return void parkFlow();
+        if (e.key !== 'F6' && e.key !== 'F8') return no(`${e.key} 在这一页没有用`, '看底下的快捷键：F6 结束计时、F7 新生乐园门票、F8 撤单');
         if (!sel) return no('先选一台在用的（↑↓←→）');
         return void (e.key === 'F6' ? endFlow(sel) : cancelFlow(sel));
       }
@@ -655,7 +711,7 @@ export function LeisureDeskPage() {
         e.preventDefault();
         void enter();
       } else if (e.key === 'Escape') {
-        if (waiting && !pendHidden) setPendHidden(true);
+        if ((waiting || parkWaiting) && !pendHidden) setPendHidden(true);
         else if (text) setText('');
       } else if (e.key === 'Tab') {
         e.preventDefault();
@@ -902,6 +958,14 @@ export function LeisureDeskPage() {
                 }}
               />
               {waitOp.state.phase === 'error' && <Notice tone="error" title={waitOp.state.message} className="mt-2" />}
+            </div>
+          )}
+          {!kit.ask && parkWaiting && !pendHidden && (
+            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="leisure-park-pending">
+              <p className="text-[14px] font-bold">结果待确认 · {parkWaiting.summary}</p>
+              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能做别的写操作。按 Esc 先收起。</p>
+              <PendingPanel op={parkOp} onResolved={(r) => say(`新生乐园门票那一笔核对过了：已经生效`, `手牌 ${r.tagCode} · 随门票结`, null)} />
+              {parkOp.state.phase === 'error' && <Notice tone="error" title={parkOp.state.message} className="mt-2" />}
             </div>
           )}
           {!kit.ask && waiting && pendHidden && (

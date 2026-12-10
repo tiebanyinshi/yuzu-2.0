@@ -8,6 +8,7 @@ import { loadGiftRules } from '../src/server/modules/gifts';
 import { loadRiskRules } from '../src/server/modules/frontdesk/risk';
 import { loadInventorySettings } from '../src/server/modules/inventory/common';
 import { loadLocationRules } from '../src/server/modules/locations';
+import { loadPlayPassRules } from '../src/server/modules/play-pass-data';
 import { loadPurchaseRules } from '../src/server/modules/inventory/purchase-rules';
 import { loadSettings } from '../src/server/modules/settings';
 import { api, setup, type TestContext } from './helpers';
@@ -37,6 +38,8 @@ describe('功能开关都默认开（8.0.20）', () => {
     expect((await loadPurchaseRules(ctx.sql)).stockCheckEnabled).toBe(true);
     // 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md）
     expect((await loadRiskRules(ctx.sql)).enabled).toBe(true);
+    // 畅玩券（2026-12-10，docs/PLAY_PASS.md）：开着；价目表没有「畅玩卷」时不生效
+    expect((await loadPlayPassRules(ctx.sql)).enabled).toBe(true);
     const dining = await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining');
     expect(dining.body.rules).toMatchObject({ enabled: true, tablesEnabled: true });
   });

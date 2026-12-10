@@ -197,7 +197,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         billId: Number(v.billId),
         ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0,
         roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0),
-        mealExtra: v.ticket?.pick?.mealAmount ?? 0,
+        mealExtra: (v.ticket?.pick?.mealAmount ?? 0) + (v.ticket?.pick?.leisureAmount ?? 0),
       })),
     );
     // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除

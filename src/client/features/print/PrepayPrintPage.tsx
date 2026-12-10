@@ -3,7 +3,7 @@ import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
-import { mealExtraLine } from '@shared/ticket-pick';
+import { ticketExtraLines } from '@shared/ticket-pick';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -55,7 +55,9 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
           <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
         ))}
         {v.ticket && <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} />}
-        {mealExtraLine(v.ticket) && <Row left={mealExtraLine(v.ticket)!.name} right={yuan(mealExtraLine(v.ticket)!.amount)} />}
+        {ticketExtraLines(v.ticket).map((e) => (
+          <Row key={e.kind} left={e.name} right={yuan(e.amount)} />
+        ))}
         {pay.lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(pay.lineDiscount)}`} />}
         {pay.groupBuy > 0 && <Row left="团购券" right={`−${yuan(pay.groupBuy)}`} />}
         {pay.adjustment > 0 && <Row left="整单调整" right={`−${yuan(pay.adjustment)}`} />}
