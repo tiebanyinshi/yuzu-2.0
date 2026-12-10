@@ -3,7 +3,9 @@
 //   · 整屏页面（不套 ERP 侧栏），顶栏常显实例标识与版本；
 //   · 填单换价新增原料、改价 → 我要建单点原料出成本 → 当日汇总一键出单 → 历史记录看卡、删除；
 //   · 建单没收到结果（网关回 504）：结果没定以前再点「生成」不另建一张；刷新后「结果待确认」里还有这一笔，原样重提只建一张；回复丢了（502）的先自动查回；
-//   · 外联部只看到「填单换价」「价格浮动」两页（样稿里供应链看到的板块）。
+//   · 外联部只看到「填单换价」「价格浮动」两页（样稿里供应链看到的板块）；
+//   · 第三次开发（店主 2026-12-10）：顶栏没有账号按钮；建单时设快捷成本卡，下次点它带出原料；历史记录里修改卡（原卡作废、新卡接替），
+//     快捷成本卡跟着换；「转交成本卡」去掉了。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { afterPasswordChange, passPortal } from './portal';
@@ -46,6 +48,7 @@ test.describe('成本卡', () => {
     await expect(page.getByTestId('erp-shell')).toHaveCount(0);
     await expect(page.getByTestId('cc-instance')).toContainText(/v\d+\.\d+\.\d+/);
     await expect(page.getByTestId('cc-scope')).toContainText('全公司');
+    await expect(page.locator('.cc-app .user-wrap')).toHaveCount(0);
 
     // 填单换价：新增原料（¥60 / 斤 → ¥12.00 / 100g），再改成 ¥66
     const itemName = `牛腩${stamp}`;
@@ -75,6 +78,8 @@ test.describe('成本卡', () => {
     const generated = page.getByTestId('cc-generated');
     await expect(generated).toContainText(cardName);
     await expect(page.getByTestId('cc-generated-total')).toContainText('14.52');
+    // 「转交成本卡」去掉了
+    await expect(generated.getByTestId('cc-send-to')).toHaveCount(0);
     await generated.getByRole('button', { name: '关闭' }).click();
 
     // 当日汇总：一键出单
@@ -148,6 +153,61 @@ test.describe('成本卡', () => {
     const cards = (await (await page.request.get(`/api/erp/cost-cards/cards?date=${today.today}`)).json()) as { name: string }[];
     expect(cards.filter((c) => c.name === lost)).toHaveLength(1);
     expect(cards.filter((c) => c.name === cut)).toHaveLength(1);
+  });
+
+  test('快捷成本卡：建单时设上，下次点它带出原料；历史记录里修改，快捷成本卡跟着换；移除', async ({ page }) => {
+    await login(page);
+    const beef = await makeItem(page, `牛腱${stamp}`, 5000);
+    const potato = await makeItem(page, `土豆${stamp}`, 300);
+    await page.goto('/erp/cost-cards');
+
+    const name = `红烧牛腱${stamp}`;
+    await draft(page, beef.name, name);
+    const opt = page.getByTestId('cc-quick-opt');
+    await opt.click();
+    await expect(opt).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('cc-generate').click();
+    await expect(page.getByTestId('cc-generated-note')).toContainText('已设为快捷成本卡');
+    await page.getByTestId('cc-generated').getByRole('button', { name: '关闭' }).click();
+    await expect(opt).toHaveAttribute('aria-checked', 'false');
+
+    // 清空单子，点快捷成本卡：品名与原料带回来
+    await page.getByRole('button', { name: '清空', exact: true }).click();
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(page.getByTestId('cc-row')).toHaveCount(0);
+    const chip = page.getByTestId('cc-quick-chip').filter({ hasText: name });
+    await expect(chip).toContainText('1 样');
+    await chip.click();
+    await expect(page.getByTestId('cc-name')).toHaveValue(name);
+    await expect(page.getByTestId('cc-row')).toHaveCount(1);
+    await expect(page.getByTestId('cc-qty')).toHaveValue('100');
+
+    // 历史记录里修改：单子里有东西先确认；加一样原料，保存后原卡作废、新卡接替
+    await page.getByTestId('cc-tab-history').click();
+    const histCard = page.getByTestId('cc-hist-card').filter({ hasText: name });
+    await expect(histCard).toHaveCount(1);
+    await histCard.getByRole('button', { name: `修改${name}` }).click();
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(page.getByTestId('cc-editing')).toContainText(name);
+    await page.getByTestId('cc-shelf-item').filter({ hasText: potato.name }).click();
+    await expect(page.getByTestId('cc-generate')).toContainText('保存修改');
+    await page.getByTestId('cc-generate').click();
+    const done = page.getByTestId('cc-generated');
+    await expect(done).toContainText('成本卡已修改');
+    await expect(page.getByTestId('cc-generated-note')).toContainText('已作废');
+    await done.getByRole('button', { name: '关闭' }).click();
+    await expect(page.getByTestId('cc-editing')).toHaveCount(0);
+    await expect(chip).toContainText('2 样');
+    await page.getByTestId('cc-tab-history').click();
+    await expect(histCard).toHaveCount(1);
+    await expect(histCard).toContainText('已修改');
+
+    // 移除快捷成本卡
+    await page.getByTestId('cc-tab-calc').click();
+    await page.getByTestId('cc-quick-manage').click();
+    await page.getByRole('button', { name: `移除快捷成本卡${name}` }).click();
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(chip).toHaveCount(0);
   });
 
   test('外联部只看到填单换价与价格浮动', async ({ page, browser }) => {
