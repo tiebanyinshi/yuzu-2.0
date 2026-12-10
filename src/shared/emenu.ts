@@ -80,6 +80,27 @@ export const DEFAULT_EMENU_PERIODS: readonly EmenuPeriod[] = [
   { key: 'dinner', name: '晚餐', nameEn: 'Dinner', start: 17 * 60 },
 ];
 
+/**
+ * 平板点餐的经营项（菜单配置第 1 批，店主 2026-12-10 MC23，docs/MENU_CONFIG.md 第 4.1 节）：在后台「餐饮 → 餐饮设置」里改，要「餐饮设置」权限；
+ * 电子菜单里只留设计师用的（起始页、版面、中英、动效、字号、时段……）。只有「电子菜单」权限的人改到这几项服务端拒绝
+ */
+export const EMENU_OPS_RULES = ['enabled', 'requirePin', 'buffetEnabled', 'buffetAreas', 'avoidOptions', 'serveOptions'] as const satisfies readonly (keyof EmenuRules)[];
+export type EmenuOpsRules = Pick<EmenuRules, (typeof EMENU_OPS_RULES)[number]>;
+
+/** 后台「餐饮设置 → 平板点餐」读的那一份（不带菜单、版面） */
+export interface DiningTabletAdmin {
+  rules: EmenuOpsRules;
+  /** 电子菜单设置的版本：和电子菜单那边同一个，谁先保存谁的算，后保存的被拒绝 */
+  rulesRev: string;
+  rulesUpdatedAt: string | null;
+  rulesUpdatedBy: string | null;
+  diningEnabled: boolean;
+  /** 桌台（勾自助餐区用） */
+  tables: { name: string; area: string }[];
+  tabletAccounts: number;
+  pinHolders: number;
+}
+
 export const DEFAULT_EMENU_RULES: EmenuRules = {
   // 8.0.20：功能开关都默认开（店主 2026-11-14，docs/PENDING_DECISIONS.md KG1–KG4）；要关在设置页关
   enabled: true,

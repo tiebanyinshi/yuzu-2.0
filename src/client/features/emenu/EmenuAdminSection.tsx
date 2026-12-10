@@ -18,14 +18,11 @@ import {
   dishMissingEnglish,
   EMENU_LAYOUT_INFO,
   EMENU_LAYOUTS,
-  EMENU_MAX_AVOID_OPTIONS,
   EMENU_MAX_FOOTER,
   EMENU_MAX_IDLE_MINUTES,
   EMENU_MAX_NOTE,
   EMENU_MAX_OPTION_EN,
-  EMENU_MAX_OPTION_LENGTH,
   EMENU_MAX_PAGES,
-  EMENU_MAX_SERVE_OPTIONS,
   EMENU_OPTION_EN,
   EMENU_SPEC_EN,
   EMENU_UNIT_EN,
@@ -146,7 +143,7 @@ function EmenuAdminBody({ data, apply, tabs }: { data: EmenuAdmin; apply: Apply;
   // 第一次点到才挂上（版面预览比较重），挂上以后留着
   return (
     <div className="space-y-5" data-testid="emenu-admin">
-      <Checklist data={data} onSettings={() => go('settings')} onDishes={() => go('dishes')} />
+      <Checklist data={data} onDishes={() => go('dishes')} />
       <EnglishGaps gaps={gaps} onFix={fix} />
       <EnFocusContext.Provider value={{ focus, clear: () => setFocus(null) }}>
         <SubPane tab="settings" lazy>
@@ -236,7 +233,7 @@ function EnglishGaps({ gaps, onFix }: { gaps: EmenuEnglishGap[]; onFix: (g: Emen
 
 // ───────────────────────── 还差什么 ─────────────────────────
 
-function Checklist({ data, onSettings, onDishes }: { data: EmenuAdmin; onSettings: () => void; onDishes: () => void }) {
+function Checklist({ data, onDishes }: { data: EmenuAdmin; onDishes: () => void }) {
   const link = 'font-semibold text-pine underline underline-offset-2';
   const todo: ReactNode[] = [];
   if (!data.diningEnabled)
@@ -297,10 +294,10 @@ function Checklist({ data, onSettings, onDishes }: { data: EmenuAdmin; onSetting
     todo.push(
       <>
         都准备好以后，到「
-        <button type="button" className={link} onClick={onSettings}>
-          设置
-        </button>
-        」里打开平板点餐
+        <Link to="/admin/dining/settings" className={link}>
+          餐饮 → 餐饮设置
+        </Link>
+        」里打开平板点餐（要「餐饮设置」权限）
       </>,
     );
   if (todo.length === 0) {
@@ -1492,55 +1489,6 @@ function DishDialog({ target, data, onClose, apply }: { target: EmenuDishAdmin |
 // ───────────────────────── 设置 ─────────────────────────
 
 /** 选项（忌口、起菜方式）：一个个小块，能删、能加 */
-function OptionList({ label, value, max, onChange, testId }: { label: string; value: string[]; max: number; onChange: (next: string[]) => void; testId: string }) {
-  const [text, setText] = useState('');
-  const t = text.trim();
-  const canAdd = t.length > 0 && t.length <= EMENU_MAX_OPTION_LENGTH && !value.includes(t) && value.length < max;
-  const add = () => {
-    if (!canAdd) return;
-    onChange([...value, t]);
-    setText('');
-  };
-  return (
-    <div className="w-full max-w-[520px]" data-testid={testId}>
-      <div className="flex flex-wrap gap-1.5">
-        {value.map((o) => (
-          <span key={o} className="inline-flex h-8 items-center gap-1 rounded-full border border-line-strong bg-card pr-1 pl-3 text-[13px] font-semibold">
-            {o}
-            <button type="button" className="rounded-full p-1 text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label={`去掉${label}「${o}」`} onClick={() => onChange(value.filter((x) => x !== o))}>
-              <X className="size-3" />
-            </button>
-          </span>
-        ))}
-        {value.length === 0 && <span className="text-[13px] text-ink-3">没有选项（平板上不显示这一栏）</span>}
-      </div>
-      <div className="mt-2 flex items-center gap-2">
-        <Input
-          fullWidth={false}
-          className="h-9 w-[160px]"
-          placeholder={`加一个（最多 ${EMENU_MAX_OPTION_LENGTH} 个字）`}
-          aria-label={`加一个${label}选项`}
-          value={text}
-          maxLength={EMENU_MAX_OPTION_LENGTH}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              add();
-            }
-          }}
-        />
-        <Button size="sm" variant="secondary" disabled={!canAdd} onClick={add}>
-          加上
-        </Button>
-        <span className="text-[12px] text-ink-3">
-          {value.length} / {max}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 /** 早中晚三段（8.1.5）：名称、英文名、开始时间；结束是下一段的开始 */
 function PeriodsEditor({ value, onChange }: { value: EmenuPeriod[]; onChange: (next: EmenuPeriod[]) => void }) {
   const patch = (i: number, p: Partial<EmenuPeriod>) => onChange(value.map((x, j) => (j === i ? { ...x, ...p } : x)));
@@ -1644,7 +1592,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
       setRev(saved.rulesRev);
       setIdleText(null);
       await qc.invalidateQueries({ queryKey: qk.session });
-      toast({ tone: 'success', title: '电子菜单的设置已保存', body: saved.rules.enabled ? '平板点餐开着：点餐平板账号登录后直接进点餐页。' : '平板点餐已关闭，点餐页提示没有开启。' });
+      toast({ tone: 'success', title: '电子菜单的设置已保存', body: '平板上 15 秒内跟上。' });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -1678,65 +1626,16 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           )
         }
       >
-        平板点餐的设置
+        平板的显示
       </SectionTitle>
+      <p className="mt-1 text-[12.5px] text-ink-3" data-testid="emenu-admin-ops-moved">
+        平板点餐开关、点单密码、自助餐区、忌口与起菜方式在「
+        <Link to="/admin/dining/settings" className="font-semibold text-pine underline underline-offset-2">
+          餐饮 → 餐饮设置
+        </Link>
+        」里改（菜单配置第 1 批起，要「餐饮设置」权限）；这里是版面、中英、动效这些显示上的。
+      </p>
       <div className="mt-1 divide-y divide-line/70">
-        {row(
-          '平板点餐',
-          <>
-            开启后「点餐平板」账号登录直接进点餐页，客人翻菜单、加菜，核对手牌与桌号后下单（下面「点单密码」开着时还要服务员输密码确认），菜挂到手牌、进厨房屏。关闭时点餐页提示没有开启，其余与升级前一样。
-            {!data.diningEnabled && <b className="text-clay"> 餐饮功能还没开（后台「餐饮」），开了这里也用不了。</b>}
-          </>,
-          <Segmented
-            ariaLabel="平板点餐"
-            value={draft.enabled ? 'on' : 'off'}
-            onChange={(v) => set({ enabled: v === 'on' })}
-            options={[
-              { value: 'off', label: '关闭' },
-              { value: 'on', label: '开启' },
-            ]}
-          />,
-        )}
-        {row(
-          '点单密码',
-          <>
-            <b>不要</b>（默认）：平板上核对手牌、桌号、人数后直接下单，这一单的经办人记这台平板登录的账号。
-            <b className="ml-1">要</b>：下单、重新提交、作废都要服务员输自己的 6 位点单密码，经办人记这位服务员（密码在「员工账号」里生成）。
-            <span className="text-clay"> 不要密码时，拿到平板的人知道一张在店手牌的号码就能往它上面点菜，平板请交给服务员或放在看得到的地方。</span>
-          </>,
-          <Segmented
-            ariaLabel="点单密码"
-            value={draft.requirePin ? 'on' : 'off'}
-            onChange={(v) => set({ requirePin: v === 'on' })}
-            options={[
-              { value: 'off', label: '不要' },
-              { value: 'on', label: '要' },
-            ]}
-          />,
-          true,
-        )}
-        {row(
-          '自助餐',
-          <>
-            勾了的区域是自助餐区：这些区域的桌开台就是<b>自助桌</b>——平板上只填桌号、手牌可以不填，餐厅的菜照价记、自动折成
-            0（水吧、果吧的要收钱，请记到手牌上），吃完在桌台页点「清台」，不用到收银台。没勾的区域照旧收费结账。区域是「餐饮 → 桌台」里建桌时填的。
-            {draft.buffetEnabled && draft.buffetAreas.length === 0 && <b className="text-clay"> 还没勾自助餐区：现在什么都不变。</b>}
-          </>,
-          <div className="flex w-full max-w-[420px] flex-col gap-2.5" data-testid="emenu-admin-buffet">
-            <Segmented
-              ariaLabel="自助餐"
-              value={draft.buffetEnabled ? 'on' : 'off'}
-              onChange={(v) => set({ buffetEnabled: v === 'on' })}
-              options={[
-                { value: 'off', label: '关闭' },
-                { value: 'on', label: '开启' },
-              ]}
-            />
-            {draft.buffetEnabled && <BuffetAreas tables={data.tables} value={draft.buffetAreas} onChange={(buffetAreas) => set({ buffetAreas })} />}
-          </div>,
-          true,
-          true,
-        )}
         {row(
           '起始页的氛围大图',
           '平板待机时整屏的那张图（设计稿「起始页」）。没传时是浅灰底。建议横图、4:3。',
@@ -1750,20 +1649,6 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           '起始页底部的版权行',
           `最多 ${EMENU_MAX_FOOTER} 个字；留空不显示。`,
           <Input fullWidth={false} className="w-full max-w-[420px]" aria-label="版权行" value={draft.footerText} maxLength={EMENU_MAX_FOOTER} onChange={(e) => set({ footerText: e.target.value })} />,
-        )}
-        {row(
-          '忌口（多选）',
-          '客人下单前在「备注」里勾选，写在这一单每道菜的口味备注上，厨房屏看得到。',
-          <OptionList label="忌口" value={draft.avoidOptions} max={EMENU_MAX_AVOID_OPTIONS} onChange={(v) => set({ avoidOptions: v })} testId="emenu-admin-avoid" />,
-          true,
-          true,
-        )}
-        {row(
-          '起菜方式（单选）',
-          '如「即起」「慢起」；可以不选。',
-          <OptionList label="起菜方式" value={draft.serveOptions} max={EMENU_MAX_SERVE_OPTIONS} onChange={(v) => set({ serveOptions: v })} testId="emenu-admin-serve" />,
-          true,
-          true,
         )}
         {row(
           '中英切换',
@@ -1911,24 +1796,5 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
         </Button>
       </div>
     </Card>
-  );
-}
-
-/** 自助餐区（餐厅第 3 批）：勾桌台的区域；之前勾过、现在没有桌在这个区域的照列出来，标「没有桌了」，可以取消 */
-function BuffetAreas({ tables, value, onChange }: { tables: { name: string; area: string }[]; value: string[]; onChange: (v: string[]) => void }) {
-  const areas = [...new Set(tables.map((t) => t.area).filter(Boolean))];
-  const gone = value.filter((a) => !areas.includes(a));
-  const toggle = (a: string) => onChange(value.includes(a) ? value.filter((x) => x !== a) : [...value, a]);
-  if (areas.length + gone.length === 0) return <p className="text-[13px] text-ink-3">桌台都没填区域：先在「餐饮 → 桌台」里给桌填区域，再回来勾。</p>;
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2">
-      {[...areas, ...gone].map((a) => (
-        <label key={a} className="flex min-h-9 items-center gap-2 text-[13.5px] font-semibold">
-          <input type="checkbox" className="size-4 accent-pine" checked={value.includes(a)} onChange={() => toggle(a)} data-testid={`emenu-admin-buffet-area-${a}`} />
-          {a}
-          <span className="text-[12px] font-normal text-ink-3">{gone.includes(a) ? '没有桌了' : `${tables.filter((t) => t.area === a).length} 张桌`}</span>
-        </label>
-      ))}
-    </div>
   );
 }

@@ -1,6 +1,8 @@
-// 后台「餐饮」（S5）：餐饮规则（只有店主能改）、出品档口、菜品挂在哪个档口、桌台（能管理价目的岗位）。
-// 挂了档口的菜在餐饮功能开启后才进厨房；没挂档口的项目照常挂账、不进厨房。需要技师的项目不进厨房。
-// 桌台（第二步）：不洗浴的客人在桌台上用餐、单独结账；停用不删除，正在用餐的桌不能停用。
+// 后台「餐饮」（S5）。菜单配置第 1 批（店主 2026-12-10 MC23、MC24，docs/MENU_CONFIG.md）起三个页签：
+//   · 餐饮设置：原来的「餐饮规则」「档口与出品」合在一起，加上从电子菜单挪过来的平板点餐；要「餐饮设置」（和钱有关的几项照旧只有店主）。
+//     逐道菜改档口的卡去掉了：档口按分组默认，个别菜在「菜品管理」里单独设。旧地址 /admin/dining/rules、/stations 回到这一页签。
+//   · 菜品管理：从前台「餐饮」挪过来（前台的旧地址跳过来），要任一项菜品权限。
+//   · 桌台：不洗浴的客人在桌台上用餐、单独结账；停用不删除，正在用餐的桌不能停用（有低消、服务费，照旧「管理价目」）。
 
 import { MAX_SERVICE_FEE_BP, serviceFeeText } from '@shared/table-charges';
 import { useState } from 'react';
@@ -9,17 +11,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import {
-  allDiningSlots,
   DEFAULT_DINING_RULES,
   diningOutletsOf,
   MAX_STATION_NAME,
   MAX_VOID_FREE_CENTS,
   MAX_TABLE_AREA,
   MAX_TABLE_NAME,
+  OWNER_ONLY_DINING_RULES,
   TABLE_ZONES,
-  diningSlotOf,
-  slotKey,
-  slotLabel,
   type DiningAdmin,
   type DiningRules,
   type DiningTable,
@@ -30,14 +29,17 @@ import { MAX_DIRTY_ALERT_MINUTES } from '@shared/frontdesk-v8117';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
-import { useCan } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
+import { DISH_PERMISSIONS } from '@shared/dishes';
+import type { Permission } from '@shared/permissions';
 import { cn, formatDateTime } from '../../lib/utils';
-import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
-import { AdminPage, PriceSheetLink } from './AdminShell';
-import { SubPane } from '../../components/SubNav';
+import { AdminPage } from './AdminShell';
+import { SubPane, type SubTab } from '../../components/SubNav';
+import { DishesTab } from '../dining/DishesTab';
+import { TabletOpsCard } from './TabletOpsCard';
 import { RoomOrderConfigCard } from './RoomOrderConfigCard';
 import { groupsProblem, OutletGroupsEditor } from './DiningGroupsEditor';
 import { GroupStationsCard } from './GroupStationsCard';
@@ -53,32 +55,54 @@ const useDiningAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.g
 const tablesAdminKey = ['admin', 'dining', 'tables'] as const;
 const useTablesAdmin = () => useQuery({ queryKey: tablesAdminKey, queryFn: () => api.get<TablesAdmin>('/api/admin/dining/tables') });
 
-/** 二级页签（8.0.17）：规则 → 清单 */
-const DINING_TABS = [
-  { key: 'rules', label: '餐饮规则' },
-  { key: 'stations', label: '档口与出品' },
-  { key: 'tables', label: '桌台' },
-];
+/** 能改档口、传菜单、托盘、备菜的（管理价目，或菜单配置第 1 批起的「餐饮设置」） */
+const canStations = (can: (p: Permission) => boolean) => can('catalog.manage') || can('dining.settings');
+
+/** 二级页签（8.0.17；菜单配置第 1 批改成三个）：规则 → 清单，各按自己的权限 */
+export function diningAdminTabs(can: (p: Permission) => boolean): SubTab[] {
+  return [
+    ...(can('settings.manage') || can('catalog.manage') || can('dining.settings') ? [{ key: 'settings', label: '餐饮设置' }] : []),
+    ...(DISH_PERMISSIONS.some((p) => can(p)) ? [{ key: 'dishes', label: '菜品管理' }] : []),
+    ...(can('settings.manage') || can('catalog.manage') ? [{ key: 'tables', label: '桌台' }] : []),
+  ];
+}
 
 export function DiningSection() {
+  const can = useCan();
+  const session = useSession();
+  const tabs = diningAdminTabs(can);
+  const has = (k: string) => tabs.some((t) => t.key === k);
   return (
-    <AdminPage section="dining" description="餐饮功能开关与出品规则、出品档口（热菜、凉菜、水吧……）、每道菜送到哪个档口的厨房屏、桌台。" tabs={DINING_TABS}>
-      <SubPane tab="rules">
-        <RulesCard />
-      </SubPane>
-      <SubPane tab="stations" className="space-y-5">
-        <StationsCard />
-        <KitchenPassSection />
-        <GroupStationsSection />
-        <ItemsCard />
-        <BuffetTraysCard />
-        <PrepItemsCard />
-        <RoomOrderConfigCard />
-      </SubPane>
-      <SubPane tab="tables" className="space-y-5">
-        <RoomTypesSection />
-        <TablesCard />
-      </SubPane>
+    <AdminPage section="dining" description="餐饮设置（出品与桌台规则、档口与出单、传菜单、平板点餐）、全部菜品、桌台。" tabs={tabs}>
+      {has('settings') && (
+        <SubPane tab="settings" className="space-y-5">
+          <RulesCard />
+          <StationsCard />
+          <KitchenPassSection />
+          <GroupStationsSection />
+          <TabletOpsCard />
+          <BuffetTraysCard />
+          <PrepItemsCard />
+          <RoomOrderConfigCard />
+        </SubPane>
+      )}
+      {has('dishes') && (
+        <SubPane tab="dishes" lazy>
+          {session.dining ? (
+            <DishesTab />
+          ) : (
+            <Notice tone="info" title="餐饮功能没有开启">
+              店主在「餐饮设置」里开启餐饮功能后，这里维护菜品。
+            </Notice>
+          )}
+        </SubPane>
+      )}
+      {has('tables') && (
+        <SubPane tab="tables" className="space-y-5">
+          <RoomTypesSection />
+          <TablesCard />
+        </SubPane>
+      )}
     </AdminPage>
   );
 }
@@ -88,7 +112,7 @@ function KitchenPassSection() {
   const can = useCan();
   const admin = useDiningAdmin();
   if (!admin.data) return <Skeleton className="h-32" />;
-  return <KitchenPassCard data={admin.data} queryKey={adminKey} editable={can('catalog.manage')} />;
+  return <KitchenPassCard data={admin.data} queryKey={adminKey} editable={canStations(can)} />;
 }
 
 /** 8.2.4：菜单分组的默认档口与核对列表 */
@@ -96,7 +120,7 @@ function GroupStationsSection() {
   const can = useCan();
   const admin = useDiningAdmin();
   if (!admin.data) return <Skeleton className="h-32" />;
-  return <GroupStationsCard outlets={diningOutletsOf(admin.data.rules)} stations={admin.data.stations} editable={can('catalog.manage')} />;
+  return <GroupStationsCard outlets={diningOutletsOf(admin.data.rules)} stations={admin.data.stations} editable={canStations(can)} />;
 }
 
 /** 8.2.4：包房房型 */
@@ -119,7 +143,9 @@ function RulesCard() {
   const [error, setError] = useState<string | null>(null);
   if (admin.data && !draft) setDraft(admin.data.rules);
   if (!draft || !admin.data) return <Skeleton className="h-48" />;
-  const editable = can('settings.manage');
+  // 菜单配置第 1 批（MC24）：「餐饮设置」能改不碰钱的那些项；和钱有关的（OWNER_ONLY_DINING_RULES）照旧只有店主
+  const full = can('settings.manage');
+  const editable = full || can('dining.settings');
   const dirty = JSON.stringify(draft) !== JSON.stringify(admin.data.rules);
   const set = (patch: Partial<DiningRules>) => setDraft({ ...draft, ...patch });
   const minutesOk = Number.isInteger(draft.warnMinutes) && draft.warnMinutes >= 1 && draft.warnMinutes <= 180;
@@ -169,7 +195,7 @@ function RulesCard() {
 
   return (
     <Card className="p-5" data-testid="dining-rules-card">
-      <SectionTitle aside={!editable && <Badge>只有店主能改</Badge>}>餐饮规则</SectionTitle>
+      <SectionTitle aside={!editable ? <Badge>只有店主能改</Badge> : !full && <Badge>和钱有关的几项只有店主能改</Badge>}>出品与桌台规则</SectionTitle>
       <div className="mt-1 divide-y divide-line/70">
         {row(
           '餐饮功能',
@@ -177,10 +203,10 @@ function RulesCard() {
           <Segmented
             ariaLabel="餐饮功能"
             value={draft.enabled ? 'on' : 'off'}
-            onChange={(v) => editable && set({ enabled: v === 'on' })}
+            onChange={(v) => full && set({ enabled: v === 'on' })}
             options={[
-              { value: 'off', label: '关闭', disabled: !editable },
-              { value: 'on', label: '开启', disabled: !editable },
+              { value: 'off', label: '关闭', disabled: !full },
+              { value: 'on', label: '开启', disabled: !full },
             ]}
           />,
         )}
@@ -288,7 +314,7 @@ function RulesCard() {
               min={0}
               max={MAX_SERVICE_FEE_BP / 100}
               value={Number.isNaN(draft.serviceFeeBp) ? '' : draft.serviceFeeBp / 100}
-              disabled={!editable}
+              disabled={!full}
               onChange={(e) => set({ serviceFeeBp: e.target.value === '' ? NaN : Math.round(Number(e.target.value) * 100) })}
               className="num h-10 w-20"
               aria-label="服务费门店默认（%）"
@@ -298,10 +324,10 @@ function RulesCard() {
             <Segmented
               ariaLabel="门店默认服务费用在哪些桌"
               value={draft.serviceFeeScope}
-              onChange={(v) => editable && set({ serviceFeeScope: v as DiningRules['serviceFeeScope'] })}
+              onChange={(v) => full && set({ serviceFeeScope: v as DiningRules['serviceFeeScope'] })}
               options={[
-                { value: 'rooms', label: '只收包房', disabled: !editable },
-                { value: 'all', label: '所有桌台', disabled: !editable },
+                { value: 'rooms', label: '只收包房', disabled: !full },
+                { value: 'all', label: '所有桌台', disabled: !full },
               ]}
             />
           </span>,
@@ -317,7 +343,7 @@ function RulesCard() {
               min={1}
               max={MAX_RETURN_WINDOW_MINUTES}
               value={Number.isNaN(draft.returnWindowMinutes) ? '' : draft.returnWindowMinutes}
-              disabled={!editable}
+              disabled={!full}
               onChange={(e) => set({ returnWindowMinutes: e.target.value === '' ? NaN : Number(e.target.value) })}
               className="num h-10 w-20"
               aria-label="返台时限（分钟）"
@@ -333,15 +359,15 @@ function RulesCard() {
           <Segmented
             ariaLabel="水吧首杯免费"
             value={draft.firstCupFree ? 'on' : 'off'}
-            onChange={(v) => editable && set({ firstCupFree: v === 'on' })}
+            onChange={(v) => full && set({ firstCupFree: v === 'on' })}
             options={[
-              { value: 'on', label: '首杯免费', disabled: !editable },
-              { value: 'off', label: '都照价', disabled: !editable },
+              { value: 'on', label: '首杯免费', disabled: !full },
+              { value: 'off', label: '都照价', disabled: !full },
             ]}
           />,
           true,
         )}
-        <MealPeriodsEditor value={draft.mealPeriods} onChange={(mealPeriods) => set({ mealPeriods })} editable={editable} />
+        <MealPeriodsEditor value={draft.mealPeriods} onChange={(mealPeriods) => set({ mealPeriods })} editable={full} />
         <OutletGroupsEditor value={draft.outletGroups} onChange={(outletGroups) => set({ outletGroups })} editable={editable} items={admin.data.items} saved={admin.data.rules.outletGroups} />
         {row(
           '小额退菜上限',
@@ -349,7 +375,7 @@ function RulesCard() {
           <span className="w-32 shrink-0">
             <MoneyInput
               value={freeText ?? (draft.voidFreeCents / 100).toString()}
-              disabled={!editable}
+              disabled={!full}
               invalid={!freeOk}
               onChange={(e) => {
                 setFreeText(e.target.value);
@@ -387,8 +413,9 @@ function RulesCard() {
               size="sm"
               variant="ghost"
               onClick={() => {
-                // 小分类不跟着恢复（还有菜在用的改不回去），在上面单独改
-                setDraft({ ...DEFAULT_DINING_RULES, enabled: draft.enabled, outletGroups: draft.outletGroups, groupStations: draft.groupStations });
+                // 小分类不跟着恢复（还有菜在用的改不回去），在上面单独改；只有「餐饮设置」的人恢复时，和钱有关的几项照旧
+                const kept = full ? {} : Object.fromEntries(OWNER_ONLY_DINING_RULES.map((k) => [k, draft[k]]));
+                setDraft({ ...DEFAULT_DINING_RULES, enabled: draft.enabled, outletGroups: draft.outletGroups, groupStations: draft.groupStations, ...kept });
                 setFreeText(null);
               }}
             >
@@ -416,7 +443,7 @@ function StationsCard() {
   const admin = useDiningAdmin();
   const [editing, setEditing] = useState<KitchenStation | 'new' | null>(null);
   if (!admin.data) return <Skeleton className="h-40" />;
-  const editable = can('catalog.manage');
+  const editable = canStations(can);
   const stations = stationTree(admin.data.stations);
   const printing = stations.some((s) => s.active && s.printerDeviceId);
   return (
@@ -648,278 +675,6 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
-  );
-}
-
-/** 按分类分组（价目里没写分类的归「其他」） */
-function byCategory<T extends { category: string }>(list: T[]): [string, T[]][] {
-  const map = new Map<string, T[]>();
-  for (const i of list) map.set(i.category || '其他', [...(map.get(i.category || '其他') ?? []), i]);
-  return [...map];
-}
-
-/**
- * 菜品挂在哪个档口：只列挂了档口的菜；价目里的其他项目收在「从价目里添加菜品」里，可按名称、分类搜。
- * 需要技师的项目（按摩、搓澡……）不进厨房，两处都不列出（店主 2026-10-30：这里不该看到按摩）。
- */
-function ItemsCard() {
-  const can = useCan();
-  const qc = useQueryClient();
-  const toast = useToast();
-  const admin = useDiningAdmin();
-  const [draft, setDraft] = useState<Map<number, number | null>>(new Map());
-  /** 点单分类（8.1.7）：改了的菜 → 分类的编码，null 为「按默认」 */
-  const [slotDraft, setSlotDraft] = useState<Map<number, string | null>>(new Map());
-  const [adding, setAdding] = useState(false);
-  const [query, setQuery] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (!admin.data) return <Skeleton className="h-56" />;
-  type Item = DiningAdmin['items'][number];
-  const editable = can('catalog.manage');
-  const stations = admin.data.stations;
-  const items = admin.data.items.filter((i) => !i.technicianRequired);
-  // 8.1.39（R4）：点单分类按后台设的小分类
-  const outlets = diningOutletsOf(admin.data.rules);
-  const slotOptions = allDiningSlots(outlets);
-  const value = (i: Item) => (draft.has(i.id) ? draft.get(i.id)! : i.stationId);
-  const choose = (i: Item, stationId: number | null) => {
-    const next = new Map(draft);
-    if (stationId === i.stationId) next.delete(i.id);
-    else next.set(i.id, stationId);
-    setDraft(next);
-  };
-  const chooseAll = (list: Item[], stationId: number | null) => {
-    const next = new Map(draft);
-    for (const i of list) {
-      if (stationId === i.stationId) next.delete(i.id);
-      else next.set(i.id, stationId);
-    }
-    setDraft(next);
-  };
-  // 菜：已挂档口的，加上这次刚挂上、还没保存的；刚改成「不进厨房」的保存之前仍留在这里
-  const dishes = items.filter((i) => i.stationId !== null || value(i) !== null);
-  const rest = items.filter((i) => i.stationId === null && value(i) === null);
-  const q = query.trim().toLowerCase();
-  const found = q ? rest.filter((i) => i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)) : rest;
-  // 点单分类（8.1.7，CF2、CF3）：设过的是 slotKey，没设的是 null（按默认归，默认算法与服务端同一个）
-  const storedSlot = (i: Item) => (i.slotAssigned ? slotKey(i.slot) : null);
-  const slotValue = (i: Item) => (slotDraft.has(i.id) ? slotDraft.get(i.id)! : storedSlot(i));
-  const defaultSlot = (i: Item) => {
-    const sid = value(i);
-    return diningSlotOf({ outlet: null, group: '', category: i.category, stationName: stations.find((s) => s.id === sid)?.name ?? null }, outlets);
-  };
-  const chooseSlot = (i: Item, v: string | null, into = new Map(slotDraft)) => {
-    if (v === storedSlot(i)) into.delete(i.id);
-    else into.set(i.id, v);
-    return into;
-  };
-  const stationChanged = (i: Item) => draft.has(i.id) && draft.get(i.id) !== i.stationId;
-  const slotChanged = (i: Item) => slotDraft.has(i.id) && slotDraft.get(i.id) !== storedSlot(i);
-  const changes = items.filter((i) => stationChanged(i) || slotChanged(i));
-  const options = [{ value: '', label: '不进厨房' }, ...stations.map((s) => ({ value: String(s.id), label: s.active ? s.name : `${s.name}（已停用）` }))];
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await api.put<DiningAdmin>('/api/admin/dining/items', {
-        items: changes.map((i) => ({ id: i.id, ...(stationChanged(i) ? { stationId: draft.get(i.id)! } : {}), ...(slotChanged(i) ? { slot: slotDraft.get(i.id)! } : {}) })),
-      });
-      qc.setQueryData(adminKey, next);
-      setDraft(new Map());
-      setSlotDraft(new Map());
-      void qc.invalidateQueries({ queryKey: ['dining'] });
-      toast({ tone: 'success', title: '菜品的出品档口与点单分类已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** 按分类分组的项目，每项选档口；prefix 区分上面的菜品与「从价目里添加菜品」里的项目 */
-  const groups = (list: Item[], prefix: 'dining-items' | 'dining-candidates') => (
-    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-      {byCategory(list).map(([cat, group]) => (
-        <div key={cat} className="rounded-lg border border-line" data-testid={`${prefix}-${cat}`}>
-          <div className="flex flex-wrap items-center gap-2 border-b border-line/70 bg-paper-2/60 px-3 py-2">
-            <span className="min-w-0 flex-1 basis-full truncate text-[13.5px] font-bold sm:basis-auto">{cat}</span>
-            {editable && stations.length > 0 && (
-              <Select
-                value=""
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v !== '') chooseAll(group, v === 'none' ? null : Number(v));
-                }}
-                fullWidth={false}
-                className="text-[12.5px]"
-                aria-label={`${cat} 整类设为`}
-                data-testid={`${prefix}-all-${cat}`}
-              >
-                <option value="">整类设为…</option>
-                {prefix === 'dining-items' && <option value="none">不进厨房</option>}
-                {stations
-                  .filter((s) => s.active)
-                  .map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-              </Select>
-            )}
-            {editable && prefix === 'dining-items' && (
-              <Select
-                value=""
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v === '') return;
-                  let next = new Map(slotDraft);
-                  for (const i of group) next = chooseSlot(i, v === 'default' ? null : v, next);
-                  setSlotDraft(next);
-                }}
-                fullWidth={false}
-                className="text-[12.5px]"
-                aria-label={`${cat} 整类的点单分类设为`}
-                data-testid={`${prefix}-slot-all-${cat}`}
-              >
-                <option value="">点单分类设为…</option>
-                {slotOptions.map((sl) => (
-                  <option key={slotKey(sl)} value={slotKey(sl)}>
-                    {slotLabel(sl)}
-                  </option>
-                ))}
-                <option value="default">按默认</option>
-              </Select>
-            )}
-          </div>
-          <ul className="divide-y divide-line/60">
-            {group.map((i) => {
-              const v = value(i);
-              return (
-                <li key={i.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5" data-testid={`dining-item-${i.name}`}>
-                  <span className="min-w-0 flex-1 basis-28 truncate text-[13.5px] font-semibold">{i.name}</span>
-                  {(stationChanged(i) || slotChanged(i)) && <Badge tone="lake">未保存</Badge>}
-                  <Money cents={i.price} className="text-[12px] text-ink-3" />
-                  {/* 手持点单机、手机上两个下拉占满一行；平板、电脑上排在菜名后面 */}
-                  <div className="flex w-full gap-2 sm:w-auto">
-                    <Select
-                      value={v === null ? '' : String(v)}
-                      disabled={!editable || stations.length === 0}
-                      onChange={(e) => choose(i, e.target.value === '' ? null : Number(e.target.value))}
-                      fullWidth={false}
-                      className="min-w-0 flex-1 text-[13px] sm:w-32 sm:flex-none"
-                      aria-label={`${i.name} 的出品档口`}
-                      data-testid={`dining-item-station-${i.name}`}
-                    >
-                      {options.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </Select>
-                    {/* 点单分类（8.1.7）：进厨房的菜才有；没设的按默认归，写明默认归哪 */}
-                    {prefix === 'dining-items' && v !== null && (
-                      <Select
-                        value={slotValue(i) ?? ''}
-                        disabled={!editable}
-                        onChange={(e) => setSlotDraft(chooseSlot(i, e.target.value === '' ? null : e.target.value))}
-                        fullWidth={false}
-                        className="min-w-0 flex-1 text-[13px] sm:w-36 sm:flex-none"
-                        aria-label={`${i.name} 的点单分类`}
-                        data-testid={`dining-item-slot-${i.name}`}
-                      >
-                        <option value="">默认（{slotLabel(defaultSlot(i))}）</option>
-                        {slotOptions.map((sl) => (
-                          <option key={slotKey(sl)} value={slotKey(sl)}>
-                            {slotLabel(sl)}
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </div>
-  );
-
-  return (
-    <Card className="p-5" data-testid="dining-items">
-      <SectionTitle aside={!editable && <Badge>能管理价目的岗位可改</Badge>}>菜品送到哪个档口、在点单页的哪里</SectionTitle>
-      <p className="mt-1 text-[12.5px] text-ink-3">
-        挂了档口的项目就是菜：点单页能点，前台「加项目」点了也一样进厨房，账单上记在「餐饮」。价目里的其他项目（门票、洗浴用品、按摩等）不用挂，照常挂账、不进厨房，这里不列出。
-        每道菜另选「点单分类」：点单页先选餐厅、水吧、果吧再点，沽清列表、台账、退菜记录也按它分；没选的按默认归（价目分类、出品档口的名字），不改价目表的分类。
-        {stations.length === 0 && ' 请先在上面建档口。'}
-      </p>
-      <PriceSheetLink sheet="dish" className="mt-2" />
-      {dishes.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-ink-3" data-testid="dining-items-empty">
-          还没有菜品。
-          {editable && '点下面「从价目里添加菜品」，把价目里的菜挂到档口；价目里还没有的菜，先在后台「价目与套餐」里新建（分类写「热菜」「饮品」等）。'}
-        </p>
-      ) : (
-        groups(dishes, 'dining-items')
-      )}
-      {editable && (
-        <div className="mt-4">
-          <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setAdding((a) => !a)} aria-expanded={adding} data-testid="dining-items-add">
-            从价目里添加菜品{rest.length > 0 && `（${rest.length} 项可选）`}
-          </Button>
-          {adding && (
-            <div className="mt-3 rounded-lg border border-line p-3" data-testid="dining-items-candidates">
-              <p className="text-[12.5px] text-ink-3">
-                价目里还没挂档口的项目（需要技师的项目不进厨房，不列出）。给菜选一个档口，它就移到上面的菜品里，点「保存」后生效。价目里没有的菜，先在后台
-                <Link to={ADMIN_SECTIONS.catalog.path} className="font-semibold text-pine hover:underline">
-                  「价目与套餐」
-                </Link>
-                里新建。
-              </p>
-              {rest.length > 0 && (
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="按名称或分类搜，例如 鸡、饮品"
-                  aria-label="按名称或分类搜价目里的项目"
-                  className="mt-2"
-                  data-testid="dining-items-search"
-                />
-              )}
-              {stations.length === 0 ? (
-                <p className="mt-3 text-[13px] text-ink-3">请先在上面建档口。</p>
-              ) : found.length === 0 ? (
-                <p className="mt-3 text-[13px] text-ink-3">{rest.length === 0 ? '价目里没有可以挂档口的项目了。' : '没有找到这个名称或分类的项目。'}</p>
-              ) : (
-                groups(found, 'dining-candidates')
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {error && <Notice tone="error" title={error} className="mt-3" />}
-      {editable && (
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
-          {changes.length > 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setDraft(new Map());
-                setSlotDraft(new Map());
-              }}
-            >
-              放弃修改
-            </Button>
-          )}
-          <Button variant="primary" loading={busy} disabled={changes.length === 0} onClick={save} data-testid="dining-items-save">
-            保存{changes.length ? `（${changes.length} 道）` : ''}
-          </Button>
-        </div>
-      )}
-    </Card>
   );
 }
 

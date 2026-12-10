@@ -257,6 +257,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'benefit.publish': 'base',
   'gift.manage': 'base',
   'emenu.manage': 'base',
+  'dining.settings': 'base',
   'dish.restaurant': 'base',
   'dish.water': 'base',
   'dish.fruit': 'base',

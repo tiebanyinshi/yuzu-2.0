@@ -364,6 +364,12 @@ export const PERMISSIONS = {
   'emenu.view': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'] },
   /** 维护电子菜单（8.0.10，DC16 待确认：店主、店总，与管理价目同一批人）：分类与供应时段、版面、菜品图文与图片、设置 */
   'emenu.manage': { roles: ['owner', 'store_manager'] },
+  /**
+   * 餐饮设置（菜单配置第 1 批，店主 2026-12-10 MC24，docs/MENU_CONFIG.md 第 4.1 节）：后台 → 餐饮 → 餐饮设置里的出品与桌台运营项、
+   * 档口与出单打印机、传菜单、托盘、备菜、平板点餐开关与下单密码、自助餐区、忌口选项。默认店主、店总；店主在「岗位权限」给餐饮部负责人打开。
+   * 和钱有关的（餐饮总开关、小额退菜上限、服务费、返台时限、餐段与餐费、首杯免费）照旧只有「修改经营规则设置」；桌台与房型照旧「管理价目」
+   */
+  'dining.settings': { roles: ['owner', 'store_manager'] },
   /** UI 工作台：改草稿、传素材、预览（8.1.1，GZ3：店主、设计师）。看得到菜单内容（菜名、图片、价格），看不到会员、账、经营数据 */
   'studio.edit': { roles: ['owner', 'designer'] },
   /** UI 工作台：发布、回滚（8.1.1，店主 2026-11-15 定设计师可以发布，GZ3）；都记审计 */
@@ -724,6 +730,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'dining.kitchen': '厨房出品屏：开始做、出餐、沽清',
   'emenu.view': '打开平板点餐（电子菜单；下单要服务员输点单密码）',
   'emenu.manage': '维护电子菜单（分类、版面、菜品图文、设置）',
+  'dining.settings': '餐饮设置：档口与出单打印机、传菜单、出品与桌台运营项、平板点餐开关与下单密码、自助餐区、忌口选项（不含服务费、退菜上限、餐费）',
   'room.operate': '客房入住、续住、换房、退房、押金、夜审',
   'booking.manage': '预约派对房、客房：新建、确认、改时间、到店、取消、记爽约',
   'booking.technician': '预约技师：新建、确认、改时间、到店、取消、记爽约',
@@ -909,7 +916,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
   { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'marketing.cost'] },
-  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
+  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'dining.settings', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
   { title: 'UI 工作台', items: ['studio.edit', 'studio.publish'] },
   { title: '前台风控', items: ['frontdesk.blacklist', 'auth.checkinRisk'] },
   { title: '餐饮：按出品口下单', items: ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit'] },

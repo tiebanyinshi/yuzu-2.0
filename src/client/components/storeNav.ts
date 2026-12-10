@@ -34,7 +34,6 @@ import {
   Wallet,
 } from 'lucide-react';
 import { CRM_SETTINGS_PERMISSIONS } from '@shared/admin';
-import { DISH_PERMISSIONS } from '@shared/dishes';
 import { deskEntries } from '@shared/frontdesk';
 import type { Permission } from '@shared/permissions';
 import { useCan, useSession } from '../lib/session';
@@ -106,8 +105,7 @@ const STORE_NAV: StoreNavDomain[] = [
         perm: ['dining.order', 'dining.kitchen', 'frontdesk.checkout', 'dining.ledger', 'ledger.export', 'report.executive'],
         when: (s) => s.dining,
       },
-      // 菜品管理（8.1.15，docs/DISHES_V8115.md，CP7）：平时是「餐饮」里的一个页签；只有菜品权限、进不了餐饮的岗位（少见）才显示这个入口
-      { to: '/crm/dishes', label: '菜品', icon: UtensilsCrossed, perm: [...DISH_PERMISSIONS], when: (s) => s.dining && !canEnter('/crm/dining', s.permissions) },
+      // 菜品管理（8.1.15）菜单配置第 1 批（MC23）起在「后台 → 餐饮」：只有菜品权限的从「CRM 设置」进，主导航不再单列「菜品」
     ],
   },
   {
