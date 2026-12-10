@@ -239,7 +239,9 @@ export function MaterialImportPage() {
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
                 {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
               </div>
-              {preview.codeColumns.length > 1 && <CodeColumns preview={preview} busy={busy !== null} onPick={(c) => void pickColumns(c)} />}
+              {preview.codeColumns.length > 1 && (
+                <CodeColumns preview={preview} choice={busy === 'preview' && columns ? columns : preview.codeChoice} busy={busy !== null} onPick={(c) => void pickColumns(c)} />
+              )}
               {preview.duplicateOf && (
                 <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(preview.duplicateOf.createdAt)} 由 ${preview.duplicateOf.createdByName} 这样导入过`}>
                   同一个文件同一种方式只能写入一次。
@@ -319,8 +321,11 @@ export function MaterialImportPage() {
  * 编码列（店主 2026-12-10）：表里两列以上像编码时，列出每一列与前几行的值；一列当 SKU 编码（单选），其余的选记成原编码、条形码或不导。
  * 两列以上都像 SKU 编码的还没选时，上面不逐行核对、写入按钮不能点
  */
-function CodeColumns({ preview, busy, onPick }: { preview: MaterialImportPreview; busy: boolean; onPick: (c: MaterialCodeChoice) => void }) {
-  const c = preview.codeChoice;
+/**
+ * choice：显示的用途——重新预览的时候先显示刚选的（点了马上看得到），预览回来以后照预览的（预览没成功就退回预览的那一份，与写入带的一样）
+ */
+function CodeColumns({ preview, choice, busy, onPick }: { preview: MaterialImportPreview; choice: MaterialCodeChoice | null; busy: boolean; onPick: (c: MaterialCodeChoice) => void }) {
+  const c = choice;
   const roleOf = (index: number) => (!c ? null : c.code === index ? 'code' : c.oldCode === index ? 'oldCode' : c.barcode === index ? 'barcode' : null);
   // 选一列当 SKU 编码：它原来是原编码、条形码的，那一项空出来；其余的保持（没选过的按表头猜的用途带上）
   const asCode = (index: number) => {
