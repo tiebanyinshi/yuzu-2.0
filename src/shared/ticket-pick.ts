@@ -23,14 +23,17 @@
 //     一种都换不了才按每 6 小时一张收）。畅玩券跟着门票、一张票最多一张（playPass）：每张票按它那段时间里的娱乐（按开台时间）、
 //     新生乐园门票、单独卖的畅玩卷定——有畅玩券（套餐含、单独买）的娱乐不收；录了新生乐园门票的、娱乐费（原价）超过券价的，
 //     自动收一张（并进门票 ticketAmount）；其余的娱乐费照实另收（leisureAmount，结账时记一行「随票娱乐费」）。
-//     买 12 / 24 小时票、6 小时内走的，与 6 小时套餐比，取应收少的。单独买了畅玩券的那一张不再用套餐（免得收两张）。
+//     买 12 / 24 小时票、6 小时内走的，与 6 小时套餐比，取应收少的。
+//     单独买的畅玩券买单时核算（店主 2026-12-11，WQ15）：挂上时同样随门票结（折成 0，manual），结账时那张票收一张（并进门票）；
+//     这张票按套餐收的（6 小时内走），套餐已含、单独买的不另收。升级前照价挂了的那一行（manualPaid）已经收了钱：那张票有券、不再用套餐。
+//     团队套餐清单里每人配了「畅玩卷」的（team，店主 2026-12-11）：从入场起那张票就有一张、照券价收，玩不玩都收（由团队分账判给主手牌）。
 //     规则开着时已随门票结、结账时规则又不生效了的（关了开关、「畅玩卷」停用 / 改名 / 价改成 0 等，2026-12-11）：
 //     playPass.off，那几行（娱乐、新生乐园门票）照价收进随票娱乐费，不收畅玩券、套餐也不含（与规则一直关着时照价挂账的一样多）。
 
 import { MEAL_PERIOD_LABELS, oncePerTicket, ticketsOf, type MealPeriodKey } from './dining-meals';
 import { effectiveSegments, firstSegmentMs, inTicketWindow, nextTicketJumpAt, ticketSegments, ticketTierLabel, ticketWindowText, type TicketHours, type TicketWindow } from './checkout';
 import { formatYuan } from './money';
-import { leisureExtraName, type PlayPassSource } from './play-pass';
+import { leisureExtraName, PLAY_PASS_SUFFIX, type PlayPassSource } from './play-pass';
 
 const DAY_MS = 24 * 3_600_000;
 const SIX_MS = 6 * 3_600_000;
@@ -73,8 +76,12 @@ export interface PickPlayPass {
   leisure: readonly { at: string | Date; amount: number; type: string }[];
   /** 录了的新生乐园门票 */
   parks: readonly { at: string | Date }[];
-  /** 单独卖的畅玩卷（挂上账单的时间） */
+  /** 单独买的畅玩卷（随门票结、折成 0 的那一行，挂上账单的时间）：买单时核算，那张票收一张，按套餐收的不另收（WQ15） */
   manual: readonly { at: string | Date }[];
+  /** 升级前单独买、照价挂了的畅玩卷（已经收了钱）：那张票有畅玩券、不再用套餐（免得收两张） */
+  manualPaid?: readonly { at: string | Date }[];
+  /** 团队套餐清单里每人配的畅玩卷（入场的时间起，每份一张）：那张票照券价收一张，玩不玩都收 */
+  team?: readonly { at: string | Date }[];
   /**
    * 规则开着时已随门票结、结账时规则不生效了（2026-12-11）：leisure 里是已折成 0 的那几行（娱乐、新生乐园门票），
    * 每张票都照价收进随票娱乐费、不收畅玩券（price、autoSwap 不用）
@@ -130,7 +137,7 @@ export interface PickCard {
   /** 6 小时票用在超过 6 小时的那一张（没有能换的票）：按几张 6 小时收；1 张的不带 */
   times?: number;
   /** 这张票的畅玩券（WQ4）：从哪来、并进门票收多少（套餐含的、单独买的为 0）；没有为 null，规则不生效的不带 */
-  pass?: { source: PlayPassSource; amount: number } | null;
+  pass?: { source: PlayPassSource; amount: number; manual?: boolean } | null;
   /** 这张票随门票结的娱乐：原价合计、另收多少（随票娱乐费）、哪几类；没有为 null */
   leisure?: { amount: number; charged: number; types: string[] } | null;
 }
@@ -208,6 +215,12 @@ export const passCharged = (cards: readonly PickCard[]) => cards.some((c) => (c.
 /** 现在按哪种票算：按实际定出来的几张票的名字（「含餐门票 + 非餐门票」），没有定票明细的照入场选的 */
 export const pickedTicketName = (t: { name: string; pick?: TicketPickView }) => (t.pick?.cards.length ? [...new Set(t.pick.cards.map((c) => c.name))].join(' + ') : t.name);
 
+/**
+ * 门票那一行收了畅玩券的（并进门票，WQ8）名字后面写「 + 畅玩券」：收银台、预结单与结账入账的那一行一个写法
+ * （2026-12-11 店主问「新生乐园门票却不收费」：钱已经在门票里，收银台、预结单原来没写出来）
+ */
+export const ticketPassSuffix = (t: { pick?: Pick<TicketPickView, 'cards'> | null } | null | undefined): string => (t?.pick && passCharged(t.pick.cards) ? PLAY_PASS_SUFFIX : '');
+
 /** 账单门票行下面那一句「为什么」：参与自动判定、或者一张以上、或者另收了餐、娱乐、有畅玩券才写（照入场选的票算的不写，与升级前一样） */
 export const pickNote = (t: { pick?: TicketPickView } | null | undefined): string | null =>
   t?.pick && (t.pick.auto || t.pick.cards.length > 1 || t.pick.mealAmount > 0 || (t.pick.leisureAmount ?? 0) > 0 || t.pick.cards.some((c) => c.pass)) ? t.pick.reason : null;
@@ -233,6 +246,8 @@ interface CardPlay {
   leisure: readonly { amount: number; type: string }[];
   parks: number;
   manual: number;
+  manualPaid: number;
+  team: number;
   off?: boolean;
 }
 
@@ -259,8 +274,11 @@ function passOf(t: PickTicketType, play: CardPlay | null): Pick<PickCard, 'pass'
   const leisure = (charged: number) => (amount > 0 || play.leisure.length ? { amount, charged, types } : null);
   // 规则不生效了：已随门票结的照价收（随票娱乐费），套餐也不含
   if (play.off) return { leisure: leisure(amount) };
-  if (sixHours(t)) return { pass: { source: 'package', amount: 0 }, leisure: leisure(0) };
-  if (play.manual > 0) return { pass: { source: 'manual', amount: 0 }, leisure: leisure(0) };
+  // 套餐已含：单独买的（随门票结）不另收（WQ15），带 manual 给页面写一句
+  if (sixHours(t)) return { pass: { source: 'package', amount: 0, ...(play.manual > 0 ? { manual: true } : {}) }, leisure: leisure(0) };
+  if (play.manualPaid > 0) return { pass: { source: 'manual', amount: 0 }, leisure: leisure(0) };
+  if (play.team > 0) return { pass: { source: 'team', amount: play.price }, leisure: leisure(0) };
+  if (play.manual > 0) return { pass: { source: 'manual', amount: play.price }, leisure: leisure(0) };
   if (play.parks > 0) return { pass: { source: 'park', amount: play.price }, leisure: leisure(0) };
   if (play.autoSwap && amount > play.price) return { pass: { source: 'auto', amount: play.price }, leisure: leisure(0) };
   return { pass: null, leisure: leisure(amount) };
@@ -340,7 +358,7 @@ function cheapest(
  * 这一张（按 12 / 24 小时档）能不能用这种票：12 小时票只用在 12 小时档（2026-12-07）；
  * 6 小时票（2026-12-10）只用在不超过 6 小时（加宽限）的那一张，单独买了畅玩券的那一张不用（免得收两张）
  */
-const fits = (t: PickTicketType, segments: 1 | 2, short: boolean, manual: boolean) => (sixHours(t) ? segments === 1 && short && !manual : t.hours !== 12 || segments === 1);
+const fits = (t: PickTicketType, segments: 1 | 2, short: boolean, paid: boolean) => (sixHours(t) ? segments === 1 && short && !paid : t.hours !== 12 || segments === 1);
 
 /** 卡片上的档：「24 小时票」「12 小时票」「12 小时票 × 2」「6 小时票」（6 / 12 / 24 小时票），两档的照旧「24 小时档」「12 小时档」 */
 const cardTier = (c: PickCard) =>
@@ -386,6 +404,8 @@ function playIn(play: PickPlayPass | null | undefined, from: number, to: number,
     leisure: play.leisure.filter((l) => inside(l.at)),
     parks: play.parks.filter((p) => inside(p.at)).length,
     manual: play.manual.filter((m) => inside(m.at)).length,
+    manualPaid: (play.manualPaid ?? []).filter((m) => inside(m.at)).length,
+    team: (play.team ?? []).filter((m) => inside(m.at)).length,
     ...(play.off ? { off: true } : {}),
   };
 }
@@ -428,7 +448,7 @@ function compute(input: PickInput) {
     if (ok.length < dayPool.length) floored = true;
     // 12 小时票只用在 12 小时档；能用的一种都没有时（不自动判定、没有 24 小时的票）才按两张 12 小时收；
     // 6 小时票超过 6 小时的先换 12 / 24 小时的票，一种都没有才按每 6 小时一张收
-    const fit = ok.filter((t) => fits(t, segs, short, (play?.manual ?? 0) > 0));
+    const fit = ok.filter((t) => fits(t, segs, short, (play?.manualPaid ?? 0) > 0));
     const spilled = fit.length ? [] : spill.filter((t) => allowed(t, segs, false) && fits(t, segs, short, false));
     const rest = ok.filter((t) => !sixHours(t));
     const use = fit.length ? fit : spilled.length ? spilled : rest.length ? rest : ok.length ? ok : [input.booked];
@@ -515,12 +535,18 @@ function passText(c: PickCard, off = false): string {
   const l = c.leisure;
   if (off) return l && l.charged > 0 ? `畅玩券规则现在不生效，已随门票结的 ${formatYuan(l.charged)} 照价收随票娱乐费` : '';
   switch (c.pass?.source) {
-    case 'package':
-      return l && l.amount > 0 ? `娱乐 ${formatYuan(l.amount)} 含在套餐的畅玩券里` : '';
+    case 'package': {
+      const own = c.pass.manual ? '单独买的畅玩券含在套餐里、不另收' : '';
+      const fun = l && l.amount > 0 ? `娱乐 ${formatYuan(l.amount)} 含在套餐的畅玩券里` : '';
+      return [own, fun].filter(Boolean).join('，');
+    }
     case 'manual':
+      if (c.pass.amount > 0) return `单独买了畅玩券，买单时收一张${l && l.amount > 0 ? `，娱乐 ${formatYuan(l.amount)} 不另收` : ''}`;
       return l && l.amount > 0 ? `娱乐 ${formatYuan(l.amount)} 用单独买的畅玩券` : '';
     case 'park':
       return '去了新生乐园，收一张畅玩券';
+    case 'team':
+      return `团队套餐含畅玩券，照券价收一张${l && l.amount > 0 ? `，娱乐 ${formatYuan(l.amount)} 不另收` : ''}`;
     case 'auto':
       return `娱乐 ${formatYuan(l?.amount ?? 0)} 超过券价，自动收一张畅玩券`;
     default:

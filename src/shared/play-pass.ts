@@ -1,6 +1,9 @@
 // 6 小时浴票 + 畅玩券（店主 2026-12-10，WQ1–WQ18，docs/PLAY_PASS.md）。前后端共用：规则、名称、页面上的说明与统计的形状。
 //
-//   · 畅玩券跟着门票（WQ4）：一张门票最多配一张，管这张票的时间。6 小时票一定含（套餐）；单独卖的「畅玩卷」那一行管它所在的那张票。
+//   · 畅玩券跟着门票（WQ4）：一张门票最多配一张，管这张票的时间。6 小时票一定含（套餐）；单独卖的「畅玩卷」那一行管它所在的那张票，
+//     同样随门票结、买单时核算（店主 2026-12-11，WQ15）：那张票收一张，6 小时内走按套餐收的不另收。
+//   · 团队（店主 2026-12-11，WQ19、WQ20）：套餐清单每人配了「畅玩卷」的，从入场起那张票就有一张、玩不玩都收，分账时主手牌付；
+//     没配的，自动收的畅玩券、随票娱乐费团员自己付（分账时从门票里拆出来，按套餐清单判）。
 //   · 休闲娱乐的费用「随门票结」（WQ5）：结束使用时那几行记原价、同一笔里自动折成 0（自动折扣规则 play_pass）；
 //     结账时每张票：有畅玩券的不收；没有、娱乐费（原价）不到券价的另记一行「随票娱乐费」；超过券价的自动收一张畅玩券（并进门票那一行）。
 //   · 新生乐园（WQ6）：娱乐接待台录一张「新生乐园门票」（同样记原价、折成 0），录了的那张票一定收一张畅玩券，套餐含了的不重复收。
@@ -22,14 +25,15 @@ export interface PlayPassRules {
 
 export const DEFAULT_PLAY_PASS_RULES: PlayPassRules = { enabled: true, freeTypes: null, passItemId: null, parkItemId: null, autoSwap: true };
 
-/** 一张票上的畅玩券从哪来：套餐含的、单独买的、娱乐费超过券价自动换的、录了新生乐园门票收的 */
-export type PlayPassSource = 'package' | 'manual' | 'auto' | 'park';
+/** 一张票上的畅玩券从哪来：6 小时套餐含的、单独买的、娱乐费超过券价自动换的、录了新生乐园门票收的、团队套餐清单里配的 */
+export type PlayPassSource = 'package' | 'manual' | 'auto' | 'park' | 'team';
 
 export const PLAY_PASS_SOURCE_LABELS: Record<PlayPassSource, string> = {
   package: '套餐含',
   manual: '单独买',
   auto: '娱乐费超过券价自动换',
   park: '去了新生乐园',
+  team: '团队套餐含',
 };
 
 /** 门票那一行的名字后面：并进去的畅玩券 */
@@ -46,6 +50,8 @@ export const PLAY_PASS_RULE_TEXTS: readonly string[] = [
   '录了新生乐园门票的那张票一定收一张畅玩券，套餐含了的不重复收',
   '6 小时套餐超过 6 小时：换成 12 小时票，玩了娱乐的照上面算，没玩的不收畅玩券',
   '买 12 / 24 小时票、6 小时内走、玩了娱乐的：与套餐比，哪个便宜收哪个',
+  '单独买的畅玩券也随门票结、买单时一起算：那张票收一张；6 小时内走按套餐收的，单独买的不另收',
+  '团队套餐每人配了畅玩券的：从入场起就有一张，玩不玩都收，由主手牌付；没配的，自动收的畅玩券和随票娱乐费团员自己付',
 ];
 
 /** 「畅玩券」页的统计（一段营业日） */
@@ -74,4 +80,13 @@ export interface PlayPassView {
   items: { id: number; name: string; price: number; category: string }[];
   /** 规则生效：开着、有畅玩券项目且价大于 0 */
   active: boolean;
+}
+
+/**
+ * 团队分账（店主 2026-12-11，WQ19、WQ20）：门票那一行（并进了几张畅玩券，WQ8）拆成门票一笔 + 每张畅玩券一笔。
+ * 门票打过折的（net 是折后、gross 是折前）按金额比例分摊：先乘后除、向下取整，尾差落在门票那一笔；几笔加起来正好是 net，都不是负数
+ */
+export function splitPassFromTicket(net: number, gross: number, passes: readonly number[]): { ticket: number; passes: number[] } {
+  const parts = passes.map((g) => (gross > 0 && net > 0 ? Math.floor((g * net) / gross) : 0));
+  return { ticket: net - parts.reduce((n, x) => n + x, 0), passes: parts };
 }

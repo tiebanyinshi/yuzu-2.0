@@ -12,6 +12,7 @@ import { DEFAULT_COMMISSION_RULES, lineCommission, splitMinutes, TANGQI_MINUTE_B
 import { allocate } from '../src/shared/govflow-hr';
 import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
+import { splitPassFromTicket } from '../src/shared/play-pass';
 import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared/money';
 import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '../src/shared/dining-meals';
@@ -618,6 +619,38 @@ describe('技师按分钟提成（src/shared/clockroom.ts splitMinutes / lineCom
       expect(parts.every(isCents)).toBe(true);
       const whole = lineCommission(rules, { itemId: 1, tier: t, quantity: 1, amount: 0, callType: 'rotation', category: 'SPA', minutes: a }).base;
       expect(sum(parts)).toBe(whole);
+    });
+  });
+});
+
+describe('团队分账拆门票里的畅玩券（src/shared/play-pass.ts splitPassFromTicket，2026-12-11 WQ19、WQ20）', () => {
+  // 门票那一行 = 几张票的票价 + 并进去的畅玩券；打过折的 net 不超过 gross
+  const input = fc
+    .tuple(fc.array(fc.integer({ min: 0, max: 2_000_000 }), { minLength: 1, maxLength: 4 }), fc.array(fc.integer({ min: 1, max: 200_000 }), { maxLength: 4 }), fc.integer({ min: 0, max: 1000 }))
+    .map(([bases, passes, permille]) => {
+      const gross = sum(bases) + sum(passes);
+      return { gross, net: Math.floor((gross * permille) / 1000), passes };
+    });
+
+  it('几笔加起来正好是折后的门票；都是非负整数分；每张畅玩券分到的不超过它的原价、和按比例的差不到一分', () => {
+    forAll([input], ({ gross, net, passes }) => {
+      const r = splitPassFromTicket(net, gross, passes);
+      expect(r.ticket + sum(r.passes)).toBe(net);
+      expect(isCents(r.ticket)).toBe(true);
+      expect(r.passes).toHaveLength(passes.length);
+      r.passes.forEach((p, i) => {
+        expect(isCents(p)).toBe(true);
+        expect(p).toBeLessThanOrEqual(passes[i]!);
+        if (gross > 0) expect(Math.abs(p - (passes[i]! * net) / gross)).toBeLessThan(1);
+      });
+    });
+  });
+
+  it('没打折的原样拆：门票 = 原价 − 畅玩券，畅玩券按原价', () => {
+    forAll([input], ({ gross, passes }) => {
+      const r = splitPassFromTicket(gross, gross, passes);
+      expect(r.passes).toEqual(passes);
+      expect(r.ticket).toBe(gross - sum(passes));
     });
   });
 });

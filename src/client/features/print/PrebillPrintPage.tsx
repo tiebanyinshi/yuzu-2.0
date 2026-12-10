@@ -3,7 +3,7 @@ import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
-import { ticketExtraLines } from '@shared/ticket-pick';
+import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, Rule, SlipHeader, stamp, yuan } from './PrintFrame';
@@ -54,7 +54,11 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
             {v.lines.map((l) => (
               <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
             ))}
-            {v.ticket ? <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} /> : <Row left="门票（还没选票种，结账时选）" right="—" />}
+            {v.ticket ? (
+              <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）${ticketPassSuffix(v.ticket)}`} right={yuan(v.ticket.amount)} />
+            ) : (
+              <Row left="门票（还没选票种，结账时选）" right="—" />
+            )}
             {ticketExtraLines(v.ticket).map((e) => (
               <Row key={e.kind} left={e.name} right={yuan(e.amount)} />
             ))}

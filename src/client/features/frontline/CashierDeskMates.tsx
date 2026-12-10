@@ -8,7 +8,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
-import { pickedTicketName, ticketExtraLines, ticketExtraOf } from '@shared/ticket-pick';
+import { pickedTicketName, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
 import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useVisitsBatch } from '../frontdesk/queries';
@@ -140,7 +140,10 @@ function MateBlock({ d, mate, on, stay, onPick }: { d: VisitBatchItem | undefine
           )}
           {d.ticket && (
             <button type="button" onClick={() => onPick(TICKET_LINE)} className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-left text-[13.5px]">
-              <span className="min-w-0 flex-1 truncate">门票 · {pickedTicketName(d.ticket)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                门票 · {pickedTicketName(d.ticket)}
+                {ticketPassSuffix(d.ticket)}
+              </span>
               <Money cents={d.ticket.amount} className="w-[104px] shrink-0 justify-end" />
             </button>
           )}

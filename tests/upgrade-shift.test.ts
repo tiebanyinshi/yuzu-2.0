@@ -128,6 +128,8 @@ beforeAll(async () => {
   await sql`CREATE TABLE space_usage_charges (line_id bigint, usage_id bigint)`;
   await sql`ALTER TABLE space_usages ADD COLUMN opened_at timestamptz`;
   await sql`CREATE TABLE spaces (id bigint, business_type text)`;
+  // 转单过来的「随门票结」顺着转单记录找回最初那一行（2026-12-11，WQ21；转单记录 025 才有）：写入期间临时建最小的空表，迁移前删掉
+  await sql`CREATE TABLE bill_line_moves (from_visit_id bigint, from_line_id bigint, to_visit_id bigint, to_line_id bigint)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint, pay_tx_id bigint, paid_in_checkout_id bigint, payer_note text)`;
   // 补单（8.2.3，550 才有）：读明细时标出补单的出单员，写入期间临时建最小的空表，迁移前删掉
@@ -218,7 +220,7 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits DROP COLUMN guest_category`;
   await sql`ALTER TABLE visits DROP COLUMN bill_locked_at, DROP COLUMN bill_locked_by, DROP COLUMN bill_lock_reason`;
   await sql`DROP TABLE bill_line_discounts`;
-  await sql`DROP TABLE space_usage_charges, spaces`;
+  await sql`DROP TABLE space_usage_charges, spaces, bill_line_moves`;
   await sql`DROP TABLE visit_tag_locks`;
   await sql`DROP TABLE visit_bill_adjustments`;
   await sql`ALTER TABLE visits DROP COLUMN ticket_segments_delta`;

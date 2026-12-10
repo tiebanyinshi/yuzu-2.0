@@ -14,7 +14,7 @@ import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryE
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
 import { ticketDiscountTag } from '@shared/ticket-discount';
-import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf } from '@shared/ticket-pick';
+import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
@@ -587,6 +587,7 @@ export function CashierDeskBill({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">
                     门票 · {pickedTicketName(v.ticket)}
+                    {ticketPassSuffix(v.ticket)}
                     {v.ticket.discount && (
                       // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
                       <span
