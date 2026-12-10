@@ -108,15 +108,23 @@ test.describe('8.1.1 UI 工作台', () => {
       await expect(textSize).toHaveText(tablet.rules.textSize === 'design' ? '原样' : '放大');
       if (tablet.rules.textSize !== 'design') await textSize.click();
       await expect(textSize).toHaveText('原样');
-      // 8.1.5：菜单页的工具栏可以按时段看（现在 / 早餐 / 午餐 / 晚餐 / 全部分类），只是预览；看完回到「现在」与起始页
+      // 8.1.5：菜单页的工具栏可以按时段看（现在 / 早餐 / 午餐 / 晚餐 / 全部分类），只是预览。
+      // 8.4.x（品牌部第 3 条）起默认看全部分类；上面一条写后台一共排了几类几页，与画布上看得到的对得上
       await page.getByTestId('studio-screen-menu').click();
       const period = page.getByTestId('studio-period');
-      await expect(period).toHaveValue('now');
+      await expect(period).toHaveValue('all');
       await expect(period.locator('option')).toHaveText(['时段：现在', /^早餐 /, /^午餐 /, /^晚餐 /, '全部分类']);
-      const allMenu = page.waitForResponse((r) => r.url().includes('/api/studio/emenu/menu?period=all') && r.ok());
-      await period.selectOption('all');
-      await allMenu;
+      const catalog = await getJson<{ categories: { pages: unknown[] }[] }>(page, '/api/studio/emenu/catalog');
+      const catalogPages = catalog.categories.reduce((n, c) => n + c.pages.length, 0);
+      await expect(page.getByTestId('studio-menu-sync-total')).toContainText(`${catalogPages} 页`);
+      await expect(page.getByTestId('studio-menu-sync-view')).toContainText(`画布按「全部分类」：${catalog.categories.filter((c) => c.pages.length).length} 类 · ${catalogPages} 页`);
+      const nowMenu = page.waitForResponse((r) => r.url().endsWith('/api/studio/emenu/menu') && r.ok());
       await period.selectOption('now');
+      await nowMenu;
+      await period.selectOption('all');
+      const synced = page.waitForResponse((r) => r.url().includes('/api/studio/emenu/catalog') && r.ok());
+      await page.getByTestId('studio-menu-sync-refresh').click();
+      await synced;
       await page.getByTestId('studio-screen-start').click();
       // 起始页的图层：默认版面的五块
       await expect(page.getByTestId('studio-layer-start-logo')).toBeVisible();

@@ -14,6 +14,8 @@ import {
   EMENU_HEADER_LAYOUT,
   findSlotDef,
   resolveSlot,
+  scalableSize,
+  slotScalable,
   slotSpot,
   spotEdit,
   writeTemplateSlot,
@@ -296,6 +298,8 @@ export function syncedSpotEdit(def: EmenuSlotDef, o: StudioSlotOverride, mode: E
     if (next.w !== undefined && bigFollows(before, 'w')) patch.w = b0.w;
     if (next.h !== undefined && bigFollows(before, 'h')) patch.h = b0.h;
   }
+  // 整块等比缩放的块（行、竖排小标题、封面大标题）：另一档跟着换算以后照样按比例、夹在一半到两倍半（不越线）
+  if (slotScalable(def) && (patch.w !== undefined || patch.h !== undefined)) Object.assign(patch, scalableSize(def, other, patch.h ?? (b0.h * (patch.w ?? b0.w)) / b0.w));
   if (Object.keys(patch).length) out = spotEdit(def, out, other, patch);
   return out;
 }

@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 import type { EmenuCategoryView, EmenuMenu, EmenuPageView } from '@shared/emenu';
-import { pageKeyOf, type StudioBlockNode, type StudioDoc } from '@shared/studio';
+import { EMENU_HEADER_H, pageKeyOf, type StudioBlockNode, type StudioDoc } from '@shared/studio';
 import { Header } from '../emenu/header';
 import type { Lang } from '../emenu/i18n';
 import { PageCanvas } from '../emenu/pages';
@@ -22,11 +22,11 @@ export interface FlatEmenuPage {
 export const flatPages = (menu: EmenuMenu | null): FlatEmenuPage[] => (menu?.categories ?? []).flatMap((category) => category.pages.map((page, pageNo) => ({ category, page, pageNo })));
 
 /** 画布上没有内容可画时的一块浅色提示（只在编辑器里） */
-function Placeholder({ w, h, text }: { w: number; h: number; text: string }) {
-  // 字写在左上角（不压着中间的字标、海报）
+function Placeholder({ w, h, text, top = 8 }: { w: number; h: number; text: string; top?: number }) {
+  // 字写在左上角（不压着中间的字标、海报）；菜单页的写在顶栏下面（top），不被顶栏盖住
   return (
-    <div style={{ ...box(0, 0, w, h), border: '1px dashed rgb(0 0 0 / 0.22)' }}>
-      <span style={{ position: 'absolute', left: 10, top: 8, right: 10, color: 'rgb(0 0 0 / 0.42)', fontSize: 11, lineHeight: '15px' }}>{text}</span>
+    <div style={{ ...box(0, 0, w, h), border: '1px dashed rgb(0 0 0 / 0.22)' }} data-testid="studio-placeholder">
+      <span style={{ position: 'absolute', left: 10, top, right: 10, color: 'rgb(0 0 0 / 0.42)', fontSize: 11, lineHeight: '15px' }}>{text}</span>
     </div>
   );
 }
@@ -34,7 +34,15 @@ function Placeholder({ w, h, text }: { w: number; h: number; text: string }) {
 /** 编辑器画布上平板菜单的功能块 */
 export function emenuEditorBlocks(
   menu: EmenuMenu | null,
-  opts: { lang: Lang; pageIndex: number; templates?: StudioDoc['templates']; dishStates?: StudioDoc['dishStates']; pages?: StudioDoc['pages'] },
+  opts: {
+    lang: Lang;
+    pageIndex: number;
+    templates?: StudioDoc['templates'];
+    dishStates?: StudioDoc['dishStates'];
+    pages?: StudioDoc['pages'];
+    /** 菜单页空着、但后台其实排了（不在这个时段）时的说明（8.4.x）；不给是「还没有排菜」 */
+    emptyHint?: string;
+  },
 ): Record<string, (n: StudioBlockNode) => ReactNode> {
   const cover = menu?.rules.coverUrl ?? null;
   const tone = cover ? '#f4f3f2' : 'var(--em-ink)';
@@ -54,7 +62,7 @@ export function emenuEditorBlocks(
           <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true, pageKey: pageKeyOf(at.category.id, at.pageNo) }} />
         </EmenuTemplatesProvider>
       ) : (
-        <Placeholder w={n.w} h={n.h} text="菜单页（后台「电子菜单」里还没有排菜）" />
+        <Placeholder w={n.w} h={n.h} text={opts.emptyHint ?? '菜单页（后台「电子菜单 → 分类与版面」里还没有排菜：排好以后点上面的「重新同步」）'} top={EMENU_HEADER_H + 16} />
       ),
     // 顶栏（8.1.6）：设计师改过的位置照版面画（与平板同一个组件）
     'menu.header': () => (
