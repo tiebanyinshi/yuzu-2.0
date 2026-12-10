@@ -28,11 +28,14 @@ import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
 import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
+import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
 import type { Db, Tx } from '../../db';
 import { emenuImage, saveEmenuImage } from '../emenu';
 // 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
 export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
-export { activePriceCatalog, backfillPriceItemCodes };
+export { activePriceCatalog, backfillPriceItemCodes, backfillStoreLinkedCodes };
+// 新建票种（frontdesk/tickets.ts）在它的事务里给门店价格取号（PL2）
+export { registerStoreLinkedCodes } from './store-linked-codes';
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;
@@ -271,9 +274,13 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     const { sheet } = parse(SheetQuery, req.query ?? {});
     const set = await priceCatalogSet(deps.sql, id);
     const name = await storeName();
+    // 门店价格里带上门票、夜间票与餐价（PL4：照门票页、餐段现在的；再导入时这几行跳过、逐行提示）
+    const linked = !sheet || sheet === 'store' ? await storeLinkedRows(deps.sql) : [];
     attachment(reply, sheet ? `${PRICE_SHEET_NAMES[sheet]}.xlsx` : `${set.title}（导入格式）.xlsx`, XLSX);
-    return reply.send(buildWorkbook(sheet ? [{ ...priceSheet(sheet, set.entries, name), active: true }] : priceSheets(set.entries, name, set.notes)));
+    return reply.send(buildWorkbook(sheet ? [{ ...priceSheet(sheet, set.entries, name, linked), active: true }] : priceSheets(set.entries, name, set.notes, linked)));
   });
+  // 门店价格里只看的门票、夜间票与餐价（店主 2026-12-11，PL1：在门票页、餐段改；带门店的项目编码）
+  app.get('/api/admin/price-catalog/store-linked', { preHandler: manage }, async () => storeLinkedRows(deps.sql));
   app.post('/api/admin/price-catalog/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewPriceCatalog(deps, req.body));
   // 零点菜品的图：页面从表格里取出一张、压缩好再传（与电子菜单、菜品管理同一张图片表，按内容去重）；预览、条目里按编号看
   app.post('/api/admin/price-catalog/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => {

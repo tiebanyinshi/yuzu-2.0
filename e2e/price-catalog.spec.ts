@@ -78,6 +78,9 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await expect(root.getByTestId('price-count-total')).toContainText('6');
     await expect(root.getByTestId('price-catalog-shown')).toContainText('共 7 项');
     await expect(root.getByTestId('price-catalog-moved')).toContainText('「价目与套餐 → 门票」');
+    // 门票、夜间票与餐价只看（店主 2026-12-11，PL1）：列在服务费上面，每一行带「去改」
+    await expect(root.getByTestId('store-linked-list')).toContainText('早餐');
+    await expect(root.getByTestId('store-linked-go').first()).toBeVisible();
     // 只看按摩、康疗板块
     await root.getByRole('radio', { name: '按摩及助浴' }).click();
     await root.getByTestId('price-catalog-section').selectOption('康疗');

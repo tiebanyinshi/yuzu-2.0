@@ -12,6 +12,7 @@
 import { z } from 'zod';
 import { inTicketWindow, isFreeTicket, isTicketCut, ticketChangeNeedsGrant, ticketTiers, ticketWindowOf, ticketWindowText, type TicketHours, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
+import { storeLinkedKey } from '@shared/price-store-linked';
 import type { VisitDetail } from '@shared/frontdesk';
 import type { Db, Sql, Tx } from '../../db';
 import { consumeTicketGrant } from '../../auth/grants';
@@ -22,12 +23,17 @@ import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors'
 import { cents, parse } from '../../lib/validate';
 import { assertBillUnlocked, assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
 import { memberTicketExtensions } from '../ticket-extensions';
+import { registerStoreLinkedCodes } from '../price-catalog';
+import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { loadTicketPick, pickViewOf, pickVisitTicket } from './ticket-pick';
 
 export async function listTicketTypes(db: Db, all = false): Promise<TicketType[]> {
+  // 带上门店的项目编码（店主 2026-12-11，PL2：价目表门店价格里那一项的编码，新建时取号，升级前的启动时补）
   return db<TicketType[]>`
-    SELECT id, name, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick, hours
-    FROM ticket_types WHERE ${all} OR active ORDER BY sort_order, id`;
+    SELECT t.id, t.name, t.price_12h, t.price_24h, t.note, t.active, t.is_default, t.sort_order, t.meals_12h, t.meals_24h, t.meal_periods, t.meal_prices,
+           t.window_start, t.window_end, t.auto_pick, t.hours, c.item_code
+    FROM ticket_types t LEFT JOIN price_item_codes c ON c.store_id = ${DEFAULT_STORE_ID} AND c.entry_key = 'ticket:' || t.id
+    WHERE ${all} OR t.active ORDER BY t.sort_order, t.id`;
 }
 
 /** 接待或改票种时取票种（必须启用）；不指定时取默认票种，没有默认票种时为 null */
@@ -157,10 +163,13 @@ export async function saveTicketType(sql: Sql, id: number | null, raw: TicketTyp
                                 auto_pick = ${meals.autoPick}, updated_at = now()
         WHERE id = ${id}`;
     } else {
-      await tx`
+      const [made] = await tx<{ id: number }[]>`
         INSERT INTO ticket_types (name, hours, price_12h, price_24h, note, active, is_default, sort_order, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, auto_pick)
         VALUES (${input.name}, ${hours}, ${tiers.price12h}, ${tiers.price24h}, ${input.note}, ${input.active}, ${input.isDefault}, ${input.sortOrder},
-                ${meals.meals12h}, ${meals.meals24h}, ${meals.mealPeriods}::text[], ${tx.json(meals.mealPrices as never)}, ${meals.windowStart}, ${meals.windowEnd}, ${meals.autoPick})`;
+                ${meals.meals12h}, ${meals.meals24h}, ${meals.mealPeriods}::text[], ${tx.json(meals.mealPrices as never)}, ${meals.windowStart}, ${meals.windowEnd}, ${meals.autoPick})
+        RETURNING id`;
+      // 新票种在同一个事务里取门店的项目编码（PL2；锁门店计数一行，在票种的锁之后）
+      await registerStoreLinkedCodes(tx, [storeLinkedKey.ticket(Number(made!.id))], { staffId: ctx.actor.id, source: 'add' });
     }
     await writeAudit(tx, {
       staffId: ctx.actor.id,
