@@ -33,7 +33,7 @@
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 发版记录（每个 PR 一份，合并前写进自己的 PR）、合并以后的飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)
-- 多个会话同时开发：会话收尾、合并列车方案、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
+- 多个会话同时开发：会话收尾、合并列车（上车 / 下车 / 直接合并，试运行）、变更记录碎片 `changelog.d/`、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
 - 三台目标设备、界面与动效 → [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md)；界面手艺（2026-12-04 吸收 5 套 UI skill，前台三栏的屏幕适配）→ [`docs/UI_CRAFT.md`](docs/UI_CRAFT.md)，Claude 用 `yuzu-ui` skill
 - 工程治理：基线、巡检、三期方案 → [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)
 

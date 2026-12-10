@@ -159,6 +159,7 @@ E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=htt
 ```
 
 - **main 上每次合并都全量**（push 事件）：版本标签只打在全量通过的提交上（`release-tag.yml` 看整条工作流的结论，没改）。
+- **合并列车的候选提交也全量**（2026-12-10，[`MERGE_FLOW.md`](MERGE_FLOW.md) 第 3.2 节）：列车把一班 PR 在最新 `main` 上合好、加上版本号提交，推到 `train/<编号>`，用 `workflow_dispatch` 带 `train_base`（编组时 `main` 的完整 SHA）派发到 `ci.yml`。`plan` 先核对候选提交（`scripts/ci/merge-train.mjs check-candidate`：`train/` 分支、起点在 `main` 的第一父历史上、中间全是列车写的提交），「这次改了什么」从 `train_base` 比起（候选提交是几个合并提交摞起来的，`HEAD^1` 只是最后一个）。通过以后 `main` 快进到这个提交、标签打在它上面，所以这一次运行既是「合并后的全量」也是「标签同提交的全量」（事件 `workflow_dispatch`、`head_sha` 等于标签解引用、「CI 结论（全量）」成功），到站以后不再重复跑；列车用工作流令牌推 `main`，不触发推送后的全量与 `release-tag.yml`。
 - **PR 按风险挑**。要全量：PR 加 `ci:full` 标签（加标签后再推一个提交，或在 Actions 里重跑），或提交信息里写 `[ci full]`。
 - **分组**：按 `scripts/ci/timings.json` 里上次的用时，最长的先放、放进最空的一组（LPT）。全量时集成测试 4 组；浏览器验收 8.3.6 起分成通道、两条一台机器（第 7 节，全量 18 条通道、9 台机器；原来 8 组）。用时只影响分得匀不匀，不影响跑不跑。
 - **一项不少**：`scripts/ci/vitest-summary.mjs` 核对计划里的每个集成测试文件都跑了、只跑了一次、没有失败；`scripts/ci/e2e-summary.mjs` 核对每组跑过的 = 这组参数下 `--list` 的数目，全量时各组的 `--list` 合起来 = 不拆分时的总数，没有失败也没有「重试后才通过」。两个汇总 job 沿用原来的检查名（「类型检查 · 集成测试 · 构建」「浏览器验收汇总（三组都跑完、用例一项不少、没有失败）」），分支保护不用改。
