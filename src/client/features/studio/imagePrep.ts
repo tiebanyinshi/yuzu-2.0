@@ -80,6 +80,31 @@ async function decode(file: Blob): Promise<Decoded> {
   return { src: img, w: img.naturalWidth, h: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
 }
 
+/**
+ * 本机选的图画到窗口里的小画布上看（预览长边最多 1200）：不把本机文件的地址放进 <img src>
+ * （粘贴、拖进来的图 CodeQL 当成页面上的不可信内容，`js/xss-through-dom`）。画不出来的留空白，不报错。
+ */
+export async function drawPreview(canvas: HTMLCanvasElement, blob: Blob, isLive: () => boolean = () => true): Promise<void> {
+  let d: Decoded;
+  try {
+    d = await decode(blob);
+  } catch {
+    return;
+  }
+  try {
+    if (!isLive() || d.w <= 0 || d.h <= 0) return;
+    const k = Math.min(1, 1200 / Math.max(d.w, d.h));
+    canvas.width = Math.max(1, Math.round(d.w * k));
+    canvas.height = Math.max(1, Math.round(d.h * k));
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(d.src, 0, 0, canvas.width, canvas.height);
+  } finally {
+    d.close();
+  }
+}
+
 const toBlob = (c: HTMLCanvasElement, type: string, q?: number) => new Promise<Blob | null>((r) => c.toBlob(r, type, q));
 
 /** 画到画布上重新编码：可能有透明的用 WebP（浏览器不会编 WebP 时用 PNG），照片用 JPG；还是大于 5 MB 就再缩 */

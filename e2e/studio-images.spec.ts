@@ -196,6 +196,8 @@ test.describe('8.4.x 电子菜单工作台需求汇总 4', () => {
       await expect(dialog).toBeVisible();
       await page.getByTestId('studio-image-file').setInputFiles({ name: 'E2E 底图.png', mimeType: 'image/png', buffer: await pngBytes(page) });
       await expect(page.getByTestId('studio-image-preview')).toBeVisible();
+      // 本机选的图画在小画布上（不把本机文件的地址放进 <img src>）：画出来是原图的大小
+      await expect.poll(() => page.getByTestId('studio-image-preview').evaluate((c) => (c as HTMLCanvasElement).width)).toBe(480);
       await expect(page.getByTestId('studio-image-info')).toContainText('480×320');
       // 默认只在这一页；选「垫在菜下面」「铺满整页」
       await expect(page.getByTestId('studio-image-place-hint')).toContainText('跟着这一页左右滑');

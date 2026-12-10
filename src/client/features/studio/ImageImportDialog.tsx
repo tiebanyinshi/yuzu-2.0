@@ -10,7 +10,7 @@ import { api, errorMessage } from '../../lib/api';
 import { Dialog } from '../../components/Overlay';
 import { Button, Notice, Segmented } from '../../components/ui';
 import { cn } from '../../lib/utils';
-import { blobToBase64, formatBytes, prepareImage, type PreparedImage } from './imagePrep';
+import { blobToBase64, drawPreview, formatBytes, prepareImage, type PreparedImage } from './imagePrep';
 
 export type ImageSizeChoice = 'natural' | 'cover' | 'contain' | 'fill';
 export interface ImageImportResult {
@@ -22,7 +22,7 @@ export interface ImageImportResult {
   size: ImageSizeChoice;
 }
 
-type Picked = { kind: 'file'; prep: PreparedImage; url: string } | { kind: 'asset'; asset: StudioAssetView; url: string };
+type Picked = { kind: 'file'; prep: PreparedImage } | { kind: 'asset'; asset: StudioAssetView };
 
 const SIZE_CHOICES: { value: ImageSizeChoice; label: string; hint: string }[] = [
   { value: 'natural', label: '原图比例，放中间', hint: '长边 400，之后在画布上拖大小、挪位置' },
@@ -78,20 +78,13 @@ export function ImageImportDialog({
   const [layer, setLayer] = useState<'over' | 'under'>('over');
   const [size, setSize] = useState<ImageSizeChoice>('natural');
 
-  // 本机文件的预览地址：换了或关了窗口就放掉
-  useEffect(() => {
-    if (picked?.kind !== 'file') return;
-    const url = picked.url;
-    return () => URL.revokeObjectURL(url);
-  }, [picked]);
-
   const pickFile = async (file: File | null | undefined) => {
     if (!file || busy) return;
     setErr(null);
     setReading(true);
     try {
       const prep = await prepareImage(file);
-      setPicked({ kind: 'file', prep, url: URL.createObjectURL(prep.blob) });
+      setPicked({ kind: 'file', prep });
     } catch (e) {
       setErr(e instanceof Error ? e.message : '这张图打不开');
     } finally {
@@ -214,7 +207,7 @@ export function ImageImportDialog({
                       style={CHECKER}
                       onClick={() => {
                         setErr(null);
-                        setPicked({ kind: 'asset', asset: a, url: assetUrl(a.id) });
+                        setPicked({ kind: 'asset', asset: a });
                       }}
                       data-testid={`studio-image-lib-${a.id.slice(0, 12)}`}
                     >
@@ -229,7 +222,7 @@ export function ImageImportDialog({
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div className="space-y-2">
               <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border border-line" style={CHECKER}>
-                <img src={picked.url} alt={info?.name} className="max-h-full max-w-full object-contain" data-testid="studio-image-preview" />
+                <Picture picked={picked} alt={info?.name ?? ''} className="max-h-full max-w-full object-contain" testId="studio-image-preview" />
               </div>
               <div className="flex items-start justify-between gap-2 text-[12px] text-ink-3">
                 <div className="min-w-0">
@@ -315,7 +308,7 @@ export function ImageImportDialog({
                     ))}
                   </div>
                 </Choice>
-                <MiniStage stage={stage} url={picked.url} ratio={info?.w && info.h ? info.w / info.h : 1.5} size={size} under={menuLayers && layer === 'under'} />
+                <MiniStage stage={stage} picked={picked} ratio={info?.w && info.h ? info.w / info.h : 1.5} size={size} under={menuLayers && layer === 'under'} />
               </div>
             )}
           </div>
@@ -323,6 +316,26 @@ export function ImageImportDialog({
       </div>
     </Dialog>
   );
+}
+
+/**
+ * 选好的图：素材库里的照服务端的地址画；本机选的（含粘贴、拖进来的）画在小画布上，
+ * 不把本机文件的地址放进 <img src>（drawPreview）。
+ */
+function Picture({ picked, alt, className, style, testId }: { picked: Picked; alt: string; className?: string; style?: CSSProperties; testId?: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const blob = picked.kind === 'file' ? picked.prep.blob : null;
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !blob) return;
+    let live = true;
+    void drawPreview(c, blob, () => live);
+    return () => {
+      live = false;
+    };
+  }, [blob]);
+  if (picked.kind === 'asset') return <img src={assetUrl(picked.asset.id)} alt={alt} className={className} style={style} data-testid={testId} />;
+  return <canvas ref={ref} role="img" aria-label={alt} className={className} style={style} data-testid={testId} />;
 }
 
 function Choice({ label, children }: { label: string; children: React.ReactNode }) {
@@ -335,7 +348,7 @@ function Choice({ label, children }: { label: string; children: React.ReactNode 
 }
 
 /** 小样：图放进版面大概是什么样（灰块是菜的卡片） */
-function MiniStage({ stage, url, ratio, size, under }: { stage: { w: number; h: number }; url: string; ratio: number; size: ImageSizeChoice; under: boolean }) {
+function MiniStage({ stage, picked, ratio, size, under }: { stage: { w: number; h: number }; picked: Picked; ratio: number; size: ImageSizeChoice; under: boolean }) {
   const long = 400;
   const natural = ratio >= 1 ? { w: long, h: long / ratio } : { w: long * ratio, h: long };
   const box: CSSProperties =
@@ -347,7 +360,7 @@ function MiniStage({ stage, url, ratio, size, under }: { stage: { w: number; h: 
           height: `${(natural.h / stage.h) * 100}%`,
         }
       : { inset: 0 };
-  const img = <img src={url} alt="" className="absolute" style={{ ...box, objectFit: size === 'natural' ? 'cover' : size }} />;
+  const img = <Picture picked={picked} alt="" className="absolute" style={{ ...box, objectFit: size === 'natural' ? 'cover' : size }} />;
   const cards = (
     <div className="absolute inset-x-[6%] bottom-[8%] top-[16%] grid grid-cols-3 gap-[3%]">
       {[0, 1, 2].map((i) => (
