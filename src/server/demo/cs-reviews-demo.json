@@ -1,0 +1,222 @@
+[
+  {
+    "id": "r0001",
+    "daysAgo": 2,
+    "deptKey": "front",
+    "content": "前台办理入住时等候时间偏长，叫号屏未及时更新，顾客多次到柜台询问。",
+    "summary": "高峰时段叫号与柜台人力衔接不足，需复核排班。",
+    "status": "pending",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0002",
+    "daysAgo": 5,
+    "deptKey": "front",
+    "content": "寄存手牌时未主动说明取回位置，顾客离店时找了较久。",
+    "summary": "服务话术与指引标识需统一。",
+    "status": "checking",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0003",
+    "daysAgo": 9,
+    "deptKey": "front",
+    "content": "顾客咨询套餐内容，两位员工给出的答复不一致。",
+    "summary": "价目口径未同步到一线，建议补一份对照卡。",
+    "status": "rectifying",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0004",
+    "daysAgo": 14,
+    "deptKey": "front",
+    "content": "结账排队较长，顾客反映无人引导分流。",
+    "summary": "结账动线缺少引导岗。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0005",
+    "daysAgo": 21,
+    "deptKey": "front",
+    "content": "更衣柜区域指引牌字太小，顾客找不到对应区域。",
+    "summary": "标识需放大并增加地面导引。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0006",
+    "daysAgo": 3,
+    "deptKey": "dining",
+    "content": "水吧出餐较慢，顾客等了约 20 分钟仍未上果盘。",
+    "summary": "水吧高峰出品节奏需调整。",
+    "status": "pending",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0007",
+    "daysAgo": 7,
+    "deptKey": "dining",
+    "content": "菜品温度偏低，顾客反馈口感不佳。",
+    "summary": "出品到送餐环节的保温需检查。",
+    "status": "checking",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0008",
+    "daysAgo": 12,
+    "deptKey": "dining",
+    "content": "点单时未主动确认忌口，顾客提出后重新制作。",
+    "summary": "下单确认环节需加忌口复述。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0009",
+    "daysAgo": 25,
+    "deptKey": "dining",
+    "content": "餐厅收台不够及时，空桌等了一段时间才清理。",
+    "summary": "收台巡检频次需提高。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0010",
+    "daysAgo": 1,
+    "deptKey": "male",
+    "content": "男宾更衣区吹风机有一台无法使用，未贴停用提示。",
+    "summary": "设施巡检与故障标识缺失。",
+    "status": "pending",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0011",
+    "daysAgo": 8,
+    "deptKey": "male",
+    "content": "浴区拖鞋补充不及时，顾客需主动索取。",
+    "summary": "易耗品补货时点需前移。",
+    "status": "checking",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0012",
+    "daysAgo": 18,
+    "deptKey": "male",
+    "content": "休息区电视音量偏大，顾客希望调低。",
+    "summary": "分区音量标准需明确。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0013",
+    "daysAgo": 4,
+    "deptKey": "kangmei",
+    "content": "康美区点单后送到房间的时间偏长。",
+    "summary": "送餐路线与接单响应需优化。",
+    "status": "pending",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0014",
+    "daysAgo": 16,
+    "deptKey": "kangmei",
+    "content": "水吧饮品与顾客所点规格不一致。",
+    "summary": "下单规格复述需落实。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0015",
+    "daysAgo": 6,
+    "deptKey": "female",
+    "content": "女宾区梳妆台用品补充不及时。",
+    "summary": "用品巡检清单需补齐。",
+    "status": "checking",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0016",
+    "daysAgo": 20,
+    "deptKey": "female",
+    "content": "女宾区休息床位整理不及时。",
+    "summary": "翻床响应时限需明确。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0017",
+    "daysAgo": 10,
+    "deptKey": "ent",
+    "content": "娱乐区设备临时停用，未提前告知顾客。",
+    "summary": "设备状态公示需前置。",
+    "status": "rectifying",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0018",
+    "daysAgo": 11,
+    "deptKey": "eng",
+    "content": "淋浴区水温忽冷忽热，顾客体验受影响。",
+    "summary": "需排查混水阀与供水压力。",
+    "status": "rectifying",
+    "note": "",
+    "owner": ""
+  },
+  {
+    "id": "r0019",
+    "daysAgo": 13,
+    "deptKey": "kitchen",
+    "content": "出餐份量与菜单描述有差异。",
+    "summary": "出品份量标准需量化。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0020",
+    "daysAgo": 17,
+    "deptKey": "wellness",
+    "content": "保健项目开始前等候时间偏长。",
+    "summary": "技师排钟衔接需优化。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0021",
+    "daysAgo": 19,
+    "deptKey": "security",
+    "content": "停车场入口指引不够清晰，顾客绕行。",
+    "summary": "入口标识需增设。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  },
+  {
+    "id": "r0022",
+    "daysAgo": 22,
+    "deptKey": "vip",
+    "content": "大客户专属权益说明不够清楚。",
+    "summary": "权益说明卡需更新。",
+    "status": "closed",
+    "note": "客服部已完成回访，顾客表示理解。",
+    "owner": "客服部"
+  }
+]
