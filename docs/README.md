@@ -371,6 +371,7 @@
 
 - [`releases/README.md`](releases/README.md)：发版记录（每个 PR 一份，合并前写进自己的 PR）
 - [`releases/pr-357.md`](releases/pr-357.md)：#357 · 房态卡片重排：房号在几人间左边、房态在右下角
+- [`releases/pr-363.md`](releases/pr-363.md)：#363 · 菜单配置第 1 批：后台「餐饮设置」合成一页、菜品管理搬到后台、新权限「餐饮设置」
 - [`releases/pr-370.md`](releases/pr-370.md)：#370 · 房型分大类与板块、去掉「其他」页签、休闲娱乐台位卡片、空间台账整理、「这一单」客人信息合成一块
 - [`releases/pr-376.md`](releases/pr-376.md)：#376 · 包房技师终端改用小维智能面板（155 × 88 毫米，先按 1024 × 600 横屏）
 - [`releases/pr-378.md`](releases/pr-378.md)：#378 · 饭堂终端自动刷脸提速：站定以后约半秒到一秒出结果
