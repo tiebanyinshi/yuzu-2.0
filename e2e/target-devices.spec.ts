@@ -1005,9 +1005,9 @@ const RC_BOARD: RoomCenterBoard = {
   serverTime: NOW,
   businessDate: NOW.slice(0, 10),
   categories: [
-    { key: RC_CAT.spa, id: 990_001, name: 'SPA 房', source: 'service', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.spa)), hint: null },
-    { key: RC_CAT.party, id: 990_002, name: '派对房', source: 'party', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.party)), hint: null },
-    { key: RC_CAT.hall, id: 990_003, name: '休息大厅', source: 'hall', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.hall)), hint: null },
+    { key: RC_CAT.spa, id: 990_001, name: 'SPA 房', group: 'SPA 房', department: 'kangmei', source: 'service', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.spa)), hint: null },
+    { key: RC_CAT.party, id: 990_002, name: '派对房', group: '派对房', department: 'leisure', source: 'party', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.party)), hint: null },
+    { key: RC_CAT.hall, id: 990_003, name: '休息大厅', group: '休息大厅', department: 'kangmei', source: 'hall', counts: rcCounts(RC_ROOMS.filter((r) => r.categoryKey === RC_CAT.hall)), hint: null },
   ],
   total: rcCounts(RC_ROOMS),
   rooms: RC_ROOMS,
