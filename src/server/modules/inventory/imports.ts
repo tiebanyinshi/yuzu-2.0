@@ -25,6 +25,7 @@ import { actOnOpening, confirmOpening, lockSupplier } from './payables';
 import { hashRequest } from '../../lib/idempotency';
 import { submitForApproval } from '../approvals/engine';
 import { registerMaterialImportRoutes } from './material-import';
+import { registerSupplierProfileImportRoutes } from './supplier-import';
 
 /** 一份文件最多多少行 */
 export const IMPORT_MAX_ROWS = 2000;
@@ -294,6 +295,8 @@ export async function listImports(db: Db): Promise<ErpImportRecord[]> {
 export function registerImportRoutes(app: FastifyInstance, deps: Deps) {
   // 物料批量导入（8.3.14 FR-04）：库存页「档案」里的入口，记录与这两类在同一张表
   registerMaterialImportRoutes(app, deps);
+  // 供应商按模版导入（需求 10，2026-12-10）：信息管理 → 供应商档案里的入口
+  registerSupplierProfileImportRoutes(app, deps);
   const { sql } = deps;
   const bodyLimit = 4 * 1024 * 1024;
   const anyImport = guardAny('inventory.master', 'payable.manage');

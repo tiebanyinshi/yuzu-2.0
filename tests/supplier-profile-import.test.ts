@@ -1,0 +1,321 @@
+// ERP 供应链模块优化需求 10（店主 2026-12-10《供应商入库信息表模版》，docs/ERP_SUPPLY_1209.md 第 7 节）：
+//   · 档案多入库资料与结算资料（迁移 664）：对话框新建、修改带 profile，信用代码核校验位、同一个代码只一家、境内主体必填、个人不许填；
+//   · 按模板导入：主档由维护档案的人导（新的一律待审核、写停用的建成停用、编码空着按 S + 流水号、已有的跳过不覆盖），
+//     结算资料只有应付岗能导（对上新建的或已有的供应商；收款账户记成导入的人改的、待另一人复核，店主导入的算复核过）；
+//     有一处问题整份不写；同一个文件只写一次；操作编号重提得到原来那次。
+
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { creditCodeProblem, joinList } from '../src/shared/supplier-profile';
+import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let buyer: string;
+let payer: string;
+let payerId: number;
+
+beforeAll(async () => {
+  ctx = await setup();
+  await createStaff(ctx.sql, { username: 'sp-buyer', displayName: '采购小周', role: 'backoffice', duties: ['purchase'], password: PASSWORD, mustChangePassword: false });
+  payerId = await createStaff(ctx.sql, { username: 'sp-payer', displayName: '应付小钱', role: 'backoffice', duties: ['payable'], password: PASSWORD, mustChangePassword: false });
+  buyer = await login(ctx.app, 'sp-buyer');
+  payer = await login(ctx.app, 'sp-payer');
+});
+afterAll(async () => ctx?.close());
+
+/** 照 GB 32100 算出校验位，造合法的统一社会信用代码（与被测的实现无关：下面另用三个真实代码核对实现） */
+function credit(body17: string) {
+  const chars = '0123456789ABCDEFGHJKLMNPQRTUWXY';
+  const w = [1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28];
+  const sum = [...body17].reduce((s, c, i) => s + chars.indexOf(c) * w[i]!, 0);
+  return body17 + chars[(31 - (sum % 31)) % 31];
+}
+
+type Cell = string | number | null;
+const MAIN_HEAD = [
+  '供应商全称',
+  '主体类型',
+  '统一社会信用代码',
+  '供货品类',
+  '联系人',
+  '联系电话',
+  '适用门店',
+  '供货方式',
+  '主供商品或服务',
+  '联系邮箱',
+  '所在地及地址',
+  '我方采购负责人',
+  '资质附件链接',
+  '供应商状态',
+  '供应商编码',
+  '备注',
+];
+const SETTLE_HEAD = ['供应商全称', '供应商编码', '结算方式', '账期（天）', '结算币种', '可开票类型', '收款户名', '开户银行及支行', '银行账号', '备注'];
+const book = (sheets: { name: string; rows: Cell[][] }[]) =>
+  buildWorkbook(sheets.map((s): WbSheet => ({ name: s.name, widths: Array(16).fill(12), rows: s.rows.map((cells) => ({ cells })) }))).toString('base64');
+const file = (fileName: string, b64: string) => ({ fileName, xlsxBase64: b64, encoding: '' });
+const mainRow = (o: Partial<Record<(typeof MAIN_HEAD)[number], Cell>>) => MAIN_HEAD.map((h) => o[h] ?? '');
+const settleRow = (o: Partial<Record<(typeof SETTLE_HEAD)[number], Cell>>) => SETTLE_HEAD.map((h) => o[h] ?? '');
+const preview = (cookie: string, body: unknown) => api(ctx.app, cookie, 'POST', '/api/inventory/supplier-imports/preview', body);
+const apply = (cookie: string, body: object, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/inventory/supplier-imports', { ...body, clientKey });
+
+interface Row {
+  id: number;
+  code: string;
+  name: string;
+  admission: string;
+  active: boolean;
+  entityType: string;
+  creditCode: string;
+  categories: string;
+  stores: string;
+  supplyMode: string;
+  note: string;
+  payTerms: string;
+  paymentDays: number | null;
+  currency: string;
+  settlement: string;
+  bankAccount: string;
+  bankChangedBy: number | null;
+  bankVerifiedBy: number | null;
+}
+const supplier = async (name: string) =>
+  (
+    await ctx.sql<Row[]>`
+      SELECT id, code, name, admission, active, entity_type, credit_code, categories, stores, supply_mode, note, pay_terms, payment_days, currency, settlement,
+             bank_account, bank_changed_by, bank_verified_by
+      FROM suppliers WHERE name = ${name}`
+  )[0];
+
+describe('信用代码与分隔（纯函数）', () => {
+  it('真实的代码过、改一位不过；长度、字母另报', () => {
+    for (const c of ['91350100M000100Y43', '91110000600037341L', '914403001922038216']) expect(creditCodeProblem(c)).toBeNull();
+    expect(creditCodeProblem('91350100M000100Y44')).toMatch(/校验位/);
+    expect(creditCodeProblem('9135010')).toMatch(/18 位/);
+    expect(creditCodeProblem('91350100M00010OY43')).toMatch(/不用 I、O、Z、S、V/);
+    expect(joinList('布草， 工服/布草;清洁剂')).toBe('布草、工服、清洁剂');
+  });
+});
+
+describe('档案对话框带入库资料（迁移 664）', () => {
+  it('新建带资料、修改不带资料保持原样；境内企业没代码、个人填代码、代码重复都拒绝', async () => {
+    const code = credit('91440300MA5000001');
+    const profile = { entityType: 'domestic', creditCode: code.toLowerCase(), categories: '布草，工服', stores: '宝安店', supplyMode: 'both', email: 'a@b.cn', paymentDays: 30, currency: 'cny' };
+    const r = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'DLG1', name: '对话框布草', profile });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    let s = (await supplier('对话框布草'))!;
+    expect([s.entityType, s.creditCode, s.categories, s.supplyMode, s.paymentDays, s.currency, s.admission]).toEqual(['domestic', code, '布草、工服', 'both', 30, 'CNY', 'pending']);
+
+    const list = await api(ctx.app, buyer, 'GET', '/api/inventory/suppliers?all=1');
+    expect(list.body.find((x: { id: number }) => x.id === s.id).profile).toMatchObject({ entityType: 'domestic', creditCode: code, stores: '宝安店' });
+
+    const put = await api(ctx.app, buyer, 'PUT', `/api/inventory/suppliers/${s.id}`, { code: 'DLG1', name: '对话框布草', contact: '老周' });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    s = (await supplier('对话框布草'))!;
+    expect(s.creditCode).toBe(code);
+
+    const noCode = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'DLG2', name: '没代码', profile: { entityType: 'individual' } });
+    expect(noCode.status).toBe(400);
+    expect(JSON.stringify(noCode.body)).toContain('统一社会信用代码');
+    const person = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'DLG3', name: '个人', profile: { entityType: 'person', creditCode: credit('91440300MA5000009') } });
+    expect(person.status).toBe(400);
+    expect(JSON.stringify(person.body)).toContain('身份证号');
+    const dup = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'DLG4', name: '同主体', profile: { entityType: 'domestic', creditCode: code } });
+    expect(dup.status).toBe(409);
+    expect(dup.body.error.code).toBe('CREDIT_CODE_EXISTS');
+  });
+});
+
+describe('按模板导入', () => {
+  it('下载的模板有三张表；原样导入说表里没有填全称的行', async () => {
+    const t = await ctx.app.inject({ method: 'GET', url: '/api/inventory/supplier-imports/template', headers: { cookie: buyer } });
+    expect(t.statusCode).toBe(200);
+    const pv = await preview(buyer, file('供应商入库信息表.xlsx', t.rawPayload.toString('base64')));
+    expect(pv.status).toBe(422);
+    expect(pv.body.error.message).toContain('没有填了供应商全称的行');
+  });
+
+  it('主档：新的待审核、停用的建成停用、编码空着按 S 流水号接着编、已有的跳过；重提同一个编号得到原来那次，同一个文件只写一次', async () => {
+    const old = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'S007', name: '老供应商', profile: { entityType: 'domestic', creditCode: credit('91440300MA5000002') } });
+    expect(old.status).toBe(201);
+    const b64 = book([
+      {
+        name: '供应商主档',
+        rows: [
+          MAIN_HEAD,
+          mainRow({
+            供应商全称: '澜山香氛耗材商行',
+            主体类型: '个体工商户',
+            统一社会信用代码: credit('92440300MA5000003'),
+            供货品类: '洗护、香氛',
+            联系人: '林',
+            联系电话: '0755-1234',
+            适用门店: '宝安店',
+            供货方式: '现货',
+            供应商状态: '启用',
+          }),
+          mainRow({
+            供应商全称: '海外布草公司',
+            主体类型: '境外企业',
+            供货品类: '布草',
+            联系人: 'Tom',
+            联系电话: '+852 1234',
+            适用门店: '宝安店、南山店',
+            供应商状态: '停用',
+            供应商编码: 'HK01',
+            备注: '境外',
+          }),
+          mainRow({ 供应商全称: '张师傅维修', 主体类型: '个人', 供货品类: '维修', 联系人: '张', 联系电话: '138', 适用门店: '宝安店', 联系邮箱: 'zhang@x.cn', 资质附件链接: 'https://pan.example/z' }),
+          mainRow({ 供应商全称: '老供应商新名字', 主体类型: '境内企业', 统一社会信用代码: credit('91440300MA5000002'), 供货品类: '杂货', 联系人: '王', 联系电话: '139', 适用门店: '宝安店' }),
+        ],
+      },
+    ]);
+    const pv = await preview(buyer, file('主档.xlsx', b64));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.issues).toEqual([]);
+    expect([pv.body.mainCount, pv.body.createCount, pv.body.skipCount]).toEqual([4, 3, 1]);
+    expect(pv.body.lines.map((l: { outcome: { kind: string; status?: string } }) => l.outcome.status ?? l.outcome.kind)).toEqual(['pending', 'inactive', 'pending', 'skip']);
+    expect(pv.body.notices.join('；')).toContain('第 2 行写了「启用」');
+
+    const key = randomUUID();
+    const done = await apply(buyer, file('主档.xlsx', b64), key);
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(done.body.import.created.map((c: { code: string }) => c.code)).toEqual(['S008', 'HK01', 'S009']);
+    expect(done.body.import.skipped).toEqual([{ row: 5, code: 'S007', name: '老供应商', reason: '统一社会信用代码已有' }]);
+
+    const a = (await supplier('澜山香氛耗材商行'))!;
+    expect([a.code, a.admission, a.active, a.entityType, a.categories, a.supplyMode]).toEqual(['S008', 'pending', true, 'individual', '洗护、香氛', 'stock']);
+    const [imp] = await ctx.sql<{ importId: number }[]>`SELECT import_id FROM suppliers WHERE id = ${a.id}`;
+    expect(Number(imp!.importId)).toBe(done.body.import.id);
+    const b = (await supplier('海外布草公司'))!;
+    expect([b.active, b.stores, b.creditCode, b.note]).toEqual([false, '宝安店、南山店', '', '境外']);
+    expect((await supplier('老供应商'))!.categories).toBe('');
+
+    const again = await apply(buyer, file('主档.xlsx', b64), key);
+    expect(again.status).toBe(200);
+    expect(again.body.replayed).toBe(true);
+    expect(again.body.import.id).toBe(done.body.import.id);
+    const pv2 = await preview(buyer, file('主档.xlsx', b64));
+    expect(pv2.body.duplicateOf?.id).toBe(done.body.import.id);
+    const twice = await apply(buyer, file('主档.xlsx', b64));
+    expect(twice.body.replayed).toBe(true);
+    expect(Number((await ctx.sql`SELECT count(*)::int AS n FROM suppliers WHERE name = '澜山香氛耗材商行'`)[0]!.n)).toBe(1);
+
+    const list = await api(ctx.app, buyer, 'GET', '/api/inventory/supplier-imports');
+    expect(list.body[0].created).toHaveLength(3);
+  });
+
+  it('有一处问题整份不写：校验位、主体类型、必填、表里重复、编码对上别家', async () => {
+    const c = credit('91440300MA5000004');
+    const b64 = book([
+      {
+        name: '供应商主档',
+        rows: [
+          MAIN_HEAD,
+          mainRow({ 供应商全称: '好的一家', 主体类型: '境内企业', 统一社会信用代码: c, 供货品类: '布草', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' }),
+          mainRow({ 供应商全称: '校验位错', 主体类型: '境内企业', 统一社会信用代码: '91350100M000100Y44', 供货品类: '布草', 联系人: '乙', 联系电话: '1', 适用门店: '宝安店' }),
+          mainRow({ 供应商全称: '类型错', 主体类型: '公司', 供货品类: '布草', 联系人: '丙', 联系电话: '1', 适用门店: '宝安店' }),
+          mainRow({ 供应商全称: '缺联系人', 主体类型: '其他', 供货品类: '布草', 联系电话: '1', 适用门店: '宝安店' }),
+          mainRow({ 供应商全称: '重复代码', 主体类型: '境内企业', 统一社会信用代码: c, 供货品类: '布草', 联系人: '丁', 联系电话: '1', 适用门店: '宝安店' }),
+          mainRow({ 供应商全称: '冒用编码', 主体类型: '其他', 供货品类: '布草', 联系人: '戊', 联系电话: '1', 适用门店: '宝安店', 供应商编码: 'S007' }),
+        ],
+      },
+    ]);
+    const pv = await preview(buyer, file('有问题.xlsx', b64));
+    expect(pv.status).toBe(200);
+    const byRow = (row: number) =>
+      pv.body.issues
+        .filter((i: { row: number }) => i.row === row)
+        .map((i: { message: string }) => i.message)
+        .join('；');
+    expect(byRow(3)).toContain('校验位');
+    expect(byRow(4)).toContain('不在下拉里');
+    expect(byRow(5)).toContain('没写联系人');
+    expect(byRow(6)).toContain('与第 2 行重复');
+    expect(byRow(7)).toContain('已经是「老供应商」的了');
+    expect(byRow(2)).toBe('');
+    const r = await apply(buyer, file('有问题.xlsx', b64));
+    expect(r.status).toBe(422);
+    expect(r.body.error.code).toBe('IMPORT_INVALID');
+    expect(await supplier('好的一家')).toBeUndefined();
+  });
+
+  it('结算资料只有应付岗能导：采购导带结算资料的报问题；应付岗导主档 403', async () => {
+    const b64 = book([
+      { name: '供应商主档', rows: [MAIN_HEAD, mainRow({ 供应商全称: '采购带结算', 主体类型: '其他', 供货品类: '杂货', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' })] },
+      { name: '结算资料', rows: [SETTLE_HEAD, settleRow({ 供应商全称: '采购带结算', 结算方式: '月结' })] },
+    ]);
+    const pv = await preview(buyer, file('采购带结算.xlsx', b64));
+    expect(pv.body.issues.map((i: { sheet: string; message: string }) => `${i.sheet}:${i.message}`).join('；')).toContain('结算资料:结算资料要应付岗');
+    const p2 = await preview(payer, file('采购带结算.xlsx', b64));
+    expect(p2.status).toBe(403);
+  });
+
+  it('应付岗单独交结算资料：按编码、全称对上已有的供应商，改结算方式与收款账户（待另一人复核）', async () => {
+    const b64 = book([
+      { name: '供应商主档', rows: [MAIN_HEAD] },
+      {
+        name: '结算资料',
+        rows: [
+          SETTLE_HEAD,
+          settleRow({
+            供应商全称: '澜山香氛耗材商行',
+            供应商编码: 'S008',
+            结算方式: '预付',
+            结算币种: '人民币',
+            可开票类型: '增值税专用发票',
+            收款户名: '澜山香氛耗材商行',
+            开户银行及支行: '招商银行宝安支行',
+            银行账号: '6214 8301 2345 6789',
+          }),
+          settleRow({ 供应商全称: '张师傅维修', 结算方式: '月结', '账期（天）': 30, 备注: '次月 5 日对账' }),
+        ],
+      },
+    ]);
+    const pv = await preview(payer, file('结算资料.xlsx', b64));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.issues).toEqual([]);
+    expect(pv.body.settleLines.map((l: { target: { kind: string; code?: string }; bank: boolean }) => [l.target.code, l.bank])).toEqual([
+      ['S008', true],
+      ['S009', false],
+    ]);
+    const done = await apply(payer, file('结算资料.xlsx', b64));
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(done.body.import.settled.map((s: { code: string; bank: boolean }) => [s.code, s.bank])).toEqual([
+      ['S008', true],
+      ['S009', false],
+    ]);
+    const a = (await supplier('澜山香氛耗材商行'))!;
+    expect([a.payTerms, a.settlement, a.currency, a.bankAccount, Number(a.bankChangedBy), a.bankVerifiedBy]).toEqual(['prepay', 'cash', 'CNY', '6214830123456789', payerId, null]);
+    const z = (await supplier('张师傅维修'))!;
+    expect([z.payTerms, z.settlement, z.paymentDays]).toEqual(['monthly', 'credit', 30]);
+    const [audit] = await ctx.sql<{ detail: { op: string; tail: string; verified: boolean } }[]>`
+      SELECT detail FROM audit_logs WHERE action = 'supplier_bank' AND target_id = ${a.id} ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail).toMatchObject({ op: 'import', tail: '6789', verified: false });
+  });
+
+  it('店主一份里同时交主档与结算资料：收款账户直接算复核过；结算行对不上、账号不对的报出来', async () => {
+    const bad = book([
+      { name: '供应商主档', rows: [MAIN_HEAD, mainRow({ 供应商全称: '店主新加', 主体类型: '其他', 供货品类: '杂货', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' })] },
+      {
+        name: '结算资料',
+        rows: [SETTLE_HEAD, settleRow({ 供应商全称: '查无此家', 结算方式: '月结' }), settleRow({ 供应商全称: '店主新加', 收款户名: '店主新加', 开户银行及支行: '工行', 银行账号: '6.22E+18' })],
+      },
+    ]);
+    const pv = await preview(ctx.owner, file('店主-错.xlsx', bad));
+    const msgs = pv.body.issues.map((i: { message: string }) => i.message).join('；');
+    expect(msgs).toContain('对不上供应商');
+    expect(msgs).toContain('科学计数法');
+
+    const good = book([
+      { name: '供应商主档', rows: [MAIN_HEAD, mainRow({ 供应商全称: '店主新加', 主体类型: '其他', 供货品类: '杂货', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' })] },
+      { name: '结算资料', rows: [SETTLE_HEAD, settleRow({ 供应商全称: '店主新加', 结算方式: '货到付款', 收款户名: '店主新加', 开户银行及支行: '工行', 银行账号: '62220202000012345' })] },
+    ]);
+    const done = await apply(ctx.owner, file('店主.xlsx', good));
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    const s = (await supplier('店主新加'))!;
+    expect([s.admission, s.payTerms, s.settlement, s.bankAccount, Number(s.bankVerifiedBy)]).toEqual(['pending', 'cod', 'cash', '62220202000012345', ctx.ownerId]);
+  });
+});

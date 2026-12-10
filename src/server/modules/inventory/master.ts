@@ -16,6 +16,19 @@ import type { Duty, Role } from '@shared/permissions';
 import { isPositionKey, positionLabel } from '@shared/positions';
 import { coverFor, loadInventorySettings, setTxTimeouts, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
+import {
+  CREDIT_CODE_REQUIRED,
+  creditCodeProblem,
+  isEmail,
+  isHttpUrl,
+  joinList,
+  normalizeCreditCode,
+  PAY_TERMS,
+  PERSON_NO_CREDIT_CODE,
+  SUPPLIER_ENTITY_TYPES,
+  SUPPLIER_PROFILE_LIMITS,
+  SUPPLY_MODES,
+} from '@shared/supplier-profile';
 import { lockSettings } from '../../lib/rule-settings';
 import { canSeePrices, priceGuard } from './price-guard';
 
@@ -59,6 +72,12 @@ export async function getMaterial(db: Db, id: number, timeZone?: string): Promis
   return (await withCover(db, [row], timeZone))[0]!;
 }
 
+/** 供应商的入库资料与结算资料（迁移 664），按 SupplierProfile 的字段名 */
+export const SUPPLIER_PROFILE_JSON = (db: Db) => db`
+  json_build_object('entityType', entity_type, 'creditCode', credit_code, 'categories', categories, 'stores', stores, 'supplyMode', supply_mode,
+                    'mainGoods', main_goods, 'email', email, 'address', address, 'buyer', buyer, 'attachmentUrl', attachment_url,
+                    'payTerms', pay_terms, 'paymentDays', payment_days, 'currency', currency, 'invoiceTypes', invoice_types, 'settlementNote', settlement_note)`;
+
 export const listSuppliers = (db: Db, includeInactive = false) =>
   db<Supplier[]>`
     SELECT id, code, name, contact, phone, note, settlement, reconcile_cycle, reconcile_since::text AS reconcile_since,
@@ -77,6 +96,8 @@ export const listSuppliers = (db: Db, includeInactive = false) =>
            (SELECT display_name FROM staff WHERE id = suppliers.bank_verified_by) AS bank_verified_by_name, bank_verified_at,
            -- 这一行的版本（行的 xmin，改了任何一项都会变）：复核时带回来，对不上就是看完以后又被改过（Codex 审查 ee51abe 后补）
            suppliers.xmin::text AS row_version,
+           -- 入库资料与结算资料（ERP 供应链模块优化需求 10，迁移 664）
+           ${SUPPLIER_PROFILE_JSON(db)} AS profile,
            active, is_synthetic FROM suppliers
     ${includeInactive ? db`` : db`WHERE active`} ORDER BY active DESC, code`;
 
@@ -182,8 +203,60 @@ export const SupplierInput = z.object({
   bankPayee: text(60, '收款户名').optional(),
   bankName: text(60, '收款开户行').optional(),
   bankAccount: z.string().optional(),
+  /** 入库资料与结算资料（需求 10，迁移 664）：新建不填按空的，修改不填保持原样，传了整份替换 */
+  profile: z.lazy(() => ProfileInput).optional(),
   active: z.boolean().default(true),
 });
+
+/** 入库资料与结算资料（@shared/supplier-profile，与迁移 664 的 CHECK 一致）；模版导入用同一套 */
+export const ProfileInput = z
+  .object({
+    entityType: z.enum(['', ...SUPPLIER_ENTITY_TYPES], '主体类型只能选：境内企业、个体工商户、境外企业、个人、其他').default(''),
+    creditCode: z
+      .string()
+      .default('')
+      .transform(normalizeCreditCode)
+      .superRefine((v, ctx) => {
+        const problem = creditCodeProblem(v);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem });
+      }),
+    categories: z.string().default('').transform(joinList).pipe(text(SUPPLIER_PROFILE_LIMITS.categories, '供货品类')),
+    stores: z.string().default('').transform(joinList).pipe(text(SUPPLIER_PROFILE_LIMITS.stores, '适用门店')),
+    supplyMode: z.enum(['', ...SUPPLY_MODES], '供货方式只能选：现货、定制、现货及定制、服务、其他').default(''),
+    mainGoods: text(SUPPLIER_PROFILE_LIMITS.mainGoods, '主供商品或服务').default(''),
+    email: text(SUPPLIER_PROFILE_LIMITS.email, '联系邮箱')
+      .refine((v) => v === '' || isEmail(v), '联系邮箱的格式不对')
+      .default(''),
+    address: text(SUPPLIER_PROFILE_LIMITS.address, '所在地及地址').default(''),
+    buyer: text(SUPPLIER_PROFILE_LIMITS.buyer, '我方采购负责人').default(''),
+    attachmentUrl: text(SUPPLIER_PROFILE_LIMITS.attachmentUrl, '资质附件链接')
+      .refine((v) => v === '' || isHttpUrl(v), '资质附件链接要以 http:// 或 https:// 开头')
+      .default(''),
+    payTerms: z.enum(['', ...PAY_TERMS], '结算方式只能选：预付、货到付款、月结、其他').default(''),
+    paymentDays: z.number('账期要是天数').int('账期要是整数天').min(0, '账期不能为负').max(365, '账期最多 365 天').nullable().default(null),
+    currency: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/, '结算币种写三位币种代码，如 CNY、USD')
+      .default('CNY'),
+    invoiceTypes: text(SUPPLIER_PROFILE_LIMITS.invoiceTypes, '可开票类型').default(''),
+    settlementNote: text(SUPPLIER_PROFILE_LIMITS.settlementNote, '结算备注').default(''),
+  })
+  .refine((p) => !(CREDIT_CODE_REQUIRED as readonly string[]).includes(p.entityType) || p.creditCode !== '', {
+    message: '境内企业、个体工商户要填统一社会信用代码',
+    path: ['creditCode'],
+  })
+  .refine((p) => p.entityType !== 'person' || p.creditCode === '', { message: PERSON_NO_CREDIT_CODE, path: ['creditCode'] });
+export type ProfileData = z.output<typeof ProfileInput>;
+
+/** 信用代码已经有别的供应商用着：报出是哪一家（唯一索引 suppliers_credit_code_uq 兜底） */
+export async function assertCreditCodeFree(db: Db, creditCode: string, selfId: number | null) {
+  if (creditCode === '') return;
+  const [other] = await db<{ code: string; name: string }[]>`
+    SELECT code, name FROM suppliers WHERE credit_code = ${creditCode} AND id IS DISTINCT FROM ${selfId}`;
+  if (other) throw conflict('CREDIT_CODE_EXISTS', `统一社会信用代码 ${creditCode} 已经是供应商 ${other.code}「${other.name}」的了（同一个主体只建一家）`);
+}
 
 const BANK_SEPARATE = () => unprocessable('SUPPLIER_BANK_SEPARATE', '收款账户不在供应商档案里改：请应付岗在供应商的「收款账户」里改（改了要另一人复核才能批量付款）');
 
@@ -321,18 +394,22 @@ export async function saveSupplier(db: Db, id: number | null, raw: SupplierInput
     )
       throw BANK_SEPARATE();
   }
+  if (s.profile) await assertCreditCodeFree(db, s.profile.creditCode, id);
   try {
     if (id === null) {
+      const p = s.profile ?? parse(ProfileInput, {});
       const [row] = await db<{ id: number }[]>`
-        INSERT INTO suppliers (code, name, contact, phone, note, settlement, reconcile_cycle, reconcile_since, default_channel, contracted, active, is_synthetic, admission)
+        INSERT INTO suppliers (code, name, contact, phone, note, settlement, reconcile_cycle, reconcile_since, default_channel, contracted, active, is_synthetic, admission,
+                               ${profileColumns(db)})
         VALUES (${s.code}, ${s.name}, ${s.contact}, ${s.phone}, ${s.note}, ${s.settlement ?? 'credit'}, ${cycle ?? 'monthly'},
                 ${cycle === 'batch' ? db`coalesce(${today}::date, CURRENT_DATE)` : null}, ${s.defaultChannel ?? null}, ${s.contracted ?? false}, ${s.active}, ${extra.isSynthetic ?? false},
-                ${extra.admission ?? 'approved'})
+                ${extra.admission ?? 'approved'}, ${profileValues(db, p)})
         RETURNING id`;
       return row!.id;
     }
     const rows = await db`
       UPDATE suppliers SET code = ${s.code}, name = ${s.name}, contact = ${s.contact}, phone = ${s.phone}, note = ${s.note},
+             ${s.profile ? profileSet(db, s.profile) : db``}
              settlement = coalesce(${s.settlement ?? null}, settlement),
              default_channel = ${s.defaultChannel === undefined ? db`default_channel` : s.defaultChannel},
              contracted = coalesce(${s.contracted ?? null}, contracted),
@@ -345,9 +422,21 @@ export async function saveSupplier(db: Db, id: number | null, raw: SupplierInput
     return id;
   } catch (error) {
     if (isUniqueViolation(error, 'suppliers_code_key')) throw conflict('CODE_EXISTS', '供应商编码已存在');
+    if (isUniqueViolation(error, 'suppliers_credit_code_uq')) throw conflict('CREDIT_CODE_EXISTS', '这个统一社会信用代码已经有供应商了（同一个主体只建一家）');
     throw error;
   }
 }
+
+/** 入库资料的列（迁移 664）：新建时与 profileValues 一一对应 */
+export const profileColumns = (db: Db) =>
+  db`entity_type, credit_code, categories, stores, supply_mode, main_goods, email, address, buyer, attachment_url, pay_terms, payment_days, currency, invoice_types, settlement_note`;
+export const profileValues = (db: Db, p: ProfileData) =>
+  db`${p.entityType}, ${p.creditCode}, ${p.categories}, ${p.stores}, ${p.supplyMode}, ${p.mainGoods}, ${p.email}, ${p.address}, ${p.buyer}, ${p.attachmentUrl},
+     ${p.payTerms}, ${p.paymentDays}, ${p.currency}, ${p.invoiceTypes}, ${p.settlementNote}`;
+const profileSet = (db: Db, p: ProfileData) =>
+  db`entity_type = ${p.entityType}, credit_code = ${p.creditCode}, categories = ${p.categories}, stores = ${p.stores}, supply_mode = ${p.supplyMode},
+     main_goods = ${p.mainGoods}, email = ${p.email}, address = ${p.address}, buyer = ${p.buyer}, attachment_url = ${p.attachmentUrl},
+     pay_terms = ${p.payTerms}, payment_days = ${p.paymentDays}, currency = ${p.currency}, invoice_types = ${p.invoiceTypes}, settlement_note = ${p.settlementNote},`;
 
 const SettingsInput = z.object({
   scopeName: required(20, '库存范围名称'),

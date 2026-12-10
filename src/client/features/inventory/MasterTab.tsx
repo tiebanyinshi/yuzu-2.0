@@ -32,6 +32,7 @@ import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
 import { AdmissionBadges, AdmissionSection, blankLicense, LicenseDraftsEditor, licenseDraftEmpty, licenseDraftProblem, registerLicense, type LicenseDraft } from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
+import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
 
@@ -623,7 +624,18 @@ function Suppliers({ editable }: { editable: boolean }) {
   );
   return (
     <>
-      <div className="mb-3 flex justify-end">
+      <div className="mb-3 flex flex-wrap justify-end gap-2">
+        {/* 按模板导入（需求 10）：主档由维护档案的人导，结算资料由应付岗导 */}
+        {(editable || can('payable.manage')) && (
+          <Link
+            to="/inventory/suppliers/import"
+            className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
+            data-testid="supplier-import-link"
+          >
+            <Upload className="size-4" />
+            按模板导入
+          </Link>
+        )}
         {editable && (
           <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
             新增供应商
@@ -713,6 +725,8 @@ function SupplierDialog({
     // 签约 / 未签约（8.0.1 采购组整改 08，CG08）：签约的可以上传合同 PDF
     contracted: false,
     active: true,
+    // 入库资料与结算资料（需求 10，供应商入库模版）
+    profile: profileForm(undefined),
   };
   const [form, setForm] = useState(blank);
   const [licenses, setLicenses] = useState<LicenseDraft[]>(() => [blankLicense(1)]);
@@ -734,6 +748,7 @@ function SupplierDialog({
             defaultChannel: editing.defaultChannel ?? null,
             contracted: editing.contracted,
             active: editing.active,
+            profile: profileForm(editing.profile),
           }
         : blank,
     );
@@ -743,6 +758,9 @@ function SupplierDialog({
   const s = editing && editing !== 'new' ? editing : null;
   const save = async () => {
     if (!form.code.trim() || !form.name.trim()) return setError('请填写供应商编码和名称');
+    const checked = profilePayload(form.profile);
+    if ('error' in checked) return setError(checked.error);
+    const body = { ...form, profile: checked.profile };
     // 新增时填了的证照先在本机核对（没填的不登记；一张都不填也能存，只是准入不了）
     const filled = s ? [] : licenses.filter((d) => !licenseDraftEmpty(d));
     for (const [i, d] of filled.entries()) {
@@ -752,9 +770,9 @@ function SupplierDialog({
     setSaving(true);
     setError(null);
     try {
-      if (s) await api.put(`/api/inventory/suppliers/${s.id}`, form);
+      if (s) await api.put(`/api/inventory/suppliers/${s.id}`, body);
       else {
-        const list = await api.post<Supplier[]>('/api/inventory/suppliers', form);
+        const list = await api.post<Supplier[]>('/api/inventory/suppliers', body);
         const created = list.find((x) => x.code === form.code.trim());
         if (!created && filled.length > 0) throw new Error('供应商已建好，但列表里没找到它，证照没有登记：请刷新后打开这家供应商，在「补登 / 换证」里登记');
         // 供应商建好了，再逐张登记证照；有一张没登记上就停下，转到这家接着补登（建好的供应商不会因为证照失败而不见）
@@ -812,6 +830,7 @@ function SupplierDialog({
             <span className="num font-semibold">{s.code}</span> · {[s.contact, s.phone].filter(Boolean).join(' · ') || '未填写联系人'}
             {s.note ? ` · ${s.note}` : ''}
           </p>
+          <SupplierProfileSummary profile={s.profile} />
           <AdmissionSection key={s.id} supplier={s} />
           <SupplierBankSection supplier={s} />
         </div>
@@ -889,6 +908,7 @@ function SupplierDialog({
               ]}
             />
           </Field>
+          <SupplierProfileFields value={form.profile} onChange={(profile) => setForm({ ...form, profile })} />
           {!s && <LicenseDraftsEditor drafts={licenses} onChange={setLicenses} disabled={saving} />}
           {error && <Notice tone="error" title={error} className="sm:col-span-3" />}
           {s && <AdmissionSection key={s.id} supplier={s} openForm={openLicenseForm} />}

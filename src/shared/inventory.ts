@@ -324,6 +324,8 @@ export interface Supplier {
   bankVerifiedAt: string | null;
   /** 这一行的版本（改了任何一项都会变）：复核收款账户时带回去 */
   rowVersion: string;
+  /** 入库资料与结算资料（ERP 供应链模块优化需求 10，供应商入库模版） */
+  profile: import('./supplier-profile').SupplierProfile;
   active: boolean;
   isSynthetic: boolean;
 }

@@ -1,0 +1,753 @@
+// 供应商按模版导入（ERP 供应链模块优化需求 10，店主 2026-12-10《供应商入库信息表模版》，docs/ERP_SUPPLY_1209.md 第 7 节）：
+// 下载模板 → 新增供应商的同事填「供应商主档」、应付岗填「结算资料」（可以同一个文件，也可以以后单独交）→ 预览 → 写入。
+//
+//   · 主档：已有的（统一社会信用代码、编码或全称对上）跳过、不覆盖；新的一律「待审核」——准入要没过期的营业执照，导入带不了，
+//     由新增的人在档案里补登证照、负责人看过再准入（2026-12-10 追加需求：资料由新增的人填，负责人只管理与审批）；
+//     写「停用」的建成停用；编码空着的写入时按 S + 流水号编（ES14）。
+//   · 结算资料：对上这份表里新建的或档案里已有的供应商，写结算方式、账期、币种、可开票类型、结算备注；
+//     收款账户照「收款账户」的规矩（CW28）：记成导入的人改的、要另一人复核才进批量付款（店主导入的算复核过）。只有应付岗能交。
+//   · 有一行有问题整份不写（改好表再导）；同一个文件只写入一次；写入带操作编号，结果待确认照 AGENTS.md。
+// 锁（docs/LOCKING.md）：操作编号的咨询锁 → 同一个文件的咨询锁 → 供应商表 SHARE ROW EXCLUSIVE（与旧的供应商导入同一把，
+// 挡住这期间别人新建、改供应商：自动编号不撞、查重在锁里）→ 锁里重新算一遍 → 新建、写结算资料 → 导入记录 → 审计。
+
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { can } from '@shared/permissions';
+import {
+  CREDIT_CODE_REQUIRED,
+  creditCodeProblem,
+  isEmail,
+  isHttpUrl,
+  joinList,
+  normalizeCreditCode,
+  PAY_TERMS_LABELS,
+  PAY_TERMS_SETTLEMENT,
+  PERSON_NO_CREDIT_CODE,
+  SUPPLIER_AUTO_CODE_PREFIX,
+  SUPPLIER_ENTITY_LABELS,
+  SUPPLIER_IMPORT_MAX_ROWS,
+  SUPPLIER_PROFILE_LIMITS,
+  SUPPLIER_TEMPLATE_MAIN_COLUMNS,
+  SUPPLIER_TEMPLATE_MAIN_REQUIRED,
+  SUPPLIER_TEMPLATE_SETTLE_COLUMNS,
+  SUPPLIER_TEMPLATE_STATUSES,
+  SUPPLY_MODE_LABELS,
+  type PayTerms,
+  type SupplierEntityType,
+  type SupplierProfileImportLine,
+  type SupplierProfileImportPreview,
+  type SupplierProfileImportResult,
+  type SupplierProfileImportSettleLine,
+  type SupplyMode,
+} from '@shared/supplier-profile';
+import type { Db } from '../../db';
+import { guardAny } from '../../auth/guard';
+import { writeAudit } from '../../lib/audit';
+import { attachment } from '../../lib/csv';
+import type { Actor, Deps } from '../../lib/context';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { hashRequest } from '../../lib/idempotency';
+import { readSheet, type Sheet } from '../../lib/sheet-read';
+import { parse } from '../../lib/validate';
+import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
+import { erpOpAbandoned } from '../erp-ops';
+import { setTxTimeouts } from './common';
+
+/** 导入记录的种类：与旧的供应商导入（/payables/import）同一种，导入记录里一起列；这一种带结果（result） */
+const KIND = 'suppliers';
+const MAIN = '供应商主档';
+const SETTLE = '结算资料';
+const NOTE_MAX = 200;
+
+const FileFields = z.object({
+  fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
+  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
+  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
+  encoding: z.string().max(16).default(''),
+});
+const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
+const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+type FileData = z.output<typeof FileInput>;
+
+// ───────────────────────── 读表 ─────────────────────────
+
+/** 表头写法放宽：去空格、半角括号当全角、去掉标必填的星号 */
+const headName = (h: string) =>
+  h
+    .replace(/\s+/g, '')
+    .replace(/\(/g, '（')
+    .replace(/\)/g, '）')
+    .replace(/^\*+|\*+$/g, '');
+const isMainHeader = (cells: string[]) => {
+  const h = cells.map(headName);
+  return h.includes('供应商全称') && h.includes('主体类型');
+};
+const isSettleHeader = (cells: string[]) => {
+  const h = cells.map(headName);
+  return h.includes('供应商全称') && (h.includes('结算方式') || h.includes('银行账号'));
+};
+
+/** 说明里提到、模版表头没有的几列：有就记进备注（ES16） */
+const MAIN_EXTRA = ['供应商简称', '境外注册号', '供应商角色'] as const;
+
+interface Book {
+  sha256: string;
+  main: Sheet | null;
+  settle: Sheet | null;
+}
+
+/** 两张表：Excel 按工作表名读（没有这个名字的按表头找）；CSV 只有一张，按表头认是主档还是结算资料 */
+function readBook(f: { csv?: string; xlsxBase64?: string }): Book {
+  if (f.csv !== undefined) {
+    const sheet = readSheet(f, { findHeader: (c) => isMainHeader(c) || isSettleHeader(c) });
+    const main = isMainHeader(sheet.header);
+    if (!main && !isSettleHeader(sheet.header)) throw unprocessable('IMPORT_COLUMNS', '认不出表头：第一行要有「供应商全称」「主体类型」（主档）或「供应商全称」「结算方式」（结算资料）');
+    return { sha256: sheet.sha256, main: main ? sheet : null, settle: main ? null : sheet };
+  }
+  let names: string[] = [];
+  // 一张表整张空着（只交结算资料、或只交主档）当没交
+  const tryRead = (opts: Parameters<typeof readSheet>[1]) => {
+    try {
+      return readSheet(f, opts);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'IMPORT_EMPTY') return null;
+      throw error;
+    }
+  };
+  const first = tryRead({ sheetName: MAIN, findHeader: isMainHeader, anySheet: true, onWorkbook: (book) => (names = book.sheets.map((s) => s.name.trim())) });
+  if (names.includes(MAIN) && first && !isMainHeader(first.header)) throw unprocessable('IMPORT_COLUMNS', `「${MAIN}」认不出表头：第 1 行要有「供应商全称」「主体类型」（照模板，不要改列名）`);
+  const named = names.includes(SETTLE) ? tryRead({ sheetName: SETTLE, findHeader: isSettleHeader }) : null;
+  if (named && !isSettleHeader(named.header)) throw unprocessable('IMPORT_COLUMNS', `「${SETTLE}」认不出表头：第 1 行要有「供应商全称」「结算方式」（照模板，不要改列名）`);
+  const main = first && isMainHeader(first.header) ? first : null;
+  // 没有「结算资料」这个名字的表、但读到的那张是结算资料（只交结算资料、表名改了）
+  const settle = named ?? (first && !main && isSettleHeader(first.header) ? first : null);
+  const any = main ?? settle;
+  if (!any) {
+    if (!first) throw unprocessable('IMPORT_EMPTY', '文件是空的');
+    throw unprocessable('IMPORT_COLUMNS', `认不出表头：要有「${MAIN}」或「${SETTLE}」工作表（照模板，第 1 行是表头）`);
+  }
+  return { sha256: any.sha256, main, settle };
+}
+
+/** 按列名取值的工具；不认识的列名记进提醒 */
+function columns(sheet: Sheet, known: readonly string[], sheetName: string, notices: string[]) {
+  const names = sheet.header.map(headName);
+  const at = new Map<string, number>();
+  names.forEach((n, i) => {
+    if (n && !at.has(n)) at.set(n, i);
+  });
+  const unknown = names.filter((n) => n && !known.includes(n));
+  if (unknown.length) notices.push(`「${sheetName}」的 ${unknown.map((n) => `「${n}」`).join('')} 不是模板里的列，没有读`);
+  return {
+    has: (name: string) => at.has(name),
+    get: (r: Sheet['rows'][number], name: string) => {
+      const i = at.get(name);
+      return i === undefined ? '' : (r.cells[i] ?? '').trim();
+    },
+    link: (r: Sheet['rows'][number], name: string) => {
+      const i = at.get(name);
+      return i === undefined ? null : (r.links[i] ?? null);
+    },
+  };
+}
+
+const fromLabel = <T extends string>(labels: Record<T, string>, text: string): T | undefined => (Object.keys(labels) as T[]).find((k) => labels[k] === text);
+const CURRENCY_WORDS: Record<string, string> = { 人民币: 'CNY', RMB: 'CNY', 美元: 'USD', 港币: 'HKD', 港元: 'HKD', 澳门元: 'MOP', 欧元: 'EUR', 日元: 'JPY', 英镑: 'GBP', 新台币: 'TWD' };
+const tooLong = (label: string, max: number) => `${label}最多 ${max} 个字`;
+
+// ───────────────────────── 算一遍（预览与写入共用；写入在锁里再算） ─────────────────────────
+
+interface Existing {
+  id: number;
+  code: string;
+  name: string;
+  creditCode: string;
+  bankPayee: string;
+  bankName: string;
+  bankAccount: string;
+}
+
+interface Bank {
+  payee: string;
+  bankName: string;
+  account: string;
+}
+
+interface Settle {
+  row: number;
+  name: string;
+  payTerms: PayTerms | '';
+  paymentDays: number | null;
+  currency: string;
+  invoiceTypes: string;
+  settlementNote: string;
+  bank: Bank | null;
+}
+
+interface Create {
+  row: number;
+  name: string;
+  code: string;
+  contact: string;
+  phone: string;
+  note: string;
+  active: boolean;
+  entityType: SupplierEntityType;
+  creditCode: string;
+  categories: string;
+  stores: string;
+  supplyMode: SupplyMode | '';
+  mainGoods: string;
+  email: string;
+  address: string;
+  buyer: string;
+  attachmentUrl: string;
+  settle: Settle | null;
+}
+
+interface Plan {
+  book: Book;
+  mainCount: number;
+  settleCount: number;
+  issues: SupplierProfileImportPreview['issues'];
+  notices: string[];
+  lines: SupplierProfileImportLine[];
+  settleLines: SupplierProfileImportSettleLine[];
+  creates: Create[];
+  skipped: SupplierProfileImportResult['skipped'];
+  /** 写进已有供应商的结算资料 */
+  updates: { existing: Existing; settle: Settle }[];
+}
+
+async function plan(db: Db, f: FileData, actor: Actor): Promise<Plan> {
+  const book = readBook(f);
+  const issues: Plan['issues'] = [];
+  const notices: string[] = [];
+  const existing = await db<Existing[]>`
+    SELECT id, code, name, credit_code, bank_payee, bank_name, bank_account FROM suppliers ORDER BY id`;
+  const byCode = new Map(existing.map((s) => [s.code, s]));
+  const byCredit = new Map(existing.filter((s) => s.creditCode !== '').map((s) => [s.creditCode, s]));
+  const byName = new Map<string, Existing>();
+  for (const s of existing) if (!byName.has(s.name)) byName.set(s.name, s);
+
+  // ── 主档 ──
+  const creates: Create[] = [];
+  const lines: SupplierProfileImportLine[] = [];
+  const skipped: Plan['skipped'] = [];
+  const skippedTarget = new Map<number, Existing>();
+  const startedPending: number[] = [];
+  let mainCount = 0;
+  if (book.main) {
+    const sheet = book.main;
+    const bad = (row: number, message: string) => issues.push({ sheet: MAIN, row, message });
+    const col = columns(sheet, [...SUPPLIER_TEMPLATE_MAIN_COLUMNS, ...MAIN_EXTRA], MAIN, notices);
+    const missing = [...SUPPLIER_TEMPLATE_MAIN_REQUIRED, '统一社会信用代码'].filter((c) => !col.has(c));
+    if (missing.length) bad(sheet.headerRow, `表头缺少：${missing.join('、')}（照模板的表头，不要改列名）`);
+    const rows = sheet.rows.filter((r) => r.cells.some((c) => c.trim() !== ''));
+    if (rows.length > SUPPLIER_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_MANY', `一份最多 ${SUPPLIER_IMPORT_MAX_ROWS} 家，请分批导入`);
+    const seenCredit = new Map<string, number>();
+    const seenCode = new Map<string, number>();
+    const seenName = new Map<string, number>();
+    for (const r of rows) {
+      const g = (name: string) => col.get(r, name);
+      const name = g('供应商全称');
+      if (!name) {
+        bad(r.row, '没写供应商全称（只读填了全称的行；不要的行整行删掉）');
+        continue;
+      }
+      mainCount += 1;
+      const problems: string[] = [];
+      if (name.length > 40) problems.push(tooLong('供应商全称', 40));
+      const entityText = g('主体类型');
+      const entityType = fromLabel(SUPPLIER_ENTITY_LABELS, entityText);
+      if (!entityText) problems.push('没选主体类型');
+      else if (!entityType) problems.push(`主体类型「${entityText}」不在下拉里（境内企业、个体工商户、境外企业、个人、其他）`);
+      const creditCode = normalizeCreditCode(g('统一社会信用代码'));
+      const creditProblem = creditCodeProblem(creditCode);
+      if (entityType === 'person' && creditCode) problems.push(PERSON_NO_CREDIT_CODE);
+      else if (creditProblem) problems.push(creditProblem);
+      else if (entityType && CREDIT_CODE_REQUIRED.includes(entityType) && !creditCode) problems.push(`${SUPPLIER_ENTITY_LABELS[entityType]}要填统一社会信用代码`);
+      const categories = joinList(g('供货品类'));
+      if (!categories) problems.push('没写供货品类');
+      else if (categories.length > SUPPLIER_PROFILE_LIMITS.categories) problems.push(tooLong('供货品类', SUPPLIER_PROFILE_LIMITS.categories));
+      const contact = g('联系人');
+      if (!contact) problems.push('没写联系人');
+      else if (contact.length > 40) problems.push(tooLong('联系人', 40));
+      const phone = g('联系电话');
+      if (!phone) problems.push('没写联系电话');
+      else if (phone.length > 32) problems.push(tooLong('联系电话', 32));
+      const stores = joinList(g('适用门店'));
+      if (!stores) problems.push('没写适用门店');
+      else if (stores.length > SUPPLIER_PROFILE_LIMITS.stores) problems.push(tooLong('适用门店', SUPPLIER_PROFILE_LIMITS.stores));
+      const modeText = g('供货方式');
+      const supplyMode = modeText ? fromLabel(SUPPLY_MODE_LABELS, modeText) : '';
+      if (supplyMode === undefined) problems.push(`供货方式「${modeText}」不在下拉里（现货、定制、现货及定制、服务、其他）`);
+      const mainGoods = g('主供商品或服务');
+      if (mainGoods.length > SUPPLIER_PROFILE_LIMITS.mainGoods) problems.push(tooLong('主供商品或服务', SUPPLIER_PROFILE_LIMITS.mainGoods));
+      const email = g('联系邮箱');
+      if (email && !isEmail(email)) problems.push('联系邮箱的格式不对');
+      else if (email.length > SUPPLIER_PROFILE_LIMITS.email) problems.push(tooLong('联系邮箱', SUPPLIER_PROFILE_LIMITS.email));
+      const address = g('所在地及地址');
+      if (address.length > SUPPLIER_PROFILE_LIMITS.address) problems.push(tooLong('所在地及地址', SUPPLIER_PROFILE_LIMITS.address));
+      const buyer = g('我方采购负责人');
+      if (buyer.length > SUPPLIER_PROFILE_LIMITS.buyer) problems.push(tooLong('我方采购负责人', SUPPLIER_PROFILE_LIMITS.buyer));
+      // 单元格写的是「营业执照」之类、链接挂在超链接上的，用超链接的地址
+      const urlText = g('资质附件链接');
+      const urlLink = col.link(r, '资质附件链接');
+      const attachmentUrl = urlText && !isHttpUrl(urlText) && urlLink && isHttpUrl(urlLink) ? urlLink : urlText;
+      if (attachmentUrl && !isHttpUrl(attachmentUrl)) problems.push('资质附件链接要以 http:// 或 https:// 开头');
+      else if (attachmentUrl.length > SUPPLIER_PROFILE_LIMITS.attachmentUrl) problems.push(tooLong('资质附件链接', SUPPLIER_PROFILE_LIMITS.attachmentUrl));
+      const status = g('供应商状态');
+      if (status && !(SUPPLIER_TEMPLATE_STATUSES as readonly string[]).includes(status)) problems.push(`供应商状态「${status}」不在下拉里（待审核、启用、停用）`);
+      const code = g('供应商编码');
+      if (code.length > 16) problems.push(tooLong('供应商编码', 16));
+      const extras = MAIN_EXTRA.map((c) => [c, g(c)] as const).filter(([c, v]) => v !== '' && !(c === '供应商简称' && v === name));
+      const note = [g('备注'), ...extras.map(([c, v]) => `${c.replace('供应商', '')}：${v}`)].filter(Boolean).join('；');
+      if (note.length > NOTE_MAX) problems.push(`备注${extras.length ? '（连同简称、境外注册号、角色）' : ''}最多 ${NOTE_MAX} 个字`);
+
+      // 同一份表里重复
+      const dupOf = (map: Map<string, number>, key: string, label: string) => {
+        if (!key) return;
+        const first = map.get(key);
+        if (first !== undefined) problems.push(`${label}与第 ${first} 行重复`);
+        else map.set(key, r.row);
+      };
+      dupOf(seenName, name, '供应商全称');
+      dupOf(seenCredit, creditCode, '统一社会信用代码');
+      dupOf(seenCode, code, '供应商编码');
+
+      // 与档案里已有的比对：同一个主体只建一家，已有的跳过、不覆盖
+      const credit = creditCode ? byCredit.get(creditCode) : undefined;
+      const coded = code ? byCode.get(code) : undefined;
+      const named = byName.get(name);
+      let skip: { existing: Existing; reason: string } | null = null;
+      if (credit) {
+        if (coded && coded.id !== credit.id) problems.push(`编码 ${code} 是「${coded.name}」的，统一社会信用代码却是 ${credit.code}「${credit.name}」的，对不上`);
+        else skip = { existing: credit, reason: '统一社会信用代码已有' };
+      } else if (coded) {
+        if (coded.name !== name) problems.push(`编码 ${code} 已经是「${coded.name}」的了，全称对不上（新的供应商编码请空着）`);
+        else if (coded.creditCode && creditCode) problems.push(`编码 ${code} 的「${coded.name}」登记的统一社会信用代码是 ${coded.creditCode}，与表里的不一样`);
+        else skip = { existing: coded, reason: '编码已有' };
+      } else if (named) {
+        if (named.creditCode && creditCode) problems.push(`全称「${name}」已经有一家（编码 ${named.code}），统一社会信用代码不一样：同名的两家请在全称里区分`);
+        else skip = { existing: named, reason: `全称已有（档案里编码 ${named.code}）` };
+      }
+
+      for (const message of problems) bad(r.row, message);
+      const base = { row: r.row, name, code, entityType: entityType ?? ('' as const), creditCode, contact, phone, settlement: false };
+      if (skip) {
+        skippedTarget.set(r.row, skip.existing);
+        skipped.push({ row: r.row, code: skip.existing.code, name: skip.existing.name, reason: skip.reason });
+        lines.push({ ...base, outcome: { kind: 'skip', existingCode: skip.existing.code, existingName: skip.existing.name, reason: skip.reason } });
+        continue;
+      }
+      if (status === '启用') startedPending.push(r.row);
+      lines.push({ ...base, outcome: { kind: 'create', status: status === '停用' ? 'inactive' : 'pending' } });
+      if (problems.length || !entityType || supplyMode === undefined) continue;
+      creates.push({
+        row: r.row,
+        name,
+        code,
+        contact,
+        phone,
+        note,
+        active: status !== '停用',
+        entityType,
+        creditCode,
+        categories,
+        stores,
+        supplyMode,
+        mainGoods,
+        email,
+        address,
+        buyer,
+        attachmentUrl,
+        settle: null,
+      });
+    }
+    if (startedPending.length) notices.push(`第 ${startedPending.join('、')} 行写了「启用」：导入的供应商先「待审核」，在供应商档案里补登营业执照、负责人看过再准入`);
+    if (skipped.length) notices.push(`档案里已有的 ${skipped.length} 家跳过、不覆盖；要补入库资料请在供应商档案里编辑`);
+  }
+
+  // ── 结算资料 ──
+  const settleLines: SupplierProfileImportSettleLine[] = [];
+  const updates: Plan['updates'] = [];
+  let settleCount = 0;
+  if (book.settle) {
+    const sheet = book.settle;
+    const bad = (row: number, message: string) => issues.push({ sheet: SETTLE, row, message });
+    const col = columns(sheet, SUPPLIER_TEMPLATE_SETTLE_COLUMNS, SETTLE, notices);
+    if (!col.has('供应商全称')) bad(sheet.headerRow, '表头缺少：供应商全称（照模板的表头，不要改列名）');
+    const rows = sheet.rows.filter((r) => r.cells.some((c) => c.trim() !== ''));
+    if (rows.length > SUPPLIER_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_MANY', `一份最多 ${SUPPLIER_IMPORT_MAX_ROWS} 家，请分批导入`);
+    if (rows.length && !can(actor, 'payable.manage')) {
+      bad(sheet.headerRow, '结算资料要应付岗（有「登记期初未付、付款、核销与供应商退款」权限的同事）导入：请把这张表的内容删掉再导，或交给应付岗');
+    }
+    const newByName = new Map(lines.filter((l) => l.outcome.kind === 'create').map((l) => [l.name, l]));
+    const newByCode = new Map(lines.filter((l) => l.outcome.kind === 'create' && l.code).map((l) => [l.code, l]));
+    const seenTarget = new Map<string, number>();
+    for (const r of rows) {
+      const g = (name: string) => col.get(r, name);
+      const name = g('供应商全称');
+      const code = g('供应商编码');
+      if (!name && !code) {
+        bad(r.row, '没写供应商全称（只读填了全称的行；不要的行整行删掉）');
+        continue;
+      }
+      settleCount += 1;
+      const problems: string[] = [];
+      // 对上供应商：先按编码，再按全称；这份主档里新建的优先
+      let target: SupplierProfileImportSettleLine['target'] | null = null;
+      let targetExisting: Existing | null = null;
+      let targetCreate: SupplierProfileImportLine | null = null;
+      const fromNew = (code && newByCode.get(code)) || (!code && name ? newByName.get(name) : undefined);
+      const skippedLine = lines.find((l) => l.outcome.kind === 'skip' && ((code && (l.code === code || l.outcome.existingCode === code)) || (!code && l.name === name)));
+      const old = code ? byCode.get(code) : name ? byName.get(name) : undefined;
+      if (fromNew) {
+        if (name && fromNew.name !== name) problems.push(`编码 ${code} 在主档第 ${fromNew.row} 行是「${fromNew.name}」，全称对不上`);
+        targetCreate = fromNew;
+        target = { kind: 'new', mainRow: fromNew.row };
+      } else if (skippedLine || old) {
+        const ex = skippedLine ? skippedTarget.get(skippedLine.row)! : old!;
+        if (code && name && ex.name !== name) problems.push(`编码 ${code} 是「${ex.name}」的，全称对不上`);
+        targetExisting = ex;
+        target = { kind: 'existing', code: ex.code, name: ex.name };
+      } else {
+        problems.push(code ? `对不上供应商：主档里没有、档案里也没有编码 ${code}` : `对不上供应商：主档里没有、档案里也没有「${name}」（编码还没分配的，全称要与主档一字不差）`);
+      }
+      const key = targetCreate ? `new:${targetCreate.row}` : targetExisting ? `old:${targetExisting.id}` : null;
+      if (key) {
+        const first = seenTarget.get(key);
+        if (first !== undefined) problems.push(`与第 ${first} 行是同一家供应商（一家只写一行）`);
+        else seenTarget.set(key, r.row);
+      }
+
+      const termsText = g('结算方式');
+      const payTerms = termsText ? fromLabel(PAY_TERMS_LABELS, termsText) : '';
+      if (payTerms === undefined) problems.push(`结算方式「${termsText}」不在下拉里（预付、货到付款、月结、其他）`);
+      const daysText = g('账期（天）');
+      let paymentDays: number | null = null;
+      if (daysText) {
+        if (!/^\d{1,3}$/.test(daysText) || Number(daysText) > 365) problems.push('账期写 0–365 的整数天');
+        else paymentDays = Number(daysText);
+      }
+      const currencyText = g('结算币种');
+      const currency = currencyText ? (CURRENCY_WORDS[currencyText] ?? currencyText.toUpperCase()) : 'CNY';
+      if (!/^[A-Z]{3}$/.test(currency)) problems.push(`结算币种「${currencyText}」要写三位币种代码，如 CNY、USD`);
+      const invoiceTypes = joinList(g('可开票类型'));
+      if (invoiceTypes.length > SUPPLIER_PROFILE_LIMITS.invoiceTypes) problems.push(tooLong('可开票类型', SUPPLIER_PROFILE_LIMITS.invoiceTypes));
+      const settlementNote = g('备注');
+      if (settlementNote.length > SUPPLIER_PROFILE_LIMITS.settlementNote) problems.push(tooLong('备注', SUPPLIER_PROFILE_LIMITS.settlementNote));
+      const payee = g('收款户名');
+      const bankName = g('开户银行及支行');
+      const accountText = g('银行账号');
+      const account = accountText.replace(/[\s-]/g, '');
+      let bank: Bank | null = null;
+      if (payee || bankName || accountText) {
+        if (!payee || !bankName || !accountText) problems.push('收款户名、开户银行及支行、银行账号三项要一起填（不付款建档的三项都空着）');
+        else if (!/^[0-9]{8,32}$/.test(account)) problems.push('银行账号要 8–32 位数字（Excel 把长数字变成了科学计数法的，请把这一列设成文本重新填）');
+        else if (payee.length > 60) problems.push(tooLong('收款户名', 60));
+        else if (bankName.length > 60) problems.push(tooLong('开户银行及支行', 60));
+        else bank = { payee, bankName, account };
+      }
+
+      for (const message of problems) bad(r.row, message);
+      const shownName = targetCreate?.name ?? targetExisting?.name ?? name;
+      if (target && payTerms !== undefined) settleLines.push({ row: r.row, name: shownName, target, payTerms, paymentDays, currency, bank: bank !== null });
+      if (problems.length || payTerms === undefined) continue;
+      const settle: Settle = { row: r.row, name, payTerms, paymentDays, currency, invoiceTypes, settlementNote, bank };
+      if (targetCreate) {
+        targetCreate.settlement = true;
+        const c = creates.find((x) => x.row === targetCreate.row);
+        if (c) c.settle = settle;
+      } else if (targetExisting) {
+        const sameBank = bank && bank.payee === targetExisting.bankPayee && bank.bankName === targetExisting.bankName && bank.account === targetExisting.bankAccount;
+        updates.push({ existing: targetExisting, settle: sameBank ? { ...settle, bank: null } : settle });
+      }
+    }
+    if (updates.length) notices.push(`结算资料会写进档案里已有的 ${updates.length} 家（结算方式、账期、币种、可开票类型、结算备注按表里的替换）`);
+    const banks = settleLines.filter((l) => l.bank).length;
+    if (banks)
+      notices.push(actor.role === 'owner' ? `${banks} 家带了收款账户：店主导入的直接算复核过` : `${banks} 家带了收款账户：写入后要另一位应付或店主在供应商的「收款账户」里复核，批量付款才用它`);
+  }
+  if (!book.main && !book.settle) throw unprocessable('IMPORT_EMPTY', '文件是空的');
+  if (mainCount === 0 && settleCount === 0 && issues.length === 0) throw unprocessable('IMPORT_EMPTY', '表里没有填了供应商全称的行');
+  return { book, mainCount, settleCount, issues, notices, lines, settleLines, creates, skipped, updates };
+}
+
+async function duplicateOf(db: Db, sha256: string): Promise<SupplierProfileImportPreview['duplicateOf']> {
+  const [row] = await db<NonNullable<SupplierProfileImportPreview['duplicateOf']>[]>`
+    SELECT i.id, i.created_at, s.display_name AS created_by_name FROM erp_imports i JOIN staff s ON s.id = i.created_by
+    WHERE i.kind = ${KIND} AND i.file_sha256 = ${sha256}`;
+  return row ? { ...row, id: Number(row.id) } : null;
+}
+
+/** 两张表各要什么权限：主档要「维护物料、供应商、部门档案」，结算资料要应付岗（结算资料那一条在 plan 里报成问题行） */
+function assertMainPermission(actor: Actor, p: Plan) {
+  if (p.mainCount > 0 && !can(actor, 'inventory.master')) throw forbidden('导入供应商主档要有「维护物料、供应商、部门档案」：只交结算资料的，把主档那张表的内容删掉再导');
+}
+
+export async function previewSupplierProfileImport(deps: Deps, raw: unknown, actor: Actor): Promise<SupplierProfileImportPreview> {
+  const f = parse(FileInput, raw);
+  const p = await plan(deps.sql, f, actor);
+  assertMainPermission(actor, p);
+  return {
+    fileName: f.fileName,
+    fileSha256: p.book.sha256,
+    mainCount: p.mainCount,
+    settleCount: p.settleCount,
+    createCount: p.lines.filter((l) => l.outcome.kind === 'create').length,
+    skipCount: p.skipped.length,
+    issues: p.issues,
+    notices: p.notices,
+    lines: p.lines,
+    settleLines: p.settleLines,
+    duplicateOf: await duplicateOf(deps.sql, p.book.sha256),
+  };
+}
+
+interface StoredResult {
+  template: 'supplier_profile';
+  created: SupplierProfileImportResult['created'];
+  skipped: SupplierProfileImportResult['skipped'];
+  settled: SupplierProfileImportResult['settled'];
+}
+
+export async function getSupplierProfileImport(db: Db, importId: number): Promise<SupplierProfileImportResult> {
+  const [row] = await db<{ id: number; fileName: string; result: StoredResult; createdByName: string; createdAt: string }[]>`
+    SELECT i.id, i.file_name, i.result, s.display_name AS created_by_name, i.created_at
+    FROM erp_imports i JOIN staff s ON s.id = i.created_by
+    WHERE i.id = ${importId} AND i.kind = ${KIND} AND i.result ->> 'template' = 'supplier_profile'`;
+  if (!row) throw notFound('导入记录不存在');
+  return {
+    id: Number(row.id),
+    fileName: row.fileName,
+    created: row.result.created,
+    skipped: row.result.skipped,
+    settled: row.result.settled,
+    createdByName: row.createdByName,
+    createdAt: row.createdAt,
+  };
+}
+
+export async function listSupplierProfileImports(db: Db): Promise<SupplierProfileImportResult[]> {
+  const rows = await db<{ id: number }[]>`
+    SELECT id FROM erp_imports WHERE kind = ${KIND} AND result ->> 'template' = 'supplier_profile' ORDER BY id DESC LIMIT 30`;
+  const out: SupplierProfileImportResult[] = [];
+  for (const r of rows) out.push(await getSupplierProfileImport(db, Number(r.id)));
+  return out;
+}
+
+/** 写入：整份在一个事务里；同一个文件只写一次（重复提交得到原来那次的结果） */
+export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: SupplierProfileImportResult; replayed: boolean }> {
+  const f = parse(ApplyInput, raw);
+  const requestHash = hashRequest({ ...f, clientKey: undefined, kind: 'supplier_profile' });
+  const r = await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockOpKey(tx, f.clientKey);
+    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
+      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
+    if (seen) {
+      if (seen.opType !== 'erp_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
+      return { id: Number(seen.refId), replayed: true };
+    }
+    await assertNotFenced(tx, f.clientKey, 'erp_import', erpOpAbandoned);
+    const sha256 = readBook(f).sha256;
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND}:${sha256}`}, 0))`;
+    const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
+    const dup = await duplicateOf(tx, sha256);
+    if (dup) {
+      await keep(dup.id);
+      return { id: dup.id, replayed: true };
+    }
+    // 挡住这期间别人新建、改供应商（与旧的供应商导入同一把）：锁住以后再算一遍，查重与自动编号都在锁里
+    await tx`LOCK TABLE suppliers IN SHARE ROW EXCLUSIVE MODE`;
+    const p = await plan(tx, f, actor);
+    assertMainPermission(actor, p);
+    if (p.issues.length) throw unprocessable('IMPORT_INVALID', `有 ${p.issues.length} 处问题，整份没有写入：请按预览改好表再导`, { issues: p.issues.slice(0, 200) });
+    if (!p.creates.length && !p.updates.length) throw unprocessable('IMPORT_NOTHING', `没有要写的：${p.skipped.length} 家档案里已有（不覆盖）`);
+
+    // 编码空着的按 S + 流水号：接着档案与这份表里 S 开头的最大号往下编
+    const [top] = await tx<{ n: string }[]>`SELECT coalesce(max(substring(code FROM 2)::numeric), 0)::text AS n FROM suppliers WHERE code ~ ${`^${SUPPLIER_AUTO_CODE_PREFIX}[0-9]{1,15}$`}`;
+    let next = Math.max(Number(top!.n), ...p.creates.map((c) => new RegExp(`^${SUPPLIER_AUTO_CODE_PREFIX}([0-9]{1,15})$`).exec(c.code)?.[1] ?? '0').map(Number)) + 1;
+    const owner = actor.role === 'owner';
+    const created: SupplierProfileImportResult['created'] = [];
+    const createdIds: number[] = [];
+    const settled: SupplierProfileImportResult['settled'] = [];
+    for (const c of p.creates) {
+      const code = c.code || `${SUPPLIER_AUTO_CODE_PREFIX}${String(next++).padStart(3, '0')}`;
+      const s = c.settle;
+      const bank = s?.bank ?? null;
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO suppliers (code, name, contact, phone, note, settlement, reconcile_cycle, active, admission,
+                               entity_type, credit_code, categories, stores, supply_mode, main_goods, email, address, buyer, attachment_url,
+                               pay_terms, payment_days, currency, invoice_types, settlement_note,
+                               bank_payee, bank_name, bank_account, bank_changed_by, bank_changed_at, bank_verified_by, bank_verified_at)
+        VALUES (${code}, ${c.name}, ${c.contact}, ${c.phone}, ${c.note}, ${s?.payTerms ? PAY_TERMS_SETTLEMENT[s.payTerms] : 'credit'}, 'monthly', ${c.active}, 'pending',
+                ${c.entityType}, ${c.creditCode}, ${c.categories}, ${c.stores}, ${c.supplyMode}, ${c.mainGoods}, ${c.email}, ${c.address}, ${c.buyer}, ${c.attachmentUrl},
+                ${s?.payTerms ?? ''}, ${s?.paymentDays ?? null}, ${s?.currency ?? 'CNY'}, ${s?.invoiceTypes ?? ''}, ${s?.settlementNote ?? ''},
+                ${bank?.payee ?? ''}, ${bank?.bankName ?? ''}, ${bank?.account ?? ''}, ${bank ? actor.id : null}, ${bank ? tx`now()` : null},
+                ${bank && owner ? actor.id : null}, ${bank && owner ? tx`now()` : null})
+        RETURNING id`;
+      created.push({ row: c.row, code, name: c.name });
+      createdIds.push(Number(row!.id));
+      if (s) settled.push({ row: s.row, code, name: c.name, bank: !!bank });
+      if (bank) await bankAudit(tx, actor, row!.id, bank, '', owner, ip);
+    }
+    for (const u of p.updates) {
+      const s = u.settle;
+      const bank = s.bank;
+      await tx`
+        UPDATE suppliers SET pay_terms = ${s.payTerms}, payment_days = ${s.paymentDays}, currency = ${s.currency},
+               invoice_types = ${s.invoiceTypes}, settlement_note = ${s.settlementNote},
+               settlement = ${s.payTerms ? PAY_TERMS_SETTLEMENT[s.payTerms] : tx`settlement`},
+               ${bank ? tx`bank_payee = ${bank.payee}, bank_name = ${bank.bankName}, bank_account = ${bank.account}, bank_changed_by = ${actor.id}, bank_changed_at = now(), bank_verified_by = ${owner ? actor.id : null}, bank_verified_at = ${owner ? tx`now()` : null},` : tx``}
+               updated_at = now()
+        WHERE id = ${u.existing.id}`;
+      settled.push({ row: s.row, code: u.existing.code, name: u.existing.name, bank: !!bank });
+      if (bank) await bankAudit(tx, actor, u.existing.id, bank, u.existing.bankAccount, owner, ip);
+    }
+    const result: StoredResult = { template: 'supplier_profile', created, skipped: p.skipped, settled: settled.sort((a, b) => a.row - b.row) };
+    const [rec] = await tx<{ id: number }[]>`
+      INSERT INTO erp_imports (kind, file_name, file_sha256, row_count, total_cents, created_by, result)
+      VALUES (${KIND}, ${f.fileName}, ${sha256}, ${p.mainCount + p.settleCount}, 0, ${actor.id}, ${tx.json(result as never)})
+      RETURNING id`;
+    const importId = Number(rec!.id);
+    // 与旧的供应商导入一样记下是哪次导入建的（导入记录只追加、要等建完才写得出结果，所以建完再补这一列）
+    if (createdIds.length) await tx`UPDATE suppliers SET import_id = ${importId} WHERE id = ANY(${createdIds}::bigint[])`;
+    await keep(importId);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'erp_import',
+      targetType: 'erp_import',
+      targetId: importId,
+      detail: {
+        kind: KIND,
+        template: 'supplier_profile',
+        fileName: f.fileName,
+        created: created.map((c) => c.code),
+        skipped: p.skipped.length,
+        settled: settled.map((s) => s.code),
+        bankChanged: settled.filter((s) => s.bank).length,
+        sha256,
+      },
+      ip,
+    });
+    return { id: importId, replayed: false };
+  });
+  return { import: await getSupplierProfileImport(deps.sql, r.id), replayed: r.replayed };
+}
+
+/** 收款账户改了：与「收款账户」接口同一种审计（只记后四位） */
+async function bankAudit(tx: Db, actor: Actor, supplierId: number, bank: Bank, before: string, verified: boolean, ip?: string) {
+  await writeAudit(tx, {
+    staffId: actor.id,
+    action: 'supplier_bank',
+    targetType: 'supplier',
+    targetId: supplierId,
+    detail: { op: 'import', bankPayee: bank.payee, bankName: bank.bankName, tail: bank.account.slice(-4), beforeTail: before.slice(-4), verified },
+    ip,
+  });
+}
+
+// ───────────────────────── 模板 ─────────────────────────
+
+/** 模板：照店主 2026-12-10 的《供应商入库信息表模版》——两张录入表（第 1 行表头、第 2 行起填）与填写说明，下拉照原样 */
+export function supplierProfileTemplate(): Buffer {
+  const head = (cols: readonly string[], required: readonly string[]) => ({ cells: cols.map((c) => ({ v: c, style: required.includes(c) ? ('required' as const) : ('optional' as const) })) });
+  const last = SUPPLIER_IMPORT_MAX_ROWS + 1;
+  const main: WbSheet = {
+    name: MAIN,
+    widths: [28, 14, 23, 21, 12, 18, 16, 16, 26, 23, 27, 17, 25, 16, 16, 27],
+    freezeRows: 1,
+    active: true,
+    rows: [head(SUPPLIER_TEMPLATE_MAIN_COLUMNS, [...SUPPLIER_TEMPLATE_MAIN_REQUIRED, '统一社会信用代码'])],
+    validations: [
+      { sqref: `B2:B${last}`, list: Object.values(SUPPLIER_ENTITY_LABELS), error: '请从下拉里选主体类型' },
+      { sqref: `C2:C${last}`, promptTitle: '统一社会信用代码', prompt: '境内企业、个体工商户必填，18 位；个人留空（不要填身份证号）' },
+      { sqref: `D2:D${last}`, promptTitle: '供货品类', prompt: '多个品类用顿号分隔' },
+      { sqref: `G2:G${last}`, promptTitle: '适用门店', prompt: '如「宝安店」，多个门店用顿号分隔' },
+      { sqref: `H2:H${last}`, list: Object.values(SUPPLY_MODE_LABELS), error: '请从下拉里选供货方式' },
+      { sqref: `N2:N${last}`, list: [...SUPPLIER_TEMPLATE_STATUSES], promptTitle: '供应商状态', prompt: '导入后一律先「待审核」，补登营业执照、负责人准入后启用', error: '请从下拉里选状态' },
+      { sqref: `O2:O${last}`, promptTitle: '供应商编码', prompt: '已有编码的沿用；新供应商空着，导入时按 S + 流水号编' },
+    ],
+  };
+  const settle: WbSheet = {
+    name: SETTLE,
+    widths: [28, 18, 17, 13, 14, 18, 25, 26, 26, 26],
+    freezeRows: 1,
+    rows: [head(SUPPLIER_TEMPLATE_SETTLE_COLUMNS, ['供应商全称'])],
+    validations: [
+      { sqref: `C2:C${last}`, list: Object.values(PAY_TERMS_LABELS), error: '请从下拉里选结算方式' },
+      { sqref: `D2:D${last}`, promptTitle: '账期（天）', prompt: '填 0–365 的整数天；起算点写在备注' },
+      { sqref: `E2:E${last}`, promptTitle: '结算币种', prompt: '三位币种代码，如 CNY、USD；空着按 CNY' },
+      { sqref: `I2:I${last}`, promptTitle: '银行账号', prompt: '按文本录入（前面加英文单引号），免得长数字变成科学计数法' },
+    ],
+  };
+  const guide: [string, string, string, string][] = [
+    [MAIN, '供应商全称', '必填', '按营业执照、注册文件或拟签合同上的主体全称填写，最多 40 个字。只读填了全称的行。'],
+    [MAIN, '主体类型', '必填', '选下拉项。'],
+    [MAIN, '统一社会信用代码', '境内企业、个体工商户必填', '18 位，按证照填写；导入时用来识别同一个主体（已有的跳过、不覆盖）。个人留空。'],
+    [MAIN, '供货品类', '必填', '多个品类用顿号分隔。'],
+    [MAIN, '联系人', '必填', '采购业务的主要对接人。'],
+    [MAIN, '联系电话', '必填', '可保留区号、国家号和前导零。'],
+    [MAIN, '适用门店', '必填', '如「宝安店」，多个门店用顿号分隔。'],
+    [MAIN, '供货方式', '选填', '选下拉项。'],
+    [MAIN, '主供商品或服务', '选填', '如「布草、定制工服」。'],
+    [MAIN, '联系邮箱', '选填', '业务邮箱。'],
+    [MAIN, '所在地及地址', '选填', '国家或地区、省市和地址。'],
+    [MAIN, '我方采购负责人', '选填', '我方对接采购或供应链 BP。'],
+    [MAIN, '资质附件链接', '选填', '以 http:// 或 https:// 开头的内部附件链接。营业执照还要在供应商档案的「补登 / 换证」里登记，负责人才能准入。'],
+    [MAIN, '供应商状态', '选填', '导入后一律先「待审核」；写「停用」的建成停用。'],
+    [MAIN, '供应商编码', '已有的沿用', '新供应商空着，导入时按 S + 流水号编。'],
+    [MAIN, '备注', '选填', '最多 200 个字。表里加了「供应商简称」「境外注册号」「供应商角色」列的，一起记进备注。'],
+    [SETTLE, '供应商全称', '必填', '与主档一字不差；档案里已有的供应商也可以只交这张表。'],
+    [SETTLE, '供应商编码', '已分配时填写', '填了按编码对；没填按全称对。'],
+    [SETTLE, '结算方式', '按合同填写', '选下拉项。预付、货到付款记成现付，月结、其他记成挂账。'],
+    [SETTLE, '账期（天）', '有账期时填写', '0–365 的整数天。'],
+    [SETTLE, '结算币种', '按合同填写', '如 CNY、USD；空着按 CNY。'],
+    [SETTLE, '可开票类型', '按实际填写', '多个用顿号分隔。'],
+    [SETTLE, '收款户名、开户银行及支行、银行账号', '付款建档时三项一起填', '银行账号以文本录入。写入后要另一位应付或店主在供应商的「收款账户」里复核，批量付款才用它。'],
+    [SETTLE, '备注', '选填', '账期起算点、分阶段付款条款等，最多 200 个字。'],
+  ];
+  const help: WbSheet = {
+    name: '填写说明',
+    widths: [12, 26, 22, 70],
+    merges: ['A1:D1', 'A2:D2'],
+    rows: [
+      { cells: [{ v: '供应商入库模板填写说明', style: 'title' }], height: 24 },
+      {
+        cells: [
+          {
+            v: '两个录入页第 1 行是表头，第 2 行起填写，表头不要改。主档由新增供应商的同事填；结算资料由应付岗填，可以同一个文件一起导，也可以以后单独导。有一行有问题整份不写入，按预览改好再导。',
+            style: 'note',
+          },
+        ],
+        height: 44,
+      },
+      { cells: ['工作表', '表头', '填写要求', '说明'].map((v) => ({ v, style: 'required' as const })) },
+      ...guide.map((g) => ({ cells: g.map((v) => ({ v, style: 'body' as const })) })),
+    ],
+  };
+  return buildWorkbook([main, settle, help]);
+}
+
+export function registerSupplierProfileImportRoutes(app: FastifyInstance, deps: Deps) {
+  // 主档要「维护物料、供应商、部门档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
+  const either = guardAny('inventory.master', 'payable.manage');
+  const bodyLimit = 4 * 1024 * 1024;
+  app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => {
+    attachment(reply, '供应商入库信息表.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return reply.send(supplierProfileTemplate());
+  });
+  app.get('/api/inventory/supplier-imports', { preHandler: either }, async () => listSupplierProfileImports(deps.sql));
+  app.get('/api/inventory/supplier-imports/:id', { preHandler: either }, async (req) => getSupplierProfileImport(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
+  app.post('/api/inventory/supplier-imports/preview', { preHandler: either, bodyLimit }, async (req) => previewSupplierProfileImport(deps, req.body, req.actor));
+  app.post('/api/inventory/supplier-imports', { preHandler: either, bodyLimit }, async (req, reply) => {
+    const r = await applySupplierProfileImport(deps, req.body, req.actor, req.ip);
+    reply.code(r.replayed ? 200 : 201);
+    return r;
+  });
+}
