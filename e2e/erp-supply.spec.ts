@@ -3,7 +3,8 @@
 //   ② 需求 5、7：申请人在需求单每行写供应商信息，详情里看得到；转采购单时采购看得到；下单后库管在「库存 → 采购在途」看到这一行和申请部门；
 //   ③ 需求 8：盘点单可选盘点库位，默认全部，点一个库位只剩那个范围；
 //   ④ 店主 2026-12-10（第 13 节）：证照由新增供应商的人在「新增供应商」里一并填，档案里打开一家是管理与审批（证照只读、准入），补登 / 换证收起来。
-//   ⑤ 需求 10（第 7 节）：按店主的模板导入供应商——有问题整份不写；改好后新建「待审核」，档案里打开看得到入库资料。
+//   ⑤ 需求 10（第 7 节）：按店主的模板导入供应商——有问题整份不写；改好后新建「待审核」；已有的列出会改什么、选「覆盖」才更新；
+//      批量准入里没营业执照的勾不了；档案里打开看得到入库资料。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
 // 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
 import { expect, test, type Page } from '@playwright/test';
@@ -205,14 +206,14 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     expect((await page.request.put(`/api/inventory/suppliers/${sup.id}`, { data: { code, name, active: false } })).ok()).toBe(true);
   });
 
-  test('需求 10：按模板导入供应商 → 有问题整份不写 → 改好后新建待审核，档案里看得到入库资料', async ({ page }) => {
+  test('需求 10：按模板导入供应商 → 有问题整份不写 → 改好后新建待审核 → 已有的选覆盖才更新 → 批量准入勾不了没执照的 → 档案里看得到入库资料', async ({ page }) => {
     const tag = String(Date.now()).slice(-6);
     // 编码排在演示供应商（S001…）后面，不挤动别的用例按顺序选的供应商
     const code = `ZM${tag}`;
     const name = `E2E 模板供应商 ${tag}`;
     const credit = creditCode(`91440300MA5${tag}`);
     const head = '供应商全称,主体类型,统一社会信用代码,供货品类,联系人,联系电话,适用门店,供货方式,供应商编码';
-    const csv = (cc: string) => [head, `${name},境内企业,${cc},布草、工服,林,0755-1234,宝安店,现货,${code}`].join('\n');
+    const csv = (cc: string, phone = '0755-1234') => [head, `${name},境内企业,${cc},布草、工服,林,${phone},宝安店,现货,${code}`].join('\n');
     await login(page);
     await page.goto('/erp/info/suppliers');
     await page.getByTestId('supplier-import-link').click();
@@ -237,8 +238,29 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await expect(page.getByTestId('supplier-import-result')).toContainText(`${code} ${name}`);
     await expect(page.getByTestId('supplier-import-history')).toContainText('主档.csv');
 
-    // 档案里打开这家：入库资料是导入的那份，准入还没做
+    // 店主 2026-12-10：已有的不悄悄跳过——改了电话再导，列出会改什么，不选不能写入；选「覆盖」以后按表更新
+    await fileInput.setInputFiles({ name: '主档-改电话.csv', mimeType: 'text/csv', buffer: Buffer.from(csv(credit, '0755-9999'), 'utf8') });
+    await page.getByTestId('supplier-import-preview').click();
+    const existing = page.getByTestId(`supplier-import-existing-${code}`);
+    await expect(existing).toContainText('联系电话');
+    await expect(existing).toContainText('0755-9999');
+    await expect(page.getByTestId('supplier-import-undecided')).toBeVisible();
+    await expect(apply).toBeDisabled();
+    await page.getByTestId('supplier-import-overwrite').click();
+    await expect(apply).toHaveText(/更新已有的 1 家/);
+    await apply.click();
+    await expect(page.getByTestId('supplier-import-result')).toContainText('更新已有的 1 家');
+
+    // 负责人批量准入：这家还没登记营业执照，列出来但勾不了
     await page.goto('/erp/info/suppliers');
+    await page.getByTestId('batch-admission-open').click();
+    const batch = page.getByTestId('batch-admission');
+    await expect(batch).toContainText(name);
+    await expect(page.getByTestId(`batch-admission-${code}`)).toBeDisabled();
+    await expect(page.getByTestId('batch-admission-submit')).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    // 档案里打开这家：入库资料是导入的那份，准入还没做
     await page.getByRole('button', { name: new RegExp(code) }).click();
     const edit = page.getByRole('dialog', { name: new RegExp(`编辑供应商 · ${name}`) });
     await expect(edit.getByTestId('sp-entity')).toHaveValue('domestic');

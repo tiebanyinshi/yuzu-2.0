@@ -7,6 +7,7 @@ import {
   PAY_TERMS_LABELS,
   SUPPLIER_ENTITY_LABELS,
   SUPPLIER_IMPORT_MAX_ROWS,
+  type SupplierProfileImportExisting,
   type SupplierProfileImportLine,
   type SupplierProfileImportPreview,
   type SupplierProfileImportResult,
@@ -22,12 +23,13 @@ import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Notice, Segmented, Skeleton } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
 
 // 供应商按模板导入（需求 10，店主 2026-12-10《供应商入库信息表模版》，docs/ERP_SUPPLY_1209.md 第 7 节）：
 // 下载模板 → 新增供应商的同事填「供应商主档」、应付岗填「结算资料」→ 预览 → 写入。
-// 已有的供应商跳过、不覆盖；新的一律先「待审核」（补登营业执照、负责人准入）；有一处问题整份不写。
+// 档案里已有、资料不一样的：预览里逐家选更新（覆盖）还是不更新（追加），不选不能写入（店主 2026-12-10「已有的不能跳过，需要提示和选择是否更新」
+// 「也需要支持覆盖和追加」）；新的一律先「待审核」（补登营业执照、负责人准入）；有一处问题整份不写。
 
 const TEMPLATE_URL = '/api/inventory/supplier-imports/template';
 const HISTORY_KEY = ['inv', 'supplier-imports'];
@@ -43,6 +45,8 @@ export function SupplierImportPage() {
   const allowed = canMain || canSettle;
   const { file, preview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<SupplierProfileImportPreview>();
   const [result, setResult] = useState<SupplierProfileImportResult | null>(null);
+  // 已有的每一家选更新（true）还是不更新（false）；换了预览（文件、或对上的那几家的版本变了）就重新选
+  const [picked, setPicked] = useState<{ key: string; map: Record<number, boolean> }>({ key: '', map: {} });
   const pending = useErpPending(['erp_import']);
   const history = useQuery({ queryKey: HISTORY_KEY, queryFn: () => api.get<SupplierProfileImportResult[]>('/api/inventory/supplier-imports'), enabled: allowed });
   if (!allowed) return <Navigate to={SUPPLIER_ARCHIVE_PATH} replace />;
@@ -57,8 +61,13 @@ export function SupplierImportPage() {
     return chooseFile(f);
   };
   const runPreview = () => previewWith(() => api.post<SupplierProfileImportPreview>('/api/inventory/supplier-imports/preview', body()));
-  const work = preview ? preview.createCount + preview.settleLines.filter((l) => l.target.kind === 'existing').length : 0;
-  const blocked = !preview || preview.issues.length > 0 || work === 0 || !!preview.duplicateOf || pending.length > 0;
+  const previewKey = preview ? `${preview.fileSha256}|${preview.existing.map((e) => `${e.supplierId}:${e.version}`).join(',')}` : '';
+  const choice = picked.key === previewKey ? picked.map : {};
+  const setChoice = (next: Record<number, boolean>) => setPicked({ key: previewKey, map: next });
+  const undecided = preview ? preview.existing.filter((e) => choice[e.supplierId] === undefined).length : 0;
+  const updates = preview ? preview.existing.filter((e) => choice[e.supplierId] === true).length : 0;
+  const work = preview ? preview.createCount + updates : 0;
+  const blocked = !preview || preview.issues.length > 0 || undecided > 0 || work === 0 || !!preview.duplicateOf || pending.length > 0;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -72,8 +81,8 @@ export function SupplierImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/supplier-imports',
-        body: { ...body(), clientKey },
-        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行`,
+        body: { ...body(), clientKey, choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })) },
+        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}`,
         staffName: session.staff.displayName,
       });
       await invalidate();
@@ -103,7 +112,7 @@ export function SupplierImportPage() {
             按模板导入供应商
           </span>
         }
-        subtitle="已有的供应商跳过、不覆盖；新的先「待审核」。有一处问题整份不写，按预览改好再导"
+        subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有一处问题整份不写，按预览改好再导"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="supplier-import">
@@ -124,7 +133,7 @@ export function SupplierImportPage() {
             <ul className="list-disc space-y-1 pl-5 text-[12.5px] leading-relaxed text-ink-3">
               <li>
                 <b className="text-ink-2">供应商主档</b>
-                ：新增供应商的同事填。统一社会信用代码、编码或全称与档案里已有的对上就跳过；新的一律先「待审核」，在供应商档案里补登营业执照、负责人准入后才能下采购单；写「停用」的建成停用；编码空着的按
+                ：新增供应商的同事填。统一社会信用代码、编码或全称与档案里已有的对上、资料又不一样的，预览里逐家选更新还是不更新（更新时空着的格子不改原来的）；新的一律先「待审核」，在供应商档案里补登营业执照、负责人准入后才能下采购单；写「停用」的建成停用；编码空着的按
                 S + 流水号编。
               </li>
               <li>
@@ -160,15 +169,23 @@ export function SupplierImportPage() {
                 预览
               </Button>
               <Button variant="primary" disabled={blocked} loading={busy === 'apply'} icon={<CircleCheck className="size-4" />} onClick={apply} data-testid="supplier-import-apply">
-                {applyLabel(preview)}
+                {applyLabel(preview, updates)}
               </Button>
             </div>
             {preview && preview.issues.length > 0 && <p className="text-[12.5px] text-clay">有 {preview.issues.length} 处问题，改好表以后重新选文件预览</p>}
+            {preview && preview.issues.length === 0 && undecided > 0 && (
+              <p className="text-[12.5px] text-ember" data-testid="supplier-import-undecided">
+                档案里已有的还有 {undecided} 家没选更新还是不更新（在下面选）
+              </p>
+            )}
+            {preview && preview.issues.length === 0 && undecided === 0 && work === 0 && !preview.duplicateOf && (
+              <p className="text-[12.5px] text-ink-3">没有新的供应商，已有的也都选了不更新：没有要写的</p>
+            )}
             {pending.length > 0 && <Notice tone="warning" title="上一次导入结果待确认：请先在页面上方处理，再写入新的一份" />}
             {error && <Notice tone="error" title={error} />}
           </section>
 
-          {preview && <PreviewView p={preview} />}
+          {preview && <PreviewView p={preview} choice={choice} onChoice={setChoice} />}
           {result && <ResultCard r={result} />}
 
           <section>
@@ -191,14 +208,13 @@ export function SupplierImportPage() {
   );
 }
 
-function applyLabel(p: SupplierProfileImportPreview | null) {
+function applyLabel(p: SupplierProfileImportPreview | null, updates: number) {
   if (!p || p.issues.length > 0) return '写入';
-  const settleOld = p.settleLines.filter((l) => l.target.kind === 'existing').length;
-  const parts = [p.createCount > 0 && `新建 ${p.createCount} 家`, settleOld > 0 && `写 ${settleOld} 家已有供应商的结算资料`].filter(Boolean);
+  const parts = [p.createCount > 0 && `新建 ${p.createCount} 家`, updates > 0 && `更新已有的 ${updates} 家`].filter(Boolean);
   return parts.length ? parts.join('、') : '写入';
 }
 
-function PreviewView({ p }: { p: SupplierProfileImportPreview }) {
+function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview; choice: Record<number, boolean>; onChoice: (next: Record<number, boolean>) => void }) {
   const lineCols: DataColumn<SupplierProfileImportLine>[] = [
     { key: 'row', header: '行', numeric: true, cell: (l) => l.row },
     { key: 'name', header: '供应商全称', cell: (l) => <span className="font-semibold">{l.name}</span>, cellClassName: 'max-w-[16rem] whitespace-normal [overflow-wrap:anywhere]' },
@@ -210,10 +226,21 @@ function PreviewView({ p }: { p: SupplierProfileImportPreview }) {
       key: 'outcome',
       header: '导入后',
       cell: (l) =>
-        l.outcome.kind === 'skip' ? (
-          <Badge tone="lake">
-            已有 {l.outcome.existingCode}，跳过（{l.outcome.reason}）
-          </Badge>
+        l.outcome.kind === 'existing' ? (
+          <span className="flex flex-wrap gap-1">
+            <Badge tone="lake">
+              已有 {l.outcome.existingCode}（{l.outcome.matchedBy}对上）
+            </Badge>
+            {!l.outcome.changed ? (
+              <Badge>资料一样，不用动</Badge>
+            ) : choice[l.outcome.supplierId] === undefined ? (
+              <Badge tone="ember">待选：更新还是不更新</Badge>
+            ) : choice[l.outcome.supplierId] ? (
+              <Badge tone="pine">按表更新</Badge>
+            ) : (
+              <Badge>不更新</Badge>
+            )}
+          </span>
         ) : (
           <span className="flex flex-wrap gap-1">
             <Badge tone={l.outcome.status === 'inactive' ? 'neutral' : 'yuzu'}>{l.outcome.status === 'inactive' ? '新建 · 停用' : '新建 · 待审核'}</Badge>
@@ -226,10 +253,10 @@ function PreviewView({ p }: { p: SupplierProfileImportPreview }) {
   const settleCols: DataColumn<SupplierProfileImportSettleLine>[] = [
     { key: 'row', header: '行', numeric: true, cell: (l) => l.row },
     { key: 'name', header: '供应商', cell: (l) => <span className="font-semibold">{l.name}</span>, cellClassName: 'max-w-[16rem] whitespace-normal [overflow-wrap:anywhere]' },
-    { key: 'target', header: '对上', cell: (l) => (l.target.kind === 'new' ? `主档第 ${l.target.mainRow} 行（新建）` : `档案里的 ${l.target.code}`) },
+    { key: 'target', header: '对上', cell: (l) => (l.target.kind === 'new' ? `主档第 ${l.target.mainRow} 行（新建）` : `档案里的 ${l.target.code}（看上面选不选更新）`) },
     { key: 'terms', header: '结算方式', cell: (l) => (l.payTerms ? PAY_TERMS_LABELS[l.payTerms] : '—') },
     { key: 'days', header: '账期', numeric: true, cell: (l) => (l.paymentDays === null ? '—' : `${l.paymentDays} 天`) },
-    { key: 'currency', header: '币种', cell: (l) => <span className="num">{l.currency}</span> },
+    { key: 'currency', header: '币种', cell: (l) => <span className="num">{l.currency || (l.target.kind === 'new' ? 'CNY' : '不改')}</span> },
     {
       key: 'bank',
       header: '收款账户',
@@ -244,7 +271,8 @@ function PreviewView({ p }: { p: SupplierProfileImportPreview }) {
           主档 {p.mainCount} 家 · 结算资料 {p.settleCount} 行
         </span>
         <Badge tone="pine">新建 {p.createCount}</Badge>
-        {p.skipCount > 0 && <Badge tone="lake">已有、跳过 {p.skipCount}</Badge>}
+        {p.existingCount > 0 && <Badge tone="lake">档案里已有 {p.existingCount}</Badge>}
+        {p.existing.length > 0 && <Badge tone="ember">资料不一样 {p.existing.length}</Badge>}
         {p.issues.length > 0 && <Badge tone="clay">有问题 {p.issues.length}</Badge>}
       </div>
       {p.duplicateOf && (
@@ -274,9 +302,73 @@ function PreviewView({ p }: { p: SupplierProfileImportPreview }) {
           ))}
         </ul>
       )}
+      {p.issues.length === 0 && p.existing.length > 0 && <ExistingChoices list={p.existing} choice={choice} onChoice={onChoice} />}
       {p.lines.length > 0 && <DataTable caption="供应商主档" columns={lineCols} rows={p.lines} rowKey={(l) => String(l.row)} testId="supplier-import-lines" />}
       {p.settleLines.length > 0 && <DataTable caption="结算资料" columns={settleCols} rows={p.settleLines} rowKey={(l) => String(l.row)} testId="supplier-import-settle" />}
     </section>
+  );
+}
+
+/**
+ * 档案里已有、资料与表里不一样的几家：先选追加（都不动）还是覆盖（都按表更新），再逐家改（店主 2026-12-10）。
+ * 写入时每一家都要有选择；预览以后有人改了这几家的，写入时会请你重新预览。
+ */
+function ExistingChoices({ list, choice, onChoice }: { list: SupplierProfileImportExisting[]; choice: Record<number, boolean>; onChoice: (next: Record<number, boolean>) => void }) {
+  const all = (update: boolean) => onChoice(Object.fromEntries(list.map((e) => [e.supplierId, update])));
+  const values = list.map((e) => choice[e.supplierId]);
+  const mode = values.every((v) => v === true) ? 'overwrite' : values.every((v) => v === false) ? 'append' : '';
+  return (
+    <div className="space-y-3 rounded-lg border border-ember/45 bg-ember-soft/25 p-4" data-testid="supplier-import-existing">
+      <div className="space-y-1">
+        <p className="text-[13.5px] font-bold text-ink">档案里已有 {list.length} 家，资料与表里不一样：要不要按表更新？</p>
+        <p className="text-[12.5px] leading-relaxed text-ink-2">
+          覆盖：表里填了的几项按表改，空着的格子不改原来的；改了收款账户的要另一位应付或店主复核。追加：这几家保持原样，只建新的。先选一种，再逐家调整。
+        </p>
+      </div>
+      <Segmented
+        ariaLabel="已有的供应商怎么处理"
+        value={mode as 'overwrite' | 'append' | ''}
+        onChange={(v) => all(v === 'overwrite')}
+        options={[
+          { value: 'append', label: <span data-testid="supplier-import-append">追加：已有的都不动</span> },
+          { value: 'overwrite', label: <span data-testid="supplier-import-overwrite">覆盖：已有的都按表更新</span> },
+        ]}
+      />
+      <ul className="max-h-[28rem] divide-y divide-line/70 overflow-y-auto overscroll-contain rounded-md border border-line bg-card">
+        {list.map((e) => {
+          const v = choice[e.supplierId];
+          return (
+            <li key={e.supplierId} className="space-y-1.5 px-3 py-2.5 text-[13px]" data-testid={`supplier-import-existing-${e.code}`}>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="num text-[12px] font-semibold text-ink-3">{e.code}</span>
+                <span className="font-bold [overflow-wrap:anywhere]">{e.name}</span>
+                <span className="text-[12px] text-ink-3">
+                  {e.matchedBy}对上 · {[e.mainRow !== null && `主档第 ${e.mainRow} 行`, e.settleRow !== null && `结算资料第 ${e.settleRow} 行`].filter(Boolean).join('、')}
+                </span>
+                <span className="flex-1" />
+                <Segmented
+                  size="sm"
+                  ariaLabel={`${e.code} 更新还是不更新`}
+                  value={v === undefined ? '' : v ? 'update' : 'keep'}
+                  onChange={(next) => onChoice({ ...choice, [e.supplierId]: next === 'update' })}
+                  options={[
+                    { value: 'keep', label: '不更新' },
+                    { value: 'update', label: '更新' },
+                  ]}
+                />
+              </div>
+              <ul className="space-y-0.5 text-[12.5px] text-ink-2">
+                {e.changes.map((c) => (
+                  <li key={c.label} className="[overflow-wrap:anywhere]">
+                    <span className="font-semibold">{c.label}</span>：<span className="text-ink-3">{c.before}</span> → <span className={v ? 'font-semibold text-ink' : ''}>{c.after}</span>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -299,6 +391,11 @@ function ResultLists({ r }: { r: SupplierProfileImportResult }) {
           <b>新建（待审核）</b>：{r.created.map((c) => `${c.code} ${c.name}`).join('、')}
         </p>
       )}
+      {r.updated.length > 0 && (
+        <p>
+          <b>按表更新</b>：{r.updated.map((u) => `${u.code} ${u.name}（${u.fields.join('、')}）`).join('；')}
+        </p>
+      )}
       {r.settled.length > 0 && (
         <p>
           <b>写了结算资料</b>：{r.settled.map((s) => `${s.code} ${s.name}${s.bank ? '（改了收款账户）' : ''}`).join('、')}
@@ -306,7 +403,7 @@ function ResultLists({ r }: { r: SupplierProfileImportResult }) {
       )}
       {r.skipped.length > 0 && (
         <p>
-          <b>已有、跳过</b>：{r.skipped.map((s) => `第 ${s.row} 行 ${s.code} ${s.name}（${s.reason}）`).join('、')}
+          <b>已有、没动</b>：{r.skipped.map((s) => `第 ${s.row} 行 ${s.code} ${s.name}（${s.reason}）`).join('、')}
         </p>
       )}
     </div>
@@ -336,13 +433,14 @@ function HistoryRow({ h }: { h: SupplierProfileImportResult }) {
   );
 }
 
-/** 一句话：新建几家、写了几家的结算资料、跳过几家 */
+/** 一句话：新建几家、更新几家、写了几家的结算资料、没动几家 */
 function resultTitle(r: SupplierProfileImportResult) {
   const bank = r.settled.filter((s) => s.bank).length;
   return [
     r.created.length > 0 && `新建 ${r.created.length} 家（待审核）`,
+    r.updated.length > 0 && `更新已有的 ${r.updated.length} 家`,
     r.settled.length > 0 && `写了 ${r.settled.length} 家的结算资料${bank ? `（${bank} 家改了收款账户，待复核）` : ''}`,
-    r.skipped.length > 0 && `跳过已有的 ${r.skipped.length} 家`,
+    r.skipped.length > 0 && `已有的 ${r.skipped.length} 家没动`,
   ]
     .filter(Boolean)
     .join('，');

@@ -65,6 +65,10 @@ interface Row {
   id: number;
   code: string;
   name: string;
+  contact: string;
+  phone: string;
+  email: string;
+  mainGoods: string;
   admission: string;
   active: boolean;
   entityType: string;
@@ -84,7 +88,7 @@ interface Row {
 const supplier = async (name: string) =>
   (
     await ctx.sql<Row[]>`
-      SELECT id, code, name, admission, active, entity_type, credit_code, categories, stores, supply_mode, note, pay_terms, payment_days, currency, settlement,
+      SELECT id, code, name, contact, phone, email, main_goods, admission, active, entity_type, credit_code, categories, stores, supply_mode, note, pay_terms, payment_days, currency, settlement,
              bank_account, bank_changed_by, bank_verified_by
       FROM suppliers WHERE name = ${name}`
   )[0];
@@ -137,7 +141,7 @@ describe('按模板导入', () => {
     expect(pv.body.error.message).toContain('没有填了供应商全称的行');
   });
 
-  it('主档：新的待审核、停用的建成停用、编码空着按 S 流水号接着编、已有的跳过；重提同一个编号得到原来那次，同一个文件只写一次', async () => {
+  it('主档：新的待审核、停用的建成停用、编码空着按 S 流水号接着编；已有的资料不一样要先选，选了不更新就不动；重提同一个编号得到原来那次，同一个文件只写一次', async () => {
     const old = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'S007', name: '老供应商', profile: { entityType: 'domestic', creditCode: credit('91440300MA5000002') } });
     expect(old.status).toBe(201);
     const b64 = book([
@@ -175,15 +179,29 @@ describe('按模板导入', () => {
     const pv = await preview(buyer, file('主档.xlsx', b64));
     expect(pv.status, JSON.stringify(pv.body)).toBe(200);
     expect(pv.body.issues).toEqual([]);
-    expect([pv.body.mainCount, pv.body.createCount, pv.body.skipCount]).toEqual([4, 3, 1]);
-    expect(pv.body.lines.map((l: { outcome: { kind: string; status?: string } }) => l.outcome.status ?? l.outcome.kind)).toEqual(['pending', 'inactive', 'pending', 'skip']);
+    expect([pv.body.mainCount, pv.body.createCount, pv.body.existingCount]).toEqual([4, 3, 1]);
+    expect(pv.body.lines.map((l: { outcome: { kind: string; status?: string } }) => l.outcome.status ?? l.outcome.kind)).toEqual(['pending', 'inactive', 'pending', 'existing']);
     expect(pv.body.notices.join('；')).toContain('第 2 行写了「启用」');
+    // 已有的不悄悄跳过（店主 2026-12-10）：列出来、写明会改哪几项
+    expect(pv.body.existing).toHaveLength(1);
+    const ex = pv.body.existing[0];
+    expect([ex.code, ex.matchedBy, ex.mainRow, ex.settleRow]).toEqual(['S007', '统一社会信用代码', 5, null]);
+    expect(ex.changes.map((c: { label: string }) => c.label)).toEqual(['供应商全称', '供货品类', '联系人', '联系电话', '适用门店']);
+    expect(ex.changes[0]).toEqual({ label: '供应商全称', before: '老供应商', after: '老供应商新名字' });
 
+    // 没选更新还是不更新的不写
+    const none = await apply(buyer, file('主档.xlsx', b64));
+    expect(none.status).toBe(422);
+    expect(none.body.error.code).toBe('CHOICE_REQUIRED');
+    expect(await supplier('澜山香氛耗材商行')).toBeUndefined();
+
+    const keepOld = [{ supplierId: ex.supplierId, version: ex.version, update: false }];
     const key = randomUUID();
-    const done = await apply(buyer, file('主档.xlsx', b64), key);
+    const done = await apply(buyer, { ...file('主档.xlsx', b64), choices: keepOld }, key);
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect(done.body.import.created.map((c: { code: string }) => c.code)).toEqual(['S008', 'HK01', 'S009']);
-    expect(done.body.import.skipped).toEqual([{ row: 5, code: 'S007', name: '老供应商', reason: '统一社会信用代码已有' }]);
+    expect(done.body.import.updated).toEqual([]);
+    expect(done.body.import.skipped).toEqual([{ row: 5, code: 'S007', name: '老供应商', reason: '选了不更新' }]);
 
     const a = (await supplier('澜山香氛耗材商行'))!;
     expect([a.code, a.admission, a.active, a.entityType, a.categories, a.supplyMode]).toEqual(['S008', 'pending', true, 'individual', '洗护、香氛', 'stock']);
@@ -193,7 +211,7 @@ describe('按模板导入', () => {
     expect([b.active, b.stores, b.creditCode, b.note]).toEqual([false, '宝安店、南山店', '', '境外']);
     expect((await supplier('老供应商'))!.categories).toBe('');
 
-    const again = await apply(buyer, file('主档.xlsx', b64), key);
+    const again = await apply(buyer, { ...file('主档.xlsx', b64), choices: keepOld }, key);
     expect(again.status).toBe(200);
     expect(again.body.replayed).toBe(true);
     expect(again.body.import.id).toBe(done.body.import.id);
@@ -281,12 +299,24 @@ describe('按模板导入', () => {
       ['S008', true],
       ['S009', false],
     ]);
-    const done = await apply(payer, file('结算资料.xlsx', b64));
+    // 已有的两家都要选；收款账户只显示后四位
+    expect(pv.body.existing.map((e: { code: string; bank: boolean }) => [e.code, e.bank])).toEqual([
+      ['S008', true],
+      ['S009', false],
+    ]);
+    const bankChange = pv.body.existing[0].changes.find((c: { label: string }) => c.label === '收款账户');
+    expect(bankChange.after).toBe('澜山香氛耗材商行，招商银行宝安支行，尾号 6789');
+    expect(JSON.stringify(pv.body)).not.toContain('6214830123456789');
+    const done = await apply(payer, {
+      ...file('结算资料.xlsx', b64),
+      choices: pv.body.existing.map((e: { supplierId: number; version: string }) => ({ supplierId: e.supplierId, version: e.version, update: true })),
+    });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect(done.body.import.settled.map((s: { code: string; bank: boolean }) => [s.code, s.bank])).toEqual([
       ['S008', true],
       ['S009', false],
     ]);
+    expect(done.body.import.updated.map((u: { code: string }) => u.code)).toEqual(['S008', 'S009']);
     const a = (await supplier('澜山香氛耗材商行'))!;
     expect([a.payTerms, a.settlement, a.currency, a.bankAccount, Number(a.bankChangedBy), a.bankVerifiedBy]).toEqual(['prepay', 'cash', 'CNY', '6214830123456789', payerId, null]);
     const z = (await supplier('张师傅维修'))!;
@@ -317,5 +347,88 @@ describe('按模板导入', () => {
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     const s = (await supplier('店主新加'))!;
     expect([s.admission, s.payTerms, s.settlement, s.bankAccount, Number(s.bankVerifiedBy)]).toEqual(['pending', 'cod', 'cash', '62220202000012345', ctx.ownerId]);
+  });
+
+  it('覆盖：已有的选了更新按表改，表里空着的格子不改原来的、准入不动；预览以后有人改过这家要重新预览', async () => {
+    await ctx.sql`UPDATE suppliers SET email = 'old@x.cn', main_goods = '旧商品' WHERE code = 'S007'`;
+    const b64 = book([
+      {
+        name: '供应商主档',
+        rows: [
+          MAIN_HEAD,
+          mainRow({ 供应商全称: '老供应商新名字', 主体类型: '境内企业', 统一社会信用代码: credit('91440300MA5000002'), 供货品类: '杂货', 联系人: '王', 联系电话: '139', 适用门店: '宝安店' }),
+        ],
+      },
+    ]);
+    const pv = await preview(buyer, file('覆盖.xlsx', b64));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    const ex = pv.body.existing[0];
+    expect(ex.code).toBe('S007');
+    // 邮箱、主供商品表里空着：不在要改的里面
+    expect(ex.changes.map((c: { label: string }) => c.label)).not.toContain('联系邮箱');
+
+    // 预览以后有人改了这家：版本对不上，整份不写
+    await ctx.sql`UPDATE suppliers SET phone = '140' WHERE code = 'S007'`;
+    const stale = await apply(buyer, { ...file('覆盖.xlsx', b64), choices: [{ supplierId: ex.supplierId, version: ex.version, update: true }] });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('IMPORT_STALE');
+    expect((await supplier('老供应商'))!.phone).toBe('140');
+
+    const pv2 = await preview(buyer, file('覆盖.xlsx', b64));
+    const ex2 = pv2.body.existing[0];
+    expect(ex2.version).not.toBe(ex.version);
+    const done = await apply(buyer, { ...file('覆盖.xlsx', b64), choices: [{ supplierId: ex2.supplierId, version: ex2.version, update: true }] });
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(done.body.import.created).toEqual([]);
+    expect(done.body.import.updated).toEqual([{ code: 'S007', name: '老供应商新名字', fields: ['供应商全称', '供货品类', '联系人', '联系电话', '适用门店'] }]);
+    const s = (await supplier('老供应商新名字'))!;
+    expect([s.code, s.categories, s.contact, s.phone, s.stores, s.email, s.mainGoods, s.admission]).toEqual(['S007', '杂货', '王', '139', '宝安店', 'old@x.cn', '旧商品', 'pending']);
+    const [audit] = await ctx.sql<{ detail: { via: string; changes: { label: string }[] } }[]>`
+      SELECT detail FROM audit_logs WHERE action = 'inventory_master_saved' AND target_type = 'supplier' AND target_id = ${s.id} ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail.via).toBe('supplier_import');
+    expect(audit!.detail.changes).toHaveLength(5);
+  });
+
+  it('批量准入：只列在用、待准入的，带导入批次；有一家没营业执照整批不准入；补登以后一次准入，重提不重复记；暂停的不能批量准入', async () => {
+    const ids = async (...names: string[]) => Promise.all(names.map(async (n) => (await supplier(n))!.id));
+    const [a, z] = (await ids('澜山香氛耗材商行', '张师傅维修')) as [number, number];
+    expect((await api(ctx.app, buyer, 'GET', '/api/inventory/supplier-admissions/pending')).status).toBe(403);
+    const pending = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/supplier-admissions/pending');
+    expect(pending.status).toBe(200);
+    const codes = pending.body.map((r: { code: string }) => r.code);
+    expect(codes).toEqual(expect.arrayContaining(['S008', 'S009']));
+    expect(codes).not.toContain('HK01'); // 停用的不列
+    const row = pending.body.find((r: { code: string }) => r.code === 'S008');
+    expect([row.canApprove, row.importFileName]).toEqual([false, '主档.xlsx']);
+
+    const blocked = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [a, z] });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.code).toBe('LICENSE_REQUIRED');
+    expect((await supplier('澜山香氛耗材商行'))!.admission).toBe('pending');
+
+    // 新增的同事补登营业执照；只补了一家时整批照样不写
+    const license = (id: number, no: string) => api(ctx.app, buyer, 'POST', `/api/inventory/suppliers/${id}/licenses`, { kind: 'business', licenseNo: no, validUntil: '2099-12-31' });
+    expect((await license(a, 'BL-A')).status).toBe(201);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [a, z] })).status).toBe(422);
+    expect((await supplier('澜山香氛耗材商行'))!.admission).toBe('pending');
+    expect((await license(z, 'BL-Z')).status).toBe(201);
+
+    const done = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [z, a, a] });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.approved.map((r: { code: string }) => r.code)).toEqual(['S008', 'S009']);
+    expect([(await supplier('澜山香氛耗材商行'))!.admission, (await supplier('张师傅维修'))!.admission]).toEqual(['approved', 'approved']);
+    const logs = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'supplier_admission' AND target_id IN (${a}, ${z})`;
+    expect(Number(logs[0]!.n)).toBe(2);
+    const again = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [a, z] });
+    expect([again.body.approved, again.body.already.length]).toEqual([[], 2]);
+    const logs2 = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'supplier_admission' AND target_id IN (${a}, ${z})`;
+    expect(Number(logs2[0]!.n)).toBe(2);
+    const after = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/supplier-admissions/pending');
+    expect(after.body.map((r: { code: string }) => r.code)).not.toContain('S008');
+
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/inventory/suppliers/${z}/admission`, { action: 'suspend', note: '抽检不合格' })).status).toBe(200);
+    const suspended = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/supplier-admissions/batch', { ids: [z] });
+    expect(suspended.status).toBe(422);
+    expect(suspended.body.error.code).toBe('SUPPLIER_SUSPENDED');
   });
 });

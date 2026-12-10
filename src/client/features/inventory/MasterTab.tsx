@@ -3,7 +3,7 @@ import { LICENSE_KIND_LABELS } from '@shared/supply';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { FileText, Plus, Search, Upload } from 'lucide-react';
+import { FileText, Plus, Search, ShieldCheck, Upload } from 'lucide-react';
 import {
   RECONCILE_CYCLE_LABELS,
   RECONCILE_CYCLES,
@@ -30,7 +30,17 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
-import { AdmissionBadges, AdmissionSection, blankLicense, LicenseDraftsEditor, licenseDraftEmpty, licenseDraftProblem, registerLicense, type LicenseDraft } from './SupplierAdmission';
+import {
+  AdmissionBadges,
+  AdmissionSection,
+  BatchAdmissionDialog,
+  blankLicense,
+  LicenseDraftsEditor,
+  licenseDraftEmpty,
+  licenseDraftProblem,
+  registerLicense,
+  type LicenseDraft,
+} from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
 import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
@@ -618,6 +628,9 @@ function Suppliers({ editable }: { editable: boolean }) {
   const [editing, setEditing] = useState<Supplier | 'new' | null>(null);
   // 新增时有证照没登记上：转到建好的这家，直接展开「补登 / 换证」
   const [openLicenseForm, setOpenLicenseForm] = useState(false);
+  // 批量准入（店主 2026-12-10）：负责人勾选待准入的一次准入
+  const [batchOpen, setBatchOpen] = useState(false);
+  const pendingCount = (suppliers.data ?? []).filter((s) => s.active && s.admission === 'pending').length;
   const supplierCustom = useCustomListValues(
     'supplier',
     (suppliers.data ?? []).map((s) => s.id),
@@ -636,12 +649,18 @@ function Suppliers({ editable }: { editable: boolean }) {
             按模板导入
           </Link>
         )}
+        {can('inventory.approve') && pendingCount > 0 && (
+          <Button size="sm" variant="secondary" icon={<ShieldCheck className="size-4" />} onClick={() => setBatchOpen(true)} data-testid="batch-admission-open">
+            批量准入（待准入 {pendingCount}）
+          </Button>
+        )}
         {editable && (
           <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
             新增供应商
           </Button>
         )}
       </div>
+      <BatchAdmissionDialog open={batchOpen} onClose={() => setBatchOpen(false)} />
       {suppliers.isPending ? (
         <Skeleton className="h-48" />
       ) : suppliers.data?.length === 0 ? (

@@ -143,9 +143,9 @@ export interface SupplierProfileImportLine {
   phone: string;
   /**
    * 新建：一律先「待审核」（准入要没过期的营业执照，导入带不了；负责人在档案里看过证照再准入），表里写「停用」的建成停用；
-   * 跳过：已有的那家（不覆盖）
+   * 已有：档案里对上的那家（统一社会信用代码、编码或全称）。资料不一样的在预览里问要不要更新（店主 2026-12-10），一样的不用动
    */
-  outcome: { kind: 'create'; status: 'pending' | 'inactive' } | { kind: 'skip'; existingCode: string; existingName: string; reason: string };
+  outcome: { kind: 'create'; status: 'pending' | 'inactive' } | { kind: 'existing'; supplierId: number; existingCode: string; existingName: string; matchedBy: string; changed: boolean };
   /** 结算资料里有没有这一家的一行 */
   settlement: boolean;
 }
@@ -155,12 +155,47 @@ export interface SupplierProfileImportSettleLine {
   row: number;
   name: string;
   /** 对上的供应商：这份表里新建的（编码可能还没有）或已有的 */
-  target: { kind: 'new'; mainRow: number } | { kind: 'existing'; code: string; name: string };
+  target: { kind: 'new'; mainRow: number } | { kind: 'existing'; supplierId: number; code: string; name: string };
   payTerms: PayTerms | '';
   paymentDays: number | null;
+  /** 空着的为空（新建的按 CNY，已有的不改） */
   currency: string;
   /** 带了收款账户（写入后待另一人复核；店主导入的直接算复核过） */
   bank: boolean;
+}
+
+/** 会改的一项：原来 → 表里（收款账号只显示后四位） */
+export interface SupplierProfileImportChange {
+  label: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * 档案里已有、表里的资料与档案不一样的一家（店主 2026-12-10「已有的不能跳过，需要提示和选择是否更新」「也需要支持覆盖和追加」）：
+ * 预览列出会改的几项，写入前每一家都要选更新（覆盖）还是不更新（追加）。表里空着的格子不改原来的（ES20，待确认）。
+ */
+export interface SupplierProfileImportExisting {
+  supplierId: number;
+  code: string;
+  name: string;
+  /** 主档、结算资料里是第几行（这张表里没有的为 null） */
+  mainRow: number | null;
+  settleRow: number | null;
+  /** 怎么对上的：统一社会信用代码 / 编码 / 全称 */
+  matchedBy: string;
+  changes: SupplierProfileImportChange[];
+  /** 改了收款账户（写入后待另一人复核） */
+  bank: boolean;
+  /** 这一家预览时的版本：写入时带回来，对不上就是预览以后有人改过，要重新预览 */
+  version: string;
+}
+
+/** 写入时对每一家已有的选择：update = 按表更新（覆盖），否则不动（追加） */
+export interface SupplierProfileImportChoice {
+  supplierId: number;
+  version: string;
+  update: boolean;
 }
 
 export interface SupplierProfileImportPreview {
@@ -169,15 +204,17 @@ export interface SupplierProfileImportPreview {
   /** 主档、结算资料各有几行（只算填了供应商全称的） */
   mainCount: number;
   settleCount: number;
-  /** 会新建几家、跳过几家（已有的不覆盖） */
+  /** 会新建几家；档案里对上几家（其中资料不一样、要选的在 existing 里） */
   createCount: number;
-  skipCount: number;
+  existingCount: number;
   /** 有问题的行：有任何一行有问题整份不能写入；sheet 是哪张表 */
   issues: { sheet: '供应商主档' | '结算资料'; row: number; message: string }[];
   /** 不挡写入的提醒（表头多出来没读的列、写了启用但要负责人准入……） */
   notices: string[];
   lines: SupplierProfileImportLine[];
   settleLines: SupplierProfileImportSettleLine[];
+  /** 档案里已有、资料不一样的：每一家都要选更新还是不更新 */
+  existing: SupplierProfileImportExisting[];
   duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
 }
 
@@ -187,7 +224,9 @@ export interface SupplierProfileImportResult {
   fileName: string;
   /** 新建的：编码与全称 */
   created: { row: number; code: string; name: string }[];
-  /** 跳过的（已有的不覆盖） */
+  /** 按表更新了的已有供应商：改了哪几项 */
+  updated: { code: string; name: string; fields: string[] }[];
+  /** 没动的已有供应商（资料一样，或选了不更新） */
   skipped: { row: number; code: string; name: string; reason: string }[];
   /** 结算资料写进了哪几家；bank：改了收款账户（待另一人复核，店主导入的算复核过） */
   settled: { row: number; code: string; name: string; bank: boolean }[];

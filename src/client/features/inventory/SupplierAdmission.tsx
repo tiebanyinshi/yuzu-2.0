@@ -8,12 +8,24 @@ import { useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileText, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import type { Supplier } from '@shared/inventory';
-import { LICENSE_KIND_LABELS, LICENSE_KINDS, SUPPLIER_ADMISSION_LABELS, type LicenseKind, type SupplierAdmission, type SupplierAdmissionView, type SupplierLicense } from '@shared/supply';
+import {
+  BATCH_ADMISSION_MAX,
+  LICENSE_KIND_LABELS,
+  LICENSE_KINDS,
+  SUPPLIER_ADMISSION_LABELS,
+  type BatchAdmissionResult,
+  type LicenseKind,
+  type SupplierAdmission,
+  type SupplierAdmissionView,
+  type SupplierLicense,
+  type SupplierPendingAdmission,
+} from '@shared/supply';
 import { pdfMaxBytes } from '@shared/tunables';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { formatDateTime } from '../../lib/utils';
+import { cn, formatDate, formatDateTime } from '../../lib/utils';
 import { imagePayload } from '../../components/Images';
+import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, IconButton, Input, Notice, Select, Skeleton } from '../../components/ui';
@@ -370,5 +382,161 @@ export function AdmissionSection({ supplier, openForm = false }: { supplier: Sup
         }}
       />
     </section>
+  );
+}
+
+const PENDING_KEY = ['inv', 'supplier-admissions', 'pending'] as const;
+
+/**
+ * 批量准入（店主 2026-12-10「批量导入的供应商可以在审批人那里需要支持批量勾选通过的功能」）：负责人勾选在用、待准入的供应商一次准入，
+ * 可以只看某一次按模板导入建的。条件与逐家准入一样（有没过期的营业执照），没有的勾不了；服务端整批核对，有一家不够整批不写。
+ * 超时、断网：准入按状态天然不重复，刷新名单看哪几家已经准入（准入了的不在名单里），没准入的再点一次。
+ */
+export function BatchAdmissionDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const invalidateInventory = useInvalidateInventory();
+  const list = useQuery({ queryKey: PENDING_KEY, queryFn: () => api.get<SupplierPendingAdmission[]>('/api/inventory/supplier-admissions/pending'), enabled: open });
+  const [batch, setBatch] = useState('all');
+  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const all = list.data ?? [];
+  const batches = [...new Map(all.filter((r) => r.importId !== null).map((r) => [r.importId!, { id: r.importId!, fileName: r.importFileName ?? '', at: r.importAt ?? '' }])).values()];
+  const manual = all.filter((r) => r.importId === null).length;
+  const rows = all.filter((r) => batch === 'all' || (batch === 'manual' ? r.importId === null : String(r.importId) === batch));
+  const eligible = rows.filter((r) => r.canApprove);
+  const chosen = eligible.filter((r) => picked.has(r.id));
+  const lacking = rows.length - eligible.length;
+  const allOn = eligible.length > 0 && chosen.length === eligible.length;
+  const toggle = (id: number, on: boolean) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const close = () => {
+    setPicked(new Set());
+    setError(null);
+    setBatch('all');
+    onClose();
+  };
+  const refresh = async () => {
+    await invalidateInventory();
+    await qc.invalidateQueries({ queryKey: PENDING_KEY });
+  };
+  const submit = async () => {
+    if (chosen.length === 0 || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<BatchAdmissionResult>('/api/inventory/supplier-admissions/batch', { ids: chosen.map((c) => c.id) });
+      await refresh();
+      toast({ tone: 'success', title: `已准入 ${r.approved.length} 家`, body: r.already.length ? `另有 ${r.already.length} 家刚才已经有人准入了` : undefined });
+      close();
+    } catch (e) {
+      await refresh();
+      setError(e instanceof UncertainError ? `${errorMessage(e)}：结果待确认。名单已刷新，已经准入的不在名单里了；还在的再勾上点一次（不会重复记）` : errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onClose={close}
+      dismissible={!busy}
+      width="max-w-2xl"
+      title="批量准入"
+      description="勾选在用、待准入的供应商一次准入。条件与逐家准入一样：要有没过期的营业执照，没有的勾不了。"
+      footer={
+        <>
+          <Button variant="ghost" onClick={close} disabled={busy}>
+            取消
+          </Button>
+          <Button variant="primary" icon={<ShieldCheck className="size-4" />} loading={busy} disabled={chosen.length === 0} onClick={() => void submit()} data-testid="batch-admission-submit">
+            {chosen.length ? `准入 ${chosen.length} 家` : '准入'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3" data-testid="batch-admission">
+        {list.isPending ? (
+          <Skeleton className="h-40" />
+        ) : list.error ? (
+          <Notice tone="error" title={`待准入的名单没有取回来：${errorMessage(list.error)}`} />
+        ) : all.length === 0 ? (
+          <p className="rounded-md border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-ink-3">没有待准入的供应商</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <Field label="看哪些" className="min-w-[14rem] flex-1">
+                <Select
+                  value={batch}
+                  onChange={(e) => {
+                    setBatch(e.target.value);
+                    setPicked(new Set());
+                  }}
+                  data-testid="batch-admission-filter"
+                >
+                  <option value="all">全部待准入（{all.length}）</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      按模板导入：{b.fileName} · {formatDate(b.at)}（{all.filter((r) => r.importId === b.id).length}）
+                    </option>
+                  ))}
+                  {manual > 0 && batches.length > 0 && <option value="manual">逐家新增的（{manual}）</option>}
+                </Select>
+              </Field>
+              <label className="flex h-9 cursor-pointer items-center gap-2 text-[13px] font-semibold">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-[var(--color-pine)]"
+                  checked={allOn}
+                  disabled={eligible.length === 0}
+                  onChange={(e) => setPicked(e.target.checked ? new Set(eligible.slice(0, BATCH_ADMISSION_MAX).map((r) => r.id)) : new Set())}
+                  data-testid="batch-admission-all"
+                />
+                全选可准入的（{eligible.length} 家）
+              </label>
+            </div>
+            {lacking > 0 && (
+              <Notice tone="warning" title={`${lacking} 家还没有登记没过期的营业执照，勾不了`}>
+                请新增这几家的同事在供应商档案里打开这一家，在「补登 / 换证」里登记营业执照，再来准入。
+              </Notice>
+            )}
+            <ul className="max-h-[26rem] divide-y divide-line/70 overflow-y-auto overscroll-contain rounded-md border border-line">
+              {rows.map((r) => (
+                <li key={r.id}>
+                  <label className={cn('flex items-start gap-3 px-3 py-2.5 text-[13px]', r.canApprove ? 'cursor-pointer hover:bg-paper-2/60' : 'opacity-70')}>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 size-4 shrink-0 accent-[var(--color-pine)]"
+                      checked={r.canApprove && picked.has(r.id)}
+                      disabled={!r.canApprove}
+                      onChange={(e) => toggle(r.id, e.target.checked)}
+                      aria-label={`准入 ${r.code} ${r.name}`}
+                      data-testid={`batch-admission-${r.code}`}
+                    />
+                    <span className="min-w-0 flex-1 space-y-0.5">
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="num text-[12px] font-semibold text-ink-3">{r.code}</span>
+                        <span className="font-bold [overflow-wrap:anywhere]">{r.name}</span>
+                        {!r.canApprove && <Badge tone="clay">没有营业执照</Badge>}
+                      </span>
+                      <span className="block text-[12px] text-ink-3">
+                        {[r.contact, r.phone].filter(Boolean).join(' · ') || '未填写联系人'} · {r.importId !== null ? `按模板导入（${r.importFileName}）` : `新增于 ${formatDate(r.createdAt)}`}
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {error && <Notice tone="error" title={error} />}
+      </div>
+    </Dialog>
   );
 }
