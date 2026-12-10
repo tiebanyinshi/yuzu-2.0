@@ -15,7 +15,7 @@ export { registerOaImRoutes } from './im';
 export { registerOaImGroupRoutes } from './im-groups';
 export { registerOaAttendanceDailyRoutes } from './attendance-daily';
 export { registerOaLeaveRoutes } from './leave';
-export { registerOaAttachmentRoutes } from './attachments';
+export { bindAttachments, registerAttachmentRef, registerOaAttachmentRoutes } from './attachments';
 export { registerOaApprovalRoutes } from './approvals';
 export { registerOaNotificationRoutes } from './notifications';
 export { registerOaAnnouncementRoutes } from './announcements';

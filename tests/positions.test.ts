@@ -27,7 +27,7 @@ import {
 const columnsOf = (perms: readonly Permission[]) => new Set(perms.map((p) => PERMISSION_COLUMN[p]));
 
 describe('组织架构（表 1）', () => {
-  it('总裁、总经办与十三个部门；大客户部新增；保安部、技术支持部 8.2.41 新增；每个部门下设负责人与员工', () => {
+  it('总裁、总经办与十三个部门；大客户部新增；保安部、技术支持部 8.2.41 新增；客服部 2026-12-09 新增；每个部门下设负责人与员工', () => {
     expect(ORG_DEPARTMENTS.map((d) => d.name)).toEqual([
       '汤崎汤泉生活（公司）',
       '总经办',
@@ -46,6 +46,7 @@ describe('组织架构（表 1）', () => {
       '大客户部',
       '保安部',
       '技术支持部',
+      '客服部',
     ]);
     expect(TABLE3_DEPARTMENTS).toHaveLength(13);
     expect(POSITIONS).toHaveLength(2 + LINED_DEPARTMENTS.length * 2);
@@ -206,6 +207,16 @@ describe('保安部、技术支持部与自建部门（8.2.41，店主 2026-11-3
     expect(positionDefaults('security.lead', ALL_PERMISSIONS)).toEqual(['patrol.read']);
     expect(positionOf('security.lead').level).toBe('senior');
     expect(positionOf('security.staff').level).toBe('admin');
+  });
+
+  it('客服部（KF1、KF7）：负责人、员工都有差评评查；负责人另有审批、本部门员工账号与排班考勤；总经办也有差评评查', () => {
+    expect(positionDefaults('cs.staff', ALL_PERMISSIONS)).toContain('csReview.manage');
+    expect(positionDefaults('cs.lead', ALL_PERMISSIONS)).toEqual(expect.arrayContaining(['csReview.manage', 'approval.act', 'staff.dept', 'hr.attendanceDept']));
+    expect(positionDefaults('cs.lead', ALL_PERMISSIONS)).not.toContain('ledger.readToday');
+    expect(positionDefaults('gmo', ALL_PERMISSIONS)).toContain('csReview.manage');
+    // 别的部门（客服部以外）默认没有：看公示栏不要权限（KF3）
+    expect(positionDefaults('front.lead', ALL_PERMISSIONS)).not.toContain('csReview.manage');
+    expect(positionOf('cs.lead').legacyRole).toBe('backoffice');
   });
 
   it('技术支持部在平台上的权限等同超级管理员：含店主专属的几项；个人微调不减', () => {

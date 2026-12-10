@@ -34,6 +34,7 @@ node dist/server/cli.js seed-inventory-demo
 node dist/server/cli.js seed-frontdesk-demo
 node dist/server/cli.js seed-billing-demo  # 结账、反结账与交班（建在前台演示数据上）
 node dist/server/cli.js seed-legacy-demo   # 8–10 月旧账的合成样例导入只读表（不进正式账）
+node dist/server/cli.js seed-cs-reviews-demo  # 差评评查的 22 条样例与客服、负责人演示账号（docs/CS_REVIEWS.md 第 6 节）
                                            # 营业日切换后 5 个半小时内执行时，结账演示把开班到交班压进当天（v0.7.25，不再跨营业日）；两条都加 --previous-day 整体放到前一个营业日
 node dist/server/cli.js demo-prepare       # 一条命令准备演示库（v0.7.18）：上面五块 + 场景块（客房、技师与钟房、餐饮与厨房、空间台账与底图、实时位置，v0.7.19 起加派对房使用单与对客导览）+ 会员体系块（v0.7.24：到期提醒、补充期、降档的演示会员与本店权益；v0.7.25：包房折扣、邀请人与体验中的会员），
                                            # 已有的跳过、不改已有记录，场景块有冲突时一条不写并列出；最后自带 check 与 demo-check

@@ -600,6 +600,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '909_kitchen_pass_review_validate.sql',
   '910_room_type_import.sql',
   '911_room_type_import_validate.sql',
+  '912_cs_reviews.sql',
+  '913_cs_reviews_validate.sql',
   '920_org_layout_op.sql',
   '921_org_layout_op_validate.sql',
   '922_menu_replace.sql',
