@@ -51,7 +51,7 @@ async function pickableItems(db: Db): Promise<PlayPassView['items']> {
 }
 
 export async function playPassView(db: Db): Promise<PlayPassView> {
-  const cfg = await loadPlayPass(db);
+  const cfg = await loadPlayPass(db, { withItems: true });
   return { rules: cfg.rules, passItem: cfg.passItem, parkItem: cfg.parkItem, leisureTypes: cfg.leisureTypes, items: await pickableItems(db), active: cfg.active };
 }
 
@@ -83,7 +83,7 @@ type DetailCard = { pass?: { source: PlayPassSource; amount: number } | null; le
 
 export async function playPassStats(db: Db, from: string, to: string): Promise<PlayPassStats> {
   checkDateRange(from, to);
-  const cfg = await loadPlayPass(db);
+  const cfg = await loadPlayPass(db, { withItems: true });
   const store = currentStoreId();
   // 结了账、没反结账的结账单上记的每张票
   const details = await db<{ detail: { cards?: DetailCard[] } | null }[]>`
@@ -190,7 +190,7 @@ export async function recordParkTicket(deps: Deps, raw: unknown, ctx: OpContext)
   });
   if (!result) {
     // 原样重提：上一次已经录上了，照这一刻的设置回给页面
-    const cfg = await loadPlayPass(deps.sql);
+    const cfg = await loadPlayPass(deps.sql, { withItems: true });
     const [v] = await deps.sql<{ id: number }[]>`SELECT ref_id AS id FROM idempotency_keys WHERE key = ${input.clientKey}`;
     result = { visitId: Number(v?.id ?? 0), tagCode, name: cfg.parkItem?.name ?? '新生乐园门票', amount: cfg.parkItem?.price ?? 0 };
   }

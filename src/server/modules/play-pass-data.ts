@@ -48,11 +48,16 @@ export async function defaultPassItemId(db: Db): Promise<number | null> {
   return row ? Number(row.id) : null;
 }
 
-export async function loadPlayPass(db: Db): Promise<PlayPassConfig> {
+/**
+ * 读规则与认出来的项目。规则关着时结账、挂账都用不上项目，不去读（也免得碰价目表的列）；
+ * 后台设置页、统计、重提回读要看关着时认出来的是哪一项，传 withItems
+ */
+export async function loadPlayPass(db: Db, opts: { withItems?: boolean } = {}): Promise<PlayPassConfig> {
   const rules = await loadPlayPassRules(db);
   const usage = await settingRow<{ leisureTypes?: string[] }>(db, 'usage_rules');
   const leisureTypes = usage?.value.leisureTypes ?? [];
   const freeTypes = rules.freeTypes === null ? leisureTypes : rules.freeTypes.filter((t) => leisureTypes.includes(t));
+  if (!rules.enabled && !opts.withItems) return { rules, passItem: null, parkItem: null, leisureTypes, freeTypes, active: false };
   const passId = rules.passItemId ?? (await defaultPassItemId(db));
   const ids = [passId, rules.parkItemId].filter((id): id is number => id !== null);
   const items = await loadPricedItems(db, ids);
