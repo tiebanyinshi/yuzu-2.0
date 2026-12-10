@@ -23,7 +23,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors'
 import { cents, parse } from '../../lib/validate';
 import { assertBillUnlocked, assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
 import { memberTicketExtensions } from '../ticket-extensions';
-import { registerStoreLinkedCodes } from '../price-catalog';
+import { registerStoreLinkedCodes } from '../store-linked-codes';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { loadTicketPick, pickViewOf, pickVisitTicket } from './ticket-pick';
 

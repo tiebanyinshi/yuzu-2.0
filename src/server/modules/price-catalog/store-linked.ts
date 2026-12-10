@@ -13,7 +13,7 @@ import type { Db, Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { loadDiningRules } from '../dining';
-import { registerStoreLinkedCodes } from './store-linked-codes';
+import { registerStoreLinkedCodes } from '../store-linked-codes';
 
 /**
  * 存量补号（应用启动时，迁移之后；做过的不再做）：还没有编码的票种（按门票页的排序）与四段餐（早、午、晚、夜宵）一次补上，记一条审计。
