@@ -1,6 +1,7 @@
 // 自动刷脸什么时候抓帧（8.4.x，docs/FACE_V2.md 第 11.2 节）：纯计算，用例直接测（tests/canteen-face-auto.test.ts）。
 // 终端每隔一小会儿在浏览器里找一次脸，把结果一步一步喂进来（autoStep）：
-//   · 有人站到跟前（脸够大）、站定了 → 抓帧（fire），一个人只抓一次；
+//   · 有人站到跟前（脸够大）、站定了（不挪、脸也不再变大）→ 抓帧（fire），一个人只抓一次；
+//     等站定的时候页面先拍好第一帧（primeKey），站定了只再拍一帧就交（第 11.6 节，店主 2026-12-10「人需要站在前面等5秒钟」）；
 //   · 认出来了、或者没认出来又试过了 → 不再抓，等他走开（没有够大的脸一阵子）或换了下一个人；
 //   · 换没换人（sameSubject）：排队时下一位常常沿同一个位置顶上来，画面里一直有脸、中心也没怎么挪。所以除了看中心挪没挪，
 //     还看脸的大小有没有一下子变、出过结果以后有没有「先小后大」（后面的人往前走）；再加一条保底：出过结果的人还在跟前，
@@ -79,9 +80,10 @@ export function autoStep(prev: AutoState, frame: AutoFrame, now: number, canFire
   let subject = prev.subject;
   let seq = prev.seq;
   if (subject) {
-    const moved = movedOf(subject.box, main.box);
+    // 站定：中心没怎么挪，脸也没怎么变大变小（还在往前走的人中心不动、脸一直变大，那时拍的帧常常是糊的）
+    const still = movedOf(subject.box, main.box) <= rule.steadyMove && Math.abs(main.box.w / subject.box.w - 1) <= rule.steadyGrow;
     if (!sameSubject(subject, main.box)) subject = null;
-    else subject = { ...subject, box: main.box, steadySince: moved > rule.steadyMove ? now : subject.steadySince, minW: Math.min(subject.minW, main.box.w) };
+    else subject = { ...subject, box: main.box, steadySince: still ? subject.steadySince : now, minW: Math.min(subject.minW, main.box.w) };
   }
   if (!subject) {
     // 换了人、但新来的还不够近（放宽的门槛只给原来那位）：上一位算走了，新来的等他走近
@@ -155,6 +157,16 @@ export function autoResult(prev: AutoState, subjectId: number, outcome: AutoOutc
 /** 交上去的那个人这次没认出来以后，还会不会再认一次（会的话先提醒一句，不叫他去扫码） */
 export function autoRetrying(state: AutoState, subjectId: number): boolean {
   return state.subject?.id === subjectId && state.subject.nextAt !== null;
+}
+
+/**
+ * 先拍好的第一帧算哪一刻的（8.4.x，第 11.6 节）：跟前这个人还会被抓帧时回「编号:从哪一刻起没动」，不会再抓（出过结果）、没人时回 null。
+ * 页面在提示「请看镜头」（hold）、这个值变了的时候拍一张（只画到画布上，不压 JPEG）；抓帧那一刻（fire 之后的状态）这个值还是那一个，
+ * 说明拍那一张以后人没动过，就拿它当第一帧、只再拍一帧——站定的那 0.2 秒同时用来拍第一帧，不用站定以后再隔一会儿拍两帧
+ */
+export function primeKey(state: AutoState): string | null {
+  const s = state.subject;
+  return s && s.nextAt !== null ? `${s.id}:${s.steadySince}` : null;
 }
 
 /** 跟前这个人不再自动认（手动刷过了），等他走开 */

@@ -476,6 +476,14 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     }
   };
 
+  /**
+   * 叫门店系统先把认人的模型备好（8.4.x，docs/FACE_V2.md 第 11.6 节）：模型闲 10 分钟会放掉，再用要先加载 1 秒多。
+   * 只是提醒一声：不等回复、不管成没成（不走 api，免得连不上时把终端标成断网），认人照旧走 recordFace
+   */
+  const warmFace = useCallback(() => {
+    void fetch('/api/canteen-terminal/face/warm', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+  }, []);
+
   /** 结果待确认的刷脸：确认作废（已经记上的回那一笔；没记上的作废，之后不会再记） */
   const settleFace = async (p: PendingFace) => {
     const key = `f${p.clientKey}`;
@@ -608,7 +616,16 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
             </>
           )}
         </main>
-        {me.face && <FacePanel busy={faceBusy} open={!!current} closedText={closedTextOf(me.meals, new Date(now).getHours() * 60 + new Date(now).getMinutes())} onFrames={recordFace} onSay={say} />}
+        {me.face && (
+          <FacePanel
+            busy={faceBusy}
+            open={!!current}
+            closedText={closedTextOf(me.meals, new Date(now).getHours() * 60 + new Date(now).getMinutes())}
+            onFrames={recordFace}
+            onSay={say}
+            onWarm={warmFace}
+          />
+        )}
       </div>
     </div>
   );

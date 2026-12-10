@@ -30,29 +30,51 @@ export interface RgbaImage {
   data: Uint8Array | Uint8ClampedArray;
 }
 
-/** YuNet 的输入边长（2023mar 的模型固定 640×640） */
+/** YuNet 的输入边长（2023mar 的原模型固定 640×640；服务端照旧用它） */
 export const DET_SIZE = 640;
+/** 模型输入的宽高（任意尺寸那一份要 32 的倍数，见 detInputSize） */
+export interface DetInputSize {
+  width: number;
+  height: number;
+}
+const FULL: DetInputSize = { width: DET_SIZE, height: DET_SIZE };
+/**
+ * 饭堂终端浏览器里找脸用的画面长边（8.4.x，docs/FACE_V2.md 第 11.6 节）：用「任意尺寸」那一份模型在 256×192 的小画面上找，
+ * 比 640×640 少算九成。跟前的人（脸宽占画面 16% 以上）在 256 宽的画面里也有 40 像素，找得稳；一米多以外的小脸找不到，本来也不算。
+ */
+export const DET_BROWSER_LONG = 256;
+
+/**
+ * 画面按长边 long 缩小后的宽高，与喂给「任意尺寸」模型的输入宽高（各自往上取到 32 的倍数，多出来的补 0）。
+ * 640×480 → 画 256×192、输入 256×192；1280×720 → 画 256×144、输入 256×160
+ */
+export function detInputSize(width: number, height: number, long: number): { draw: DetInputSize; input: DetInputSize } {
+  const scale = Math.min(1, long / Math.max(width, height));
+  const draw = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  const up = (n: number) => Math.max(32, Math.ceil(n / 32) * 32);
+  return { draw, input: { width: up(draw.width), height: up(draw.height) } };
+}
 /** 当成「有一张脸」的分数 */
 export const DET_FACE_SCORE = 0.7;
 const DET_NMS_IOU = 0.3;
 const STRIDES = [8, 16, 32] as const;
 
 /**
- * 把图片缩放进 640×640（保持比例、左上对齐、其余补 0），排成 YuNet 要的 NCHW、BGR、0–255。
- * 返回缩放比例（原图坐标 = 输入坐标 / scale）
+ * 把图片缩放进模型输入（默认 640×640；保持比例、左上对齐、其余补 0），排成 YuNet 要的 NCHW、BGR、0–255。
+ * 返回缩放比例（原图坐标 = 输入坐标 / scale）。浏览器里已经按 detInputSize 画成小画面，比例基本是 1
  */
-export function detInput(img: RgbaImage): { tensor: Float32Array; scale: number } {
-  const scale = Math.min(DET_SIZE / img.width, DET_SIZE / img.height);
-  const w = Math.max(1, Math.round(img.width * scale));
-  const h = Math.max(1, Math.round(img.height * scale));
-  const plane = DET_SIZE * DET_SIZE;
+export function detInput(img: RgbaImage, size: DetInputSize = FULL): { tensor: Float32Array; scale: number } {
+  const scale = Math.min(size.width / img.width, size.height / img.height);
+  const w = Math.min(size.width, Math.max(1, Math.round(img.width * scale)));
+  const h = Math.min(size.height, Math.max(1, Math.round(img.height * scale)));
+  const plane = size.width * size.height;
   const out = new Float32Array(3 * plane);
   for (let y = 0; y < h; y++) {
     const sy = Math.min(img.height - 1, Math.floor((y + 0.5) / scale));
     for (let x = 0; x < w; x++) {
       const sx = Math.min(img.width - 1, Math.floor((x + 0.5) / scale));
       const s = (sy * img.width + sx) * 4;
-      const d = y * DET_SIZE + x;
+      const d = y * size.width + x;
       out[d] = img.data[s + 2]!; // B
       out[plane + d] = img.data[s + 1]!; // G
       out[2 * plane + d] = img.data[s]!; // R
@@ -63,12 +85,12 @@ export function detInput(img: RgbaImage): { tensor: Float32Array; scale: number 
 
 export type DetOutputs = Record<string, { data: Float32Array | ArrayLike<number> }>;
 
-/** 解码 YuNet 的 12 个输出（cls/obj/bbox/kps × 三个步长），做非极大值抑制，坐标换回原图 */
-export function decodeDetections(out: DetOutputs, scale: number, minScore = DET_FACE_SCORE): DetectedFace[] {
+/** 解码 YuNet 的 12 个输出（cls/obj/bbox/kps × 三个步长），做非极大值抑制，坐标换回原图；size 是喂给模型的输入宽高 */
+export function decodeDetections(out: DetOutputs, scale: number, minScore = DET_FACE_SCORE, size: DetInputSize = FULL): DetectedFace[] {
   const faces: DetectedFace[] = [];
   for (const stride of STRIDES) {
-    const cols = DET_SIZE / stride;
-    const rows = DET_SIZE / stride;
+    const cols = size.width / stride;
+    const rows = size.height / stride;
     const cls = out[`cls_${stride}`]!.data;
     const obj = out[`obj_${stride}`]!.data;
     const bbox = out[`bbox_${stride}`]!.data;
