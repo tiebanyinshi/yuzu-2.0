@@ -1,12 +1,12 @@
 // 采购的二级页签（8.0.18，docs/IA_V8017.md 第 3.3 节）：原来采购页右上角一排 9 个按钮，各开一个子页，
 // 进了子页只能点「返回」再换一个。现在每个子页顶上都是同一排页签，地址没变（/purchasing/flow、/purchasing/sourcing……）。
-// 采购规则不在这里：规则收进了「ERP 设置」。
+// 采购规则不在这里：规则收进了「ERP 设置」。「流程进度」页签店主 2026-12-09 移除（《ERP 供应链模块优化》需求 2，docs/ERP_SUPPLY_1209.md）。
 
 import { useCan } from '../../lib/session';
 import { SubNav, type SubTab } from '../../components/SubNav';
 import { useSuggestions } from './queries';
 
-export type PurchasingTabKey = 'orders' | 'flow' | 'sourcing' | 'suggestions' | 'ordered' | 'urgent' | 'compare' | 'scores' | 'import';
+export type PurchasingTabKey = 'orders' | 'sourcing' | 'suggestions' | 'ordered' | 'urgent' | 'compare' | 'scores' | 'import';
 
 export function PurchasingTabs({ active }: { active: PurchasingTabKey }) {
   const can = useCan();
@@ -15,7 +15,6 @@ export function PurchasingTabs({ active }: { active: PurchasingTabKey }) {
   // 标识沿用原来那排按钮的（自动化用例按它们找）
   const tabs: SubTab[] = [
     { key: 'orders', label: '采购单', to: '/purchasing', testId: 'purchasing-tab-orders' },
-    { key: 'flow', label: '流程进度', to: '/purchasing/flow', testId: 'flow-link' },
     { key: 'sourcing', label: '询价比价', to: '/purchasing/sourcing', testId: 'sourcing-link' },
     { key: 'suggestions', label: '补货建议', to: '/purchasing/suggestions', testId: 'suggestions-link', badge: suggestions.data?.count },
     { key: 'ordered', label: '下单物料', to: '/purchasing/ordered', testId: 'ordered-link' },

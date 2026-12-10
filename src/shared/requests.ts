@@ -136,10 +136,12 @@ export interface RequestLine {
   note: string;
   images: ImageRef[];
   progress: RequestLineProgress;
-  /** 集采导入（06）带进来的：申请人、采购途径、供应商（填单的为空） */
+  /** 集采导入（06）带进来的：申请人、采购途径、供应商；2026-12-09 需求 5 起填单的申请人也能选供应商 */
   applicant: string;
   channel: string | null;
   supplier: { id: number; name: string } | null;
+  /** 申请人写的供应商信息（2026-12-09 需求 5）：档案里没有的名称、联系人、电话，没写为空字符串 */
+  supplierInfo: string;
   /** 核库结果（8.1.10）：没核过的为空 */
   stock: RequestLineStock | null;
   /** 所需物品的总仓结存（8.1.10）：手填的新品为空 */
@@ -326,6 +328,8 @@ export interface OpenRequestLine {
   applicant: string;
   channel: string | null;
   supplier: { id: number; name: string } | null;
+  /** 申请人写的供应商信息（2026-12-09 需求 5） */
+  supplierInfo: string;
   /** 已经从库存领用的数量（这一行的单位，8.1.10）：转采购单时默认买剩下的 */
   issuedQtyMilli: number;
   /** 商城需求选定的成交方案（8.1.51）：供应商（没建档的只有名字）、含税单价、交期；没选定的为空 */
@@ -337,6 +341,8 @@ export interface RequestMeta {
   purposes: string[];
   departments: { id: number; name: string }[];
   materials: { id: number; code: string; name: string; category: string; specification: string; purchaseUnit: string; inventoryUnit: string }[];
+  /** 在用的供应商（2026-12-09 需求 5：申请人选供应商；只有编号与名称） */
+  suppliers: { id: number; code: string; name: string }[];
   me: RequestsList['me'];
   /** 每日截单（03）：开着时截单时间（门店时区） */
   cutoff: { enabled: boolean; time: string };
@@ -464,7 +470,7 @@ export const DRAFT_KEEP_DAYS = 30;
 /** 每人最多几份草稿 */
 export const DRAFT_MAX_PER_STAFF = 20;
 /** 草稿里各栏最多多少个字（比提交时宽：草稿不按提交的规则核对，页面上填到哪存到哪） */
-export const DRAFT_LIMITS = { name: 80, purpose: 40, qty: 30, unit: 20, refPrice: 30, link: 600, details: 300, lineNote: 200, note: 300 } as const;
+export const DRAFT_LIMITS = { name: 80, purpose: 40, qty: 30, unit: 20, refPrice: 30, link: 600, details: 300, lineNote: 200, note: 300, supplierInfo: 200 } as const;
 
 /** 草稿里的一行：就是填单页上的一行 */
 export interface RequestDraftLine {
@@ -479,6 +485,9 @@ export interface RequestDraftLine {
   details: string;
   note: string;
   images: ImageRef[];
+  /** 供应商（2026-12-09 需求 5）：升级前存的草稿没有这两项 */
+  supplierId?: number | null;
+  supplierInfo?: string;
 }
 
 export interface RequestDraftBody {

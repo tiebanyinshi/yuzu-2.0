@@ -101,6 +101,10 @@ interface FormState {
   purchaseOrderId: number | null;
   /** 收货：一起验收的采购经办（#17，v0.7.11） */
   coAcceptorId: number | null;
+  /** 收货的入库仓库（2026-12-09 需求 3）：空 = 总仓；急采不看这一项（进给哪个部门买的那个小仓）。本机草稿升级前没有这一项 */
+  warehouseId?: number | null;
+  /** 盘点库位（2026-12-09 需求 8）：物料档案的库位，空字符串 = 没填库位的；空数组 = 全部库位。本机草稿升级前没有这一项 */
+  countLocations?: string[];
   handler: string;
   note: string;
   /** 耗用的用途与经办人（8.0.7 2.3）：用途从「门店基本规则 → 可调的数值」的列表选，经办人默认自己 */
@@ -313,6 +317,8 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
     sourceDocId: doc.sourceDoc?.id ?? null,
     purchaseOrderId: doc.purchaseOrder?.id ?? null,
     coAcceptorId: doc.coAcceptor?.id ?? null,
+    warehouseId: doc.docType === 'receipt' && !doc.urgent && doc.warehouse && doc.warehouse.id !== CENTRAL_WAREHOUSE_ID ? doc.warehouse.id : null,
+    countLocations: doc.countLocations ?? [],
     handler: doc.handler,
     note: doc.note,
     usePurpose: doc.usePurpose ?? '',
@@ -548,17 +554,35 @@ function DocForm({
   // 选填（店主 2026-12-08，IB5），默认带物料档案的库位；输入时提示这个仓入库时填过的位置
   const receiptForm = type === 'receipt';
   const location = useLocation();
-  const warehouses = useWarehouses(receiptForm && urgent);
-  const docWarehouse = urgent ? (warehouses.data?.find((w) => w.kind === 'department' && w.departmentId === form.departmentId) ?? null) : { id: CENTRAL_WAREHOUSE_ID, name: '总仓' };
+  const warehouses = useWarehouses(receiptForm && scope.kind !== 'dept');
+  /** 收货可以选的仓（2026-12-09 需求 3）：总仓与在用的部门小仓；门店主仓走门店间调拨，不在这里 */
+  const receiptWarehouses = useMemo(() => (warehouses.data ?? []).filter((w) => w.kind === 'department' && w.active), [warehouses.data]);
+  const chosenWarehouse = form.warehouseId ? (receiptWarehouses.find((w) => w.id === form.warehouseId) ?? warehouses.data?.find((w) => w.id === form.warehouseId) ?? null) : null;
+  const docWarehouse = urgent
+    ? (warehouses.data?.find((w) => w.kind === 'department' && w.departmentId === form.departmentId) ?? null)
+    : form.warehouseId
+      ? chosenWarehouse
+      : { id: CENTRAL_WAREHOUSE_ID, name: '总仓' };
+  /** 进的是部门小仓（急采，或库管收货时选了部门小仓）：物料档案的库位是总仓的，不带 */
+  const intoDept = urgent || (!!form.warehouseId && form.warehouseId !== CENTRAL_WAREHOUSE_ID);
+  // 盘点库位（2026-12-09 需求 8）：只有总仓的盘点能选（物料档案的库位是总仓的）；空 = 全部库位
+  const countLocationsOn = type === 'count' && scope.kind !== 'dept';
+  const countLocations = countLocationsOn ? (form.countLocations ?? []) : [];
+  const locationOptions = useMemo(() => {
+    if (!countLocationsOn) return [];
+    const set = new Set((data.materials ?? []).filter((m) => m.tracked && m.active).map((m) => m.location.trim()));
+    return [...set].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh-CN')));
+  }, [countLocationsOn, data.materials]);
+  const inCountLocations = (m: Pick<Material, 'location'> | undefined) => countLocations.length === 0 || (!!m && countLocations.includes(m.location.trim()));
   const shelfStockQ = useShelfStock(docWarehouse?.id ?? null, receiptForm && scope.kind !== 'dept');
   const knownShelves = useMemo(() => {
     const set = new Set((shelfStockQ.data ?? []).map((r) => r.shelf).filter(Boolean));
-    if (!urgent) for (const m of data.materials ?? []) if (m.location.trim()) set.add(m.location.trim().slice(0, SHELF_MAX));
+    if (!intoDept) for (const m of data.materials ?? []) if (m.location.trim()) set.add(m.location.trim().slice(0, SHELF_MAX));
     return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  }, [shelfStockQ.data, data.materials, urgent]);
+  }, [shelfStockQ.data, data.materials, intoDept]);
   const shelfListId = useId();
-  /** 物料档案的库位：新加的行默认放这里（急采进部门小仓，不带总仓的库位） */
-  const defaultShelf = (m: Pick<Material, 'location'> | undefined) => (urgent || !m ? '' : m.location.trim().slice(0, SHELF_MAX));
+  /** 物料档案的库位：新加的行默认放这里（进部门小仓的，不带总仓的库位） */
+  const defaultShelf = (m: Pick<Material, 'location'> | undefined) => (intoDept || !m ? '' : m.location.trim().slice(0, SHELF_MAX));
   /** 勾选了要批量指定货架的行 */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const inboundRef = useRef<InboundPickerHandle>(null);
@@ -876,9 +900,12 @@ function DocForm({
   // 验收照片（8.3.13 FR-07）：新登记的收货单按门店规则至少几张；修改已有的单由服务端按已挂的附件核对
   const photosMin = session.rules.receiptPhotosMin;
   const photosShort = type === 'receipt' && !editing && (form.photos ?? []).length < photosMin;
+  // 盘点库位（需求 8）：选了库位以后，已经加进来的不在这几个库位的行要去掉（服务端同样核对，不串库位）
+  const outsideCount = countLocations.length ? rows.filter((r) => !inCountLocations(r.m)) : [];
   const blocking =
     headerError ??
     (photoUploading ? '照片还在上传' : null) ??
+    (outsideCount.length ? `第 ${rowNumbers(outsideCount)} 行不在选的盘点库位里` : null) ??
     (noLines
       ? isReturn
         ? '请至少填写一行退回数量'
@@ -923,6 +950,8 @@ function DocForm({
       case 'count':
         return {
           ...base,
+          // 盘点库位（需求 8）：没选（全部）的不带，与升级前的请求一样
+          ...(countLocations.length ? { locations: countLocations } : {}),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
             countedMilli: r.qty!.milli,
@@ -947,6 +976,8 @@ function DocForm({
           coAcceptorId: urgent ? null : form.coAcceptorId,
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
           ...(direct || noPoDirect ? { direct: true } : {}),
+          // 入库仓库（2026-12-09 需求 3）：选了部门小仓才带；总仓不带（与升级前的请求一样）
+          ...(!urgent && form.warehouseId && form.warehouseId !== CENTRAL_WAREHOUSE_ID ? { warehouseId: form.warehouseId } : {}),
           arrivedOn: form.arrivedOn || null,
           photoImageIds: (form.photos ?? []).map((p) => p.id),
           handler: form.handler.trim(),
@@ -1186,6 +1217,29 @@ function DocForm({
                     </Select>
                   </Field>
                 )}
+                {(central || direct) && (
+                  <Field label="入库仓库" htmlFor="receipt-doc-warehouse" hint="默认总仓；选了部门小仓，入库数量记到那个小仓">
+                    <Select
+                      id="receipt-doc-warehouse"
+                      value={form.warehouseId ?? CENTRAL_WAREHOUSE_ID}
+                      disabled={locked}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        patch({ warehouseId: v && v !== CENTRAL_WAREHOUSE_ID ? v : null });
+                      }}
+                      data-testid="receipt-doc-warehouse"
+                    >
+                      <option value={CENTRAL_WAREHOUSE_ID}>总仓</option>
+                      {receiptWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                      {/* 编辑时原来选的小仓已经停用：照样列出来，保存时服务端会拒 */}
+                      {form.warehouseId && !receiptWarehouses.some((w) => w.id === form.warehouseId) && <option value={form.warehouseId}>{chosenWarehouse?.name ?? '已停用的仓'}</option>}
+                    </Select>
+                  </Field>
+                )}
                 {(central || direct) && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
                 {urgent && (
                   <Field label="给哪个部门买的" htmlFor="urgent-dept" hint="验收后进这个部门的小仓">
@@ -1283,6 +1337,18 @@ function DocForm({
                 )}
               </>
             )}
+            {countLocationsOn && locationOptions.length > 0 && (
+              <Field label="盘点库位" className="sm:col-span-2 lg:col-span-4" hint="默认全部；可以只盘一个或几个库位（按物料档案的库位），带出物料只带这几个库位的">
+                <CountLocationPicker
+                  options={locationOptions}
+                  value={countLocations}
+                  disabled={locked}
+                  onChange={(next) => patch({ countLocations: next })}
+                  outside={outsideCount.length}
+                  onDropOutside={() => setForm((f) => ({ ...f, lines: f.lines.filter((l) => inCountLocations(materials.get(l.materialId))) }))}
+                />
+              </Field>
+            )}
             <Field label={type === 'direct_use' ? '说明' : type === 'damage' ? '报损原因' : type === 'supplier_return' ? '退货原因' : '备注'} htmlFor="note" className={NOTE_SPAN[type]}>
               {type === 'damage' && !locked && <ReasonChips reasons={damageReasons} value={form.note} onPick={(r) => patch({ note: r })} testId="damage-reason-chips" />}
               <Input
@@ -1324,7 +1390,7 @@ function DocForm({
               )}
               {type === 'count' && !locked && (
                 <CountFillMenu
-                  materials={scope.kind !== 'dept' ? (data.materials ?? []) : (data.materials ?? []).filter((m) => m.hasMoves && !m.counterUse)}
+                  materials={scope.kind !== 'dept' ? (data.materials ?? []).filter((m) => inCountLocations(m)) : (data.materials ?? []).filter((m) => m.hasMoves && !m.counterUse)}
                   taken={takenMaterials}
                   onAdd={(list) => setForm((f) => ({ ...f, lines: [...f.lines, ...list.map((m) => blankLine(m.id))] }))}
                 />
@@ -1874,7 +1940,7 @@ function ReceiptCells({
             第 {place.index} 行
           </label>
           <span className="text-[12px] font-semibold text-ink-3">入库位置</span>
-          {/* 仓库就是这张单进的仓（IB4），只有这一项 */}
+          {/* 仓库就是这张单进的仓（IB4）：库管收货在表头「入库仓库」选（2026-12-09 需求 3），这里跟着显示 */}
           <Select fullWidth={false} value="0" disabled className="h-9 w-32 text-[13px]" aria-label="仓库" data-testid="receipt-warehouse">
             <option value="0">{place.warehouseName}</option>
           </Select>
@@ -2153,6 +2219,57 @@ function UsualChips({
           <Qty milli={u.lastQtyMilli} unit={u.m!.inventoryUnit} className="text-ink-3" />
         </button>
       ))}
+    </div>
+  );
+}
+
+/** 盘点库位（2026-12-09 需求 8）：「全部」或点选几个库位（多选）；空字符串是没填库位的物料 */
+function CountLocationPicker({
+  options,
+  value,
+  disabled,
+  onChange,
+  outside,
+  onDropOutside,
+}: {
+  options: string[];
+  value: string[];
+  disabled: boolean;
+  onChange: (next: string[]) => void;
+  outside: number;
+  onDropOutside: () => void;
+}) {
+  const chip = (on: boolean) =>
+    cn('tap relative h-8 rounded-full border px-3 text-[13px] font-semibold transition-colors', on ? 'border-pine bg-pine text-paper' : 'border-line-strong bg-card text-ink-2 hover:border-ink-3');
+  const toggle = (loc: string) => onChange(value.includes(loc) ? value.filter((v) => v !== loc) : [...value, loc].sort());
+  return (
+    <div className="space-y-2" data-testid="count-locations">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="盘点库位">
+        <button type="button" aria-pressed={value.length === 0} disabled={disabled} onClick={() => onChange([])} className={chip(value.length === 0)} data-testid="count-location-all">
+          全部库位
+        </button>
+        {options.map((loc) => (
+          <button
+            key={loc || '__none__'}
+            type="button"
+            aria-pressed={value.includes(loc)}
+            disabled={disabled}
+            onClick={() => toggle(loc)}
+            className={chip(value.includes(loc))}
+            data-testid={`count-location-${loc || 'none'}`}
+          >
+            {loc || '没填库位'}
+          </button>
+        ))}
+      </div>
+      {outside > 0 && (
+        <p className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-clay">
+          已经加进来的有 {outside} 行不在选的库位里
+          <Button size="sm" variant="secondary" disabled={disabled} onClick={onDropOutside} data-testid="count-location-drop">
+            去掉这 {outside} 行
+          </Button>
+        </p>
+      )}
     </div>
   );
 }

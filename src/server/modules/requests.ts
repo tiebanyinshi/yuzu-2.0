@@ -404,7 +404,7 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
              'skuCode', l.mall_sku_code, 'priceVersion', l.price_version, 'brandModel', l.brand_model, 'expectedCategory', l.expected_category,
              'reasonText', l.reason_text, 'freightCents', l.freight_cents, 'taxRateBp', l.tax_rate_bp,
              'customKind', l.custom_kind, 'customSpec', l.custom_spec) END AS mall,
-           CASE WHEN l.supplier_id IS NULL THEN NULL ELSE json_build_object('id', sp.id, 'name', sp.name) END AS supplier,
+           CASE WHEN l.supplier_id IS NULL THEN NULL ELSE json_build_object('id', sp.id, 'name', sp.name) END AS supplier, l.supplier_info,
            coalesce((SELECT json_agg(json_build_object('id', i.image_id, 'url', '/api/erp/images/' || i.image_id) ORDER BY i.sort_no)
                      FROM purchase_request_line_images i WHERE i.request_line_id = l.id), '[]'::json) AS images,
            ${PROGRESS_SQL(db)} AS progress, ${SOURCING_SQL(db)} AS sourcing,
@@ -451,7 +451,7 @@ export async function openLines(db: Db, ids?: number[]): Promise<OpenRequestLine
     SELECT l.id, r.id AS request_id, r.doc_no AS request_no, r.department_id, d.name AS department_name, s.display_name AS requester_name,
            l.material_id, m.name AS material_name, l.name, l.purpose, l.qty_milli, l.unit, l.link, l.details, l.ref_price_cents,
            r.priority, r.need_by, r.submitted_at, l.applicant, l.channel,
-           CASE WHEN l.supplier_id IS NULL THEN NULL ELSE json_build_object('id', sp.id, 'name', sp.name) END AS supplier,
+           CASE WHEN l.supplier_id IS NULL THEN NULL ELSE json_build_object('id', sp.id, 'name', sp.name) END AS supplier, l.supplier_info,
            coalesce((SELECT json_agg(json_build_object('id', i.image_id, 'url', '/api/erp/images/' || i.image_id) ORDER BY i.sort_no)
                      FROM purchase_request_line_images i WHERE i.request_line_id = l.id), '[]'::json) AS images,
            ${requestLineIssuedSql(db)} AS issued_qty_milli,
@@ -478,7 +478,9 @@ export async function requestMeta(db: Db, actor: Actor): Promise<RequestMeta> {
   const materials = await db<RequestMeta['materials']>`
     SELECT id, code, name, category, specification, purchase_unit, inventory_unit FROM materials WHERE active AND tracked ORDER BY code`;
   const purchase = await loadPurchaseRules(db);
-  return { purposes: rules.purposes, departments, materials, me, cutoff: { enabled: purchase.cutoffEnabled, time: purchase.cutoffTime } };
+  // 申请人选供应商用（2026-12-09 需求 5）：只给在用供应商的编号与名称，不带价格、账户
+  const suppliers = await db<RequestMeta['suppliers']>`SELECT id, code, name FROM suppliers WHERE active ORDER BY code, id`;
+  return { purposes: rules.purposes, departments, materials, suppliers, me, cutoff: { enabled: purchase.cutoffEnabled, time: purchase.cutoffTime } };
 }
 
 // ───────────────────────── 提交与修改 ─────────────────────────
@@ -494,6 +496,12 @@ const LineInput = z.object({
   refPriceCents: z.number().int().min(0).max(100_000_000).nullable().default(null),
   note: z.string().trim().max(100).default(''),
   imageIds: z.array(id).max(MAX_LINE_IMAGES, `每一行最多 ${MAX_LINE_IMAGES} 张图片`).default([]),
+  /**
+   * 供应商（店主 2026-12-09《ERP 供应链模块优化》需求 5，docs/ERP_SUPPLY_1209.md 第 9 节）：申请人自己写，随需求单走到审核、询价、转采购单。
+   * 档案里有的选 supplierId；档案里没有的写一段供应商信息（名称、联系人、电话）。都是选填（待确认 ES7）
+   */
+  supplierId: id.nullable().default(null),
+  supplierInfo: z.string().trim().max(100, '供应商信息最多 100 个字').default(''),
 });
 
 const BodyInput = z.object({
@@ -519,7 +527,8 @@ export interface MallLineExtra {
   customKind: MallCustomKind | null;
   customSpec: MallCustomSpec | null;
 }
-export type LineWrite = z.infer<typeof LineInput> & Partial<MallLineExtra>;
+/** 写进需求单的一行：填单的（供应商两项可带）、商城与导入的（意向供应商在 MallLineExtra 里，没有供应商信息） */
+export type LineWrite = Omit<z.infer<typeof LineInput>, 'supplierId' | 'supplierInfo'> & Partial<MallLineExtra> & { supplierInfo?: string };
 
 /**
  * 校验明细行。商城来的（mall）：新产品不要求链接与图片（店主 2026-11-24 定：自主申请不强制），意向供应商要存在、在用
@@ -560,10 +569,10 @@ export async function writeLines(tx: Db, requestId: number, lines: LineWrite[]) 
     lineNo += 1;
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO purchase_request_lines (request_id, line_no, material_id, name, purpose, qty_milli, unit, link, details, ref_price_cents, note,
-                                          supplier_id, mall_sku_code, price_version, brand_model, expected_category, reason_text, freight_cents, tax_rate_bp,
+                                          supplier_id, supplier_info, mall_sku_code, price_version, brand_model, expected_category, reason_text, freight_cents, tax_rate_bp,
                                           custom_kind, custom_spec)
       VALUES (${requestId}, ${lineNo}, ${l.materialId}, ${l.name}, ${l.purpose}, ${l.qtyMilli}, ${l.unit}, ${l.link}, ${l.details}, ${l.refPriceCents}, ${l.note},
-              ${l.supplierId ?? null}, ${l.mallSkuCode ?? ''}, ${l.priceVersion ?? ''}, ${l.brandModel ?? ''}, ${l.expectedCategory ?? ''}, ${l.reasonText ?? ''},
+              ${l.supplierId ?? null}, ${l.supplierInfo ?? ''}, ${l.mallSkuCode ?? ''}, ${l.priceVersion ?? ''}, ${l.brandModel ?? ''}, ${l.expectedCategory ?? ''}, ${l.reasonText ?? ''},
               ${l.freightCents ?? null}, ${l.taxRateBp ?? null}, ${l.customKind ?? null}, ${l.customSpec ? tx.json(l.customSpec as never) : null})
       RETURNING id`;
     let sort = 0;
@@ -623,12 +632,15 @@ export async function approvableOnFor(db: Db, timezone: string, at: Date = new D
   return clockIn(timezone, at) >= rules.cutoffTime ? shiftDate(todayIn(timezone), 1) : null;
 }
 
+/** 后加的、取默认值的字段不进摘要（2026-12-09 需求 5 的供应商两项）：升级前提交、「结果待确认」的需求单升级后原样重提照样认得出 */
+const lineForHash = (l: z.infer<typeof LineInput>) => ({ ...l, supplierId: l.supplierId ?? undefined, supplierInfo: l.supplierInfo || undefined });
+
 export async function createRequest(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(CreateInput, raw);
   // 这一页的草稿（供应链二次整改 03）：提交成功时在同一个事务里关掉。另外解析，不算进原请求的摘要——
   // 升级前记在本机的「结果待确认」没有这一项，原样重提时摘要要与当时的一样
   const { draftKey } = parse(DraftRef, raw);
-  const requestHash = hashRequest({ ...input, clientKey: undefined });
+  const requestHash = hashRequest({ ...input, clientKey: undefined, lines: input.lines.map(lineForHash) });
   const findExisting = async (db: Db) => {
     const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
     if (!row) return null;
@@ -1116,7 +1128,8 @@ export function registerRequestRoutes(app: FastifyInstance, deps: Deps) {
 
   // 图片：上传（压缩后的 Base64，单张不超过 1 MB）与查看（要登录、要有需求单或库存采购的查看权限）
   // 收货验收拍照（8.3.13 ERP V1.1 FR-07）：登记收货的仓管（inventory.operate）也能先传图、再随收货单一起交
-  app.post('/api/erp/images', { preHandler: guardAny('request.create', 'request.review', 'purchase.manage', 'inventory.operate'), bodyLimit: 1_600_000 }, async (req, reply) => {
+  // 商品图（2026-12-09 需求 1 挪进物料档案）：有「物料档案维护」的能在编辑物料时传新图，与保存商品图同一个权限（Antigravity 审查）
+  app.post('/api/erp/images', { preHandler: guardAny('request.create', 'request.review', 'purchase.manage', 'inventory.operate', 'inventory.master'), bodyLimit: 1_600_000 }, async (req, reply) => {
     const img = await saveImage(sql, req.body, req.actor);
     reply.code(201);
     return img;

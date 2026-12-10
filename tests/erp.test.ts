@@ -87,6 +87,8 @@ describe('ERP 模块开关', () => {
       const info = (await api(ctx.app, ctx.owner, 'GET', '/api/erp/modules')).body.modules as { key: string; switchedOn: boolean; enabled: boolean }[];
       expect(info.map((m) => [m.key, m.switchedOn, m.enabled])).toEqual([
         ['inventory', false, false],
+        // 信息管理（2026-12-09）依赖库存（档案的接口是库存的）
+        ['info', true, false],
         ['purchasing', true, false],
         ['requests', true, false],
         // 采购商城（8.1.32）依赖采购需求单

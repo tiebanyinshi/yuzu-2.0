@@ -1,4 +1,4 @@
-// 8.0.1 采购组整改的新页面（docs/HANDOFF_V801.md）：采购规则（截单、急采分级）、集采导入（模板 → 预览 → 导入）、供应商比价、
+// 8.0.1 采购组整改的新页面（docs/HANDOFF_V801.md）：采购规则（截单；急采分级的设置区块 2026-12-09 拿掉）、集采导入（模板 → 预览 → 导入）、供应商比价、
 // 赠品台账（登记、作废）、签约供应商的合同 PDF。急采的整条流程在 warehouses.spec.ts。
 // 依赖 seed-demo 与 seed-inventory-demo（仅独立演示库）。账号：店主 linlan，密码 yuzu2026。会改演示数据，断言都用相对变化。
 import { expect, test, type Page } from '@playwright/test';
@@ -19,7 +19,7 @@ const getJson = async <T>(page: Page, url: string) => (await (await page.request
 test.describe('8.0.1 采购组整改的新页面', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
-  test('采购规则：店主打开截单、改截单时间与急采分级，保存后生效；采购途径固定三类', async ({ page }) => {
+  test('采购规则：店主打开截单、改截单时间，保存后生效；采购途径固定三类；急采分级的区块已拿掉', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     await page.goto('/purchasing');
     await page.getByTestId('purchase-rules-page-link').click();
@@ -29,25 +29,30 @@ test.describe('8.0.1 采购组整改的新页面', () => {
     await expect(card.getByTestId('pr-channels')).toContainText('供应商');
     await card.getByTestId('pr-cutoff').check();
     await card.getByTestId('pr-cutoff-time').fill('23:58');
-    await card.getByTestId('pr-tier-max-0').fill('4000');
+    // 2026-12-09（《ERP 供应链模块优化》需求 2）：急采按金额分级审批的区块拿掉了；保存不带分级，服务端存着的分级照旧
+    await expect(card.getByTestId('pr-urgent')).toHaveCount(0);
+    const before = await getJson<{ urgentTiers: unknown[] }>(page, '/api/inventory/purchase-rules');
     await card.getByTestId('purchase-rules-save').click();
     await expect(page.getByText('采购规则已保存')).toBeVisible();
-    const rules = await getJson<{ cutoffEnabled: boolean; cutoffTime: string; urgentTiers: { maxCents: number }[] }>(page, '/api/inventory/purchase-rules');
+    const rules = await getJson<{ cutoffEnabled: boolean; cutoffTime: string; urgentTiers: unknown[] }>(page, '/api/inventory/purchase-rules');
     expect(rules).toMatchObject({ cutoffEnabled: true, cutoffTime: '23:58' });
-    expect(rules.urgentTiers[0]!.maxCents).toBe(400_000);
+    expect(rules.urgentTiers).toEqual(before.urgentTiers);
     // 改回默认（别的用例按默认走）
     await card.getByTestId('pr-cutoff').uncheck();
-    await card.getByTestId('pr-tier-max-0').fill('5000');
     await card.getByTestId('purchase-rules-save').click();
     await expect.poll(async () => (await getJson<{ cutoffEnabled: boolean }>(page, '/api/inventory/purchase-rules')).cutoffEnabled).toBe(false);
-    // 8.0.18：模块开关与采购规则都是「ERP 设置」的页签；旧地址 /erp/modules 跳到模块开关那一个
+    // 模块开关页 2026-12-09 移除：旧地址 /erp/modules 与 /erp/settings/modules 都到 ERP 设置的第一个页签（采购规则）
     await page.goto('/erp/modules');
-    await expect(page).toHaveURL(/\/erp\/settings\/modules$/);
-    await expect(page.getByTestId('erp-module-switches')).toBeVisible();
-    await expect(page.getByTestId('purchase-rules')).toHaveCount(0);
-    await page.getByTestId('subnav-purchase').click();
-    await expect(page).toHaveURL(/\/erp\/settings\/purchase$/);
+    await expect(page).toHaveURL(/\/erp\/settings$/);
+    await expect(page.getByTestId('erp-module-switches')).toHaveCount(0);
     await expect(page.getByTestId('purchase-rules')).toBeVisible();
+    await page.goto('/erp/settings/modules');
+    await expect(page).toHaveURL(/\/erp\/settings$/);
+    await expect(page.getByTestId('purchase-rules')).toBeVisible();
+    // 采购规则是第一个页签，点它地址就是 /erp/settings（components/SubNav：第一个页签的地址是 base）
+    await page.getByTestId('subnav-purchase').click();
+    await expect(page).toHaveURL(/\/erp\/settings$/);
+    await expect(page.getByTestId('subnav-purchase')).toHaveAttribute('aria-current', 'page');
   });
 
   test('集采导入：下载模板、选文件、预览、导入，合成已通过的需求单，进待转采购单', async ({ page }) => {
@@ -118,8 +123,7 @@ test.describe('8.0.1 采购组整改的新页面', () => {
       },
     });
     expect(save.status(), await save.text()).toBe(200);
-    await page.goto('/inventory/master');
-    await page.getByRole('radio', { name: '供应商' }).click();
+    await page.goto('/erp/info/suppliers');
     await page
       .getByRole('button', { name: new RegExp(s.name) })
       .first()

@@ -50,7 +50,7 @@ import {
   Store,
 } from 'lucide-react';
 import { ADMIN_BOARDS, ADMIN_GROUPS, ADMIN_SECTION_MODULES, ADMIN_SECTIONS, adminSectionOfPath, boardOfSection, visibleAdminSections, type AdminSection } from '@shared/admin';
-import { ERP_MODULES, ERP_SETTINGS_PATH } from '@shared/erp';
+import { ERP_MODULES } from '@shared/erp';
 import { versionText } from '@shared/instance';
 import { ROLE_LABELS } from '@shared/labels';
 import { useCan, useSession } from '../../lib/session';
@@ -267,7 +267,7 @@ export function AdminPage({
 }
 
 /**
- * 跟着 ERP 模块开关走的分区（员工食堂、安保巡场，8.0.18）：模块关着时不画页面，提示去哪开。
+ * 跟着 ERP 模块开关走的分区（员工食堂、安保巡场，8.0.18）：模块关着时不画页面，提示联系系统管理员（模块开关页 2026-12-09 移除）。
  * 关着时接口也拒绝（ERP_MODULE_DISABLED），所以这里先拦住，不让页面一片报错。
  */
 export function AdminModuleGate({ section, children }: { section: AdminSection; children: ReactNode }) {
@@ -279,11 +279,7 @@ export function AdminModuleGate({ section, children }: { section: AdminSection; 
     <div data-testid="admin-module-off">
       <Notice tone="info" title={`「${def.label}」还没有开启`}>
         {def.requires.length ? `它依赖「${def.requires.map((r) => ERP_MODULES[r].label).join('」「')}」。` : ''}
-        店主在{' '}
-        <Link to={`${ERP_SETTINGS_PATH}`} className="font-bold text-lake hover:underline">
-          ERP 设置 → 模块开关
-        </Link>{' '}
-        里开启后才能使用；数据都保留。
+        模块开关页已经拿掉（店主 2026-12-09）；要使用请联系系统管理员开启，数据都保留。
       </Notice>
     </div>
   );

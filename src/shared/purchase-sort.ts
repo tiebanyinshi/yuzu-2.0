@@ -16,13 +16,7 @@ export const PO_SORT_LABELS: Record<PoSort, string> = {
 
 export const FLOW_SORTS = ['moved', 'started', 'priority', 'dwell', 'doc_no'] as const;
 export type FlowSort = (typeof FLOW_SORTS)[number];
-export const FLOW_SORT_LABELS: Record<FlowSort, string> = {
-  moved: '节点更新时间',
-  started: '发起时间',
-  priority: '紧急程度',
-  dwell: '停留时长',
-  doc_no: '单号',
-};
+// 排序的中文名跟着「流程进度」页一起删了（2026-12-09，docs/ERP_SUPPLY_1209.md）；接口 /api/purchase-flow/list 的排序参数照旧
 
 export type SortDir = 'asc' | 'desc';
 

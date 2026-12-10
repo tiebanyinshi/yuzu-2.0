@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import { MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_MODE_LABELS, type MaterialImportIssue, type MaterialImportMode, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
@@ -35,7 +36,7 @@ export function MaterialImportPage() {
   const [confirmed, setConfirmed] = useState(false);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
-  if (!allowed) return <Navigate to="/inventory/master" replace />;
+  if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
 
   const invalidate = async () => {
     await invalidateInventory();
@@ -98,7 +99,7 @@ export function MaterialImportPage() {
         dateMode="calendar"
         title={
           <span className="flex items-center gap-2.5">
-            <Link to="/inventory/master" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回物料档案">
+            <Link to={MATERIAL_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回物料档案">
               <ArrowLeft className="size-[18px]" />
             </Link>
             批量导入物料
