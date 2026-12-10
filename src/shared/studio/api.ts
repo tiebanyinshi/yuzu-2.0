@@ -120,3 +120,26 @@ export interface StudioPack {
   doc: StudioDoc;
   assets: { id: string; name: string; mime: string; data: string }[];
 }
+
+/**
+ * 后台「电子菜单 → 分类与版面」排了什么（8.4.x 品牌部《电子菜单工作台需求汇总》第 3 条，docs/STUDIO_DEVICE.md）：
+ * 不分时段、不看开没开，每个启用的分类有几页、每页什么版式、放了几道菜。工作台按它核对画布上的分类数、页数，
+ * 列出还没排菜的分类，认出单独改过、后台已经没有了的页。
+ */
+export interface StudioEmenuCatalog {
+  /** 取的时间（服务器） */
+  at: string;
+  /** 现在是哪一段（门店时区；比早餐还早的算前一天的晚餐） */
+  nowPeriod: { key: string; name: string };
+  /** 不在时段的分类在平板上：hide 藏起来、show 显示但不能点 */
+  offHours: 'hide' | 'show';
+  categories: {
+    id: number;
+    name: string;
+    nameEn: string;
+    /** 在哪几段供应（空的是全天） */
+    periods: string[];
+    /** 各页（第几页从 0 数，与平板、版面里的页编号一样） */
+    pages: { pageNo: number; layout: string; title: string; dishes: number }[];
+  }[];
+}

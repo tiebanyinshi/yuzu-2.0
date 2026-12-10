@@ -17,7 +17,9 @@ import {
   EMENU_HEADER_LAYOUT,
   EMENU_HEADER_TEMPLATE,
   EMENU_SURFACE,
-  headerSlotRatio,
+  scalableSize,
+  slotRatio,
+  slotScalable,
   resetLayoutTemplate,
   resetSlot,
   resetSlotIn,
@@ -411,7 +413,7 @@ export function SlotPanel({
   const p = slotSpot(s, mode);
   const can = slotResizable(def);
   const canH = can.h || (def.kind === 'text' && s.fixedH);
-  const ratio = headerSlotRatio(def);
+  const ratio = slotRatio(def);
   const base = slotSpot(resolveSlot(def, undefined), mode);
   const coalesce = `slot.${layout}.${tpl.scope.page ?? ''}.${def.key}.${mode}`;
   const set = (next: Parameters<typeof setSlotSpot>[4], field: string) => onChange((d) => editSlot(d, tpl.scope, def.key, (x) => syncedSpotEdit(def, x, mode, next, tpl.sync)), `${coalesce}.${field}`);
@@ -419,9 +421,9 @@ export function SlotPanel({
   const kindHint: Partial<Record<EmenuSlotKind, string>> = {
     text: '菜名、英文名、介绍、价格与加号是一整块：可以挪、改宽，高跟着内容走（也可以固定高）；里面每一项也能单独改。',
     intro: '介绍是一整块：可以挪、改宽，高跟着内容走（最多几行照设计稿）；字的样子在「里面的元素」里改。',
-    title: '竖排的小标题（后台排页时填的）：只能挪；中文、英文的字样子在「里面的元素」里改。',
-    coverTitle: '分类大标题（分类的名字）：只能挪，中英文两行一起挪；两行的字样子在「里面的元素」里改。',
-    row: '文字陈列的一行（名称、英文名、属性、价格）：只能挪；里面每一项也能单独改。',
+    title: '竖排的小标题（后台排页时填的）：可以挪、整块等比改大小（拉四角，或输大小的百分比）；中文、英文的字样子在「里面的元素」里改。',
+    coverTitle: '分类大标题（分类的名字）：可以挪、整块等比改大小（中英文两行一起）；两行的字样子在「里面的元素」里改。',
+    row: '文字陈列的一行（名称、英文名、属性、价格）：可以挪、整块等比改大小（拉四角，或输大小的百分比）；里面每一项也能单独改。',
     photo: '照片位：可以挪、改宽高（图按比例铺满、多出来的裁掉），可以定裁切焦点、放大、藏起来。',
     logo: '汤崎横排字标：可以挪、等比改大小——拉四角或上下边，或输宽、高（另一边按比例跟着，字形不变形）。',
     cats: '分类页签排开的范围：可以挪、改宽。分类多时页签在这个范围里排开，放不下时整排缩小一点。',
@@ -475,7 +477,8 @@ export function SlotPanel({
                 max={250}
                 onChange={(v) => {
                   const h = (base.h * v) / 100;
-                  set({ w: round1(h * ratio), h: round1(h) }, 'size');
+                  // 菜单页整块等比缩放的块：宽从高按登记的比例算、夹在一半到两倍半（与画布上拉角同一个算法）
+                  set(slotScalable(def) ? scalableSize(def, mode, h) : { w: round1(h * ratio), h: round1(h) }, 'size');
                 }}
                 testId="studio-slot-scale"
               />

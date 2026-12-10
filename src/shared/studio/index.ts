@@ -8,3 +8,4 @@ export * from './emenu-edit';
 export * from './emenu-check';
 export * from './components';
 export * from './copy';
+export * from './devices';
