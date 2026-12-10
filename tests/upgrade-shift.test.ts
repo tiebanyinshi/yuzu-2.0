@@ -122,7 +122,12 @@ beforeAll(async () => {
   // 现版本结账时解开结账锁单（8.3.27，800 才有这三列）：写入期间临时加列，迁移前删掉
   await sql`ALTER TABLE visits ADD COLUMN bill_locked_at timestamptz, ADD COLUMN bill_locked_by bigint, ADD COLUMN bill_lock_reason text`;
   // 现版本结账读单项折扣（8.2.1，530 才有）：写入期间临时建最小的空表，迁移前删掉
-  await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz)`;
+  // 结账时不管畅玩券规则开没开都读「随门票结」的自动折扣（2026-12-11）：多建 tier、rule 两列，
+  // 连带按开台记录认娱乐项目：开台表上面已经建了，再加开台时间一列，另建计费明细与空间两张最小的空表（052、032 才有），迁移前删掉
+  await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz, tier text, rule text)`;
+  await sql`CREATE TABLE space_usage_charges (line_id bigint, usage_id bigint)`;
+  await sql`ALTER TABLE space_usages ADD COLUMN opened_at timestamptz`;
+  await sql`CREATE TABLE spaces (id bigint, business_type text)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint, pay_tx_id bigint, paid_in_checkout_id bigint, payer_note text)`;
   // 补单（8.2.3，550 才有）：读明细时标出补单的出单员，写入期间临时建最小的空表，迁移前删掉
@@ -213,6 +218,7 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits DROP COLUMN guest_category`;
   await sql`ALTER TABLE visits DROP COLUMN bill_locked_at, DROP COLUMN bill_locked_by, DROP COLUMN bill_lock_reason`;
   await sql`DROP TABLE bill_line_discounts`;
+  await sql`DROP TABLE space_usage_charges, spaces`;
   await sql`DROP TABLE visit_tag_locks`;
   await sql`DROP TABLE visit_bill_adjustments`;
   await sql`ALTER TABLE visits DROP COLUMN ticket_segments_delta`;
