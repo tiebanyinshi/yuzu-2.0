@@ -119,13 +119,17 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
   // 台账里用到的业态在前（按间数），常用业态、房型里已经写了的跟在后面——没有空间的也能先配好
   const all = [...new Set([...used.map((u) => u.type), ...SPACE_BUSINESS_TYPES, ...categories.flatMap((c) => c.businessTypes)])];
   const mapped = new Set(categories.filter((c) => c.active).flatMap((c) => c.businessTypes));
-  const spaces = await db<{ id: number; code: string; displayName: string; businessType: string; roomCategoryId: number | null; orderOutlets: OrderSwitch[] | null }[]>`
-    SELECT id, coalesce(bed_no, code) AS code, display_name, business_type, room_category_id, order_outlets FROM spaces
+  const spaces = await db<
+    { id: number; code: string; spaceCode: string; bedNo: string | null; displayName: string; businessType: string; roomCategoryId: number | null; orderOutlets: OrderSwitch[] | null }[]
+  >`
+    SELECT id, coalesce(bed_no, code) AS code, code AS space_code, bed_no, display_name, business_type, room_category_id, order_outlets FROM spaces
     WHERE active AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE} ORDER BY business_type, coalesce(bed_no, code)`;
   // 每个房型有几间、在哪个板块（店主 2026-12-10：后台按板块、大类列房型；按房号直接指定的房间也算上）
   const rules = await loadRoomCenterRules(db);
   const usageRules = await loadUsageRules(db);
   const tableTypes = usageRules.leisureTypes ?? [];
+  // 台位（PS5、台球……）不是房间：与房态看板一样不算进任何房型的间数，后台树上列在「休闲娱乐 → 台位」下（店主 2026-12-10 第二次）
+  const isTable = (businessType: string) => tableTypes.includes(businessType);
   const active = categories.filter((c) => c.active);
   const homes = await db<{ businessType: string; roomCategoryId: number | null }[]>`
     SELECT business_type, room_category_id FROM spaces WHERE active AND store_id = ${currentStoreId()}`;
@@ -133,6 +137,7 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
   const roomsOf = new Map<number, number>();
   const unplaced = new Set<string>();
   for (const h of homes) {
+    if (isTable(h.businessType)) continue;
     const c = categoryOfRoom(active, h.businessType, h.roomCategoryId);
     if (!c) {
       unplaced.add(h.businessType);
@@ -148,15 +153,19 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
     spaces: spaces.map((s) => ({
       spaceId: Number(s.id),
       code: s.code,
+      spaceCode: s.spaceCode,
+      bedNo: s.bedNo,
       name: s.displayName,
       businessType: s.businessType,
-      categoryId: categoryOfRoom(active, s.businessType, s.roomCategoryId)?.id ?? null,
+      categoryId: isTable(s.businessType) ? null : (categoryOfRoom(active, s.businessType, s.roomCategoryId)?.id ?? null),
+      roomCategoryId: s.roomCategoryId === null ? null : Number(s.roomCategoryId),
+      table: isTable(s.businessType),
       orderOutlets: s.orderOutlets,
     })),
     businessTypes: all.map((type) => ({ type, spaces: counts.get(type) ?? 0 })),
     usageTypes: usageRules.businessTypes,
     // 台位不是房间（店主 2026-12-10），不提醒「还没归到房型」
-    unmapped: used.filter((u) => !mapped.has(u.type) && unplaced.has(u.type) && !tableTypes.includes(u.type)).map((u) => u.type),
+    unmapped: used.filter((u) => !mapped.has(u.type) && unplaced.has(u.type)).map((u) => u.type),
     placement: categories.map((c) => {
       const depts = placed.get(c.id);
       const home: RoomDepartment = c.source === 'hotel' ? 'kangmei' : categoryDepartmentOf(rules, c);
@@ -247,7 +256,15 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       await lockCategories(tx);
-      const others = (await loadCategories(tx)).filter((c) => c.id !== id);
+      const all = await loadCategories(tx);
+      const others = all.filter((c) => c.id !== id);
+      // 台位的业态（PS5、台球……）不归房型（店主 2026-12-10）：新加进来的拒绝；以前就在这个房型里的不拦，免得改别的几样也存不了
+      const had = all.find((c) => c.id === id)?.businessTypes ?? [];
+      const tables = (await loadUsageRules(tx)).leisureTypes ?? [];
+      const asTable = input.active ? input.businessTypes.filter((t) => tables.includes(t) && !had.includes(t)) : [];
+      if (asTable.length) {
+        throw conflict('CATEGORY_TYPE_IS_TABLE', `「${asTable.join('」「')}」是台位，不归房型；要当房间用，先在「休闲娱乐 → 台位」里去掉它`);
+      }
       if (input.active) {
         for (const c of others.filter((o) => o.active)) {
           const both = c.businessTypes.filter((t) => input.businessTypes.includes(t));

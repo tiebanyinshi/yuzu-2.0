@@ -129,6 +129,8 @@ test.describe('8.2.37 房态中心改造', () => {
     test.skip(!spaCat, '演示库没有管 SPA 的房型');
     expect((await cardBySpace(page, ids[SPA]!)).orderOutlets).toContain('water');
     await page.goto('/admin/spaces/room-categories');
+    // 2026-12-10 起房态房型是左树右详情：先在树上点这个房型，「点单开关」在右边
+    await page.getByTestId(`room-category-${spaCat!.name}`).click();
     await page.getByTestId(`room-category-order-${spaCat!.name}`).click();
     const dlg = page.getByTestId('order-switch-dialog');
     await dlg.getByTestId(`order-switch-room-${SPA}-own`).click();

@@ -80,6 +80,8 @@ test.describe('空间台账：房型台账写入', () => {
     // 店主 2026-12-10：后台「房态房型」里改这个导入的房型（按房号直接管房间、没选业态）的大类与板块，能保存
     await page.goto('/admin/spaces/room-categories');
     await expect(page.getByTestId(`room-category-n-${name}`)).toHaveText('1 间');
+    // 2026-12-10 起房态房型是左树右详情：先在树上点这个房型，「修改」在右边
+    await page.getByTestId(`room-category-${name}`).click();
     await page.getByTestId(`room-category-edit-${name}`).click();
     const edit = page.getByTestId('room-category-dialog');
     await expect(edit).toContainText('这个房型按房号直接管 1 间');

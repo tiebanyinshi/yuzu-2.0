@@ -11,7 +11,7 @@ export const useSpaceLedger = () => useQuery({ queryKey: spacesKey, queryFn: () 
 
 export const useSpaceImports = () => useQuery({ queryKey: spaceImportsKey, queryFn: () => api.get<SpaceImportRecord[]>('/api/admin/spaces/imports') });
 
-/** 写入后：台账、导入记录、客房后台与房态（房号、显示名）一起刷新 */
+/** 写入后：台账、导入记录、客房后台、房态房型与房态（房号、显示名）一起刷新 */
 export function useInvalidateSpaces() {
   const qc = useQueryClient();
   return async (ledger?: SpaceLedger) => {
@@ -21,6 +21,9 @@ export function useInvalidateSpaces() {
       qc.invalidateQueries({ queryKey: spaceImportsKey }),
       qc.invalidateQueries({ queryKey: ['admin', 'rooms'] }),
       qc.invalidateQueries({ queryKey: ['rooms'] }),
+      // 房态房型的树（房号、业态、停用）与房态（店主 2026-12-10 树状页）
+      qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] }),
+      qc.invalidateQueries({ queryKey: ['room-center'] }),
     ]);
   };
 }

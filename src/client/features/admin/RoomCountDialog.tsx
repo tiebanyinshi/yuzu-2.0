@@ -29,7 +29,18 @@ function defaults(businessType: string, codePrefix: string | null) {
 
 const intOrNull = (v: string) => (v.trim() === '' ? null : Number.isInteger(Number(v)) ? Number(v) : NaN);
 
-export function RoomCountDialog({ category, counts, onClose }: { category: RoomCategory; counts: Map<string, number>; onClose: () => void }) {
+/** category：房型（树上的「台位 → 业态」传这一种业态，noun 写「台位」，店主 2026-12-10） */
+export function RoomCountDialog({
+  category,
+  counts,
+  noun = '房间',
+  onClose,
+}: {
+  category: Pick<RoomCategory, 'name' | 'businessTypes' | 'codePrefix'>;
+  counts: Map<string, number>;
+  noun?: '房间' | '台位';
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const session = useSession();
@@ -138,7 +149,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     <Dialog
       open
       onClose={saving ? () => {} : onClose}
-      title={`批量建房间 · ${category.name}`}
+      title={`批量建${noun} · ${category.name}`}
       description="填这种业态一次新建几间（大厅填几个床位），按开头字母 + 序号编号，建进空间台账，房态中心马上就有。单间的名字建好后在「房间」里改；要减少请到空间台账里停用。"
       width="max-w-xl"
       footer={
