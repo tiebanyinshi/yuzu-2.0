@@ -33,7 +33,7 @@
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 发版记录（每个 PR 一份，合并前写进自己的 PR）、合并以后的飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)
-- 多个会话同时开发：会话收尾、合并列车（上车 / 下车 / 直接合并，试运行）、变更记录碎片 `changelog.d/`、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
+- 多个会话同时开发：会话收尾、合并列车（上车 / 下车 / 直接合并）、变更记录碎片 `changelog.d/`、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
 - 三台目标设备、界面与动效 → [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md)；界面手艺（2026-12-04 吸收 5 套 UI skill，前台三栏的屏幕适配）→ [`docs/UI_CRAFT.md`](docs/UI_CRAFT.md)，Claude 用 `yuzu-ui` skill
 - 工程治理：基线、巡检、三期方案 → [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)
 
@@ -91,7 +91,7 @@ Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03
 细则（每条线能改哪些目录、报告第一行、发错 PR 怎么转、合并顺序、版本标签补打）在 [`docs/COLLAB.md`](docs/COLLAB.md)；这里是每次都要守的：
 
 - Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*`，Codex 本机实测复现的小缺陷修复只在 `codex/bugfix/*`；AI 不打标签。业务代码只由开发会话改，按线归目录（`bug修复线` 例外，范围、避冲突与并发上限见 `docs/COLLAB.md` 第 4 节，不改版本号、不碰资金/迁移）；测试会话只改测试、演示数据与测试文档。每个开发会话同时只开一个 PR，标题以【主线】/【小程序线】等开头、带同名标签；`bug修复线` 同时最多 2 个开放 PR。
-- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），用合并提交合进 `main`（**审查暂停期间只看 CI**，见「Review guidelines」第一条）；落后 `main` 的先合 `main`。`main` 的全量 CI 没过时先修 `main`，别的 PR 先不合并。`bug修复线` PR 由 Codex 自己在 CI 与审查均无未决项后用合并提交合进 `main` 并跟进 `main` 全量 CI（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并。
+- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），交给**合并列车**带进 `main`（**审查暂停期间只看 CI**，见「Review guidelines」第一条）：`node scripts/merge-pr.mjs <PR 号>` 给 PR 加「上车」标签，列车在最新 `main` 上替这一班 PR 合好、跑一次全量、通过了才到站并打版本标签（店主 2026-12-10，`docs/MERGE_FLOW.md` 第 3.2 节）。**落后 `main` 不用再合 `main`**（列车留言说有冲突时才合）；上车以后不再推提交；到站或被请下车都看 PR 上的留言。改到 `.github/workflows/` 的 PR 与列车停用时 `--direct` 直接合并（不落后 `main` 才合）。`main` 的全量过不了时先修 `main`（修它的 PR 加「插队」），别的 PR 先不上车。`bug修复线` PR 由 Codex 在 CI 与审查均无未决项后自己上车（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并（加「上车」标签，或照旧点合并）。
 - **需求做完就收尾（店主 2026-12-10）**：会话交代的需求全部合进 `main` 以后，不再重开分支、不建新的草稿 PR；确认 PR 已关、分支已删，做完收尾清单（飞书合并记录、留下的事开 Issue、自己弄红的 `main` 先修好），归档自己的会话（`docs/COLLAB.md` 第 5 节）。开发中：草稿 PR 只跑「草稿快检」（静态检查 + 核心回归），做完后先改成待审（`Ready for review`）自动跑完整 CI 与 Codex 审查，**合并前必须确认非草稿的 CI 结论（「按改动挑选」或「全量」）全绿**（店主 2026-12-06）。发版记录写进自己的 PR、合并前写完（`docs/releases/README.md`，不另开 PR），合并后在飞书「主线合并记录」追加一条。
 - **版本号合并后自动递增（店主 2026-12-06）**：日常 PR **不再**手动改 `package.json` 与 `package-lock.json` 的版本号（避免多分支撞号顺延重跑 CI）；`main` 全量 CI 通过后由 `.github/workflows/release-tag.yml` 自动递增末位版本号并原子打 `vX.Y.Z` 标签（纯文档/发版记录/小程序包/纯测试与 CI 不递增；升大/中版本如 `8.4.0` 时才在 PR 内 `npm version`）。部署只用 `main` 上的版本标签或完整 SHA（`./scripts/update.sh <标签或 SHA>`），不部署开发分支或未合并的 PR。
 - 提交信息写清阶段与内容，不写具体模型版本号。评论开头写身份（【主线·开发】【主线·测试】【小程序线·开发】【小程序线·测试】），验收 / 复审评论写明测试 SHA、验证范围与环境、未测项（环境缺失记「受阻未测」，不记通过）、问题清单（P1 / P2，附复现步骤与位置）；账错、串单、越权、数据丢失、重复扣款或破坏旧模块自检为阻断项。
