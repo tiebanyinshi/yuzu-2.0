@@ -11,12 +11,13 @@ import { BED_NO_RE, isLobbyBusinessType, MAX_CATEGORY_GROUP, normalizeBedNo, ROO
 import { DEPARTMENT_NAMES } from '@shared/room-center-rules';
 import { categoriesFor, tableTypeChoices, tableTypeProblem, type RoomTreeNode, type TreeSpace } from '@shared/room-tree';
 import { MAX_BUSINESS_TYPE, MAX_SPACE_CODE, SPACE_ALIAS_LABELS, SPACE_CODE_RE, type Space, type SpaceLedger } from '@shared/spaces';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, isRejected } from '../../lib/api';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, InfoItem, Input, Notice, Select } from '../../components/ui';
+import { useInvalidateSpaces } from '../spaces/queries';
 import type { CategoryPreset } from './RoomCategoryDialog';
 import { switchText } from './RoomOrderSwitchDialog';
 
@@ -73,6 +74,7 @@ export function secondaryText(n: RoomTreeNode): string {
 /** 一个写操作：忙着的是哪一个、出错写在面板上，成功弹一句 */
 function useRun() {
   const toast = useToast();
+  const refresh = useInvalidateSpaces();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** fn 可以回一句补充（有客人在用、底图对不上……），写在成功提示下面 */
@@ -84,7 +86,13 @@ function useRun() {
       toast({ tone: 'success', title: ok, ...(more ? { body: more } : {}) });
       return true;
     } catch (e) {
-      setError(errorMessage(e));
+      if (isRejected(e)) setError(errorMessage(e));
+      else {
+        // 超时、断网、服务器出错：可能已经改好了。这几处都带版本号，原样再点一次不会改两遍（版本对不上会被拒），
+        // 先把树和台账重新读一遍，看清楚再决定要不要重做
+        setError(`结果待确认：${errorMessage(e)}。已重新读取，请看一眼现在的样子，没改上再重做`);
+        void refresh();
+      }
       return false;
     } finally {
       setBusy(null);
