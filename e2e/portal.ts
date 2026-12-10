@@ -1,7 +1,7 @@
 // 系统门户页（店主 2026-11-24，docs/PORTAL.md）：登录后先到门户页选板块。店主 2026-11-24 起门户就是首页 /，CRM 在 /crm（docs/BOARDS.md 第 8 节）。
 // 以前的用例登录后直接在门店首页（会员工作台，或按岗位跳到 ERP、餐饮……）继续：登录以后从门户页进 CRM 首页 /crm，原来的落点不变。
 // 门户页本身的用例在 e2e/portal.spec.ts。
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 /** 等登录完成；落在门户页的，进 CRM 首页继续（首页按岗位落到会员工作台、ERP、餐饮……） */
 export async function passPortal(page: Page): Promise<void> {
@@ -11,6 +11,9 @@ export async function passPortal(page: Page): Promise<void> {
 
 /** 首次登录改好密码以后（回到门户页；点餐平板从门户页直接进点餐页）：按原来的首页继续 */
 export async function afterPasswordChange(page: Page): Promise<void> {
+  // 强制改密码的页面不换地址（登录后常常就停在 /）：只等地址会立刻通过，接着跳页把还在路上的保存打断，
+  // 密码没改成、下一页还是「设置你的密码」（2026-12-10 #382 的 verify 里 cost-cards「外联部」那条碰到过）。先等保存完、这一页消失
+  await expect(page.getByRole('button', { name: '保存新密码' })).toHaveCount(0, { timeout: 30_000 });
   await page.waitForURL((u) => u.pathname === '/' || u.pathname === '/emenu', { timeout: 30_000 });
   if (new URL(page.url()).pathname === '/') await page.goto('/crm');
 }
