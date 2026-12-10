@@ -6,14 +6,15 @@
 // 都不另加锁：权限与菜的分类只读；挂账照旧（来访 → 账单 → 沽清 → 出品单）。
 
 import { z } from 'zod';
-import { DINING_OUTLET_LABELS, diningSlotOf, type DiningOutlet } from '@shared/dining';
+import { DINING_OUTLET_LABELS, diningSlotOf, type DiningOutlet, type DiningRules } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { MAX_DELIVER_ROOM, MAX_ORDER_NOTE, OUTLET_ORDER_PERMISSIONS, VOID_BLAMES } from '@shared/dining-v8115';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import type { Actor } from '../lib/context';
-import { AppError, badRequest, conflict } from '../lib/errors';
+import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
+import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { currentGuestOfSpace } from './room-state';
@@ -86,6 +87,29 @@ export async function assertOrderOutlets(db: Db, actor: Actor, itemIds: number[]
 }
 
 /**
+ * 「餐厅点单必须填桌号」（菜单配置第 3a 批，MC16）：点单页只刷手牌的单不能有餐厅的菜（水吧、果吧在吧台刷手牌点照常）
+ */
+async function requireTableOn(db: Db): Promise<boolean> {
+  // 直接读设置（dining.ts 引用本文件，不反过来引用 loadDiningRules）；没设过的为关
+  const row = await settingRow<Partial<DiningRules>>(db, 'dining_rules');
+  return row?.value?.requireTable === true;
+}
+
+async function assertNoRestaurantDishes(db: Db, itemIds: number[]) {
+  const ids = [...new Set(itemIds)];
+  if (ids.length === 0) return;
+  const rows = await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
+    SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
+    FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
+  const slots = await loadDiningOutlets(db);
+  const hits = rows.filter((r) => diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots).outlet === 'restaurant');
+  if (hits.length === 0) return;
+  throw unprocessable('TABLE_REQUIRED', `${hits.map((r) => `「${r.name}」`).join('')}是餐厅的菜，要选桌台再点（餐饮设置里开着「餐厅点单必须填桌号」）`, {
+    items: hits.map((r) => r.name),
+  });
+}
+
+/**
  * 临时项目选了档口进厨房（8.2.4）也按出品口核对下单权限（8.2.5，Codex 审查）：没有菜品，按档口名归到出品口
  * （与菜品没设分类时的归法一样：果吧、水吧按档口名，其余归餐厅）
  */
@@ -138,6 +162,8 @@ export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown): Pr
   if (!(await replayed(db, body.clientKey))) {
     const itemIds = (body.lines ?? []).flatMap((l) => (typeof l.itemId === 'number' && Number.isInteger(l.itemId) ? [l.itemId] : []));
     await assertOrderOutlets(db, actor, itemIds);
+    // 菜单配置第 3a 批（MC16）：开着「餐厅点单必须填桌号」时，餐厅的菜要选桌台再点；送到客房、按房号点的不算（客人不在餐厅坐）
+    if (!body.toRoom && !body.roomOnly && !body.deliverRoom && (await requireTableOn(db))) await assertNoRestaurantDishes(db, itemIds);
   }
   if (!body.roomOnly) return {};
   const room = body.deliverRoom!;

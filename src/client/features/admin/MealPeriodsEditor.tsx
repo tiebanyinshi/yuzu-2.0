@@ -53,7 +53,7 @@ export function MealPeriodsEditor({
         这一段不供餐；结束早于开始的跨过午夜。
         {timesEditable && !pricesEditable && ' 起止时间你能改；餐费和「单独卖」只有店主能改。'}
       </p>
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+      <div className="mt-2 grid gap-2 2xl:grid-cols-2">
         {value.map((p, i) => (
           <div key={p.key} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
             <span className="w-10 text-[14px] font-bold">{MEAL_PERIOD_LABELS[p.key]}</span>
@@ -62,6 +62,7 @@ export function MealPeriodsEditor({
               value={Number.isNaN(p.start) ? '' : toTime(p.start)}
               disabled={!timesEditable}
               onChange={(e) => patch(i, { start: fromTime(e.target.value) })}
+              fullWidth={false}
               className="num h-9 w-28"
               aria-label={`${MEAL_PERIOD_LABELS[p.key]}开始`}
               data-testid={`meal-period-${p.key}-start`}
@@ -72,6 +73,7 @@ export function MealPeriodsEditor({
               value={Number.isNaN(p.end) ? '' : toTime(p.end)}
               disabled={!timesEditable}
               onChange={(e) => patch(i, { end: fromTime(e.target.value) })}
+              fullWidth={false}
               className="num h-9 w-28"
               aria-label={`${MEAL_PERIOD_LABELS[p.key]}结束`}
               data-testid={`meal-period-${p.key}-end`}
@@ -83,6 +85,7 @@ export function MealPeriodsEditor({
                 value={centsToInput(p.price)}
                 disabled={!pricesEditable}
                 onChange={(e) => patch(i, { price: parseYuan(e.target.value) ?? NaN })}
+                fullWidth={false}
                 className="num h-9 w-20"
                 aria-label={`${MEAL_PERIOD_LABELS[p.key]}裸票餐费`}
                 data-testid={`meal-period-${p.key}-price`}

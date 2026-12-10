@@ -3,6 +3,7 @@
 //     菜单配置第 2 批（MC10）起改成分区上的开关（dining_zones.buffet，后台「餐饮设置 → 分区」，dining-zones.ts），迁移 924 照原来的勾选搬过去；
 //   · 自助餐区的桌开台就是自助桌（table_sessions.kind = 'buffet'，开台时定、之后不变，ZB24）；
 //   · 自助桌只点餐厅的菜（ZB22），照价记明细、同一笔里自动折成 0「自助」（与进门登记过这一餐的手牌客人同一条规则，ZB23）；
+//     菜单配置第 3a 批（MC11）起能点哪些分类按分区设（menu-rules.ts 的 assertZoneCategories，没设过的和以前一样只点餐厅的菜）；
 //   · 吃完「清台」：账单与开台一起结束（不生成结账单、不进收银），还有没上的菜时列出来，写原因全部退掉才能清（ZB13、ZB25）；
 //     分次上菜上了几份的只退没上的那几份（明细留着、沽清只加回没上的，#332）。
 //
@@ -11,18 +12,16 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { diningSlotOf } from '@shared/dining';
 import type { TableActionResult } from '@shared/dining-v8115';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound, unprocessable } from '../lib/errors';
+import { conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { cancelKitchenItem, loadDiningRules, lockKitchenForVoid } from './dining';
-import { loadDiningOutlets } from './dining-v8139';
 import { businessDate, insertAutoDiscount } from './frontdesk';
 import { actionResult, assertSessionsStayed, insertEvent, lockTablesOfSessions, runTableOp } from './tables-v8115';
 
@@ -43,21 +42,6 @@ export async function activeBuffetAreas(db: Db): Promise<string[]> {
 /** 这张桌开台是哪一种（ZB24）：桌在自助餐区的是自助桌 */
 export async function sessionKindFor(db: Db, area: string): Promise<SessionKind> {
   return area !== '' && (await activeBuffetAreas(db)).includes(area) ? 'buffet' : 'regular';
-}
-
-/** 自助桌只点餐厅的菜（ZB22）：水吧、果吧（以及没归到餐厅的）要收钱，请记到手牌上 */
-export async function assertBuffetDishes(tx: Tx, itemIds: number[]) {
-  if (itemIds.length === 0) return;
-  const slots = await loadDiningOutlets(tx);
-  const items = await tx<{ id: number; name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
-    SELECT i.id, i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
-    FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${tx([...new Set(itemIds)])} ORDER BY i.id`;
-  const paid = items.filter((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet !== 'restaurant');
-  if (paid.length) {
-    throw unprocessable('BUFFET_DISH_NOT_RESTAURANT', `${paid.map((i) => `「${i.name}」`).join('')}不是餐厅的菜，自助桌不能点（要收钱的请记到客人的手牌上）`, {
-      items: paid.map((i) => i.name),
-    });
-  }
 }
 
 /** 自助桌的菜写完明细后同一笔里折成 0（单项打折表里的「自助」，ZB23）：台账照价列出，应收为 0 */

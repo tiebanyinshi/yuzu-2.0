@@ -10,6 +10,8 @@
 import type { PriceMode } from './dish-price-mode';
 import { PRICE_TIER_LABELS, PRICE_TIERS, type PriceTier, type TierPrice } from './catalog';
 import type { DishStationWindow, DishWindow } from './dining-v8139';
+import type { SalePeriod } from './menu-rules';
+import type { MealPeriodKey } from './dining-meals';
 import { DINING_OUTLET_LABELS, isDiningOutlet, MAX_DISH_NOTE, outletDef, type DiningOutlet } from './dining';
 import { formatYuan } from './money';
 import type { Permission } from './permissions';
@@ -291,6 +293,8 @@ export interface DishRow {
   /** 8.1.39：售卖时段（空为全天卖）、档口时段（空为一直在 stationId 出品；docs/V8139_DINING_B.md） */
   saleWindows?: DishWindow[];
   stationWindows?: DishStationWindow[];
+  /** 菜单配置第 3a 批（MC8）：按餐段卖（'all' 为全天）；没勾的为 null，照旧看售卖时段 */
+  salePeriods?: SalePeriod[] | null;
   deleted: boolean;
   /** 版本：保存时带回来，别人先改过会被拒绝 */
   rev: string;
@@ -304,6 +308,8 @@ export interface DishesBoard {
   stations: { id: number; name: string; active: boolean }[];
   /** 已有的价目分类（表单里的提示） */
   categories: string[];
+  /** 菜单配置第 3a 批：餐段的起止（表单里「按餐段卖」旁边写几点到几点；时间在「餐饮设置」里改） */
+  mealPeriods?: { key: MealPeriodKey; start: number; end: number }[];
 }
 
 export type DishStatusFilter = 'all' | 'on' | 'off' | 'soldout';
@@ -418,6 +424,8 @@ export interface DishBody {
   /** 8.1.39：售卖时段、档口时段；不带的不改 */
   saleWindows?: DishWindow[];
   stationWindows?: { start: number; end: number; stationId: number }[];
+  /** 菜单配置第 3a 批（MC8）：按餐段卖；null 为不按餐段（看售卖时段）；不带的不改 */
+  salePeriods?: SalePeriod[] | null;
 }
 
 export interface DishSaveResult {

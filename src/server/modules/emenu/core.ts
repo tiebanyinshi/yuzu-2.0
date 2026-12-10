@@ -76,6 +76,7 @@ import { settingRow } from '../../lib/store-settings';
 import { currentStoreId } from '../../lib/store-context';
 import { studioPublishedRef } from '../studio/published';
 import { activeBuffetAreas, sessionKindFor } from '../buffet-tables';
+import { assertZoneCategories, tableZoneOf } from '../menu-rules';
 import { assertNotParked, assertSessionOpen, assertTablesEnabled, lockSessions, lockTableForOpen, openSessionTx, postSessionLinesTx } from '../tables';
 import { assertTableUsable } from '../tables-v8115';
 import { derivedKey } from '../../lib/derived-key';
@@ -673,6 +674,15 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, device: Actor, s
       throw conflict('TAG_CHANGED', `这位客人现在用的是手牌 ${tag!.code}，不是 ${tagCode}，请回到起始页重新输入手牌`);
     }
     const tableName = await resolveTable(tx, input.tableName);
+    // 菜单配置第 3a 批（MC11）：填的桌在收费分区，按这个分区能点的分类核对（自助分区的桌刷手牌点照旧记手牌，第 3b 批再细分）
+    const zone = await tableZoneOf(tx, tableName);
+    if (zone && !zone.buffet) {
+      await assertZoneCategories(
+        tx,
+        { area: zone.area, buffet: false },
+        input.lines.map((l) => l.itemId),
+      );
+    }
     // 加料（8.1.17）不一定排在电子菜单上：按主菜配的加料核对（postChargesTx 里），这里只核对菜单上点的那几道
     await assertOnMenuNow(
       tx,

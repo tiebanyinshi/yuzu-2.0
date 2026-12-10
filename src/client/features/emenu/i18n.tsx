@@ -398,10 +398,14 @@ const ERRORS_EN: Record<string, string> = {
   TAG_REQUIRED: 'This table is not in the buffet area — please enter your wristband tag',
   TABLE_NOT_BUFFET: 'This table is on a paid bill — please enter your wristband tag or ask our staff',
   BUFFET_DISH_NOT_RESTAURANT: 'Drinks and fruit are charged — please enter your wristband tag, or ask our staff',
+  // 菜单配置第 3a 批：这张桌所在区域不能点的菜
+  DISH_NOT_IN_ZONE: 'A dish cannot be ordered at this table — please remove it, or ask our staff',
   EMENU_DISABLED: 'Tablet ordering is not available right now — please ask our staff',
   EMENU_CHANGED: 'The menu has just changed — please check and order again',
   DISH_SOLD_OUT: 'A dish has just sold out — please change it',
   DISH_NOT_AVAILABLE_NOW: 'A dish is not served at this time — please remove it',
+  // 菜单配置第 3a 批：按餐段卖的菜、售卖时段外的菜（门店系统 takeDishLimits 拒绝）
+  DISH_NOT_ON_SALE: 'A dish is not served at this time — please remove it',
   DISH_NOT_ON_MENU: 'A dish is no longer on the menu — please remove it',
   DISH_CHANGED: 'A dish has just changed — please check and order again',
   DISH_NOT_KITCHEN: 'A dish cannot be ordered here — please ask our staff',

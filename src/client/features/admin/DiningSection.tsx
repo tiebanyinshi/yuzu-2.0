@@ -47,6 +47,7 @@ import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
 import { MealPeriodsEditor, mealPeriodsProblem } from './MealPeriodsEditor';
 import { BuffetTraysCard } from './BuffetTraysCard';
 import { useDiningZones, ZonesCard } from './ZonesCard';
+import { CategoryRulesCard } from './CategoryRulesCard';
 import { PrepItemsCard } from './PrepItemsCard';
 import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
 
@@ -78,6 +79,7 @@ export function DiningSection() {
         <SubPane tab="settings" className="space-y-5">
           <RulesCard />
           <ZonesCard />
+          <CategoryRulesCard />
           <StationsCard />
           <KitchenPassSection />
           <GroupStationsSection />
@@ -260,6 +262,19 @@ function RulesCard() {
           />,
         )}
         {row(
+          '餐厅点单必须填桌号',
+          '开启后，点单页只刷手牌（没选桌台）的单不能点餐厅的菜，要先选桌台再点，这样才知道客人坐在哪个分区；水吧、果吧在吧台刷手牌点照常，送到客房、按房号点的也照常。关闭（默认）时和原来一样。',
+          <Segmented
+            ariaLabel="餐厅点单必须填桌号"
+            value={draft.requireTable ? 'on' : 'off'}
+            onChange={(v) => editable && set({ requireTable: v === 'on' })}
+            options={[
+              { value: 'off', label: '不要求', disabled: !editable },
+              { value: 'on', label: '必须选桌台', disabled: !editable },
+            ]}
+          />,
+        )}
+        {row(
           '结账后先待清台',
           '开启时（默认）桌台结完账先是「待清台」，服务员收拾好点「清台」才回到可用，之前不能开台、不能换过去；关闭后结账就空出来（与原来一样）。',
           <Segmented
@@ -407,6 +422,7 @@ function RulesCard() {
           (draft.trackServed !== DEFAULT_DINING_RULES.trackServed ||
             draft.warnMinutes !== DEFAULT_DINING_RULES.warnMinutes ||
             draft.tablesEnabled !== DEFAULT_DINING_RULES.tablesEnabled ||
+            draft.requireTable !== DEFAULT_DINING_RULES.requireTable ||
             draft.clearAfterCheckout !== DEFAULT_DINING_RULES.clearAfterCheckout ||
             draft.autoRestore !== DEFAULT_DINING_RULES.autoRestore ||
             draft.dirtyAlertMinutes !== DEFAULT_DINING_RULES.dirtyAlertMinutes ||
