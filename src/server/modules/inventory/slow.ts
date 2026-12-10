@@ -1,6 +1,6 @@
-// 呆滞与周转（8.0.7 供应链收尾 2.4，docs/ERP_V807.md）：按仓（总仓 / 各部门小仓）看每种有结存的物料：
+// 待滞与周转（8.0.7 供应链收尾 2.4，docs/ERP_V807.md）：按仓（总仓 / 各部门小仓）看每种有结存的物料：
 // 结存、最近一次出库日、多少天没出库、结存金额（按最近一次收货价，没有按参考价）、近 90 天日均用量、周转天数（结存 ÷ 日均用量）。
-// 有结存、超过 N 天（V7，默认 90，「门店基本规则 → 可调的数值」里改）没出库的算呆滞，标出、能导出，ERP 待办显示件数。
+// 有结存、超过 N 天（V7，默认 90，「门店基本规则 → 可调的数值」里改）没出库的算待滞，标出、能导出，ERP 待办显示件数。
 // 怎么处理照旧用现有单据（退供应商、报损、领料退回；V8：只提醒，不自动处理）。只读，不加锁。
 //   · 出库 = 领料、领料退回（部门小仓退回总仓）、耗用、报损、退供应商的流水（数量减少的）；盘点调整、冲销不算；
 //   · 从没出过库的，从第一次入库算起。
@@ -22,7 +22,7 @@ export const USAGE_DAYS = 90;
 const Query = z.object({
   /** 1 = 总仓；部门小仓的仓编号；不填 = 全部 */
   warehouseId: z.coerce.number().int().positive().optional(),
-  /** 1 = 只看呆滞的 */
+  /** 1 = 只看待滞的 */
   slow: z.enum(['1']).optional(),
 });
 
@@ -131,7 +131,7 @@ export function registerSlowRoutes(app: FastifyInstance, { sql, config }: Deps) 
     const r = await slowMovingReport(sql, today(), req.query);
     const qty = (milli: number, decimals: number) => (milli / 1000).toFixed(decimals);
     const csv = toCsv([
-      ['仓', '物料编码', '物料', '规格', '单位', '结存', '结存金额', '最近出库日', '多少天没出库', '近90天日均用量', '周转天数', '呆滞'],
+      ['仓', '物料编码', '物料', '规格', '单位', '结存', '结存金额', '最近出库日', '多少天没出库', '近90天日均用量', '周转天数', '待滞'],
       ...r.rows.map((x) => [
         x.warehouseName,
         x.code,
@@ -147,6 +147,6 @@ export function registerSlowRoutes(app: FastifyInstance, { sql, config }: Deps) 
         x.slow ? `是（超过 ${r.slowDays} 天）` : '',
       ]),
     ]);
-    return csvReply(reply, `呆滞与周转_${today()}.csv`, csv);
+    return csvReply(reply, `待滞与周转_${today()}.csv`, csv);
   });
 }

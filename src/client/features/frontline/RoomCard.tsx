@@ -8,6 +8,7 @@
 // 空的不占位；需求 8 派了没上的写待上钟；需求 2 钟都做完了写几分钟后自动转待清。
 // CRM 房态第二份文档 P01（店主 2026-12-09）：需求 2 标题行写房间号（与详情同一个写法）；需求 4 手牌只写号、不标「休息」、不另写「技师待排钟」，
 // 技师写「S401 待上钟」→ 上钟后「S401 已上钟 N 分钟」；需求 8 在用的人数只写「N 位」。
+// 店主 2026-12-10（v8.4.63 试用截图：卡片上看不到房号）：房号放在「几人间」左边，加粗、字号大一点；房态标签挪到卡片右下角。
 
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
 import { elapsedText, type RoomCard as Room } from '@shared/room-center';
@@ -49,7 +50,7 @@ function StayLines({ stay: s, now }: { stay: StaySummary; now: number }) {
 }
 
 /** 卡片中间那几行：按状态说这间房现在怎么样 */
-function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hint: string | null; awaitAlert: number }) {
+function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAlert: number }) {
   if (room.status === 'maintenance') {
     const m = room.maintenance;
     const late = m ? new Date(m.expectedAt).getTime() < now : false;
@@ -65,7 +66,6 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
     );
   }
   if (room.status === 'in_use') {
-    const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
     // 需求 10：在用的写客人的手牌号（姓名在详情里看）；第二份文档需求 4：只写号（B8202），不带「手牌」两个字
     const tags = room.guests.map((g) => g.tagCode);
     // 第二份文档需求 4：每位技师「S401 待上钟」「S401 已上钟 12 分钟」（钟房的数据，按上钟时刻走）
@@ -143,12 +143,6 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
             房内点单 <b className="num">{room.orders.count}</b> 单 · <b className="num">{formatYuan(room.orders.amount)}</b>
           </p>
         )}
-        {(room.amount !== null || estimate !== null) && (
-          <p className="mt-auto flex items-baseline justify-end gap-1 pt-1 text-[12px] text-ink-3" data-testid="rc-amount">
-            {room.amount === null ? '按现在约' : room.hotel ? '房费' : null}
-            <Money cents={room.amount ?? estimate ?? 0} className="text-[17px] font-bold text-ink" />
-          </p>
-        )}
       </>
     );
   }
@@ -175,12 +169,30 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
       </p>
     );
   }
-  // 需求 10：空闲的只有房号、房型、几人间、房态；这一单排在这间、留给排队客人这类提示才多一行
-  return room.status === 'free' && hint ? (
-    <p className={cn('mt-auto truncate pt-0.5 text-[12.5px] font-semibold', STATUS_META.free.text)} data-testid="rc-free-hint">
-      {hint}
-    </p>
-  ) : null;
+  return null;
+}
+
+/** 卡片最底下一行的左边（右边是房态标签）：在用的金额；空闲的「这一单排在这间」「留给排队客人」这类提示 */
+function CardFoot({ room, now, hint }: { room: Room; now: number; hint: string | null }) {
+  if (room.status === 'in_use') {
+    const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
+    if (room.amount === null && estimate === null) return null;
+    return (
+      <span className="flex items-baseline gap-1 text-[12px] whitespace-nowrap text-ink-3" data-testid="rc-amount">
+        {room.amount === null ? '按现在约' : room.hotel ? '房费' : null}
+        <Money cents={room.amount ?? estimate ?? 0} className="text-[17px] font-bold text-ink" />
+      </span>
+    );
+  }
+  // 需求 10：空闲的只有房号、房型、几人间、房态；这一单排在这间、留给排队客人这类提示才写
+  if (room.status === 'free' && hint) {
+    return (
+      <span className={cn('block truncate text-[12.5px] font-semibold', STATUS_META.free.text)} data-testid="rc-free-hint">
+        {hint}
+      </span>
+    );
+  }
+  return null;
 }
 
 export function RoomCard({
@@ -246,22 +258,22 @@ export function RoomCard({
         className={cn('flex min-w-0 flex-1 flex-col items-stretch gap-0.5 rounded-xl px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-pine/50', order && 'pb-11')}
         data-testid={`rc-open-${room.code}`}
       >
-        <span className="flex items-center gap-2 pr-9">
-          {/* 第二份文档需求 2：标题行写房间号，与详情、列表同一个写法（房号，房间另有名字的跟在后面） */}
-          <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate" title={roomName(room)} data-testid="rc-no">
-            <span className="num shrink-0 text-[18px] leading-6 font-bold text-ink">{room.code}</span>
-            {room.name && room.name !== room.code && <span className="truncate text-[13px] font-semibold text-ink-2">{room.name}</span>}
+        {/* 第二份文档需求 2 + 店主 2026-12-10：第一行房号，「几人间」（在用的「N 位」）跟在右边；房号加粗、比几人间大一点。
+            两样都不截：放不下时几人间换到下一行。原来房号、人数、状态挤一行，房号被截没了（v8.4.63，docs/VERIFICATION.md 第 6 节）；
+            房间另有的名字（如「SPA 004」）放在悬停提示与详情里 */}
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 pr-9" title={roomName(room)} data-testid="rc-no">
+          <span className="num shrink-0 text-[16px] leading-6 font-bold text-ink" data-testid="rc-code">
+            {room.code}
           </span>
-          {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 2/4 人，空着的 4 人间），放在房号这一行，下面那行长了也看得到 */}
+          {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 N 位，空着的 4 人间） */}
           {occupancyText(room) && (
-            <span className={cn('num shrink-0 text-[12.5px] font-semibold', room.status === 'in_use' && seatsLeft(room) === 0 ? 'text-clay' : 'text-ink-2')} data-testid="rc-occupancy">
+            <span className={cn('num shrink-0 text-[13px]', room.status === 'in_use' && seatsLeft(room) === 0 ? 'font-semibold text-clay' : 'text-ink-2')} data-testid="rc-occupancy">
               {occupancyText(room)}
             </span>
           )}
-          <StatusChip status={room.status} compact />
         </span>
         {/* 需求 10：房型（与大厅分区）；没归房型的写房间名 */}
-        <span className="truncate text-[12px] text-ink-3" data-testid="rc-area">
+        <span className="min-w-0 truncate text-[12px] text-ink-3" data-testid="rc-area">
           {[area ?? room.name, room.hallZone?.name].filter(Boolean).join(' · ')}
         </span>
         {room.merged.length > 1 && (
@@ -269,8 +281,23 @@ export function RoomCard({
             并房 {room.merged.map((m) => m.code).join(' + ')}
           </Badge>
         )}
-        <CardBody room={room} now={now} hint={hint} awaitAlert={awaitAlert} />
+        <CardBody room={room} now={now} awaitAlert={awaitAlert} />
+        {/* 店主 2026-12-10：房态标签在右下角，左边是金额或排房提示；有「点单」时标签与点单同一行（下面另放） */}
+        {order ? (
+          <span className="mt-auto pt-1 empty:hidden">
+            <CardFoot room={room} now={now} hint={hint} />
+          </span>
+        ) : (
+          // 「房费」「按现在约」不折字；金额长、一行放不下时房态换到下一行，照样靠右
+          <span className="mt-auto flex flex-wrap items-end gap-x-2 gap-y-1 pt-1">
+            <span className="max-w-full min-w-0">
+              <CardFoot room={room} now={now} hint={hint} />
+            </span>
+            <StatusChip status={room.status} compact className="ml-auto" />
+          </span>
+        )}
       </button>
+      {order && <StatusChip status={room.status} compact className="pointer-events-none absolute right-3 bottom-3.5" />}
       {order && (
         <button
           type="button"

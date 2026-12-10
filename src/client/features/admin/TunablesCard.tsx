@@ -68,7 +68,7 @@ const GROUPS: { title: string; code: string; scope: Scope; fields: FieldDef[] }[
     fields: [
       { key: 'licenseRemindDays', label: '供应商证照到期前几天提醒', hint: '进 ERP 待办（V3）', unit: '天' },
       { key: 'supplierWatchScore', label: '季度评分低于几分进观察名单', hint: '权重准时 40、合格 40、价格 20（V5）', unit: '分' },
-      { key: 'slowMovingDays', label: '有结存、多少天没出库算呆滞', hint: '只提醒，处理照旧用退货、报损（V7）', unit: '天' },
+      { key: 'slowMovingDays', label: '有结存、多少天没出库算待滞', hint: '只提醒，处理照旧用退货、报损（V7）', unit: '天' },
       { key: 'reconLinkDays', label: '对账确认链接有效几天', hint: '供应商只能回一次（V10）', unit: '天' },
       { key: 'arOverdueDays', label: '应收超过几天没回进待办', hint: '协议单位挂账、平台回款（V14）', unit: '天' },
       { key: 'expiryRemindDays', label: '批次到期前几天提醒', hint: '管效期的物料（V18）', unit: '天' },
@@ -291,7 +291,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
 
       {scope === 'store' && (
         <Notice tone="info" title="审批、合同、供应链、应收的数值在 ERP 设置里" data-testid="tunables-erp-link">
-          审批超时、合同提醒、附件大小、供应商证照与评分、呆滞与效期、应收提醒、企业微信推送这些属于 ERP 的，8.0.18 起在{' '}
+          审批超时、合同提醒、附件大小、供应商证照与评分、待滞与效期、应收提醒、企业微信推送这些属于 ERP 的，8.0.18 起在{' '}
           <Link to="/erp/settings/tunables" className="font-bold text-lake hover:underline">
             ERP 设置 → 其他数值
           </Link>

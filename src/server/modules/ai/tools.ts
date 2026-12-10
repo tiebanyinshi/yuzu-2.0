@@ -238,7 +238,7 @@ export function aiTools(s: AiToolScope): AiTool[] {
   if (s.erp.has('inventory') && s.can('inventory.read')) {
     tools.push({
       name: 'inventory_alerts',
-      description: '库存提醒（此刻）：低于提醒线的物料（前 30 样）、临期与过期的批次、呆滞的物料、待审批的物资单据',
+      description: '库存提醒（此刻）：低于提醒线的物料（前 30 样）、临期与过期的批次、待滞的物料、待审批的物资单据',
       schema: asOf,
       example: {},
       run: async (raw) => {

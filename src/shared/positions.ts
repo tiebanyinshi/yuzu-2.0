@@ -370,8 +370,8 @@ const AREA_OP: Permission[] = [
 const LEAD_COMMON: Permission[] = ['ledger.readToday', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'];
 const DEPT_STOCK: Permission[] = ['deptStock.operate', 'request.create'];
 
-/** 每个岗位的默认权限（总裁、技术支持部不在这里用：全部权限；自建部门的见 CUSTOM_DEFAULTS） */
-export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly Permission[]> = {
+/** 每个岗位的默认权限（总裁、技术支持部不在这里用：全部权限；自建部门的见 CUSTOM_DEFAULTS）；每日用品板块在下面 POSITION_DEFAULTS 里统一加 */
+const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly Permission[]> = {
   // 总经办成员：高级管理员、跨部门；除「账号与权限配置」「基础数据 / 价格配置」以外各列都开（见 gmoDefaults）
   gmo: [],
   // OA 办公（docs/OA.md 第 2 节）：人力行政部负责人管组织架构与员工档案（hr.org 算「账号与权限配置」，部门员工那一列不开）
@@ -669,6 +669,17 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
   'cs.lead': [...BASE_OWN, 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach', 'csReview.manage'],
   'cs.staff': [...BASE_OWN, 'csReview.manage'],
 };
+
+/**
+ * 成本卡「每日用品」板块给各个部门（店主 2026-12-10，CC17，迁移 885）：表 3 里除外联部以外的 12 个部门的负责人与员工都有。
+ * 外联部照店主 2026-12-09「外联部能看到的板块就是 demo 里面的供应链你可以看到的板块」只有填单换价；保安部只管巡场、
+ * 技术支持部本来就是全部权限、总经办按 gmoDefaults、客服部（2026-12-09 新建，KF7 只做差评评查）不在表 3 里，都不在这里加；
+ * 这几个与自建部门要给，在后台「岗位权限」里按岗位加
+ */
+export const COSTCARD_DAILY_DEPARTMENTS: readonly LinedDepartment[] = TABLE3_DEPARTMENTS.filter((d) => d !== 'outreach');
+export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly Permission[]> = Object.fromEntries(
+  Object.entries(BASE_DEFAULTS).map(([key, perms]) => [key, COSTCARD_DAILY_DEPARTMENTS.some((d) => key.startsWith(`${d}.`)) ? [...perms, 'costcard.daily'] : perms]),
+) as Record<Exclude<BuiltinPositionKey, 'president'>, readonly Permission[]>;
 
 /**
  * 自建部门两个岗位的默认（新建部门时写进库里的建议权限，之后在「岗位权限 → 分部门岗位职权配置」按岗位改）：

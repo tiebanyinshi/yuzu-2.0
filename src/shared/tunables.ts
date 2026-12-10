@@ -67,7 +67,7 @@ export interface Tunables {
   supplierWatchScore: number;
   /** V6 部门耗用的用途 */
   consumptionPurposes: string[];
-  /** V7 有结存、多少天没出库算呆滞 */
+  /** V7 有结存、多少天没出库算待滞 */
   slowMovingDays: number;
   /** V9 合同最近一次验收不合格时挂起付款 */
   acceptanceHoldsPayment: boolean;
@@ -139,7 +139,7 @@ export const TUNABLE_LIMITS = {
   smsMaxAttempts: { min: 1, max: 10, label: '短信最多试几次' },
   licenseRemindDays: { min: 1, max: 365, label: '证照到期前几天提醒' },
   supplierWatchScore: { min: 1, max: 100, label: '低于几分进观察名单' },
-  slowMovingDays: { min: 7, max: 365, label: '多少天没出库算呆滞' },
+  slowMovingDays: { min: 7, max: 365, label: '多少天没出库算待滞' },
   reconLinkDays: { min: 1, max: 90, label: '对账确认链接有效几天' },
   arOverdueDays: { min: 1, max: 365, label: '应收超过几天没回提醒' },
   expiryRemindDays: { min: 1, max: 365, label: '批次到期前几天提醒' },

@@ -1157,9 +1157,12 @@ export function OrderDeskPage() {
                               : needsOptions(d)
                                 ? [d.prices && d.prices.length > 1 ? '规格' : '', ...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') ||
                                   '可选做法'
-                                : searching
-                                  ? DINING_OUTLET_LABELS[d.outlet]
-                                  : d.group);
+                                : d.catalogCategory?.group
+                                  ? // 价目表零点菜品：写餐段与分类（早餐 · 粥品），一眼看出是哪一餐的菜（品牌部菜单覆盖，店主 2026-12-10）
+                                    `${d.catalogCategory.group} · ${d.catalogCategory.name}`
+                                  : searching
+                                    ? DINING_OUTLET_LABELS[d.outlet]
+                                    : d.group);
                     return (
                       <button
                         key={d.id}

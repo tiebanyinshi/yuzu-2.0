@@ -24,6 +24,7 @@ import {
   updateEmenuCategory,
   updateEmenuDish,
 } from './admin';
+import { replaceEmenuFromCatalog } from './replace';
 import { abandonEmenuOrder, checkEmenuTable, emenuGuest, emenuImage, emenuMenu, emenuOpLookup, placeEmenuOrder, saveEmenuImage } from './core';
 import { clearOrderPin, orderPinStatus, resolveWaiter, setOrderPin } from './pins';
 import { brandFontStatus, readBrandFont } from './fonts';
@@ -127,6 +128,8 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
     return img;
   });
   app.post('/api/admin/emenu/draft', { preHandler: manage }, async (req) => generateEmenuDraft(deps, ctxOf(req)));
+  // 按价目表覆盖（品牌部菜单覆盖，店主 2026-12-10）：零点菜品每道一一对应（名称、英文、图片照表），表外的餐厅菜撤下（replace.ts）
+  app.post('/api/admin/emenu/replace', { preHandler: manage }, async (req) => replaceEmenuFromCatalog(deps, ctxOf(req)));
   // 英文对照表（8.0.13）：导出所有菜的中文与英文各列；填好再导入（只更新英文、空着的不动）
   app.get('/api/admin/emenu/english.csv', { preHandler: manage }, async (_req, reply) => csvReply(reply, '电子菜单英文对照表.csv', await readSnapshot(sql, emenuEnglishCsv)));
   app.post('/api/admin/emenu/english', { preHandler: manage, bodyLimit: 4_000_000 }, async (req) => importEmenuEnglish(deps, req.body, ctxOf(req)));

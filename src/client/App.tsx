@@ -145,6 +145,7 @@ const PaymentRequestPage = lazyPage(() => import('./features/payments/PaymentReq
 const PaymentRequestFormPage = lazyPage(() => import('./features/payments/PaymentRequestFormPage').then((m) => m.PaymentRequestFormPage));
 const DocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DocFormPage));
 const InventoryPage = lazyPage(() => import('./features/inventory/InventoryPage').then((m) => m.InventoryPage));
+const InfoPage = lazyPage(() => import('./features/inventory/InfoPage').then((m) => m.InfoPage));
 const TodoPage = lazyPage(() => import('./features/inventory/TodoPage').then((m) => m.TodoPage));
 const ApprovalsPage = lazyPage(() => import('./features/approvals/ApprovalsPage').then((m) => m.ApprovalsPage));
 const PurchasingPage = lazyPage(() => import('./features/purchasing/PurchasingPage').then((m) => m.PurchasingPage));
@@ -157,7 +158,6 @@ const UrgentPage = lazyPage(() => import('./features/purchasing/UrgentPage').the
 const RequestImportPage = lazyPage(() => import('./features/purchasing/RequestImportPage').then((m) => m.RequestImportPage));
 const ComparePage = lazyPage(() => import('./features/purchasing/ComparePage').then((m) => m.ComparePage));
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
-const FlowPage = lazyPage(() => import('./features/purchasing/FlowPage').then((m) => m.FlowPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
 const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
@@ -517,6 +517,8 @@ const router = createBrowserRouter([
           { path: 'petty/uses', element: <PettyUsesPage /> },
           { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
           { path: 'requests', element: <RequestsPage /> },
+          // 信息管理（店主 2026-12-09《ERP 供应链模块优化》需求 4）：物料、供应商、部门档案与用料扣料
+          { path: 'info/:tab?', element: <InfoPage /> },
           // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
           { path: 'shop/*', element: <ShopPage /> },
           { path: 'dept-stock', element: <DeptStockPage /> },
@@ -560,7 +562,8 @@ const router = createBrowserRouter([
       { path: 'purchasing', element: <PurchasingPage /> },
       { path: 'purchasing/new', element: <PoFormPage mode="new" /> },
       { path: 'purchasing/ordered', element: <OrderedPage /> },
-      { path: 'purchasing/flow', element: <FlowPage /> },
+      // 采购「流程进度」页（8.0.17）：店主 2026-12-09《ERP 供应链模块优化》需求 2 移除页面与页签，旧地址回到采购单；单据里的流程图照旧
+      { path: 'purchasing/flow', element: <Navigate to="/purchasing" replace /> },
       { path: 'purchasing/suggestions', element: <SuggestionsPage /> },
       { path: 'purchasing/sourcing', element: <SourcingPage /> },
       { path: 'purchasing/sourcing/:id', element: <SourcingDetailPage /> },
