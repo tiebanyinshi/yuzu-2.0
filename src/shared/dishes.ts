@@ -252,6 +252,9 @@ export interface DishComboRef {
 export interface DishRow {
   id: number;
   name: string;
+  /** 英文名与单位（价目表零点菜品落库时写，迁移 922）：没有为空 */
+  nameEn?: string;
+  unit?: string;
   /** 价目分类（管部门营业额、券的适用范围、会员折扣） */
   category: string;
   /** 出品口与小类（点单分类）；slotAssigned 为 false 是后台没设、按默认归的 */

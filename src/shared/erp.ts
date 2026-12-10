@@ -161,19 +161,19 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     // 洗涤厂用供应商档案
     requires: ['inventory'],
   },
-  // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md）：业务部门从原料货架（ERP 物料）建成本卡、当日一键出单、按日期回溯
+  // 成本卡系统（店主 2026-12-06；2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节）：各部门点原料出成本卡、当日一键出单、按日期回溯；
+  // 外联部填单换价（成本卡自己的原料表与采购价，不再用 ERP 物料）、看价格浮动。页面是整屏的（不套 ERP 侧栏），照样稿
   costCards: {
     label: '成本卡',
     group: '供应链',
-    description: '餐饮、娱乐、康美、每日用品四个板块从原料货架点物料、填用量出成本卡（单价用 ERP 移动平均成本）；当日勾选一键出单、导出；按日期回溯',
+    description: '餐饮、娱乐、康美、每日用品四个板块各自点原料、填用量出成本卡；当日勾选一键出单、导出、打印；按日期回溯，改价后自动重算；外联部填单换价、看价格浮动',
     path: '/erp/cost-cards',
     pages: ['/erp/cost-cards'],
     apis: ['/api/erp/cost-cards'],
-    // 供应链（维护物料档案）进来改参考价、看价格浮动（第二批）
-    perms: ['costcard.create', 'costcard.all', 'inventory.master'],
+    perms: ['costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily', 'costcard.price', 'costcard.all'],
     defaultEnabled: true,
-    // 原料货架就是库存的物料档案
-    requires: ['inventory'],
+    // 原料与采购价是成本卡自己的（2026-12-09 起），不依赖库存模块
+    requires: [],
   },
   approvals: {
     label: '审批中心',
@@ -474,6 +474,11 @@ export const ERP_OP_TYPES = [
   'cost_card',
   'cost_card_issue',
   'cost_card_void',
+  // 成本卡按店主样稿重做（迁移 883）：新增原料、改采购价、删除原料；转交记录
+  'cost_item',
+  'cost_item_price',
+  'cost_item_delete',
+  'cost_card_send',
   // 8.0.21 开票申请（前台、财务申请；动的是给客人开的发票）
   'invoice_request',
   // 8.0.21 网银流水导入
@@ -625,7 +630,11 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   linen_doc: '布草单据',
   cost_card: '建成本卡',
   cost_card_issue: '成本卡出单',
-  cost_card_void: '作废成本卡',
+  cost_card_void: '删除成本卡',
+  cost_item: '新增原料',
+  cost_item_price: '原料换价',
+  cost_item_delete: '删除原料',
+  cost_card_send: '成本卡转交',
   invoice_request: '开票申请',
   bank_import: '网银流水导入',
   payment_batch: '批量付款',

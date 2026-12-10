@@ -33,7 +33,7 @@ import { WorkbenchPage } from './features/workbench/WorkbenchPage';
 import { DeskLayout } from './features/frontdesk/desk';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { adminRoutes, erpBoardAdminRoutes } from './features/admin/AdminPage';
-import { homeIsEmenu } from './lib/landing';
+import { homeIsEmenu, homeIsRoomTerminal } from './lib/landing';
 import { useCan, useOptionalSession } from './lib/session';
 import { useErpAccess } from './features/erp/access';
 import { lazyPage } from './lib/lazyPage';
@@ -62,6 +62,8 @@ const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPag
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
+const RoomTerminalPage = lazyPage(() => import('./features/room-terminal/RoomTerminalPage').then((m) => m.RoomTerminalPage));
+const RoomTerminalAdminPage = lazyPage(() => import('./features/room-terminal/RoomTerminalAdminPage').then((m) => m.RoomTerminalAdminPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
 const BookingsPage = lazyPage(() => import('./features/bookings/BookingsPage').then((m) => m.BookingsPage));
@@ -286,6 +288,8 @@ function Home() {
   if (can('studio.edit') && !can('frontdesk.read')) return <Navigate to="/admin/studio" replace />;
   // 「点餐平板」账号（8.0.10）：只能打开点餐页，登录后直接进去
   if (homeIsEmenu(can)) return <Navigate to="/emenu" replace />;
+  // 「包房终端」账号（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，登录后直接进包房终端
+  if (homeIsRoomTerminal(can)) return <Navigate to="/room-terminal" replace />;
   // 他店查询（v0.7.23）：另一家店的同事只能查会员档阶
   if (can('member.lookup')) return <Navigate to="/crm/lookup" replace />;
   if (erp.landing) return <Navigate to={erp.landing} replace />;
@@ -450,10 +454,15 @@ const router = createBrowserRouter([
   { path: '/guide/screen', element: <Navigate to={SCREEN_PATHS.guide} replace /> },
   // 平板点餐页（8.0.10）：整页是设计师的电子菜单，没有门店系统的导航
   { path: '/emenu', element: <AuthGate shell="bare" />, children: [{ index: true, element: <EmenuPage /> }] },
+  // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板整页，没有门店系统的导航
+  { path: '/room-terminal', element: <AuthGate shell="bare" />, children: [{ index: true, element: <RoomTerminalPage /> }] },
   // UI 工作台的编辑器（8.1.1，docs/WORKBENCH_V811.md）：整屏的画布；后台「工作台」分区点进来
   { path: '/studio/:surface', element: <AuthGate shell="bare" />, children: [{ index: true, element: <StudioPage /> }] },
   // 手机界面（小程序、员工食堂）的预览（8.1.2）：按预览码画出当时的草稿，375 宽
   { path: '/studio-preview/:surface/:code', element: <AuthGate shell="bare" />, children: [{ index: true, element: <PhonePreviewPage /> }] },
+  // 成本卡系统（店主 2026-12-06；2026-12-09 按店主样稿重做，docs/COST_CARDS.md 第 10 节）：整屏的页面，照样稿的顶栏与页签，不套 ERP 侧栏；
+  // 能看到哪些页签按后台「账号权限」里的成本卡权限（各部门的板块、外联部的填单换价、管理者的全部）
+  { path: '/erp/cost-cards', element: <AuthGate shell="bare" />, children: [{ index: true, element: <CostCardsPage /> }] },
   // 系统门户页（店主 2026-11-24）：打开网址先到这里选板块（CRM、ERP、WCP、Design）；自己有顶栏，不套门店的侧栏。
   // 店主 2026-11-24（docs/BOARDS.md 第 8 节）：门户就是首页 /，CRM 搬到 /crm；原来的 /portal 跳过来
   { path: '/', element: <AuthGate shell="bare" />, children: [{ index: true, element: <PortalPage /> }] },
@@ -498,8 +507,8 @@ const router = createBrowserRouter([
           { path: 'assets', element: <AssetsPage /> },
           // 布草洗涤（8.0.20）
           { path: 'linen', element: <LinenPage /> },
-          // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md）：建单 / 当日汇总 / 历史三个页签
-          { path: 'cost-cards/:tab?', element: <CostCardsPage /> },
+          // 成本卡系统 2026-12-09 起是整屏的页面（照店主样稿，不套 ERP 侧栏），在下面单独一条；以前的页签地址转过去
+          { path: 'cost-cards/:tab', element: <Navigate to="/erp/cost-cards" replace /> },
           { path: 'petty', element: <PettyPage /> },
           { path: 'petty/accounts', element: <PettyAccountsPage /> },
           // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
@@ -639,6 +648,8 @@ const router = createBrowserRouter([
       { path: 'lookup', element: <LookupPage /> },
       // 技师管理（8.1.15）：技师名册、组别、班次、休假四个页签
       { path: 'technicians/:tab?', element: <TechnicianAdminPage /> },
+      // 包房终端的后台（店主 2026-12-09）：终端在不在线、钟房处理申请、响应呼叫、替终端恢复计时、绑定房间
+      { path: 'room-terminals', element: <RoomTerminalAdminPage /> },
       { path: 'password', element: <ChangePasswordPage /> },
       { path: 'dishes', element: <DishesPage /> },
       { path: '*', element: <Navigate to="/crm" replace /> },
