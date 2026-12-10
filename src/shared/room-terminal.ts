@@ -1,10 +1,17 @@
 // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：每间技师房一台平板（先按小米平板 6S Pro 12.4 横屏做，BT4），
 // 「包房终端」设备账号登录、绑一间房。技师到房核对上钟、加钟（确认后 5 秒内可撤销）、暂停计时、呼叫服务、看只读账单；
-// 换技师 / 换项目 / 换房 / 退钟 / 加项目提交给钟房确认（BT1）。终端上不显示提成（BT3），不收款、不改价。
+// 换技师 / 换项目 / 换房提交给钟房确认（BT1）；退钟、加项目店主 2026-12-10 定为从终端去掉、由钟房直接办（BT11）。
+// 终端上不显示提成（BT3），不收款、不改价。
 
-/** 提交给钟房的申请 */
+/** 申请的全部种类：库里与列表认这几种（退钟、加项目是 2026-12-10 以前终端提交的，旧申请照常显示、照常能办） */
 export const TERMINAL_REQUEST_KINDS = ['transfer', 'change_item', 'move_room', 'void', 'add_item'] as const;
 export type TerminalRequestKind = (typeof TERMINAL_REQUEST_KINDS)[number];
+/** 终端现在能提交的（BT1、BT11）：退钟、加项目由钟房直接办，终端不再提交 */
+export const TERMINAL_SUBMIT_KINDS = ['transfer', 'change_item', 'move_room'] as const satisfies readonly TerminalRequestKind[];
+export type TerminalSubmitKind = (typeof TERMINAL_SUBMIT_KINDS)[number];
+export function isTerminalSubmitKind(k: string): k is TerminalSubmitKind {
+  return (TERMINAL_SUBMIT_KINDS as readonly string[]).includes(k);
+}
 export const TERMINAL_REQUEST_LABELS: Record<TerminalRequestKind, string> = {
   transfer: '换技师',
   change_item: '换项目',
@@ -13,12 +20,10 @@ export const TERMINAL_REQUEST_LABELS: Record<TerminalRequestKind, string> = {
   add_item: '加项目',
 };
 /** 每种申请的常用原因（终端上点一下填进去，也可以自己写） */
-export const TERMINAL_REQUEST_REASONS: Record<TerminalRequestKind, readonly string[]> = {
+export const TERMINAL_REQUEST_REASONS: Record<TerminalSubmitKind, readonly string[]> = {
   transfer: ['客人要求换技师', '手法不合适', '技师身体不适'],
   change_item: ['客人想换项目', '项目不适合客人'],
   move_room: ['房间设施问题', '客人要求换房', '温度不合适'],
-  void: ['客人不满意', '客人临时有事', '客人身体不适'],
-  add_item: ['客人想再加一个项目'],
 };
 export const TERMINAL_REQUEST_STATUSES = ['pending', 'done', 'rejected', 'cancelled'] as const;
 export type TerminalRequestStatus = (typeof TERMINAL_REQUEST_STATUSES)[number];
