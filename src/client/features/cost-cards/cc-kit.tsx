@@ -1,5 +1,5 @@
 // 成本卡系统（店主 2026-12-09 的样稿，docs/COST_CARDS.md 第 10 节）的页面小部件：图标、弹窗、提示条、时间与金额的写法、
-// 导出表格、打印、转交。样式都在 cost-cards.css（限定在 .cc-app 下），照样稿原样；弹窗与表格是样稿自己的（不用公共的 Dialog / DataTable）。
+// 导出表格、打印、把出单发给财务。样式都在 cost-cards.css（限定在 .cc-app 下），照样稿原样；弹窗与表格是样稿自己的（不用公共的 Dialog / DataTable）。
 
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { describeDate } from '@shared/labels';
@@ -14,6 +14,7 @@ const ICONS = {
   minus: <path d="M5 12h14" />,
   close: <path d="M6 6l12 12M18 6 6 18" />,
   check: <path d="m4 12.5 5.5 5.5L20 6" />,
+  bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />,
   trash: <path d="M4 7h16M9 7V4.5h6V7M6.5 7l.9 13h9.2l.9-13" />,
   edit: (
     <>
@@ -559,17 +560,6 @@ export function exportCardCsv(card: CostCard, fmt: CcFmt) {
 export type SendChannel = 'mail' | 'wx';
 export const CHANNEL_LABELS: Record<SendChannel, string> = { mail: '邮箱', wx: '微信' };
 
-/** 一张成本卡写成一段文字（邮件正文、微信粘贴） */
-export function cardText(card: CostCard, fmt: CcFmt): { subject: string; body: string } {
-  const lines = card.lines.map((l, i) => `${i + 1}. ${l.name} ${lineQty(l)} ${yuan(l.subCents)}`);
-  return {
-    subject: `成本卡｜${card.name}`,
-    body: [`成本卡｜${card.name}`, `板块：${COST_BOARD_LABELS[card.board]} ｜ 经办人：${card.createdBy} ｜ 建单：${fmt.full(card.createdAt)}`, ...lines, `成本合计：${yuan(card.totalCents)}`].join(
-      '\n',
-    ),
-  };
-}
-
 /** 复制一段文字：先用剪贴板接口，不行（局域网 http 打开时没有）再用旧办法 */
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -612,7 +602,7 @@ export async function deliver(channel: SendChannel, recipient: string, text: { s
   return copyText(text.body);
 }
 
-/** 样稿的「转交」块：收件人、发送到邮箱、转发到微信 */
+/** 样稿的「转交」块：收件人、发送到邮箱、转发到微信（第三次开发起只剩当日出单「把出单发给财务」用） */
 export function SendBlock({
   title,
   hint,
@@ -634,28 +624,7 @@ export function SendBlock({
         {title}
       </h4>
       <p className="hint">{hint}</p>
-      <SendButtons to={to} setTo={setTo} busy={busy} onSend={onSend} />
-    </div>
-  );
-}
-
-/** 收件人与两个发送按钮（转交块与「转交成本卡」弹窗共用） */
-export function SendButtons({
-  to,
-  setTo,
-  busy,
-  onSend,
-  first,
-}: {
-  to: string;
-  setTo: (v: string) => void;
-  busy: SendChannel | null;
-  onSend: (channel: SendChannel, recipient: string) => void;
-  first?: boolean;
-}) {
-  return (
-    <>
-      <div className={cn('send-row', first && 'cc-first')}>
+      <div className="send-row">
         <label htmlFor="cc-send-to">收件人</label>
         <input id="cc-send-to" value={to} maxLength={40} placeholder="姓名或邮箱" onChange={(e) => setTo(e.target.value)} data-testid="cc-send-to" />
       </div>
@@ -672,7 +641,7 @@ export function SendButtons({
           </button>
         ))}
       </div>
-    </>
+    </div>
   );
 }
 

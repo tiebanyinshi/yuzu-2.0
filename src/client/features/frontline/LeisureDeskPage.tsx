@@ -146,13 +146,13 @@ export function LeisureDeskPage() {
   const board = boardQ.data ?? null;
   const types = useMemo(() => {
     if (!board) return [];
-    const list = board.leisureTypes?.length ? board.leisureTypes : board.businessTypes;
-    return list.filter((t) => board.spaces.some((s) => s.businessType === t));
+    // 店主 2026-12-10：台位只列后台选进台位的业态（PS5、台球、乒乓球……一键建时自动加上）；没设的不拿派对房、轰趴房顶——那些是房间，在「房间」那一页
+    return (board.leisureTypes ?? []).filter((t) => board.spaces.some((s) => s.businessType === t));
   }, [board]);
   const all = useMemo(() => (board?.spaces ?? []).filter((s) => types.includes(s.businessType)), [board, types]);
   const roomOf = useMemo(() => {
     const m = new Map<number, RoomCard>();
-    for (const r of rcQ.data?.rooms ?? []) if (r.spaceId !== null) m.set(r.spaceId, r);
+    for (const r of [...(rcQ.data?.tables ?? []), ...(rcQ.data?.rooms ?? [])]) if (r.spaceId !== null && !m.has(r.spaceId)) m.set(r.spaceId, r);
     return m;
   }, [rcQ.data]);
   const [type, setType] = useState('');
@@ -724,36 +724,39 @@ export function LeisureDeskPage() {
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：类别页签、计费说明、台位卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="leisure-main">
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
-            <div role="tablist" aria-label="娱乐类别" className="flex flex-wrap gap-1" data-testid="leisure-tabs">
-              {types.map((t) => {
-                const list = all.filter((s) => s.businessType === t);
-                return (
-                  <button
-                    key={t}
-                    type="button"
-                    role="tab"
-                    aria-selected={t === current}
-                    onClick={() => {
-                      setType(t);
-                      setSelId(null);
-                    }}
-                    className={cn('tap relative h-9 rounded-full px-3.5 text-[14px] font-semibold', t === current ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-3')}
-                  >
-                    {t}{' '}
-                    <span className="num ml-1 opacity-80">
-                      {list.filter((s) => s.usage).length}/{list.length}
-                    </span>
-                  </button>
-                );
-              })}
+          {/* 一个台位都没有时不出空的页签行 */}
+          {types.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+              <div role="tablist" aria-label="娱乐类别" className="flex flex-wrap gap-1" data-testid="leisure-tabs">
+                {types.map((t) => {
+                  const list = all.filter((s) => s.businessType === t);
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      role="tab"
+                      aria-selected={t === current}
+                      onClick={() => {
+                        setType(t);
+                        setSelId(null);
+                      }}
+                      className={cn('tap relative h-9 rounded-full px-3.5 text-[14px] font-semibold', t === current ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-3')}
+                    >
+                      {t}{' '}
+                      <span className="num ml-1 opacity-80">
+                        {list.filter((s) => s.usage).length}/{list.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {types.length > 1 && (
+                <span className="text-[12px] text-ink-3">
+                  <Kbd>Tab</Kbd> 换一类
+                </span>
+              )}
             </div>
-            {types.length > 1 && (
-              <span className="text-[12px] text-ink-3">
-                <Kbd>Tab</Kbd> 换一类
-              </span>
-            )}
-          </div>
+          )}
           {spaces.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1.5 text-[12.5px] text-ink-2" data-testid="leisure-info">
               {spaces[0]!.pricing ? (

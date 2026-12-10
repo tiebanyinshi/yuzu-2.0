@@ -187,10 +187,10 @@ describe('餐饮页签的登记', () => {
       // 8.3.20 换成新版：照新版的规矩点单也能看（需求方 12-01）
       ['limits', ['dining.kitchen', 'dining.order']],
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
-      ['dishes', DINING_TABS.find((t) => t.key === 'dishes')!.perms.slice(0, 3)],
+      // 菜单配置第 1 批（店主 2026-12-10，docs/MENU_CONFIG.md）：「菜品管理」搬到后台「餐饮 → 菜品管理」，前台不再有这个页签
     ]);
     // 新版的：餐厅入口、沽清（8.3.20）、点单、厨房出品（8.3.24）、桌台（8.3.25），上菜、吧台（生来就是新版）；
-    // 餐饮页自己画的只剩取餐叫号（D1 不动）、台账、菜品管理
+    // 餐饮页自己画的只剩取餐叫号（D1 不动）、台账（菜品管理 12-10 搬去后台）
     expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['order', 'entry', 'tables', 'serve', 'kitchen', 'bar', 'limits']);
     expect(diningTabPath('tables')).toBe('/crm/dining/tables');
   });

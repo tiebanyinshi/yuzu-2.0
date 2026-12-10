@@ -67,11 +67,11 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
   },
   // 信息管理（店主 2026-12-09《ERP 供应链模块优化》需求 4，docs/ERP_SUPPLY_1209.md 第 5 节）：物料、供应商、部门档案与用料扣料
   // 原来在「库存」的「档案」「用料与扣料」两个页签里，采购商城还有一份供应商档案；现在收成一个模块。接口照旧是库存与商城的，
-  // 跟着那两个模块拦，这里不另列接口
+  // 跟着那两个模块拦，这里不另列接口。店主 2026-12-10 又把采购商城的「SKU 维护」收进来（第 13 节），开着采购商城时才有
   info: {
     label: '信息管理',
     group: '供应链',
-    description: '物料档案、供应商档案、部门档案、用料与扣料（菜品与项目扣哪些物料）；档案停用而不删除，历史单据始终可追溯',
+    description: '物料档案、供应商档案、商城 SKU 维护、部门档案、用料与扣料（菜品与项目扣哪些物料）；档案停用而不删除，历史单据始终可追溯',
     path: '/erp/info',
     pages: ['/erp/info'],
     apis: [],
@@ -354,7 +354,7 @@ export const ERP_NAV_GROUPS: readonly { key: string; title: string; modules: rea
   { key: 'moved', title: '已挪到后台', modules: ['revenue', 'canteen', 'patrol'] },
 ];
 
-/** 信息管理的地址（2026-12-09 需求 4）：页签写进地址，/erp/info 是物料档案，/erp/info/suppliers、departments、usage */
+/** 信息管理的地址（2026-12-09 需求 4）：页签写进地址，/erp/info 是物料档案，/erp/info/suppliers、skus、departments、usage */
 export const INFO_PATH = '/erp/info';
 
 /**
@@ -363,6 +363,8 @@ export const INFO_PATH = '/erp/info';
  */
 export const MATERIAL_ARCHIVE_PATH = INFO_PATH;
 export const SUPPLIER_ARCHIVE_PATH = `${INFO_PATH}/suppliers`;
+/** 采购商城的 SKU 维护（上架、改价审核）：店主 2026-12-10 收进信息管理（docs/ERP_SUPPLY_1209.md 第 13 节），旧地址 /erp/shop/skus 跳过来 */
+export const SKU_ADMIN_PATH = `${INFO_PATH}/skus`;
 
 /** 「ERP 设置」的地址（8.0.18）：各模块的规则收在这一页的页签里（「模块开关」页签 2026-12-09 移除） */
 export const ERP_SETTINGS_PATH = '/erp/settings';
@@ -505,6 +507,9 @@ export const ERP_OP_TYPES = [
   'cost_item_price',
   'cost_item_delete',
   'cost_card_send',
+  // 成本卡第三次开发（迁移 886）：修改卡（原卡作废、改好的接替）、移除快捷成本卡
+  'cost_card_revise',
+  'cost_card_quick',
   // 8.0.21 开票申请（前台、财务申请；动的是给客人开的发票）
   'invoice_request',
   // 8.0.21 网银流水导入
@@ -661,6 +666,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   cost_item_price: '原料换价',
   cost_item_delete: '删除原料',
   cost_card_send: '成本卡转交',
+  cost_card_revise: '修改成本卡',
+  cost_card_quick: '移除快捷成本卡',
   invoice_request: '开票申请',
   bank_import: '网银流水导入',
   payment_batch: '批量付款',

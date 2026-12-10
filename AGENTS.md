@@ -1,6 +1,6 @@
 # AGENTS.md · 协作约定（开发 AI 与独立验收 AI 共用）
 
-柚子 yuzu 由多个 AI 协作，分工以 `docs/ROADMAP.md` 第 7 节为准：Claude 主线开发会话（主线 PR 在 CI 与 Codex 审查都没有问题后自己合并）、小程序线 Gemini（另读 [`GEMINI.md`](GEMINI.md)）、员工小程序线、前端线、Claude 测试会话（独立演示库预检、自动化回归、演示数据）、Codex（部署、巡检、真机验收），店主做经营决策。各条线的目录、PR、报告格式、合并顺序与评论约定见 [`docs/COLLAB.md`](docs/COLLAB.md)。本文件只写所有环境通用的约定；本机路径、端口、账号密码放在各自的本地配置里，不进仓库。
+柚子 yuzu 由多个 AI 协作，分工以 `docs/ROADMAP.md` 第 7 节为准：Claude 主线开发会话（主线 PR 在 CI 全绿后自己合并；审查 2026-12-10 起暂停，见「Review guidelines」）、小程序线 Gemini（另读 [`GEMINI.md`](GEMINI.md)）、员工小程序线、前端线、Claude 测试会话（独立演示库预检、自动化回归、演示数据）、Codex（部署、巡检、真机验收），店主做经营决策。各条线的目录、PR、报告格式、合并顺序与评论约定见 [`docs/COLLAB.md`](docs/COLLAB.md)。本文件只写所有环境通用的约定；本机路径、端口、账号密码放在各自的本地配置里，不进仓库。
 
 ## 阶段与门禁
 
@@ -29,11 +29,11 @@
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
 - 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
-- 需求、里程碑、分工、迁移号登记 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
+- 需求、里程碑、分工 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；迁移号先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号，再在第 7 节补一行；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 发版记录（每个 PR 一份，合并前写进自己的 PR）、合并以后的飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)
-- 多个会话同时开发：会话收尾、合并列车方案、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
+- 多个会话同时开发：会话收尾、合并列车（上车 / 下车 / 直接合并）、变更记录碎片 `changelog.d/`、登记不抢同一个文件 → [`docs/COLLAB.md`](docs/COLLAB.md) 第 5 节、[`docs/MERGE_FLOW.md`](docs/MERGE_FLOW.md)
 - 三台目标设备、界面与动效 → [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md)；界面手艺（2026-12-04 吸收 5 套 UI skill，前台三栏的屏幕适配）→ [`docs/UI_CRAFT.md`](docs/UI_CRAFT.md)，Claude 用 `yuzu-ui` skill
 - 工程治理：基线、巡检、三期方案 → [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)
 
@@ -70,7 +70,7 @@
 - 事务里不等外部调用、不做长时间的计算（8.1.3）：应用的数据库连接设了 `idle_in_transaction_session_timeout` 2 分钟，事务开着不动超过 2 分钟由数据库断开（放掉行锁，那一笔照旧「结果待确认」）；对外调用照旧在事务外。事务里的查询都要 `await`（`npm run check:code` 查）。
 - 写操作带操作编号（幂等键），服务端行锁 + 数据库约束兜底；**按固定顺序加锁**：每个模块的顺序在 [`docs/LOCKING.md`](docs/LOCKING.md)，写事务前先读总则和自己模块那一节，新的写入路径把顺序加进去。收款（充值、结账、反结账、退款单、退储值，以及客房的收退押金、退房）在锁业务行之前先对经办人未交班的班次加共享锁；收款开始时所在的班次在入账前已交班则整笔拒绝（`SHIFT_CLOSED`）。
 - 页面超时、断网或写请求遇到服务器出错（5xx，事务可能已经提交；v0.7.23 起前端统一按结果不确定处理）后进入「结果待确认」：提交前本机保存原编号与原请求并读回核对，**保存不了就不发请求**；只读查回查不到**不能**断定没生效，只能原样重提，或经服务端确认作废后再重新填写。原样重提被明确拒绝时同样不能断定之前那次请求不会生效，先作废原编号再下结论。作废登记绑定原业务类型，按该类型检查权限，只拦同类型的原请求。
-- 迁移只增不改：已发布到任何环境的迁移文件不修改，新变化写新的迁移。新迁移号先在 `docs/ROADMAP.md` 第 7 节登记再使用，避免两个开发会话撞号。给「确认作废」`op_fences`、操作编号 `idempotency_keys` 的类型约束加业务类型时，在当时的约束上追加（读出原表达式再 `OR` 上新类型，写法见 `162_customer_workbench.sql`），不照着某一份旧名单重建：几个分支的迁移在一个库里谁先跑不一定，固定名单会把别的迁移加的类型覆盖掉，那一类的「确认作废」就写不进去；`tests/op-fences-constraint.test.ts` 在迁移都跑完的库上逐个核对代码里登记的类型。
+- 迁移只增不改：已发布到任何环境的迁移文件不修改，新变化写新的迁移。新迁移号先在 Issue「迁移号登记」（#384）评论占号（评论一发所有会话马上看得到，店主 2026-12-10），再在 `docs/ROADMAP.md` 第 7 节补一行，然后才用，避免两个开发会话撞号。给「确认作废」`op_fences`、操作编号 `idempotency_keys` 的类型约束加业务类型时，在当时的约束上追加（读出原表达式再 `OR` 上新类型，写法见 `162_customer_workbench.sql`），不照着某一份旧名单重建：几个分支的迁移在一个库里谁先跑不一定，固定名单会把别的迁移加的类型覆盖掉，那一类的「确认作废」就写不进去；`tests/op-fences-constraint.test.ts` 在迁移都跑完的库上逐个核对代码里登记的类型。
 - 库结构（`docs/DB_REVIEW_V8147.md`）：新表写 `COMMENT ON TABLE`（金额列注明单位），新外键同时建索引，外键、CHECK 先 `NOT VALID` 再 `VALIDATE`，改完表重新生成 `docs/DATA_DICTIONARY.md`。新端口用 `lib/http-kit.ts`，定时任务用 `lib/throttle.ts` 的 `every`（`docs/BACKEND_REVIEW_V8148.md`）。
 - 会员钱包（`members` / `recharges` / `consumptions` / `reversals` / `ledger_entries`）是唯一的储值账本，其他模块需要扣储值时在同一事务内调用钱包记账，不另建余额。
 - 经营规则未定时内置模拟默认值并标「待确认」，记录在 `docs/PENDING_DECISIONS.md`。
@@ -80,6 +80,7 @@
 
 Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03）。档位、名额、提交前验证、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
 
+- **审查暂停（店主 2026-12-10：审查额度用完，另行通知前按此执行）**：所有线都不申请 Codex / Antigravity 审查（不发 `@codex review`、`@agy review`），也不等审查结果；合并只看 CI——最后一个提交上非草稿的「CI 结论」全绿就合并，高风险目录的改动也一样（PR 上本来就是全量）。合并前已经报出来的 P0/P1 照旧先修或写明理由；PR 说明的「测试」一节写一句「审查暂停，未审」，不写通过。下面几条与别处写的「审查没有未决项」「名额」「复审」「独立审查」等恢复后再用；恢复时删掉这一条，并把 `scripts/review-budget.mjs` 的 `REVIEW_PAUSE` 改回 `null`。
 - 每个 PR 的 Codex 审查（含开 PR 时那一次）按档位最多 1 / 2 / 3 轮（快审 / 标准 / 深审），**硬上限 3**；新提交、转草稿、重开都不清零。PR 上的「审查名额」评论写明档位与剩余；复审由作者照它申请，用完不再申请。
 - 先看这次改动命中的可靠性清单（PR 上「审查名额」评论的后半段；自己算：`node scripts/reliability.mjs --base <基线> --head <SHA>`），优先核对这几条；报不报照旧只看够不够 P0/P1。
 - 只报 P0/P1：账错、串单、越权、数据丢失、重复扣款、违反本文件红线与开发约定（引原文）、编译或类型错误、必错的逻辑。每条写文件与行号、类别、同类还可能在哪。不报风格、lint 能查的、主观建议、没改到的行。
@@ -90,7 +91,7 @@ Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03
 细则（每条线能改哪些目录、报告第一行、发错 PR 怎么转、合并顺序、版本标签补打）在 [`docs/COLLAB.md`](docs/COLLAB.md)；这里是每次都要守的：
 
 - Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*`，Codex 本机实测复现的小缺陷修复只在 `codex/bugfix/*`；AI 不打标签。业务代码只由开发会话改，按线归目录（`bug修复线` 例外，范围、避冲突与并发上限见 `docs/COLLAB.md` 第 4 节，不改版本号、不碰资金/迁移）；测试会话只改测试、演示数据与测试文档。每个开发会话同时只开一个 PR，标题以【主线】/【小程序线】等开头、带同名标签；`bug修复线` 同时最多 2 个开放 PR。
-- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），用合并提交合进 `main`；落后 `main` 的先合 `main`。`main` 的全量 CI 没过时先修 `main`，别的 PR 先不合并。`bug修复线` PR 由 Codex 自己在 CI 与审查均无未决项后用合并提交合进 `main` 并跟进 `main` 全量 CI（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并。
+- **主线 PR 由主线开发会话自己合并（店主 2026-11-18）**：最后一个提交（完整 SHA）上 CI 全部通过、Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」）、最近一次安全审查没有未决项（有的等店主定），交给**合并列车**带进 `main`（**审查暂停期间只看 CI**，见「Review guidelines」第一条）：`node scripts/merge-pr.mjs <PR 号>` 给 PR 加「上车」标签，列车在最新 `main` 上替这一班 PR 合好、跑一次全量、通过了才到站并打版本标签（店主 2026-12-10，`docs/MERGE_FLOW.md` 第 3.2 节）。**落后 `main` 不用再合 `main`**（列车留言说有冲突时才合）；上车以后不再推提交；到站或被请下车都看 PR 上的留言。改到 `.github/workflows/` 的 PR 与列车停用时 `--direct` 直接合并（不落后 `main` 才合）。`main` 的全量过不了时先修 `main`（修它的 PR 加「插队」），别的 PR 先不上车。`bug修复线` PR 由 Codex 在 CI 与审查均无未决项后自己上车（不代合他线、不直推 `main`，见 `docs/COLLAB.md` 第 4 节）；小程序线的 PR 由店主合并（加「上车」标签，或照旧点合并）。
 - **需求做完就收尾（店主 2026-12-10）**：会话交代的需求全部合进 `main` 以后，不再重开分支、不建新的草稿 PR；确认 PR 已关、分支已删，做完收尾清单（飞书合并记录、留下的事开 Issue、自己弄红的 `main` 先修好），归档自己的会话（`docs/COLLAB.md` 第 5 节）。开发中：草稿 PR 只跑「草稿快检」（静态检查 + 核心回归），做完后先改成待审（`Ready for review`）自动跑完整 CI 与 Codex 审查，**合并前必须确认非草稿的 CI 结论（「按改动挑选」或「全量」）全绿**（店主 2026-12-06）。发版记录写进自己的 PR、合并前写完（`docs/releases/README.md`，不另开 PR），合并后在飞书「主线合并记录」追加一条。
 - **版本号合并后自动递增（店主 2026-12-06）**：日常 PR **不再**手动改 `package.json` 与 `package-lock.json` 的版本号（避免多分支撞号顺延重跑 CI）；`main` 全量 CI 通过后由 `.github/workflows/release-tag.yml` 自动递增末位版本号并原子打 `vX.Y.Z` 标签（纯文档/发版记录/小程序包/纯测试与 CI 不递增；升大/中版本如 `8.4.0` 时才在 PR 内 `npm version`）。部署只用 `main` 上的版本标签或完整 SHA（`./scripts/update.sh <标签或 SHA>`），不部署开发分支或未合并的 PR。
 - 提交信息写清阶段与内容，不写具体模型版本号。评论开头写身份（【主线·开发】【主线·测试】【小程序线·开发】【小程序线·测试】），验收 / 复审评论写明测试 SHA、验证范围与环境、未测项（环境缺失记「受阻未测」，不记通过）、问题清单（P1 / P2，附复现步骤与位置）；账错、串单、越权、数据丢失、重复扣款或破坏旧模块自检为阻断项。

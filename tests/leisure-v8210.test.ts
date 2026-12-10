@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LeisurePlan, LeisureSetupResult } from '../src/shared/leisure';
 import type { PriceCatalogOverview } from '../src/shared/price-catalog';
+import type { RoomCard, RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import { blockUsageFee, usageEstimate, type UsageBoard, type UsageDetail, type UsageRules } from '../src/shared/usages';
 import type { Deps, OpContext } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
@@ -115,6 +116,23 @@ describe('按价目表一键建', () => {
     expect(board.leisureTypes).toEqual(['网吧', '桌球']);
     expect(board.spaces.filter((s) => s.businessType === '网吧')).toHaveLength(20);
     expect(board.spaces.find((s) => s.code === 'NB01')!.pricing).toMatchObject({ hourPrice: 3900, extraPrice: 1990 });
+  });
+});
+
+describe('台位不是房间（店主 2026-12-10）', () => {
+  it('房态接口把台位单独列在 tables：不进 rooms、房型页签与总数；后台不提醒「还没归到房型」、给出台位的业态', async () => {
+    const rc = (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
+    const isTable = (r: RoomCard) => r.businessType === '网吧' || r.businessType === '桌球';
+    expect(rc.rooms.filter(isTable)).toEqual([]);
+    expect(rc.tables).toHaveLength(22);
+    expect(rc.tables.every(isTable)).toBe(true);
+    expect(rc.tables.find((r) => r.code === 'NB01')).toMatchObject({ kind: 'party', status: 'free', usagePriced: true });
+    expect(rc.total.total).toBe(rc.rooms.length);
+    expect(rc.categories.reduce((n, c) => n + c.counts.total, 0)).toBeLessThanOrEqual(rc.rooms.length);
+    const admin = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin;
+    expect(admin.tableTypes).toEqual(['网吧', '桌球']);
+    expect(admin.unmapped).not.toContain('网吧');
+    expect(admin.unmapped).not.toContain('桌球');
   });
 });
 

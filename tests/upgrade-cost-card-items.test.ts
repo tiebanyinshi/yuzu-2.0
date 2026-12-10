@@ -5,7 +5,10 @@
 //     原来「去掉」了建卡的，四个板块都去掉（宁少不多）；
 //   · 「操作编号」与「确认作废」的类型约束在当时的表达式上追加三个新类型，884 校验过。
 // 拦的是：升级后有人多了别的部门的成本卡权限、去掉了建卡的人反而能建；约束按旧名单重建把别的迁移加的类型丢了。
+// 回滚 883（验收 P1 cost-883-down-restores-revoked-all-board）：「成本卡：全部」只给 883 当时确实去掉了的岗位加回，
+//   升级前店主自己去掉了的不加回（原来无条件加回，回滚一次餐饮部、出品部负责人就多了四个板块的权限）。
 
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
@@ -28,6 +31,20 @@ const constraint = async (table: string) => {
   return r!;
 };
 const BOARDS = ['costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily'];
+/** 回滚脚本（先回滚后面的成本卡迁移）；自己写了 BEGIN / COMMIT 的在单独的一条连接上执行（连接池上执行 postgres.js 不让） */
+async function rollback(file: string) {
+  const text = await readFile(new URL(`../docs/rollback/${file}`, import.meta.url), 'utf8');
+  const conn = await sql.reserve();
+  try {
+    await conn.unsafe(text);
+  } catch (e) {
+    await conn.unsafe('ROLLBACK');
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+const allOf = async () => (await sql<{ positionKey: string }[]>`SELECT position_key FROM position_suggestions WHERE permission = 'costcard.all' ORDER BY position_key`).map((r) => r.positionKey);
 
 describe('迁移 883 / 884 · 成本卡权限按板块', () => {
   it('建议权限、岗位权限、角色权限、个人微调按部门换板块；去掉了的四个都去掉；约束追加新类型', async () => {
@@ -116,5 +133,38 @@ describe('迁移 883 / 884 · 成本卡权限按板块', () => {
       for (const k of ['cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send']) expect(after.def).toContain(`'${k}'`);
       expect(after.validated).toBe(true);
     }
+  });
+
+  it('回滚 883：「成本卡：全部」只加回 883 去掉的，升级前店主自己去掉了的不加回；再升级照样去掉', async () => {
+    await schemaBefore(sql, FILE);
+    // 升级前店主在「分部门岗位职权配置」里去掉了出品部负责人的「成本卡：全部」
+    await sql`DELETE FROM position_suggestions WHERE position_key = 'kitchen.lead' AND permission = 'costcard.all'`;
+    expect(await allOf()).toEqual(['dining.lead', 'gmo']);
+
+    expect(await migrate(sql)).toEqual(migrationsFrom(FILE));
+    expect(await allOf()).toEqual(['gmo']);
+
+    const [log0] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM position_config_log`;
+    for (const f of [
+      '887_cost_card_quick_validate.down.sql',
+      '886_cost_card_quick.down.sql',
+      '885_cost_card_daily_board.down.sql',
+      '884_cost_card_items_validate.down.sql',
+      '883_cost_card_items.down.sql',
+    ])
+      await rollback(f);
+    expect(await allOf()).toEqual(['dining.lead', 'gmo']);
+    // 加回的记一条配置日志
+    const back = (
+      await sql<{ positionKey: string; detail: { added: string[]; note?: string } }[]>`
+      SELECT position_key, detail FROM position_config_log ORDER BY id OFFSET ${log0!.n}`
+    ).filter((l) => l.detail.added.includes('costcard.all'));
+    expect(back.map((l) => l.positionKey)).toEqual(['dining.lead']);
+    expect(back[0]!.detail.note).toContain('回滚迁移 883');
+    expect(await sql`SELECT 1 FROM schema_migrations WHERE version = ${FILE}`).toHaveLength(0);
+
+    // 再升级回来：照样只去掉餐饮部负责人的（出品部负责人本来就没有）
+    expect(await migrate(sql)).toEqual([FILE, '884_cost_card_items_validate.sql', '885_cost_card_daily_board.sql', '886_cost_card_quick.sql', '887_cost_card_quick_validate.sql']);
+    expect(await allOf()).toEqual(['gmo']);
   });
 });

@@ -240,8 +240,8 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
       await expect(dialog).toHaveCount(0);
       await expect(page.getByText(`「${dish}」本店价已保存`)).toBeVisible();
       await expectFits(page);
-      // 改价记录：按门店筛
-      await page.goto('/crm/dining/dishes');
+      // 改价记录：按门店筛（菜品管理 12-10 起在后台「餐饮 → 菜品管理」）
+      await page.goto('/admin/dining/dishes');
       await page.getByTestId('dishes-history').click();
       await page.getByTestId('price-history-store').selectOption(String(store.id));
       const history = page.getByTestId('dish-price-history');

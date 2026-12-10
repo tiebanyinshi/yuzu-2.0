@@ -415,6 +415,10 @@ export type AuditAction =
   | 'cost_item'
   | 'cost_item_price'
   | 'cost_item_delete'
+  // 成本卡第三次开发（迁移 886）：修改卡、设 / 移除快捷成本卡
+  | 'cost_card_revise'
+  | 'cost_card_quick'
+  | 'cost_card_quick_remove'
   | 'material_ref_price'
   | 'linen_doc_void'
   // 8.0.21 自定义字段（docs/FINANCE_V8021.md 第 1 节）

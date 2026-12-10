@@ -10,18 +10,20 @@ import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Badge, Button, Card, Notice, Skeleton } from '../../components/ui';
-import { useInfoArchives } from './useInfoArchives';
+import { skuAdminPath, useInfoArchives } from './useInfoArchives';
 
 const BASE = '/erp/shop';
 
-// 物料、供应商档案的链接：进得去信息管理的去那里，进不去的走商城的旧地址（./useInfoArchives）
+// 物料、供应商档案与 SKU 维护的链接：进得去信息管理的去那里，进不去的走商城的旧地址（./useInfoArchives）
 const archiveLinks = (canInfo: boolean) => ({
   materials: canInfo ? MATERIAL_ARCHIVE_PATH : `${BASE}/materials`,
   suppliers: canInfo ? `${SUPPLIER_ARCHIVE_PATH}?view=shop` : `${BASE}/suppliers`,
+  skus: skuAdminPath(canInfo),
 });
 
 const flowSteps = (
   materialsTo: string,
+  skusTo: string,
 ): {
   key: string;
   title: string;
@@ -30,7 +32,7 @@ const flowSteps = (
   icon: ReactNode;
 }[] => [
   { key: 'materials', title: '集团物料', sub: '统一编码与单位', to: materialsTo, icon: <Package className="size-4" /> },
-  { key: 'skus', title: '多供应商 SKU 报价', sub: '含税价 / 运费 / 有效期', to: `${BASE}/skus`, icon: <Tag className="size-4" /> },
+  { key: 'skus', title: '多供应商 SKU 报价', sub: '含税价 / 运费 / 有效期', to: skusTo, icon: <Tag className="size-4" /> },
   { key: 'cart', title: '采购清单', sub: '比价选供应商并加清单', to: `${BASE}/cart`, icon: <ShoppingCart className="size-4" /> },
   { key: 'requests', title: '采购需求单', sub: '部门发起与需求池汇总', to: `${BASE}/pool`, icon: <ClipboardCheck className="size-4" /> },
   { key: 'erp', title: 'ERP 审批', sub: '主管确认 · 核库 · 采购审', to: '/erp/requests', icon: <CheckCircle2 className="size-4" /> },
@@ -39,7 +41,7 @@ const flowSteps = (
 
 export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
   const links = archiveLinks(useInfoArchives());
-  const steps = flowSteps(links.materials);
+  const steps = flowSteps(links.materials, links.skus);
   const q = useQuery({
     queryKey: ['shop', 'overview'],
     queryFn: () => api.get<ShopOverview>('/api/erp/shop/overview'),
@@ -99,7 +101,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
       value: d.counts.activeSkus,
       sub: `全部 ${d.counts.totalSkus} 条报价`,
       delta: `近 7 日 +${d.recent.skusWeek}`,
-      to: `${BASE}/skus`,
+      to: links.skus,
       icon: <Tag className="size-4 text-pine" />,
     },
     {
@@ -108,7 +110,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
       value: d.counts.totalTodos,
       sub: `SKU ${d.todos.pendingSkus} · 改价 ${d.todos.pendingSkuChanges} · 准入 ${d.todos.pendingSuppliers}`,
       delta: `近 7 日新需求 ${d.recent.requestsWeek} 单`,
-      to: d.todos.pendingSkus + d.todos.pendingSkuChanges > 0 ? `${BASE}/skus` : links.suppliers,
+      to: d.todos.pendingSkus + d.todos.pendingSkuChanges > 0 ? links.skus : links.suppliers,
       icon: <Bell className={cn('size-4', d.counts.totalTodos > 0 ? 'text-clay' : 'text-pine')} />,
       accent: d.counts.totalTodos > 0,
     },
@@ -122,7 +124,7 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
             <span>
               1. 确认物料档案（当前 {d.counts.materials}） → 2. 完成供应商准入（当前已准入 {d.counts.admittedSuppliers}） → 3. 维护并审核上架 SKU（当前在架 {d.counts.activeSkus}）
             </span>
-            <Link to={`${BASE}/skus`}>
+            <Link to={links.skus}>
               <Button size="sm" variant="primary">
                 去维护 SKU →
               </Button>
@@ -166,14 +168,14 @@ export function ShopOverviewPage({ catalog }: { catalog: ShopCatalog }) {
           <Badge tone={d.counts.totalTodos > 0 ? 'ember' : 'pine'}>{d.counts.totalTodos > 0 ? `共 ${d.counts.totalTodos} 项待处理` : '当前已清空'}</Badge>
         </div>
         <div className="grid gap-2.5 sm:grid-cols-3">
-          <Link to={`${BASE}/skus`} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
+          <Link to={links.skus} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
             <div>
               <p className="text-[13px] font-semibold text-ink">待审核上架 SKU</p>
               <p className="text-[12.5px] text-ink-3">采购提报的新报价</p>
             </div>
             <span className={cn('text-[18px] font-bold', d.todos.pendingSkus > 0 ? 'text-clay' : 'text-ink-3')}>{d.todos.pendingSkus}</span>
           </Link>
-          <Link to={`${BASE}/skus`} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
+          <Link to={links.skus} className="flex items-center justify-between rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5 hover:border-pine/50">
             <div>
               <p className="text-[13px] font-semibold text-ink">改价 / 核心改动待审</p>
               <p className="text-[12.5px] text-ink-3">审核期间 SKU 暂停下单</p>

@@ -1,5 +1,5 @@
 // 采购商城（8.1.32，docs/MALL_V8132.md）：店主建两家供应商的报价并审核上架 → 在商城里比价、加清单、提交 → 我的采购需求看到这张单；
-// 自主申请；SKU 维护页；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
+// 自主申请；SKU 维护页（店主 2026-12-10 起在信息管理，/erp/shop/skus 跳过去）；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -111,8 +111,9 @@ test.describe('采购商城', () => {
     await page.getByTestId('shop-custom-submit').click();
     await expect(page.getByTestId('shop-request-detail')).toContainText(`E2E 定制物品 ${stamp}`, { timeout: 20_000 });
 
-    // SKU 维护：店主看得到、有「新建 SKU」
-    await page.getByTestId('shop-tabs').getByRole('link', { name: 'SKU 维护' }).click();
+    // SKU 维护：店主 2026-12-10 起在「信息管理」（商城的页签里没有了）；店主看得到
+    await page.goto('/erp/info');
+    await page.getByTestId('info-tab-skus').click();
     await expect(page.getByTestId(`shop-sku-${skuIds[0]}`)).toContainText('已上架');
     // 用完停掉，免得重复执行时清单里报价越来越多
     for (const id of skuIds) await page.request.post(`/api/erp/shop/skus/${id}/disable`, { data: {} });

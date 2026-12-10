@@ -4,6 +4,8 @@
 //   · 外联部（costcard.price）：填单换价、价格浮动（样稿里「供应链」看到的两个页签）；
 //   · 管理者（costcard.all）：五个页签，四个板块都能看。
 // 写入都带操作编号，先存本机再发（lib/erpPending）：没收到结果时页面上方「结果待确认」里查回、原样重提或确认作废，不会多建一张、多出一单。
+// 第三次开发（店主 2026-12-10，docs/COST_CARDS.md 第 11 节）：去掉右上角的账号按钮与几行重复的说明；只管板块的人只看本部门的卡（顶栏写部门）；
+// 建单时可以设快捷成本卡；历史记录里能修改卡；「转交成本卡」去掉了（出单表发给财务照旧）。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
@@ -11,6 +13,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { COST_BOARD_LABELS, costBoardsOf, type CostBoard, type CostCard, type CostCardDay, type CostCardOptions, type CostPriceChange } from '@shared/cost-cards';
 import { ERP_MODULES, type ErpOpType } from '@shared/erp';
 import { versionText } from '@shared/instance';
+import { positionOf } from '@shared/positions';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { InstanceBadge } from '../../components/InstanceTag';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -18,7 +21,7 @@ import { Notice } from '../../components/ui';
 import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { byOwner, CcContext, ccKey, type CcCtx, type CcView, type Draft, type Owner } from './cc-context';
+import { byOwner, CcContext, ccKey, emptyDraft, type CcCtx, type CcView, type Draft, type Owner } from './cc-context';
 import { boardCls, CcHost, Ic, useFmt, type IconName } from './cc-kit';
 import { CalcView } from './CalcView';
 import { HistoryView } from './HistoryView';
@@ -26,14 +29,24 @@ import { PriceHistView, PriceView } from './PriceViews';
 import { TodayView } from './TodayView';
 import './cost-cards.css';
 
-const PENDING_TYPES: readonly ErpOpType[] = ['cost_card', 'cost_card_issue', 'cost_card_void', 'cost_item', 'cost_item_price', 'cost_item_delete', 'cost_card_send'];
+const PENDING_TYPES: readonly ErpOpType[] = [
+  'cost_card',
+  'cost_card_issue',
+  'cost_card_void',
+  'cost_card_revise',
+  'cost_card_quick',
+  'cost_item',
+  'cost_item_price',
+  'cost_item_delete',
+  'cost_card_send',
+];
 
-const TABS: Record<CcView, { label: string; sub: string; icon: IconName }> = {
-  calc: { label: '我要建单', sub: '点原料出成本', icon: 'list' },
-  today: { label: '当日汇总', sub: '一键出单', icon: 'bill' },
-  history: { label: '历史记录', sub: '随时回溯', icon: 'clock' },
-  price: { label: '填单换价', sub: '维护原料价格', icon: 'tag' },
-  hist: { label: '价格浮动', sub: '涨跌曲线', icon: 'trend' },
+const TABS: Record<CcView, { label: string; icon: IconName }> = {
+  calc: { label: '我要建单', icon: 'list' },
+  today: { label: '当日汇总', icon: 'bill' },
+  history: { label: '历史记录', icon: 'clock' },
+  price: { label: '填单换价', icon: 'tag' },
+  hist: { label: '价格浮动', icon: 'trend' },
 };
 
 export function CostCardsPage() {
@@ -60,23 +73,14 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
   const navigate = useNavigate();
   const qc = useQueryClient();
   const fmt = useFmt();
-  const me = useMemo(() => ({ id: session.staff.id, name: session.staff.displayName }), [session.staff]);
+  const me = useMemo(() => ({ id: session.staff.id, name: session.staff.displayName, dept: session.staff.position ? positionOf(session.staff.position).department : null }), [session.staff]);
   const canBuild = boards.length > 0;
   const views: CcView[] = [...(canBuild ? (['calc', 'today', 'history'] as const) : []), ...(canPrice ? (['price', 'hist'] as const) : [])];
-  // 样稿：只建单的（业务部门）与只换价的（供应链）页签带小字；两样都能做的（管理者）不带
-  const withSubs = !(canBuild && canPrice);
   // 样稿的「一线简化模式」：只建单的人货架、按钮、字都大一号
   const bizMode = canBuild && !canPrice;
-  const scope = all
-    ? { cls: boardCls('all'), name: '全公司', role: '管理者' }
-    : canBuild
-      ? boards.length === 1
-        ? { cls: boardCls(boards[0]!), name: COST_BOARD_LABELS[boards[0]!], role: COST_BOARD_LABELS[boards[0]!] }
-        : { cls: boardCls('all'), name: boards.map((b) => COST_BOARD_LABELS[b]).join(' · '), role: boards.map((b) => COST_BOARD_LABELS[b]).join(' · ') }
-      : { cls: boardCls('price'), name: '供应链', role: '供应链' };
 
   const [view, setView] = useState<CcView>(views[0]!);
-  const [draft, setDraft] = useState<Draft>({ board: boards[0] ?? 'dining', name: '', lines: [] });
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft(boards[0] ?? 'dining'));
   const [shelfQuery, setShelfQuery] = useState('');
   const [focusDone, setFocusDone] = useState(false);
   const [todayOwner, setTodayOwner] = useState<Owner>(all ? 'all' : 'mine');
@@ -84,8 +88,6 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
   const [histDay, setHistDay] = useState<string | null>(null);
   const [sel, setSel] = useState<Record<number, boolean>>({});
   const selInit = useRef<Owner | null>(null);
-  const [menu, setMenu] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.title = `成本卡系统 · ${session.storeName}`;
@@ -93,15 +95,6 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
       document.title = session.storeName;
     };
   }, [session.storeName]);
-
-  useEffect(() => {
-    if (!menu) return;
-    const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setMenu(false);
-    };
-    document.addEventListener('click', onDown);
-    return () => document.removeEventListener('click', onDown);
-  }, [menu]);
 
   const options = useQuery({ queryKey: [...ccKey, 'options'], queryFn: () => api.get<CostCardOptions>('/api/erp/cost-cards/options') });
   const today = options.data?.today ?? '';
@@ -113,6 +106,14 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
   const days = useQuery({ queryKey: [...ccKey, 'days'], queryFn: () => api.get<CostCardDay[]>('/api/erp/cost-cards/days'), enabled: canBuild });
   const prices = useQuery({ queryKey: [...ccKey, 'prices'], queryFn: () => api.get<CostPriceChange[]>('/api/erp/cost-cards/prices'), enabled: canPrice });
   const todayList = useMemo(() => byOwner(todayCards.data ?? [], todayOwner, me.id), [todayCards.data, todayOwner, me.id]);
+  // 顶栏的范围：全公司（管理者）、部门 · 板块（只管板块的人，第三次开发起按部门看卡）、供应链（外联部）
+  const dept = options.data?.dept ?? null;
+  const boardNames = boards.map((b) => COST_BOARD_LABELS[b]).join(' · ');
+  const scope = all
+    ? { cls: boardCls('all'), name: '全公司' }
+    : canBuild
+      ? { cls: boardCls(boards.length === 1 ? boards[0]! : 'all'), name: dept ? `${dept.name} · ${boardNames}` : boardNames }
+      : { cls: boardCls('price'), name: '供应链' };
 
   // 当日汇总的勾选：第一次看到（或换了「我建立的 / 部门他人 / 全部」）时默认全选；后来新建的卡不自动勾（照样稿）
   useEffect(() => {
@@ -140,11 +141,37 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ccKey });
-  const ctx: CcCtx = { me, all, boards, canPrice, scope, today, items: options.data?.items ?? [], fmt, go, refresh };
-  const logout = async () => {
-    await api.post('/api/auth/logout').catch(() => {});
-    qc.clear();
-    navigate('/login', { replace: true });
+  const items = options.data?.items ?? [];
+  const ctx: CcCtx = {
+    me,
+    all,
+    boards,
+    canPrice,
+    scope,
+    today,
+    items,
+    quicks: options.data?.quicks ?? [],
+    dept,
+    fmt,
+    go,
+    refresh,
+    drafting: draft.editing ? draft.editing.id : draft.lines.length || draft.name.trim() ? 0 : null,
+    edit: (card) => {
+      // 删掉了的原料带不进来（货架上没有了）；用量照原卡
+      const live = new Set(items.filter((i) => i.board === card.board).map((i) => i.id));
+      const lines = card.lines.flatMap((l) => (l.itemId !== null && live.has(l.itemId) ? [{ itemId: l.itemId, qtyMilli: l.qtyMilli }] : []));
+      setDraft({
+        board: card.board,
+        name: card.name,
+        lines,
+        quick: false,
+        editing: { id: card.id, name: card.name, cardNo: card.cardNo, businessDate: card.businessDate, createdBy: card.createdBy, dept: card.dept },
+      });
+      setShelfQuery('');
+      go('calc');
+      return card.lines.length - lines.length;
+    },
+    replaced: (oldId, newId) => setSel(({ [oldId]: was, ...rest }) => (was === undefined ? rest : { ...rest, [newId]: was })),
   };
 
   const body = () => {
@@ -198,10 +225,7 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
                 <div className="brand-mark">
                   <Ic n="brand" w={1.7} />
                 </div>
-                <div>
-                  <div className="brand-name">成本卡系统</div>
-                  <div className="brand-sub">建单算成本 · 当日一键出单 · 历史随时回溯</div>
-                </div>
+                <div className="brand-name">成本卡系统</div>
               </div>
               <div className={cn('dept-scope', scope.cls)} data-testid="cc-scope">
                 <span className="d" />
@@ -217,33 +241,6 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
                   <Ic n="logout" w={2} />
                   退出
                 </button>
-                <div className="user-wrap" ref={wrapRef}>
-                  <button type="button" className="user-chip" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-                    <span className={cn('avatar', scope.cls)}>{me.name.slice(0, 1)}</span>
-                    <span className="uc-tx">
-                      <b>{me.name}</b>
-                      <i>{scope.role}</i>
-                    </span>
-                    <svg className="cc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
-                  <div className={cn('user-menu', menu && 'on')} role="menu">
-                    <div className="um-head">
-                      <b>{me.name}</b>
-                      <i>{scope.role} · 当前账号</i>
-                    </div>
-                    <button type="button" className="um-item" role="menuitem" onClick={() => navigate('/')}>
-                      <Ic n="home" />
-                      回到门户
-                    </button>
-                    <div className="um-sep" />
-                    <button type="button" className="um-item" role="menuitem" onClick={() => void logout()}>
-                      <Ic n="logout" />
-                      退出此账号
-                    </button>
-                  </div>
-                </div>
               </div>
             </header>
 
@@ -253,7 +250,6 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
                   <button key={v} type="button" className={cn('tab', view === v && 'on')} aria-current={view === v ? 'page' : undefined} onClick={() => go(v)} data-testid={`cc-tab-${v}`}>
                     <Ic n={TABS[v].icon} />
                     <span>{TABS[v].label}</span>
-                    {withSubs ? <span className="t-sub">{TABS[v].sub}</span> : null}
                     {v === 'today' ? <span className={cn('tab-badge', !todayList.length && 'hidden')}>{todayList.length}</span> : null}
                   </button>
                 ))}

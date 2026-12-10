@@ -29,7 +29,7 @@ export const periodPriceText = (p: Pick<MealPeriod, 'price'>) => `含餐的、�
 /** 不在供餐时间那一句：「现在不是供餐时间，下一餐 早餐 06:00 开始」 */
 export function closedText(periods: readonly MealPeriod[], minute: number): string {
   const n = nextPeriod(periods, minute);
-  if (!n) return '现在不是供餐时间：后台「餐饮规则」里没有设供餐的餐段';
+  if (!n) return '现在不是供餐时间：后台「餐饮设置」里没有设供餐的餐段';
   return `现在不是供餐时间，下一餐 ${MEAL_PERIOD_LABELS[n.key]} ${mealPeriodRange(n).split('–')[0]} 开始`;
 }
 

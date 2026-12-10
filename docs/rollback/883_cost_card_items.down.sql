@@ -1,6 +1,7 @@
 -- 回滚 883_cost_card_items.sql（成本卡按店主样稿重做）。先回滚 884；先停服务、先备份；只在回到本版以前的版本时执行。
 -- 已经有原料、按原料建的卡、出单明细或转交记录时中止：这是本版写下的记录，先导出核对再决定。
--- 权限换回去：四个板块的建卡并回「成本卡：建卡」（costcard.create），外联部的「填单换价」去掉，餐饮部、出品部负责人的「成本卡：全部」加回；
+-- 权限换回去：四个板块的建卡并回「成本卡：建卡」（costcard.create），外联部的「填单换价」去掉；
+-- 餐饮部、出品部负责人的「成本卡：全部」只给 883 当时确实去掉了、之后也没人再动过的加回（看配置日志；升级前店主自己去掉了的不加回，验收 P1）；
 -- 后台岗位权限与个人微调里的四个板块项换回 costcard.create（有一项就算有）。每个岗位记一条配置日志。
 BEGIN;
 DO $$
@@ -64,8 +65,20 @@ FROM position_suggestions WHERE permission IN ('costcard.dining', 'costcard.ent'
 INSERT INTO position_suggestions (position_key, permission)
 SELECT DISTINCT position_key, 'costcard.create' FROM position_suggestions WHERE permission IN ('costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily')
 ON CONFLICT DO NOTHING;
+-- 「成本卡：全部」：这个岗位最近一条动过它的配置日志是 883 记的「去掉」（883 只给当时有的去掉、才记进 removed），现在又没有的才加回
+CREATE TEMP TABLE yuzu_costcard_all_back ON COMMIT DROP AS
+SELECT pc.key AS position_key FROM position_catalog pc
+WHERE pc.key IN ('dining.lead', 'kitchen.lead')
+  AND NOT EXISTS (SELECT 1 FROM position_suggestions s WHERE s.position_key = pc.key AND s.permission = 'costcard.all')
+  AND (SELECT l.staff_id IS NULL AND l.detail ->> 'note' LIKE '%（迁移 883）' AND coalesce(l.detail -> 'removed' ? 'costcard.all', false)
+       FROM position_config_log l
+       WHERE l.position_key = pc.key AND (coalesce(l.detail -> 'added' ? 'costcard.all', false) OR coalesce(l.detail -> 'removed' ? 'costcard.all', false))
+       ORDER BY l.id DESC LIMIT 1) IS TRUE;
+INSERT INTO position_config_log (staff_id, action, position_key, detail)
+SELECT NULL, 'suggestions', position_key, '{"added": ["costcard.all"], "removed": [], "note": "回滚迁移 883：加回 883 去掉的「成本卡：全部」"}'::jsonb
+FROM yuzu_costcard_all_back ORDER BY position_key;
 INSERT INTO position_suggestions (position_key, permission)
-SELECT key, 'costcard.all' FROM position_catalog WHERE key IN ('dining.lead', 'kitchen.lead')
+SELECT position_key, 'costcard.all' FROM yuzu_costcard_all_back
 ON CONFLICT DO NOTHING;
 DELETE FROM position_suggestions WHERE permission IN ('costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily', 'costcard.price');
 
