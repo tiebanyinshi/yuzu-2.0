@@ -22,8 +22,8 @@ import { execFileSync } from 'node:child_process';
 export const REPO = 'tiebanyinshi/yuzu-2.0';
 /** 加了这个标签的 PR 由合并列车带进 main（.github/workflows/merge-train.yml） */
 export const TRAIN_LABEL = '上车';
-/** 不写 --queue / --direct 时走哪条路：列车试跑通过、正式启用的那个 PR 把它改成 true（docs/MERGE_FLOW.md 第 6 节） */
-export const TRAIN_DEFAULT = false;
+/** 不写 --queue / --direct 时走哪条路：true = 上车（2026-12-10 启用，docs/MERGE_FLOW.md 第 6 节）；列车长期停用时改回 false */
+export const TRAIN_DEFAULT = true;
 const WORKFLOW_DIR = '.github/workflows/';
 
 /** 「CI 结论」这一项里能作为合并依据的：非草稿、没被取消（被新一轮顶掉的不算）；同名多次取最后开始的那次 */
