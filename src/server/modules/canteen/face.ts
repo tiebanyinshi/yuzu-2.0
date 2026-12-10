@@ -28,7 +28,7 @@ import { parse } from '../../lib/validate';
 import { decryptFeature } from '../../face/crypto';
 import { modelDir } from '../../face/engine';
 import { cosine, judgeLiveness, type LivenessFrame } from '../../face/math';
-import { DET_MODEL } from '../../face/worker';
+import { DET_MODEL_ANYSIZE } from '../../face/worker';
 import { FACE_MODEL, faceEngineOf, faceKeyOf, loadFaceRules, lockFaceStaff } from '../oa';
 import { commitCheckin, mealSlotAt, replayed, type CheckinRecorder } from './checkins';
 
@@ -55,15 +55,24 @@ export function canteenFaceEnabled(config: AppConfig): boolean {
 
 /**
  * 找脸模型的文件（8.4.x 自动刷脸）：终端的浏览器里也跑找脸，知道有人站到跟前了才抓帧；只是找脸的那个（约 230 KB），认人的特征模型不给。
+ * 给的是「任意尺寸」那一份（权重同服务端的找脸模型，第 11.6 节）：终端在 256×192 的小画面上找；没更新的终端照旧按 640×640 用它也行。
  * 读一次留在内存里；文件缺了回 null
  */
 let detectorFile: Promise<Buffer | null> | null = null;
 export function detectorModel(): Promise<Buffer | null> {
-  detectorFile ??= readFile(join(modelDir(), DET_MODEL)).catch(() => {
+  detectorFile ??= readFile(join(modelDir(), DET_MODEL_ANYSIZE)).catch(() => {
     detectorFile = null;
     return null;
   });
   return detectorFile;
+}
+
+/**
+ * 先把认人的模型备好（8.4.x，第 11.6 节，店主 2026-12-10「人需要站在前面等5秒钟」）：终端看到有人走过来时叫一声（最多一分钟一次），
+ * 模型闲置放掉了的先起起来，人站到跟前交帧时不用再等加载。不等加载完；没开刷脸的什么都不做
+ */
+export function warmFaceEngine(config: AppConfig): void {
+  if (canteenFaceEnabled(config)) faceEngineOf(config)?.warm();
 }
 
 const unavailable = () => new AppError(503, 'FACE_UNAVAILABLE', '刷脸暂时用不了：请扫饭卡码');
