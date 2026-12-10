@@ -13,6 +13,7 @@ import { runMinuteJobs } from '../jobs';
 import { dropSchemaInBatches } from '../lib/drop-schema';
 import { migrate } from '../migrate';
 import { ensureMembershipLive } from '../modules/membership';
+import { backfillPriceItemCodes, backfillStoreLinkedCodes } from '../modules/price-catalog';
 import { loadSettings } from '../modules/settings';
 import { createBackup, type BackupManifest } from '../ops/backup';
 import { consistencyChecks } from '../ops/consistency';
@@ -81,6 +82,10 @@ export async function demoPrepare(sql: Sql, config: AppConfig, opts: { previousD
   await migrate(sql);
   // 会员体系 v2 的已有会员上线定档（只做一次；新库没有会员，只记下上线日）
   await ensureMembershipLive({ sql, config }, opts.now);
+  // 迁移之后的补号与 migrate 命令、应用启动时一样（价目表条目、门票与四段餐价的门店编码，PL2）：
+  // 不在这里补的话，下一次跑 migrate 或任何先迁移的命令（含在试用 / 正式环境被拒绝的演示命令）会补上，改了演示库的数据
+  await backfillPriceItemCodes(sql);
+  await backfillStoreLinkedCodes(sql);
   const blocks: BlockResult[] = [];
   const notes: string[] = [];
   const skip = (block: string) => blocks.push({ block, written: false, detail: '已存在，跳过' });
