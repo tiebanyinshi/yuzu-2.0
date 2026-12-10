@@ -1,4 +1,5 @@
-// 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板，先按小米平板 6S Pro 12.4 横屏（1355 × 903）做（BT4）。
+// 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的小维智能面板（显示区 155 × 88 毫米），按 1024 × 600 横屏做（BT4 / BT12）；
+// 1280 宽以下两侧栏收窄、顶栏与边距变小，1280 宽起照原来的版式。
 // 整页没有门店系统的导航（bare 外壳）；「包房终端」设备账号登录后直接进来，只能看、只能操作后台绑给它的那一间房。
 //   左：这间房里还没结束的钟；中：选中的那一张——待上钟的刷工牌、核对客人手牌、上钟并播报，上钟中的大倒计时（按服务器时间）与操作；
 //   右：提交给钟房的申请、呼叫服务的进度。
@@ -185,7 +186,7 @@ export function RoomTerminalPage() {
           </ul>
         </div>
       )}
-      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)_300px]">
+      <div className="grid min-h-0 flex-1 grid-cols-[208px_minmax(0,1fr)_232px] xl:grid-cols-[280px_minmax(0,1fr)_300px]">
         <aside className="flex min-h-0 flex-col border-r border-line bg-paper-2">
           <h2 className="px-4 pt-4 pb-2 text-[13px] font-semibold text-ink-3">本房的钟 · {sessions.length}</h2>
           <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 pb-4">
@@ -216,7 +217,7 @@ export function RoomTerminalPage() {
           </ul>
         </aside>
 
-        <main className="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-6">
+        <main className="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-4 xl:p-6">
           {notice && (
             <Notice tone={notice.tone} className="mb-4" data-testid="rt-notice">
               {notice.text}
@@ -264,7 +265,7 @@ export function RoomTerminalPage() {
         </main>
 
         <aside className="flex min-h-0 flex-col border-l border-line bg-paper-2">
-          <div className="grid grid-cols-2 gap-2 p-3">
+          <div className="grid grid-cols-1 gap-2 p-3 xl:grid-cols-2">
             <Button size="lg" variant="secondary" icon={<BellRing className="size-4" aria-hidden />} onClick={() => setDialog('call')} data-testid="rt-call">
               呼叫服务
             </Button>
@@ -393,7 +394,7 @@ function Shell({ roomLabel, serverTime, offline, onReload, children }: { roomLab
   const now = useServerNow(serverTime, 1000);
   return (
     <div className="flex h-dvh flex-col overflow-x-clip bg-paper text-ink" data-testid="room-terminal">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 xl:h-14 xl:px-5">
         <div className="flex items-center gap-3">
           <span className="text-[18px] font-bold">{roomLabel ?? '包房终端'}</span>
           {offline && <Badge tone="clay">连不上服务器，显示的是上一次的数据</Badge>}
@@ -570,7 +571,7 @@ function ServingPanel({
       <h1 className="mt-1 text-[22px] font-bold">
         {s.techNo} 号 {s.techName} · {s.itemName}
       </h1>
-      <div className="mt-6 flex flex-1 flex-col items-center justify-center">
+      <div className="mt-4 flex flex-1 flex-col items-center justify-center xl:mt-6">
         <p className={cn('num text-[76px] leading-none font-bold tracking-tight', left < 0 ? 'text-clay' : s.pausedAt ? 'text-yuzu-deep' : 'text-ink')} data-testid="rt-countdown">
           {countdown(left)}
         </p>
@@ -586,11 +587,11 @@ function ServingPanel({
           ))}
         </ul>
       </div>
-      <div className="mt-6 grid grid-cols-4 gap-3">
+      <div className="mt-4 grid grid-cols-4 gap-2 xl:mt-6 xl:gap-3">
         <Button
           variant="primary"
           size="lg"
-          className="h-16 text-[16px]"
+          className="h-16 px-3 text-[15px] xl:px-5 xl:text-[16px]"
           icon={<Plus className="size-5" aria-hidden />}
           disabled={busy || s.unitPrice === null}
           onClick={onExtend}
@@ -599,15 +600,22 @@ function ServingPanel({
           加钟
         </Button>
         {s.pausedAt ? (
-          <Button variant="accent" size="lg" className="h-16 text-[16px]" icon={<Play className="size-5" aria-hidden />} onClick={onResume} data-testid="rt-resume">
+          <Button variant="accent" size="lg" className="h-16 px-3 text-[15px] xl:px-5 xl:text-[16px]" icon={<Play className="size-5" aria-hidden />} onClick={onResume} data-testid="rt-resume">
             恢复计时
           </Button>
         ) : (
-          <Button variant="secondary" size="lg" className="h-16 text-[16px]" icon={<Pause className="size-5" aria-hidden />} onClick={onPause} data-testid="rt-pause">
+          <Button variant="secondary" size="lg" className="h-16 px-3 text-[15px] xl:px-5 xl:text-[16px]" icon={<Pause className="size-5" aria-hidden />} onClick={onPause} data-testid="rt-pause">
             暂停计时
           </Button>
         )}
-        <Button variant="secondary" size="lg" className="col-span-2 h-16 text-[16px]" icon={<Repeat2 className="size-5" aria-hidden />} onClick={onMore} data-testid="rt-more">
+        <Button
+          variant="secondary"
+          size="lg"
+          className="col-span-2 h-16 px-3 text-[15px] xl:px-5 xl:text-[16px]"
+          icon={<Repeat2 className="size-5" aria-hidden />}
+          onClick={onMore}
+          data-testid="rt-more"
+        >
           换技师 / 换项目 / 换房
         </Button>
       </div>
