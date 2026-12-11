@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp, X } from 'lucide-react';
 import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import {
   importSkipOf,
@@ -22,6 +22,7 @@ import { formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
+import { ImportProblems } from '../../components/ImportProblems';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Notice, Segmented, Skeleton } from '../../components/ui';
@@ -74,6 +75,11 @@ export function SupplierImportPage() {
   const skip = preview ? importSkipOf(preview.issues) : { main: [], settle: [] };
   const skipRows = skip.main.length + skip.settle.length;
   const blocked = !preview || whole || undecided > 0 || work === 0 || !!preview.duplicateOf || pending.length > 0;
+  // 取消导入（店主 2026-12-11）：这份预览不要了，文件也清掉，什么都不写
+  const cancel = () => {
+    reset();
+    setResult(null);
+  };
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -93,7 +99,7 @@ export function SupplierImportPage() {
           choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })),
           ...(skipRows > 0 ? { skip } : {}),
         },
-        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}${skipRows ? ` · 跳过有问题的 ${skipRows} 行` : ''}`,
+        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}${skipRows ? ` · 有问题的 ${preview.badSuppliers.length} 家不导入` : ''}`,
         staffName: session.staff.displayName,
       });
       await invalidate();
@@ -123,7 +129,7 @@ export function SupplierImportPage() {
             按模板导入供应商
           </span>
         }
-        subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有问题的行可以跳过、其余照写"
+        subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有问题的供应商会提醒，可以只导入没问题的，或取消导入"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="supplier-import">
@@ -151,7 +157,9 @@ export function SupplierImportPage() {
                 <b className="text-ink-2">结算资料</b>
                 ：应付岗填，可以和主档一起导，也可以以后单独导（按编码或全称对上档案里的供应商）。带了收款账户的，要另一位应付或店主在供应商的「收款账户」里复核，批量付款才用它。
               </li>
-              <li>有问题的行写入时跳过、其余照写；改好那几行以后整份再导一次就行，已经写进去的会认成「资料一样，不用动」。表头缺列的整份不写。</li>
+              <li>
+                有问题的供应商预览里会提醒：同一家的主档、结算资料有一行有问题，这一家整家不导入。可以「只导入没问题的」，也可以「取消导入」改好表再导；改好以后整份再导一次就行，已经写进去的会认成「资料一样，不用动」。表头缺列的整份不写。
+              </li>
               <li>CSV 只能放一张表；Excel 按工作表名「供应商主档」「结算资料」读。一份最多 {SUPPLIER_IMPORT_MAX_ROWS} 家。</li>
             </ul>
             {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护物料、供应商、部门档案」的同事导入" />}
@@ -165,10 +173,23 @@ export function SupplierImportPage() {
                 className="sr-only"
                 aria-label="选择导入文件"
                 disabled={busy === 'preview' || busy === 'apply'}
+                onClick={(e) => {
+                  // 取消以后再选同一个文件也要读（不清的话浏览器不报「换了文件」）
+                  e.currentTarget.value = '';
+                }}
                 onChange={(e) => void choose(e.target.files?.[0])}
                 data-testid="supplier-import-file"
               />
             </label>
+            {preview && !whole && (
+              <ImportProblems
+                title={`有 ${preview.badSuppliers.length} 家供应商有问题，不会导入`}
+                items={preview.badSuppliers.map((b) => ({ key: b.rows, label: b.name, where: b.rows, reasons: b.reasons }))}
+                testId="supplier-import-bad-suppliers"
+              >
+                {work > 0 ? `可以「只导入没问题的 ${work} 家」，有问题的这几家不写；也可以「取消导入」，改好表再导。` : '没问题的供应商里没有要写的：请「取消导入」，改好表再导。'}
+              </ImportProblems>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -181,22 +202,22 @@ export function SupplierImportPage() {
                 预览
               </Button>
               <Button variant="primary" disabled={blocked} loading={busy === 'apply'} icon={<CircleCheck className="size-4" />} onClick={apply} data-testid="supplier-import-apply">
-                {applyLabel(preview, updates, skipRows)}
+                {applyLabel(preview, updates, work)}
               </Button>
+              {preview && (
+                <Button variant="ghost" disabled={busy === 'apply'} icon={<X className="size-4" />} onClick={cancel} data-testid="supplier-import-cancel">
+                  取消导入
+                </Button>
+              )}
             </div>
-            {whole && <p className="text-[12.5px] text-clay">表头或权限有问题，整份不能写入：改好表以后重新选文件预览</p>}
-            {preview && !whole && skipRows > 0 && (
-              <p className="text-[12.5px] text-ember" data-testid="supplier-import-skip-hint">
-                有 {skipRows} 行有问题（见下面）：写入时跳过这几行，其余照写。也可以先改好表再预览
-              </p>
-            )}
+            {whole && <p className="text-[12.5px] text-clay">表头或权限有问题，整份不能写入：改好表以后重新选文件预览，或「取消导入」</p>}
             {preview && !whole && undecided > 0 && (
               <p className="text-[12.5px] text-ember" data-testid="supplier-import-undecided">
                 档案里已有的还有 {undecided} 家没选更新还是不更新（在下面选）
               </p>
             )}
             {preview && !whole && undecided === 0 && work === 0 && !preview.duplicateOf && (
-              <p className="text-[12.5px] text-ink-3">{skipRows ? '跳过有问题的行以后' : ''}没有新的供应商，已有的也都选了不更新：没有要写的</p>
+              <p className="text-[12.5px] text-ink-3">{skipRows ? '有问题的供应商不算，' : ''}没有新的供应商，已有的也都选了不更新：没有要写的</p>
             )}
             {pending.length > 0 && <Notice tone="warning" title="上一次导入结果待确认：请先在页面上方处理，再写入新的一份" />}
             {error && <Notice tone="error" title={error} />}
@@ -225,11 +246,12 @@ export function SupplierImportPage() {
   );
 }
 
-function applyLabel(p: SupplierProfileImportPreview | null, updates: number, skipRows: number) {
+/** 写入按钮：有问题的供应商不写时写「只导入没问题的 N 家」（店主 2026-12-11），括号里是新建、更新各几家 */
+function applyLabel(p: SupplierProfileImportPreview | null, updates: number, work: number) {
   if (!p || p.issues.some((i) => i.wholeFile)) return '写入';
   const parts = [p.createCount > 0 && `新建 ${p.createCount} 家`, updates > 0 && `更新已有的 ${updates} 家`].filter(Boolean);
   const what = parts.length ? parts.join('、') : '写入';
-  return skipRows > 0 ? `跳过有问题的 ${skipRows} 行，${what}` : what;
+  return p.badSuppliers.length > 0 && work > 0 ? `只导入没问题的 ${work} 家（${what}）` : what;
 }
 
 function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview; choice: Record<number, boolean>; onChoice: (next: Record<number, boolean>) => void }) {
@@ -311,7 +333,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
       {p.issues.length > 0 && (
         <div className="rounded-lg border border-clay/40 bg-clay-soft/30" data-testid="supplier-import-issues">
           <p className="border-b border-line/70 px-4 py-2 text-[12.5px] font-bold text-ink-2">
-            {whole ? '有问题的地方（整份不写入）' : '有问题的行（写入时跳过，其余照写；改好以后整份再导一次就行）'}
+            {whole ? '有问题的地方（整份不写入）' : '有问题的行（这几行所在的供应商整家不导入，其余照写；改好以后整份再导一次就行）'}
           </p>
           <ul className="max-h-72 divide-y divide-line/70 overflow-y-auto overscroll-contain text-[13px]">
             {p.issues.map((i) => (

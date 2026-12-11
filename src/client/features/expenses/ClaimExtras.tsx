@@ -9,7 +9,7 @@ import { EXPENSE_CATEGORY_LABELS, taxRateText, type ExpenseCategory } from '@sha
 import { expectedTaxCents, normalizeInvoiceNo } from '@shared/invoices';
 import { formatAmount } from '@shared/money';
 import { cn } from '../../lib/utils';
-import { Field, Input, MoneyInput, Notice } from '../../components/ui';
+import { Field, Input, MoneyInput, Notice, Select } from '../../components/ui';
 import { useInvoiceLookup } from '../invoices/queries';
 import { useBudgetUsage } from './queries';
 
@@ -121,9 +121,9 @@ export function InvoiceLedgerFields({
         )
       ) : narrowed.length > 1 ? (
         <Field label={`台账里有 ${narrowed.length} 张号码是 ${no} 的发票，请选是哪一张`} htmlFor="ex-inv-pick">
-          <select
+          <Select
             id="ex-inv-pick"
-            className="h-10 w-full rounded-md border border-line bg-card px-3 text-[14px]"
+            className="text-[14px]"
             value={value.invoiceId ?? ''}
             disabled={disabled}
             onChange={(e) => onChange({ ...value, invoiceId: Number(e.target.value) || null })}
@@ -136,7 +136,7 @@ export function InvoiceLedgerFields({
                 {m.usedBy ? `（已在 ${m.usedBy}）` : m.inPayables ? '（在三单匹配里）' : ''}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
       ) : (
         <>

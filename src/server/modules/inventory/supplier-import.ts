@@ -8,9 +8,10 @@
 //     写「停用」的建成停用；编码空着的写入时按 S + 流水号编（ES14）。
 //   · 结算资料：对上这份表里新建的或档案里已有的供应商，写结算方式、账期、币种、可开票类型、结算备注（已有的同样要选了更新才写）；
 //     收款账户照「收款账户」的规矩（CW28）：记成导入的人改的、要另一人复核才进批量付款（店主导入的算复核过）。只有应付岗能交。
-//   · 有问题的行（店主 2026-12-11，ES32「只导入没有错误项」）：默认整份不写；预览里同意跳过的，写入时带上 skip（有问题的那几行），
-//     锁里重新算出来有问题的行要与它一模一样才写其余的（预览以后多了、少了都请重新预览）。跳过的行记在导入记录的 rejected 里。
-//     结算资料对上的主档那一行有问题的跟着跳过（免得对到别的供应商上）；表头缺列、结算资料没有应付权限挡住整份（wholeFile）。
+//   · 有问题的供应商（店主 2026-12-11，ES32「只导入没有错误项」「只导入没问题的供应商或取消导入」）：默认整份不写；预览里同意跳过的，
+//     写入时带上 skip（有问题的那几行），锁里重新算出来有问题的行要与它一模一样才写其余的（预览以后多了、少了都请重新预览）。
+//     按「家」算：同一家供应商的主档行、结算资料行（以及与它重复的行）里有一行有问题，整家都不写（新的不建、已有的不更新），
+//     其余几行记一条「整家不导入」；跳过的行记在导入记录的 rejected 里。表头缺列、结算资料没有应付权限挡住整份（wholeFile）。
 //   · 同一个文件只写入一次；写入带操作编号，结果待确认照 AGENTS.md。
 // 锁（docs/LOCKING.md）：操作编号的咨询锁 → 同一个文件的咨询锁 → 选了更新的已有供应商的行（按编号升序 FOR NO KEY UPDATE）→
 // 供应商表 SHARE ROW EXCLUSIVE（与旧的供应商导入同一把，挡住这期间别人新建、改供应商：自动编号不撞、查重在锁里）→
@@ -42,6 +43,7 @@ import {
   SUPPLY_MODE_LABELS,
   type PayTerms,
   type SupplierEntityType,
+  type SupplierProfileImportBadSupplier,
   type SupplierProfileImportChange,
   type SupplierProfileImportChoice,
   type SupplierProfileImportExisting,
@@ -408,6 +410,8 @@ interface Plan {
   creates: Create[];
   /** 档案里对上的已有供应商（资料一样的 hasChanges 为 false） */
   touched: Touch[];
+  /** 有问题、整家不导入的供应商 */
+  badSuppliers: SupplierProfileImportBadSupplier[];
 }
 
 async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<Plan> {
@@ -434,6 +438,8 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
     licensesOf.set(id, [...(licensesOf.get(id) ?? []), { no: l.licenseNo, validUntil: l.validUntil }]);
   }
   const touched = new Map<number, Touch>();
+  /** 同一家供应商的几行连在一起（ES32 整家不导入）：[这一行, 同一家的另一行或档案里那一家] */
+  const sameSupplier: [string, string][] = [];
 
   // ── 主档 ──
   const creates: Create[] = [];
@@ -532,8 +538,10 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       const dupOf = (map: Map<string, number>, key: string, label: string) => {
         if (!key) return;
         const first = map.get(key);
-        if (first !== undefined) problems.push(`${label}与第 ${first} 行重复`);
-        else map.set(key, r.row);
+        if (first !== undefined) {
+          problems.push(`${label}与第 ${first} 行重复`);
+          sameSupplier.push([`${MAIN}:${r.row}`, `${MAIN}:${first}`]);
+        } else map.set(key, r.row);
       };
       dupOf(seenName, name, '供应商全称');
       dupOf(seenCredit, creditCode, '统一社会信用代码');
@@ -559,6 +567,7 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       const base = { row: r.row, name, code, entityType: entityType ?? ('' as const), creditCode, contact, phone, license: license !== null, settlement: false };
       if (match) {
         const ex = match.existing;
+        sameSupplier.push([`${MAIN}:${r.row}`, `old:${ex.id}`]);
         const prior = touched.get(ex.id);
         const firstRow = matchedRow.get(ex.id);
         if (firstRow !== undefined) problems.push(`与第 ${firstRow} 行对上的是档案里同一家（${ex.code}「${ex.name}」）`);
@@ -682,13 +691,18 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       const mainLine = good.find((l) => l.outcome.kind === 'existing' && ((code && (l.code === code || l.outcome.existingCode === code)) || (!code && l.name === name)));
       const old = code ? byCode.get(code) : name ? byName.get(name) : undefined;
       if (badMain) {
-        problems.push(`主档第 ${badMain.row} 行「${badMain.name}」有问题、不写入：这一行的结算资料跟着不写`);
+        // 对上的主档那一行有问题：整家不导入，这一行也不写（wholeSupplier 记一条「整家不导入」）
+        sameSupplier.push([`${SETTLE}:${r.row}`, `${MAIN}:${badMain.row}`]);
+        const o = badMain.outcome;
+        target = o.kind === 'existing' ? { kind: 'existing', supplierId: o.supplierId, code: o.existingCode, name: o.existingName } : { kind: 'new', mainRow: badMain.row };
       } else if (fromNew) {
+        sameSupplier.push([`${SETTLE}:${r.row}`, `${MAIN}:${fromNew.row}`]);
         if (name && fromNew.name !== name) problems.push(`编码 ${code} 在主档第 ${fromNew.row} 行是「${fromNew.name}」，全称对不上`);
         targetCreate = fromNew;
         target = { kind: 'new', mainRow: fromNew.row };
       } else if (mainLine?.outcome.kind === 'existing' || old) {
         const ex = mainLine?.outcome.kind === 'existing' ? touched.get(mainLine.outcome.supplierId)!.existing : old!;
+        sameSupplier.push([`${SETTLE}:${r.row}`, `old:${ex.id}`]);
         if (code && name && stripInvisible(ex.name) !== name && mainLine?.name !== name) problems.push(`编码 ${code} 是「${ex.name}」的，全称对不上`);
         targetExisting = ex;
         matchedBy = mainLine ? touched.get(ex.id)!.matchedBy : code ? '编码' : '全称';
@@ -764,6 +778,7 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
   }
   if (!book.main && !book.settle) throw unprocessable('IMPORT_EMPTY', '文件是空的');
   if (mainCount === 0 && settleCount === 0 && issues.length === 0) throw unprocessable('IMPORT_EMPTY', '表里没有填了供应商全称的行');
+  const badSuppliers = wholeSupplier(sameSupplier, issues, lines, settleLines, creates, touched);
 
   const all = [...touched.values()];
   for (const l of lines) if (l.outcome.kind === 'existing' && !l.bad) l.outcome.changed = hasChanges(touched.get(l.outcome.supplierId)!);
@@ -773,7 +788,68 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       `档案里已有 ${all.length} 家${changed ? `：${changed} 家的资料与表里不一样，请在下面逐家选更新还是不更新` : ''}${all.length - changed ? `${changed ? '；' : '：'}${all.length - changed} 家与档案一样，不用动` : ''}。更新时表里空着的格子不改原来的`,
     );
   }
-  return { book, mainCount, settleCount, issues, notices, lines, settleLines, creates, touched: all };
+  return { book, mainCount, settleCount, issues, notices, lines, settleLines, creates, touched: all, badSuppliers };
+}
+
+/**
+ * 整家不导入（店主 2026-12-11「只导入没问题的供应商」，ES32）：把同一家的行连起来（主档行、对上它的结算资料行、重复的行、对上档案里同一家的行），
+ * 其中有一行有问题（挡住整份的不算），这一家的其余行记一条「整家不导入」、标成有问题，新的不建、已有的不更新。
+ * 改 issues、lines、settleLines、creates、touched；返回有问题的那几家（预览里列出来提醒）
+ */
+function wholeSupplier(
+  links: [string, string][],
+  issues: SupplierProfileImportIssue[],
+  lines: SupplierProfileImportLine[],
+  settleLines: SupplierProfileImportSettleLine[],
+  creates: Create[],
+  touched: Map<number, Touch>,
+): SupplierProfileImportBadSupplier[] {
+  const up = new Map<string, string>();
+  const root = (k: string): string => {
+    let r = k;
+    while (up.has(r)) r = up.get(r)!;
+    return r;
+  };
+  for (const [a, b] of links) {
+    const [ra, rb] = [root(a), root(b)];
+    if (ra !== rb) up.set(ra, rb);
+  }
+  const own = issues.filter((i) => !i.wholeFile);
+  const keyOf = (sheet: SupplierProfileImportIssue['sheet'], row: number) => `${sheet}:${row}`;
+  /** 每一家（按根）里有问题的行：先出现的在前 */
+  const badOf = new Map<string, SupplierProfileImportIssue[]>();
+  for (const i of own) {
+    const r = root(keyOf(i.sheet, i.row));
+    badOf.set(r, [...(badOf.get(r) ?? []), i]);
+  }
+  if (!badOf.size) return [];
+  const where = (list: SupplierProfileImportIssue[]) => [...new Set(list.map((i) => `${i.sheet}第 ${i.row} 行`))].join('、');
+  const hit = new Set(own.map((i) => keyOf(i.sheet, i.row)));
+  const follow = (sheet: SupplierProfileImportIssue['sheet'], row: number) => {
+    const k = keyOf(sheet, row);
+    const bad = badOf.get(root(k));
+    if (!bad) return false;
+    if (!hit.has(k)) {
+      issues.push({ sheet, row, message: `同一家供应商在${where(bad)}有问题：整家不导入，这一行跟着不写`, wholeFile: false });
+      hit.add(k);
+    }
+    return true;
+  };
+  for (const l of lines) if (follow(MAIN, l.row)) l.bad = true;
+  for (const l of settleLines) if (follow(SETTLE, l.row)) l.bad = true;
+  for (let i = creates.length - 1; i >= 0; i--) if (badOf.has(root(keyOf(MAIN, creates[i]!.row)))) creates.splice(i, 1);
+  for (const id of touched.keys()) if (badOf.has(root(`old:${id}`))) touched.delete(id);
+  issues.sort((a, b) => Number(b.wholeFile) - Number(a.wholeFile) || (a.sheet === b.sheet ? a.row - b.row : a.sheet === MAIN ? -1 : 1));
+  // 一家一条：名字取主档那一行的全称，没有主档行的取结算资料那一行的；按这一家在表里最早的一行排
+  const order = (x: { sheet: string; row: number }) => (x.sheet === MAIN ? 0 : 1_000_000) + x.row;
+  const out: { first: number; item: SupplierProfileImportBadSupplier }[] = [];
+  for (const [r, bad] of badOf) {
+    const members = [...lines.filter((l) => root(keyOf(MAIN, l.row)) === r), ...settleLines.filter((l) => root(keyOf(SETTLE, l.row)) === r)];
+    const places = [...bad.map((i) => ({ sheet: i.sheet, row: i.row })), ...members.map((m) => ({ sheet: 'target' in m ? SETTLE : MAIN, row: m.row }))].sort((a, b) => order(a) - order(b));
+    const rows = [...new Set(places.map((x) => `${x.sheet}第 ${x.row} 行`))].join('、');
+    out.push({ first: order(places[0]!), item: { name: members.find((m) => m.name)?.name ?? '', rows, reasons: [...new Set(bad.map((i) => i.message))] } });
+  }
+  return out.sort((a, b) => a.first - b.first).map((x) => x.item);
 }
 
 /** 预览里要选的一家 */
@@ -815,6 +891,7 @@ export async function previewSupplierProfileImport(deps: Deps, raw: unknown, act
     createCount: p.creates.length,
     existingCount: p.touched.length,
     issues: p.issues,
+    badSuppliers: p.badSuppliers,
     notices: p.notices,
     lines: p.lines,
     settleLines: p.settleLines,

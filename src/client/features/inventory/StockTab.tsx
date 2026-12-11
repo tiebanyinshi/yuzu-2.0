@@ -20,10 +20,12 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, formatDateTime, relativeTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
-import { Badge, Button, IconButton, Notice, Skeleton, Spinner } from '../../components/ui';
+import { Badge, Button, IconButton, Notice, Select, Skeleton, Spinner } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
 import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useStockCard, useWarehouseStock, useWarehouses } from './queries';
 import { useMedia } from './useMedia';
+import { CategoryCascader } from './CategoryCascader';
+import { categoryTree, inCategory, validPick, type CategoryPick } from './materialCategories';
 import type { StocktakeProgress } from '@shared/cycles';
 import { useStocktakeReminders } from '../cycles/queries';
 import { StocktakeNotice } from '../cycles/StocktakeNotice';
@@ -42,7 +44,8 @@ export function StockTab() {
   const [q, setQ] = useState('');
   // 库存筛选（8.3.12 FR-03）：全部 → 现有（结存 > 0）→ 数量为 0，另有低库存、未建期初；分类单独选，与它们叠加，再叠关键字
   const [filter, setFilter] = useState<'all' | 'has' | 'zero' | 'low' | 'empty'>('all');
-  const [category, setCategory] = useState<string | null>(null);
+  // 分类（店主 2026-12-11，ES34）：原来一排分类按钮，改成一级一级选的下拉（与「物品资料」同一个）
+  const [catPick, setCatPick] = useState<CategoryPick>('');
   const materials = useMaterials();
   const overview = useOverview();
   const warehouses = useWarehouses();
@@ -80,7 +83,8 @@ export function StockTab() {
         : null;
 
   const tracked = useMemo(() => (materials.data ?? []).filter((m) => m.tracked), [materials.data]);
-  const categories = useMemo(() => [...new Set(tracked.map((m) => m.category || '未分类'))], [tracked]);
+  const tree = useMemo(() => categoryTree(tracked), [tracked]);
+  const category = validPick(tree, catPick);
   const list = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return tracked.filter((m) => {
@@ -88,13 +92,13 @@ export function StockTab() {
       if (filter === 'zero' && m.stockMilli !== 0) return false;
       if (filter === 'low' && !m.isLow) return false;
       if (filter === 'empty' && m.hasMoves) return false;
-      if (category !== null && (m.category || '未分类') !== category) return false;
+      if (!inCategory(m.category, category)) return false;
       if (shelfQty && !shelfQty.has(m.id)) return false;
       const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [tracked, q, filter, category, shelfQty]);
-  const inCategory = category === null ? tracked : tracked.filter((m) => (m.category || '未分类') === category);
+  const catRows = category ? tracked.filter((m) => inCategory(m.category, category)) : tracked;
   const noOpening = tracked.filter((m) => !m.hasMoves).length;
 
   const select = (id: number | null) => {
@@ -224,12 +228,13 @@ export function StockTab() {
         {/* 搜索与筛选 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-5 py-3 md:px-7">
           {(warehouses.data?.length ?? 0) > 1 && (
-            <select
+            <Select
               value={warehouseId}
               onChange={(e) => chooseWarehouse(Number(e.target.value))}
               aria-label="仓库"
               data-testid="warehouse-select"
-              className="h-9 rounded-md border border-line-strong bg-card px-2.5 text-[13px] font-semibold outline-none focus:border-pine"
+              fullWidth={false}
+              className="h-9 w-auto max-w-[220px] text-[13px] font-semibold"
             >
               {warehouses.data!.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -237,16 +242,17 @@ export function StockTab() {
                   {!w.active ? '（已停用）' : ''}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
           {(shelfOptions.length > 0 || shelfParam) && (
-            <select
+            <Select
               value={shelfParam}
               onChange={(e) => chooseShelf(e.target.value)}
               aria-label="货架"
               data-testid="shelf-select"
               title="按入库记录推算：出库不记货架，先进先出从最早入库的那几笔扣"
-              className="h-9 rounded-md border border-line-strong bg-card px-2.5 text-[13px] font-semibold outline-none focus:border-pine"
+              fullWidth={false}
+              className="h-9 w-auto max-w-[200px] text-[13px] font-semibold"
             >
               <option value="">全部货架</option>
               {shelfParam && shelfParam !== NO_SHELF && !shelfOptions.includes(shelfParam) && <option value={shelfParam}>{shelfParam}</option>}
@@ -256,7 +262,7 @@ export function StockTab() {
                 </option>
               ))}
               <option value={NO_SHELF}>未填货架</option>
-            </select>
+            </Select>
           )}
           <div className="relative min-w-[200px] flex-1 md:max-w-xs">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
@@ -271,23 +277,19 @@ export function StockTab() {
           {!dept && (
             <>
               <FilterChip active={filter === 'all'} onClick={() => setFilter('all')} testId="stock-filter-all">
-                全部 {inCategory.length}
+                全部 {catRows.length}
               </FilterChip>
               <FilterChip active={filter === 'has'} onClick={() => setFilter('has')} testId="stock-filter-has">
-                现有 {inCategory.filter((m) => m.stockMilli > 0).length}
+                现有 {catRows.filter((m) => m.stockMilli > 0).length}
               </FilterChip>
               <FilterChip active={filter === 'zero'} onClick={() => setFilter('zero')} testId="stock-filter-zero">
-                数量为0 {inCategory.filter((m) => m.stockMilli === 0).length}
+                数量为0 {catRows.filter((m) => m.stockMilli === 0).length}
               </FilterChip>
               <FilterChip active={filter === 'low'} onClick={() => setFilter('low')} tone="clay" testId="stock-filter-low">
-                低库存 {inCategory.filter((m) => m.isLow).length}
+                低库存 {catRows.filter((m) => m.isLow).length}
               </FilterChip>
               <span className="mx-1 h-5 w-px bg-line" aria-hidden />
-              {categories.map((c) => (
-                <FilterChip key={c} active={category === c} onClick={() => setCategory(category === c ? null : c)} testId={`stock-category-${c}`}>
-                  {c}
-                </FilterChip>
-              ))}
+              <CategoryCascader tree={tree} total={tracked.length} value={category} onChange={setCatPick} disabled={!materials.data} className="w-48" testId="stock-category" />
             </>
           )}
           {shelfParam && <span className="text-[12.5px] text-ink-3">货架上的数量按入库记录推算：出库不记货架，按先进先出从最早入库的那几笔扣（只读，不影响账面）</span>}
@@ -403,11 +405,13 @@ function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQt
         onClick={onSelect}
         aria-current={selected || undefined}
         className={cn(
-          'grid w-full grid-cols-[52px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors md:grid-cols-[52px_minmax(0,1fr)_140px_auto]',
+          'grid w-full grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors md:grid-cols-[84px_minmax(0,1fr)_140px_auto]',
           selected ? 'bg-pine-tint' : 'hover:bg-paper/70',
         )}
       >
-        <span className="num text-[12px] font-semibold text-ink-3">{m.code}</span>
+        <span className="num truncate text-[12px] font-semibold text-ink-3" title={m.code}>
+          {m.code}
+        </span>
         <span className="min-w-0">
           <span className="flex items-center gap-2">
             <span className="truncate text-[14px] font-bold" title={m.name}>
@@ -454,12 +458,14 @@ function DeptRow({ r, shelfQty, selected, onSelect }: { r: WarehouseStockRow; sh
         onClick={onSelect}
         aria-current={selected || undefined}
         className={cn(
-          'grid w-full grid-cols-[52px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors',
+          'grid w-full grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors',
           selected ? 'bg-pine-tint' : 'hover:bg-paper/70',
           r.stockMilli === 0 && 'opacity-60',
         )}
       >
-        <span className="num text-[12px] font-semibold text-ink-3">{r.code}</span>
+        <span className="num truncate text-[12px] font-semibold text-ink-3" title={r.code}>
+          {r.code}
+        </span>
         <span className="min-w-0">
           <span className="flex items-center gap-2">
             <span className="truncate text-[14px] font-bold">{r.name}</span>

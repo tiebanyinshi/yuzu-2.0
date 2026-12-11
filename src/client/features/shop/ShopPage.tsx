@@ -11,7 +11,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ClipboardList, Download, Eye, LayoutDashboard, PencilLine, Search, ShoppingCart, Store as StoreIcon, Warehouse, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ClipboardList, Download, Eye, LayoutDashboard, PencilLine, Search, ShoppingCart, Store as StoreIcon, Warehouse, X } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { MALL_GROUP_LABELS, MALL_REQUEST_GROUPS, type MallDisplayStatus, type MallRequest, type MallRequestBrief, type MallRequestGroup } from '@shared/mall';
@@ -410,7 +410,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
               id="shop-store"
               value={c.storeId}
               onChange={(e) => setStore(Number(e.target.value))}
-              className="h-9 rounded-full bg-transparent pr-2 text-[13.5px] font-semibold text-paper outline-none [&>option]:text-ink"
+              className="h-9 appearance-none rounded-full bg-transparent pr-1 text-[13.5px] font-semibold text-paper outline-none [&>option]:text-ink"
             >
               {c.stores.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -418,6 +418,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
                 </option>
               ))}
             </select>
+            <ChevronDown className="pointer-events-none mr-1.5 size-4 shrink-0 text-paper/70" aria-hidden />
           </label>
         </div>
       </section>

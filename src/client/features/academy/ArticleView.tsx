@@ -7,7 +7,7 @@ import { CircleAlert, CircleCheck, CircleX, Lightbulb, OctagonAlert, RotateCw } 
 import type { AcademyBlock, AcademyCalloutTone, AcademyQuestionDraft } from '@shared/academy-markup';
 import { academyIsCorrect, academyPresent, isSequenceKind, splitBold, type AcademyQuestionKind } from '@shared/academy-markup';
 import { DataTable } from '../../components/DataTable';
-import { Button } from '../../components/ui';
+import { Button, Select } from '../../components/ui';
 import { cn } from '../../lib/utils';
 
 /** 正文里的 **加粗** */
@@ -167,20 +167,14 @@ function MatchList({ q, chosen, onChange, reveal, testId }: { q: ChoiceQ; chosen
         return (
           <div key={i} className={cn('rounded-md border px-3 py-2.5', reveal ? (right ? 'border-pine bg-pine-soft' : 'border-clay bg-clay-soft') : 'border-line bg-card')}>
             <p className="text-[15px] leading-relaxed font-semibold text-ink">{left}</p>
-            <select
-              className="mt-1.5 w-full rounded-md border border-line-strong bg-paper px-2 py-1.5 text-[15px] text-ink"
-              value={v}
-              disabled={reveal}
-              aria-label={`「${left}」配哪一个`}
-              onChange={(e) => pick(i, Number(e.target.value))}
-            >
+            <Select className="mt-1.5 text-[15px]" value={v} disabled={reveal} aria-label={`「${left}」配哪一个`} onChange={(e) => pick(i, Number(e.target.value))}>
               <option value={-1}>请选择…</option>
               {rights.map((r, k) => (
                 <option key={k} value={k}>
                   {r}
                 </option>
               ))}
-            </select>
+            </Select>
             {reveal && !right && q.answer && <p className="mt-1 text-[13px] text-pine">应配：{rights[q.answer[i]!]}</p>}
           </div>
         );

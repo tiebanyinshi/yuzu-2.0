@@ -45,7 +45,8 @@ import { SupplierBankSection } from './SupplierBank';
 import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
-import { categoryGroups, inCategory, validPick, type CategoryPick } from './materialCategories';
+import { CategoryCascader } from './CategoryCascader';
+import { categoryTree, inCategory, validPick, type CategoryPick } from './materialCategories';
 import { SupplierShopSection, useShopQuoteAccess, useShopSupplierRows } from '../shop/SupplierShopSection';
 
 export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
@@ -91,10 +92,10 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
     setEditing('new');
     setParams({}, { replace: true });
   }, [params, editable, setParams]);
-  // 分类下拉（店主 2026-12-11，ES31）：与搜索一起筛；选的分类已经没有了（改了分类）回到全部
+  // 分类下拉（店主 2026-12-11，ES31；一级一级选，ES34）：与搜索一起筛；选的分类已经没有了（改了分类）回到全部
   const [catPick, setCatPick] = useState<CategoryPick>('');
-  const groups = useMemo(() => categoryGroups(materials.data ?? []), [materials.data]);
-  const cat = validPick(groups, catPick);
+  const tree = useMemo(() => categoryTree(materials.data ?? []), [materials.data]);
+  const cat = validPick(tree, catPick);
   const filtered = !!q.trim() || !!cat;
   const list = (materials.data ?? []).filter(
     (m) => inCategory(m.category, cat) && (!q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())),
@@ -121,32 +122,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
           />
         </div>
-        <Select
-          value={cat}
-          onChange={(e) => setCatPick(e.target.value)}
-          fullWidth={false}
-          aria-label="按分类筛选"
-          className="h-9 w-44 text-[13px]"
-          disabled={!materials.data}
-          data-testid="material-category-filter"
-        >
-          <option value="">全部分类（{materials.data?.length ?? 0}）</option>
-          {groups.map((g) =>
-            g.major === null ? (
-              <option key={g.options[0]!.value} value={g.options[0]!.value}>
-                {g.options[0]!.label}（{g.options[0]!.count}）
-              </option>
-            ) : (
-              <optgroup key={g.major} label={g.major}>
-                {g.options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}（{o.count}）
-                  </option>
-                ))}
-              </optgroup>
-            ),
-          )}
-        </Select>
+        <CategoryCascader tree={tree} total={materials.data?.length ?? 0} value={cat} onChange={setCatPick} disabled={!materials.data} className="w-48" testId="material-category-filter" />
         <span className="flex-1" />
         <MaterialShopToolbar picked={picked} onDone={() => setPicked([])} />
         {editable && (
@@ -156,7 +132,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             data-testid="material-import-link"
           >
             <Upload className="size-4" />
-            批量导入
+            SKU 物料信息导入
           </Link>
         )}
         {editable && (

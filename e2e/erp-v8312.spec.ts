@@ -29,16 +29,23 @@ test.describe('8.3.12 ERP 物品档案', () => {
 
     await page.getByTestId('stock-filter-has').click();
     await expect(page.getByTestId('stock-filter-has')).toHaveAttribute('aria-pressed', 'true');
-    // 分类与「现有」叠加：分类再点一次取消
-    const firstCategory = page.locator('[data-testid^="stock-category-"]').first();
-    await firstCategory.click();
-    await expect(firstCategory).toHaveAttribute('aria-pressed', 'true');
+    // 分类与「现有」叠加（店主 2026-12-11 改成一级一级选的下拉，ES34）：第一列点一项，有子类的往右展开再点第一个子类；选回「全部分类」取消
+    const picker = page.getByTestId('stock-category');
+    await expect(picker).toHaveText(/全部分类/);
+    await picker.click();
+    const first = page.getByTestId('stock-category-col-0').locator('button').nth(1);
+    const branch = (await first.getAttribute('aria-expanded')) !== null;
+    await first.click();
+    if (branch) await page.getByTestId('stock-category-col-1').locator('button').nth(1).click();
+    await expect(page.getByTestId('stock-category-panel')).toHaveCount(0);
+    await expect(picker).not.toHaveText(/全部分类/);
     await expect(page.getByTestId('stock-filter-has')).toHaveAttribute('aria-pressed', 'true');
     const inCat = await countOf(page, 'stock-filter-all');
     expect(inCat).toBeLessThanOrEqual(all);
     expect((await countOf(page, 'stock-filter-has')) + (await countOf(page, 'stock-filter-zero'))).toBe(inCat);
-    await firstCategory.click();
-    await expect(firstCategory).toHaveAttribute('aria-pressed', 'false');
+    await picker.click();
+    await page.getByTestId('stock-category-option-all').click();
+    await expect(picker).toHaveText(/全部分类/);
     expect(await countOf(page, 'stock-filter-all')).toBe(all);
 
     await page.goto('/inventory/new/receipt');

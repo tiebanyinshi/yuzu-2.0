@@ -202,7 +202,7 @@ export interface SupplierProfileImportSettleLine {
   currency: string;
   /** 带了收款账户（写入后待另一人复核；店主导入的直接算复核过） */
   bank: boolean;
-  /** 这一行有问题（见 issues），或它对上的主档那一行有问题：跳过有问题的行写入时不写它 */
+  /** 这一行有问题（见 issues），或同一家供应商别的行有问题（整家不导入）：跳过有问题的行写入时不写它 */
   bad: boolean;
 }
 
@@ -253,6 +253,14 @@ export interface SupplierProfileImportSkip {
   settle: number[];
 }
 
+/** 有问题、整家不导入的一家供应商（店主 2026-12-11「导入之后识别有问题的项需要提醒」，ES32）：rows 是这一家在表里的几行，reasons 是问题 */
+export interface SupplierProfileImportBadSupplier {
+  /** 全称（主档那一行的；只有结算资料行的取那一行的；对不上的可能是空的） */
+  name: string;
+  rows: string;
+  reasons: string[];
+}
+
 /** 预览里要跳过的行：不挡整份的问题所在的行，按表分开、去重、升序 */
 export function importSkipOf(issues: SupplierProfileImportIssue[]): SupplierProfileImportSkip {
   const rows = (sheet: SupplierProfileImportIssue['sheet']) => [...new Set(issues.filter((i) => !i.wholeFile && i.sheet === sheet).map((i) => i.row))].sort((a, b) => a - b);
@@ -273,6 +281,8 @@ export interface SupplierProfileImportPreview {
    * wholeFile 的（表头缺列、结算资料没有应付权限）挡住整份，跳过也写不了
    */
   issues: SupplierProfileImportIssue[];
+  /** 有问题、整家不导入的几家（同一家有一行有问题，整家都不写；挡住整份的不在这里） */
+  badSuppliers: SupplierProfileImportBadSupplier[];
   /** 不挡写入的提醒（表头多出来没读的列、写了启用但要负责人准入……） */
   notices: string[];
   lines: SupplierProfileImportLine[];
