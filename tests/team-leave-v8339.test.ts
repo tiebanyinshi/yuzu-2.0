@@ -369,13 +369,22 @@ describe('房态中心的房费与放行预付', () => {
     expect((await split(v.T032!))!.blockers.join()).toContain('房态中心');
     expect(code(await leave(v.T032!))).toBe('TEAM_LEAVE_BLOCKED');
 
-    const rp = (await api(ctx.app, ctx.clerk, 'GET', on('checkout-preview'))).body as { unpaidTotal: number };
-    const out = await api(ctx.app, ctx.clerk, 'POST', on('checkout'), { clientKey: randomUUID(), expectedVersion: (await room()).version, seenUnpaid: rp.unpaidTotal, inHouse: true });
+    // 店主 2026-12-11 追加第 2 条：退房时就把房费记进客人的消费（要带看过的房费金额）
+    const rp = (await api(ctx.app, ctx.clerk, 'GET', on('checkout-preview'))).body as { unpaidTotal: number; roomFee: { amount: number } | null };
+    expect(rp.roomFee?.amount).toBe(6000);
+    const out = await api(ctx.app, ctx.clerk, 'POST', on('checkout'), {
+      clientKey: randomUUID(),
+      expectedVersion: (await room()).version,
+      seenUnpaid: rp.unpaidTotal,
+      inHouse: true,
+      seenRoomFee: rp.roomFee!.amount,
+    });
     expect(out.status, JSON.stringify(out.body)).toBe(200);
     const s = (await split(v.T032!))!;
     expect(s.blockers).toEqual([]);
     const fee = s.lines.find((l) => l.name.includes('房费'))!;
-    expect(fee).toMatchObject({ lineId: null, amount: 6000, payer: 'self' });
+    // 退房时已经记进账单（是一行明细了，不再是收银台临时算的）
+    expect(fee).toMatchObject({ lineId: expect.any(Number), amount: 6000, payer: 'self' });
     expect(s.lines.find((l) => l.name.includes('团队足疗'))!.payer).toBe('master');
     // 分账合计与结账核对的应收一致
     const p = await preview([v.T032!]);

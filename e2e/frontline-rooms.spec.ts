@@ -113,7 +113,15 @@ async function clearRoom(page: Page, spaceId: number) {
   r = await cardBySpace(page, spaceId);
   if (r.guests.some((g) => g.registrationId !== null)) {
     const p = await getJson<RoomCheckoutPreview>(page, `/api/room-center/rooms/${spaceId}/checkout-preview`);
-    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, { clientKey: randomUUID(), expectedVersion: p.version, seenUnpaid: p.unpaidTotal, inHouse: true });
+    // 店主 2026-12-11 追加第 2 条：有房费的退房要带看过的房费金额（退房时记进客人的消费）
+    const fee = p.roomFee && p.roomFee.amount > 0 ? p.roomFee.amount : null;
+    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, {
+      clientKey: randomUUID(),
+      expectedVersion: p.version,
+      seenUnpaid: p.unpaidTotal,
+      inHouse: true,
+      seenRoomFee: fee,
+    });
   }
   r = await cardBySpace(page, spaceId);
   if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
