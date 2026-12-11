@@ -37,6 +37,7 @@ import {
   type PriceKind,
 } from '@shared/price-catalog';
 import type { LeisureSyncResult } from '@shared/leisure';
+import type { RoomTypeSyncResult } from '@shared/room-types';
 import type { Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -48,6 +49,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
 import { syncLeisureTables } from '../leisure';
+import { syncRoomTypesFromCatalog } from '../room-types-price';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
 import { ENTRY_COLUMNS, entriesOf, entryOf, priceCatalogOverview, rowOf } from './read';
 
@@ -471,18 +473,35 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
     const q = parse(z.object({ entryId: z.coerce.number().int().positive().optional(), priceOnly: z.enum(['1', '0']).optional() }), req.query);
     return priceChanges(deps, parse(Id, req.params).id, { entryId: q.entryId, priceOnly: q.priceOnly === '1' });
   });
-  // 切换生效以后按「娱乐价格」自动设台位（店主 2026-12-11）：另起一个事务；没成不影响已经生效的价目表，回一句原因让店长去「按价目表一键建」
+  // 切换生效以后按「娱乐价格」自动设台位、按「房间价格」的房号写房型与房间（店主 2026-12-11）：各另起一个事务；
+  // 没成不影响已经生效的价目表，回一句原因（台位让店长去「按价目表一键建」，房间在房态房型里加）
   app.post('/api/admin/price-catalog/activate', { preHandler: manage }, async (req): Promise<PriceActivateResult> => {
     const ctx = ctxOf(req);
     const overview = await activatePriceCatalog(deps, req.body, ctx);
+    const why = (e: unknown) => (e instanceof AppError ? e.message : '服务器出错');
     let leisure: LeisureSyncResult | null;
     try {
       leisure = await syncLeisureTables(deps, ctx);
     } catch (e) {
       req.log.error({ err: e }, 'price catalog activate: leisure sync failed');
-      leisure = { types: [], created: [], blocked: [], skippedAll: `台位没自动建（${e instanceof AppError ? e.message : '服务器出错'}）：请到休闲娱乐点「按价目表一键建」` };
+      leisure = { types: [], created: [], blocked: [], skippedAll: `台位没自动建（${why(e)}）：请到休闲娱乐点「按价目表一键建」` };
     }
-    return { ...overview, leisure };
+    let rooms: RoomTypeSyncResult | null;
+    try {
+      rooms = await syncRoomTypesFromCatalog(deps, ctx);
+    } catch (e) {
+      req.log.error({ err: e }, 'price catalog activate: room types sync failed');
+      rooms = {
+        types: [],
+        createdTypes: [],
+        reactivatedTypes: [],
+        createdRooms: [],
+        movedRooms: [],
+        noRooms: [],
+        blocked: [{ name: '房间价格', reason: `房型与房间没按房号建（${why(e)}）：请到「房态房型」里加` }],
+      };
+    }
+    return { ...overview, leisure, rooms };
   });
   app.post('/api/admin/price-catalog/rollback', { preHandler: manage }, async (req) => rollbackPriceCatalog(deps, req.body, ctxOf(req)));
   app.post('/api/admin/price-catalog/discard', { preHandler: manage }, async (req) => discardPriceDraft(deps, req.body, ctxOf(req)));

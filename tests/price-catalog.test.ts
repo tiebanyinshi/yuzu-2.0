@@ -90,9 +90,10 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     ]);
     const party = find(p, '轰趴房');
     expect(party.kind).toBe('party_room');
+    // 总数 9 间、房号 H201–H210 共 10 个：区间 H203-209 里尾号 4 的 H204 不算（SL3，店主 2026-12-11 起房间价格也按总数认）
     expect(party.variants.filter((v) => v.label.startsWith('70平')).map((v) => [v.label, v.priceCents, v.roomNumbers?.length, v.seats])).toEqual([
-      ['70平 6小时', 99900, 7, 4],
-      ['70平 12小时', 159900, 7, 4],
+      ['70平 6小时', 99900, 6, 4],
+      ['70平 12小时', 159900, 6, 4],
     ]);
     expect(party.variants.find((v) => v.label === '150平 包天')?.priceCents).toBe(600000);
     const dining = find(p, '餐饮包房');
