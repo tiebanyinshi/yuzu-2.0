@@ -453,7 +453,119 @@ export const PRODUCT_RULES: readonly { title: string; lines: readonly string[] }
       '新商品照旧在各自的页面建（全品类价目表导入、消费项目、菜品、门票、充值套餐、次卡、券、管家套餐），商品库在一分钟内自动登记、自动归类、发编码。',
       '系统认不出类目的进「待建档」，不发编码，等人归类时才取号。',
       '人归过类的商品，系统不再自动挪动；没归过的，来源改了（比如菜从餐厅挪到水吧）会自动换到同一个一级下面对应的那一格。',
-      '商品库只管编码与类目，名称、价格、上下架仍在原来的页面改，商品库里每一行都能点过去。',
+      '商品库管编码与类目；名称、价格、上下架在原来的页面改，消费项目也可以用商品库的「导入」成批改，商品库里每一行都能点过去。',
+    ],
+  },
+  {
+    title: '导入',
+    lines: [
+      '商品库「导出」的「商品清单」就是导入的表：改完原样导回来；新商品在最后加一行，登记号与 SKU 编码留空。先预览，再导入。',
+      '已有的按登记号或 SKU 编码（以前的编码也认）对上；格子空着是不改，备注、某一档价格写「无」是清掉。',
+      '所有商品都能改类目与备注；消费项目（康美、零售、菜品等）还能改名称、价格、在用 / 停用，与后台价目的保存同一套规矩（对接了全品类价目表的不改价，菜品改价进改价记录）；门票、充值套餐、次卡、券、管家套餐的名称、价格、状态在各自的页面改。「导入能改」一列写着每一行能改什么。',
+      '新商品放在康美理疗、零售商品或门店自己加的一级下面的，导入时建成消费项目、马上发编码；菜品、门票、充值套餐、券等有自己的必填项，在各自的页面建（菜品用菜品导入，按 SKU 编码对），一分钟内自动进商品库。',
+      '有问题的行跳过、别的照导，预览上逐行写明；有换到另一个一级类目（要换编码）的，勾了「确认换编码」才导。',
     ],
   },
 ];
+
+// ───────────── 导入（店主 2026-12-11：在商品库里用一张 Excel 建商品、改商品，docs/PRODUCT_LIBRARY.md 第 7 节） ─────────────
+
+/** 导出的「商品清单」就是导入的表：改完原样导回来；新商品在最后加一行，登记号与 SKU 编码留空 */
+export const PRODUCT_SHEET = '商品清单';
+export const PRODUCT_SHEET_COLUMNS = [
+  '登记号',
+  'SKU 编码',
+  '类目编码',
+  '一级类目',
+  '二级类目',
+  '三级类目',
+  '名称',
+  '规格',
+  '价格',
+  '标准价',
+  '专业价',
+  '优选价',
+  '状态',
+  '档案在哪',
+  '编码谁发的',
+  '以前的编码',
+  '备注',
+  '导入能改',
+] as const;
+/** 价格列（元）：标准、专业、优选（要技师的项目叫资深，表头写「资深价」也认）；空着不改，写「无」去掉这一档 */
+export const PRODUCT_TIER_COLUMNS = { standard: '标准价', professional: '专业价', premium: '优选价' } as const;
+export const PRODUCT_SHEET_CLEAR = '无';
+export const PRODUCT_IMPORT_MAX_ROWS = 5000;
+
+/**
+ * 在商品库导入里能新建的：放在这几个一级下面（或门店自己加的一级）的新商品，建成消费项目（康美的要技师，泡池除外）。
+ * 别的一级有自己的必填项（出品档口、票种时段、充值赠金、券的面值……），在各自的页面建，一分钟内自动进商品库
+ */
+export const PRODUCT_CREATE_ROOTS: readonly string[] = ['AM', 'SP'];
+/** 不在商品库导入里新建的一级：到哪里建 */
+export const PRODUCT_CREATE_ELSEWHERE: Record<string, string> = {
+  MD: '门票在「价目与套餐 → 门票」建，餐票在「餐饮 → 餐段」，服务费在「全品类价目表」',
+  CP: '菜品在「餐饮 → 菜品」新建或用「导入」（要选出品口、小类、档口）',
+  FX: '房型、轰趴房、餐饮包房在「全品类价目表」建',
+  YL: '畅玩券与娱乐设施在「全品类价目表」建',
+  HY: '充值套餐在「价目与套餐 → 充值套餐」建，次卡在「价目与套餐 → 门票」',
+  TG: '管家套餐在管家部「团队预订」里建',
+  YH: '券在「券」里建，签赠在「签赠」里建',
+  QT: '系统收费是固定的几样，不新建',
+};
+/** 新商品建成消费项目时要不要技师：康美理疗下面的要（泡池不要） */
+export const createNeedsTechnician = (categoryCode: string): boolean => categoryRootOf(categoryCode) === 'AM' && !categoryCode.startsWith('AM-10');
+
+/** 导入里一样商品能改什么（导出的「导入能改」一列） */
+export type ProductEditable = 'all' | 'no_price' | 'no_name_price' | 'library' | 'note';
+export const PRODUCT_EDITABLE_TEXT: Record<ProductEditable, string> = {
+  all: '类目、名称、价格、状态、备注',
+  no_price: '类目、名称、状态、备注（价格在全品类价目表改）',
+  no_name_price: '类目、状态、备注（名称、价格在全品类价目表改）',
+  library: '类目、备注（名称、价格、状态在原来的页面改）',
+  note: '备注（档案已删）',
+};
+
+export interface ProductImportIssue {
+  row: number;
+  message: string;
+}
+
+export interface ProductImportChange {
+  row: number;
+  action: 'create' | 'update';
+  name: string;
+  /** 现在的编码（新建的、待建档的为空：导入时取号） */
+  skuCode: string | null;
+  /** 改什么：「类目 AM-01 康疗 → AM-02 SPA」「名称 a → b」「标准 ¥1.00 → ¥2.00」「在用 → 停用」「备注 → …」 */
+  fields: string[];
+  /** 换到另一个一级类目：会换新编码（原来的作废留档） */
+  recode?: boolean;
+  /** 没用上的格子、提醒 */
+  notes?: string[];
+}
+
+export interface ProductImportPreview {
+  fileName: string;
+  rowCount: number;
+  createCount: number;
+  updateCount: number;
+  unchangedCount: number;
+  /** 换一级类目、要换编码的 */
+  recodeCount: number;
+  /** 有问题的行跳过、别的照导 */
+  issues: ProductImportIssue[];
+  changes: ProductImportChange[];
+  /** 生效时带回：预览以后商品库或这些商品变过就拒绝，请重新预览 */
+  planHash: string;
+}
+
+export interface ProductImportResult {
+  created: number;
+  updated: number;
+  /** 新发编码的（新建的与原来待建档的） */
+  coded: number;
+  recoded: number;
+  /** 有问题跳过的行 */
+  skipped: number;
+}

@@ -103,6 +103,7 @@ import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindow
 import { lockZones } from './dining-zones';
 import { checkZoneIds, loadDishZoneLimits, storeZones, writeDishZoneLimits, zonesText } from './dish-zones';
 import { assertDraftComplete, clearDishDraft, effectiveDraft, groupStationsNow, loadDishDrafts } from './dish-drafts';
+import { skuCodesOf } from './product-library';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
 const dishImageUrl = (id: number | null | undefined) => (id ? `/api/dining/dishes/images/${id}` : null);
@@ -1197,10 +1198,13 @@ const yuan = (cents: number | null) => (cents === null ? null : cents / 100);
 async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileName: string; count: number }> {
   const board = await dishesBoard(db, deps);
   const zoneName = (id: number) => board.zones?.find((z) => z.id === id)?.name ?? '';
+  // 商品库的 SKU 编码（店主 2026-12-11）：导回来先按它找菜，改了名也对得上；还没建档的空着
+  const skus = await skuCodesOf(db, 'service_item');
   // 删除了的（8.1.17）不导出：菜品表上默认也不列
   const rows = board.dishes
     .filter((d) => !d.deleted)
     .map((d) => [
+      skus.get(String(d.id)) ?? '',
       d.id,
       d.name,
       d.category,
@@ -1223,6 +1227,7 @@ async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileNam
       d.emenuDish ?? '',
     ]);
   const widths: Record<string, number> = {
+    'SKU 编码': 11,
     编号: 8,
     名称: 22,
     分类: 12,

@@ -212,6 +212,8 @@ export interface ServiceItem {
   catalogCategory: ItemCatalogCategory | null;
   /** 价目表的原始编号（重做第五批，点单时按名称或编号搜）；没有的为 null */
   catalogCode: string | null;
+  /** 商品库的 SKU 编码（店主 2026-12-11，前台加项目也能按它搜）：只有 /api/catalog 带；还没编码的为 null */
+  skuCode?: string | null;
   /** 价目表新建的（8.1.34）：名称、分类、时长、性别限定随价目表同步，后台只读；门店原有、后来对接上的为 false */
   catalogManaged?: boolean;
   /** 现在对接着价目表（总店那份，8.1.35）：取消对接以后为 false，价目表留下的分类与来源不算对接 */

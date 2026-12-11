@@ -11,7 +11,9 @@ import { can } from '@shared/permissions';
 import {
   departmentItemTable,
   MAX_REPORT_DAYS,
+  productRootTable,
   sharePercent,
+  SKU_ROOT_MIXED,
   type DepartmentItem,
   type DepartmentRevenue,
   type DutyExtras,
@@ -35,6 +37,7 @@ import { settledTechnicianLines, withCommission } from './commission';
 import { storeIn } from '../lib/store-context';
 import { withReportScope } from './stores';
 import { loadGuestRules } from './frontdesk';
+import { lineSkuRefSql } from './product-library';
 
 export interface Clock {
   tz: string;
@@ -113,6 +116,60 @@ async function itemLines(db: Db, from: string, to: string) {
     HAVING sum(quantity) <> 0 OR sum(amount) <> 0 OR sum(discount) <> 0 OR sum(refund) <> 0`;
 }
 
+/**
+ * 部门项目明细的每一行是商品库的哪几样（店主 2026-12-11，docs/PRODUCT_LIBRARY.md 第 12 节）。结账快照只记了部门与名称，
+ * 这里把这段时间结的、反结账的、退款单退的那几张结账单的明细（结账那一刻有效的）重新归一遍——部门、名称的归法与快照函数
+ * yuzu_snapshot_checkout_items 同一套（快照函数改了归法，这里跟着改），再按明细对到商品库（product-library/codes.ts）。
+ * 结账以后改过项目分类的，现在归出来的部门与快照里的不一样，对不上就空着，不影响金额。只读
+ */
+async function itemSkus(db: Db, from: string, to: string): Promise<Map<string, { code: string; prefix: string | null }[]>> {
+  const ref = lineSkuRefSql(db, 'l');
+  const rows = await db<{ category: string; name: string; skuCode: string; prefix: string | null }[]>`
+    WITH k AS (
+      SELECT id FROM checkouts
+      WHERE (business_date BETWEEN ${from} AND ${to} OR void_business_date BETWEEN ${from} AND ${to}) AND ${storeIn(db, 'store_id')}
+      UNION
+      SELECT ri.checkout_id FROM refund_items ri JOIN refunds r ON r.id = ri.refund_id
+      WHERE r.status = 'completed' AND r.business_date BETWEEN ${from} AND ${to} AND ${storeIn(db, 'r.store_id')}
+    ),
+    x AS (
+      SELECT CASE WHEN l.ticket_type_id IS NOT NULL THEN '门票'
+                  WHEN l.source = 'room' THEN '客房'
+                  WHEN uc.line_id IS NOT NULL THEN coalesce(nullif(sp.business_type, ''), '派对房')
+                  WHEN l.item_id IS NULL THEN '其他（手动金额、赔偿等）'
+                  ELSE coalesce(nullif(si.category, ''), '未分类') END AS category,
+             CASE WHEN rc.kind = 'night' THEN '房费（全天房）' WHEN rc.kind = 'half_day' THEN '超时半天' WHEN rc.kind = 'block' THEN '钟点房'
+                  WHEN uc.kind = 'fee' THEN '房费' WHEN uc.kind = 'open_fee' THEN '开台费' ELSE l.name END AS name,
+             ${ref.kind} AS kind, ${ref.key} AS key
+      FROM k JOIN checkouts ck ON ck.id = k.id JOIN checkout_bills cb ON cb.checkout_id = k.id
+      JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= ck.created_at AND (l.voided_at IS NULL OR l.voided_at > ck.created_at)
+      LEFT JOIN service_items si ON si.id = l.item_id
+      LEFT JOIN room_stay_charges rc ON rc.line_id = l.id
+      LEFT JOIN space_usage_charges uc ON uc.line_id = l.id
+      LEFT JOIN space_usages su ON su.id = uc.usage_id
+      LEFT JOIN spaces sp ON sp.id = su.space_id
+    )
+    SELECT DISTINCT x.category, x.name, s.sku_code, c.prefix
+    FROM x JOIN product_skus s ON s.source_kind = x.kind AND s.source_key = x.key AND s.sku_code IS NOT NULL
+    LEFT JOIN product_categories c ON c.id = s.category_id
+    ORDER BY s.sku_code`;
+  const out = new Map<string, { code: string; prefix: string | null }[]>();
+  for (const r of rows) {
+    const k = `${r.category}\u0000${r.name}`;
+    out.set(k, [...(out.get(k) ?? []), { code: r.skuCode, prefix: r.prefix }]);
+  }
+  return out;
+}
+
+/** 给部门项目明细的每一行带上 SKU 编码与一级类目 */
+function withSkus<T extends { category: string; name: string }>(lines: T[], skus: Map<string, { code: string; prefix: string | null }[]>): (T & { skuCodes: string[]; skuRoot: string | null })[] {
+  return lines.map((l) => {
+    const hits = skus.get(`${l.category}\u0000${l.name}`) ?? [];
+    const prefixes = new Set(hits.map((h) => h.prefix ?? ''));
+    return { ...l, skuCodes: hits.map((h) => h.code), skuRoot: prefixes.size === 0 ? null : prefixes.size > 1 ? SKU_ROOT_MIXED : [...prefixes][0] || null };
+  });
+}
+
 function byCategory(lines: { category: string; quantity: number; amount: number; discount: number; refund: number }[]) {
   const map = new Map<string, DepartmentRevenue>();
   for (const l of lines) {
@@ -188,7 +245,8 @@ export async function executiveReport(db: Db, from: string, to: string, c: Clock
     HAVING count(*) FILTER (WHERE ${inRange('c.business_date')}) <> count(*) FILTER (WHERE ${inRange('c.void_business_date')})
         OR coalesce(sum(cb.ticket_amount) FILTER (WHERE ${inRange('c.business_date')}), 0) <> coalesce(sum(cb.ticket_amount) FILTER (WHERE ${inRange('c.void_business_date')}), 0)
     ORDER BY count DESC`;
-  const lines = await itemLines(db, from, to);
+  // 每一行带上商品库的 SKU 编码与一级类目（店主 2026-12-11）：只多两项，金额不动
+  const lines = withSkus(await itemLines(db, from, to), await itemSkus(db, from, to));
   // 部门 × 项目明细（8.0.15）：就是这一份 lines，排好序给页面（分组、小计、占比由 departmentItemTable 算，页面与 CSV 共用）
   const items: DepartmentItem[] = departmentItemTable(lines).groups.flatMap((g) => g.items.map(({ net: _net, share: _share, ...i }) => i));
   const arrivals = await db<ExecutiveReport['arrivals']>`
@@ -220,10 +278,14 @@ export async function executiveReport(db: Db, from: string, to: string, c: Clock
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 10),
     items,
+    productRoots: await productRootsOf(db),
     arrivals,
     arrivalMix,
   };
 }
+
+/** 商品库的一级类目（含门店自己加的；停用的也列，以前的单可能用过） */
+const productRootsOf = (db: Db) => db<{ prefix: string; name: string }[]>`SELECT prefix, name FROM product_categories WHERE level = 1 ORDER BY sort_order, id`;
 
 const csvYuan = (c: number) => `${c < 0 ? '-' : ''}${Math.trunc(Math.abs(c) / 100)}.${String(Math.abs(c) % 100).padStart(2, '0')}`;
 
@@ -256,6 +318,40 @@ export async function departmentItemsCsv(db: Db, from: string, to: string, c: Cl
   rows.push(line('合计', '', table.total, ''));
   rows.push([`对照：应收（${from} 至 ${to}）`, '', '', csvYuan(kpis.receivable), '', '', '', '']);
   rows.push([`对照：净营业额（${from} 至 ${to}）`, '', '', '', '', '', '', csvYuan(kpis.net)]);
+  return { csv: toCsv(rows), rows: count };
+}
+
+/**
+ * 按商品类目的 CSV（店主 2026-12-11，docs/PRODUCT_LIBRARY.md 第 12 节）：部门项目明细按商品库的一级类目重新分组，
+ * 一行一个项目（带 SKU 编码），每个一级后面一行小计，最后一行合计与两行对照——与部门项目明细同一份数，合计一分不差
+ */
+export async function productRootsCsv(db: Db, from: string, to: string, c: Clock): Promise<{ csv: string; rows: number }> {
+  const table = productRootTable(withSkus(await itemLines(db, from, to), await itemSkus(db, from, to)), await productRootsOf(db));
+  const kpis = await periodKpis(db, from, to, c);
+  const line = (root: string, code: string, category: string, name: string, x: { quantity: number; amount: number; discount: number; refund: number; net: number }, share: string) => [
+    root,
+    code,
+    category,
+    name,
+    x.quantity,
+    csvYuan(x.amount),
+    share,
+    csvYuan(x.discount),
+    csvYuan(x.refund),
+    csvYuan(x.net),
+  ];
+  const rows: (string | number)[][] = [['商品类目（一级）', 'SKU 编码', '部门', '项目', '销售数量', '销售金额（应收，元）', '占该类目金额比', '优惠（元）', '退款（元）', '净额（元）']];
+  let count = 0;
+  for (const g of table.groups) {
+    for (const i of g.items) {
+      rows.push(line(g.name, (i.skuCodes ?? []).join('、'), i.category, i.name, i, sharePercent(i.share)));
+      count += 1;
+    }
+    rows.push(line(g.name, '', '', '小计', g, sharePercent(g.amount > 0 ? 1 : null)));
+  }
+  rows.push(line('合计', '', '', '', table.total, ''));
+  rows.push([`对照：应收（${from} 至 ${to}）`, '', '', '', '', csvYuan(kpis.receivable), '', '', '', '']);
+  rows.push([`对照：净营业额（${from} 至 ${to}）`, '', '', '', '', '', '', '', '', csvYuan(kpis.net)]);
   return { csv: toCsv(rows), rows: count };
 }
 
@@ -473,6 +569,15 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
     const { csv, rows } = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => departmentItemsCsv(tx, from, to, c)));
     await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'executive_items', targetId: `${from}~${to}`, detail: { from, to, rows }, ip: req.ip });
     return csvReply(reply, `部门项目明细_${from}_${to}.csv`, csv);
+  });
+
+  // 按商品类目的导出（店主 2026-12-11）：时段与权限同经营总览，记审计
+  app.get('/api/reports/executive/skus.csv', { preHandler: guard('report.executive') }, async (req, reply) => {
+    const { c, today } = await clockAndToday();
+    const { from, to } = period(req.query, today);
+    const { csv, rows } = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => productRootsCsv(tx, from, to, c)));
+    await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'executive_skus', targetId: `${from}~${to}`, detail: { from, to, rows }, ip: req.ip });
+    return csvReply(reply, `商品类目汇总_${from}_${to}.csv`, csv);
   });
 
   app.get('/api/reports/members', { preHandler: guard('report.members') }, async (req) => {

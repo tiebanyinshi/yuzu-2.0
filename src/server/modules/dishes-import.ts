@@ -1,6 +1,6 @@
 // 菜品导入（8.1.15，docs/DISHES_V8115.md 第 6 节）：Excel / CSV，先预览再生效，逐行写问题，整份有问题不写。
 //
-// 一行一道菜：有「编号」的按编号找，没有的按名称找，找不到就新建；已有的菜格子空着是不改，做法、加料、套餐内容、某一档价格写「无」是清掉。
+// 一行一道菜：有「SKU 编码」（商品库，店主 2026-12-11）的按编码找（以前的编码也认），再看「编号」，都没有的按名称找，找不到就新建；已有的菜格子空着是不改，做法、加料、套餐内容、某一档价格写「无」是清掉。
 // 预览就是把整份照生效的做法在事务里跑一遍、最后回滚——核对的规矩与单道保存完全是同一套（同一批函数、同一批约束与权限），
 // 不会出现「预览说能导、生效时被拒绝」；每一行在一个保存点里做，有问题的记下原因、只回滚这一行，接着看下一行。
 // 生效时带回预览的摘要（planHash）：预览以后菜品被别人改过、文件换过，算出来的不一样就拒绝，请重新预览。
@@ -46,6 +46,7 @@ import {
   DISH_IMPORT_MAX_ROWS,
   DISH_OUTLET_PERMISSIONS,
   DISH_SHEET_CLEAR,
+  DISH_SKU_COLUMN,
   DISH_STORE_COLUMN_MAP,
   DISH_STORE_SLOT_COLUMN,
   DISH_STORE_TEMPLATE_FILE,
@@ -109,6 +110,7 @@ import { loadDiningRules } from './dining';
 import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { lockZones } from './dining-zones';
 import { clearDishDraft, effectiveDraft, loadDishDrafts, writeDishDrafts } from './dish-drafts';
+import { sourcesBySkuCode, type SkuHit } from './product-library';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
 
 const FileInput = z
@@ -390,6 +392,8 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     );
   for (const it of items.values()) if (isDishState(it)) indexAdd(it.name, it.id);
   const nameNow = new Map<number, string>([...items.values()].map((it) => [it.id, it.name]));
+  // 商品库的 SKU 编码（含以前用过的）→ 哪个价目项目（只读：商品库的行由它自己的同步写，这里不锁）
+  const itemBySku = colIndex.has(DISH_SKU_COLUMN) ? await sourcesBySkuCode(tx, 'service_item') : new Map<string, SkuHit>();
 
   // ── 第 0 步：逐行读成「想要的样子」 ──
   const seenTarget = new Map<number, number>();
@@ -400,12 +404,27 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     if (!p.name) bad('名称为空');
     else if (p.name.length > MAX_DISH_NAME) bad(`名称超过 ${MAX_DISH_NAME} 个字`);
 
-    // 找到哪道菜
+    // 找到哪道菜：先看「SKU 编码」（商品库发的，改了名也对得上），再看「编号」，都没写的按名称找
+    const skuText = cell(r, DISH_SKU_COLUMN).toUpperCase();
     const idText = cell(r, '编号');
+    let bySku: ItemState | null = null;
+    if (skuText) {
+      const hit = itemBySku.get(skuText);
+      const it = hit ? items.get(Number(hit.sourceKey)) : undefined;
+      if (!hit) bad(`SKU 编码 ${skuText} 在商品库里找不到（新菜的 SKU 编码请留空）`);
+      else if (!it || !isDishState(it)) bad(`SKU 编码 ${skuText} 不是菜品（是「${it?.name ?? '已删的项目'}」）`);
+      else {
+        bySku = it;
+        if (hit.skuCode !== skuText) p.notes.push(`SKU 编码 ${skuText} 是以前的编码，现在是 ${hit.skuCode}`);
+      }
+    }
     if (idText) {
       const it = /^[0-9]+$/.test(idText) ? items.get(Number(idText)) : undefined;
       if (!it || !isDishState(it)) bad(`编号 ${idText} 不是菜品（新菜的编号请留空）`);
+      else if (bySku && bySku.id !== it.id) bad(`SKU 编码 ${skuText} 是「${bySku.name}」，编号 ${idText} 是「${it.name}」，不是同一道菜`);
       else p.target = it;
+    } else if (skuText) {
+      p.target = bySku;
     } else if (p.name) {
       const same = byName.get(norm(p.name)) ?? [];
       const dishes = same.filter(isDishState);

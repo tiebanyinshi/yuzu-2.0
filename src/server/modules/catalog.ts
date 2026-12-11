@@ -27,6 +27,7 @@ import { assertNotPriceLinked } from './price-catalog/linked';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { MAX_ITEM_ROOMS } from '@shared/room-waits';
+import { skuCodesOf } from './product-library';
 
 const PlanInput = z.object({
   name: z.string().trim().min(1, '请填写套餐名称').max(32, '名称最多 32 个字'),
@@ -107,7 +108,10 @@ export async function loadCatalog(db: Db, includeInactive = false, base = includ
   const plans = await db<RechargePlan[]>`
     SELECT id, name, pay_amount, bonus_amount, bonus_valid_days, note, active, sort_order FROM recharge_plans
     ${includeInactive ? db`` : db`WHERE active`} ORDER BY active DESC, sort_order, pay_amount, id`;
-  return { plans, items: await loadItems(db, includeInactive, base), categoryKeys: await loadCategoryKeys(db) };
+  // 商品库的 SKU 编码（店主 2026-12-11）：前台加项目按它也搜得到
+  const skus = await skuCodesOf(db, 'service_item');
+  const items = (await loadItems(db, includeInactive, base)).map((i) => ({ ...i, skuCode: skus.get(String(i.id)) ?? null }));
+  return { plans, items, categoryKeys: await loadCategoryKeys(db) };
 }
 
 /** 写入项目与各档价格（调用方开事务）；默认档价格同步写入 service_items.price */
@@ -142,6 +146,44 @@ export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'ti
     INSERT INTO service_item_prices (item_id, tier, price)
     SELECT ${itemId}, unnest(${i.tiers.map((t) => t.tier)}::text[]), unnest(${i.tiers.map((t) => t.price)}::bigint[])`;
   return itemId;
+}
+
+/** 新建一个消费项目（后台价目的「新增」、商品库导入共用，调用方开事务）：编号不重、可用房间是本店的，写审计。返回新项目的编号 */
+export async function createItemTx(tx: Tx, i: ItemData, by: { staffId: number; ip?: string }): Promise<number> {
+  await assertCodeFree(tx, i.code, null, i.active);
+  await assertItemRooms(tx, i, null);
+  const id = await writeItem(tx, null, i);
+  await writeAudit(tx, { staffId: by.staffId, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: by.ip });
+  return id;
+}
+
+/**
+ * 改一个消费项目（后台价目的保存、商品库导入共用，调用方开事务；reason 是菜品改价记录里的原因）。
+ * 锁：这个项目一行（FOR UPDATE；商品库导入已经按编号升序先锁好，这里再锁一次不用等）→ 查对接 → 写项目与各档价格 → 改价记录、审计。
+ */
+export async function updateItemTx(tx: Tx, id: number, i: ItemData, by: { staffId: number; ip?: string; reason: string }): Promise<void> {
+  await tx`SELECT id FROM service_items WHERE id = ${id} FOR UPDATE`;
+  // 价目表第四批：对接了「全品类价目表」的项目改价拒绝（别的字段照常能改）
+  const [cur] = await tx<{ prices: TierPrice[]; name: string; category: string; durationMinutes: number | null; gender: string | null; catalogCode: string | null }[]>`
+    SELECT ${pricesColumn(tx, { base: true })} AS prices, i.name, i.category, i.duration_minutes, i.gender, i.catalog_code FROM service_items i WHERE i.id = ${id}`;
+  // FT-02：编号对接了价目表的以价目表为准
+  if (cur && i.code !== undefined && (i.code ?? null) !== (cur.catalogCode ?? null)) {
+    await assertNotPriceLinked(tx, [id], { what: '编号', managedOnly: true });
+  }
+  await assertCodeFree(tx, i.code === undefined ? cur?.catalogCode : i.code, id, i.active);
+  await assertItemRooms(tx, i, id);
+  if (cur && !samePrices(cur.prices, i.tiers)) await assertNotPriceLinked(tx, [id]);
+  // 8.1.34：对接了的项目，名称、分类、时长、性别限定也以价目表为准（力道、精油、说明、排序、停用照常能改）
+  if (cur && (cur.name !== i.name || cur.category !== i.category || cur.durationMinutes !== i.durationMinutes || cur.gender !== i.gender)) {
+    await assertNotPriceLinked(tx, [id], { what: '名称、分类、时长与性别限定', managedOnly: true });
+  }
+  // 菜品的改价进改价记录（8.1.15 菜品管理）：这道是菜品、价格有变化的，每一档记一条
+  const before = await dishPriceState(tx, id);
+  await writeItem(tx, id, i);
+  // 2026-12-11：导入的菜品草稿补齐以前不能上架（在这里改价、上架也一样）
+  if (i.active) await assertDraftComplete(tx, id);
+  if (before) await recordPriceChanges(tx, { itemId: id, itemName: before.name, before: before.prices, after: i.tiers, reason: by.reason, source: 'catalog', staffId: by.staffId });
+  await writeAudit(tx, { staffId: by.staffId, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: by.ip });
 }
 
 /**
@@ -225,42 +267,14 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
 
   app.post('/api/items', { preHandler: guard('catalog.manage') }, async (req) => {
     const i = parse(ItemInput, req.body);
-    await sql.begin(async (tx) => {
-      await assertCodeFree(tx, i.code, null, i.active);
-      await assertItemRooms(tx, i, null);
-      const id = await writeItem(tx, null, i);
-      await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: req.ip });
-    });
+    await sql.begin(async (tx) => createItemTx(tx, i, { staffId: req.actor.id, ip: req.ip }));
     return loadCatalog(sql, true);
   });
 
   app.put('/api/items/:id', { preHandler: guard('catalog.manage') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const i = parse(ItemInput, req.body);
-    await sql.begin(async (tx) => {
-      await tx`SELECT id FROM service_items WHERE id = ${id} FOR UPDATE`;
-      // 价目表第四批：对接了「全品类价目表」的项目改价拒绝（别的字段照常能改）
-      const [cur] = await tx<{ prices: TierPrice[]; name: string; category: string; durationMinutes: number | null; gender: string | null; catalogCode: string | null }[]>`
-        SELECT ${pricesColumn(tx, { base: true })} AS prices, i.name, i.category, i.duration_minutes, i.gender, i.catalog_code FROM service_items i WHERE i.id = ${id}`;
-      // FT-02：编号对接了价目表的以价目表为准
-      if (cur && i.code !== undefined && (i.code ?? null) !== (cur.catalogCode ?? null)) {
-        await assertNotPriceLinked(tx, [id], { what: '编号', managedOnly: true });
-      }
-      await assertCodeFree(tx, i.code === undefined ? cur?.catalogCode : i.code, id, i.active);
-      await assertItemRooms(tx, i, id);
-      if (cur && !samePrices(cur.prices, i.tiers)) await assertNotPriceLinked(tx, [id]);
-      // 8.1.34：对接了的项目，名称、分类、时长、性别限定也以价目表为准（力道、精油、说明、排序、停用照常能改）
-      if (cur && (cur.name !== i.name || cur.category !== i.category || cur.durationMinutes !== i.durationMinutes || cur.gender !== i.gender)) {
-        await assertNotPriceLinked(tx, [id], { what: '名称、分类、时长与性别限定', managedOnly: true });
-      }
-      // 菜品的改价进改价记录（8.1.15 菜品管理）：这道是菜品、价格有变化的，每一档记一条
-      const before = await dishPriceState(tx, id);
-      await writeItem(tx, id, i);
-      // 2026-12-11：导入的菜品草稿补齐以前不能上架（在这里改价、上架也一样）
-      if (i.active) await assertDraftComplete(tx, id);
-      if (before) await recordPriceChanges(tx, { itemId: id, itemName: before.name, before: before.prices, after: i.tiers, reason: '在后台价目里修改', source: 'catalog', staffId: req.actor.id });
-      await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: req.ip });
-    });
+    await sql.begin(async (tx) => updateItemTx(tx, id, i, { staffId: req.actor.id, ip: req.ip, reason: '在后台价目里修改' }));
     return loadCatalog(sql, true);
   });
 

@@ -671,6 +671,12 @@ export function CashierDeskBill({
                         )}
                       </span>
                       <span className="block truncate text-[12px] text-ink-3">
+                        {/* 商品库的 SKU 编码（店主 2026-12-11）：对得上的写在最前面 */}
+                        {l.skuCode && (
+                          <span className="num" data-testid={`line-${l.id}-sku`}>
+                            {l.skuCode} ·{' '}
+                          </span>
+                        )}
                         {BILL_SOURCE_LABELS[l.source]} · {formatYuan(l.unitPrice)} · {l.postedByName} {formatTime(l.postedAt)}
                         {voided
                           ? ` · 已退：${l.voidReason ?? '没写原因'}（${l.voidedByName ?? ''}）`

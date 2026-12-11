@@ -28,6 +28,7 @@ import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
 import { computeSettlement } from './settlement';
 import { blindRestricted, blindView, getShift, shiftBlindError } from './shifts';
+import { lineSkuCodeSql } from './product-library';
 import { technicianTextSql } from './technicians';
 import { currentStoreId } from '../lib/store-context';
 
@@ -47,9 +48,9 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
   const billIds = detail.bills.map((b) => b.billId);
   // 结账那一刻的明细：结账时已经挂上、当时还没作废的。反结账时作废的门票照样打出，之后新挂的明细不算这张单
   const lines = billIds.length
-    ? await db<(Omit<CheckoutPrintLine, 'perks' | 'lineDiscount'> & { billId: number; finalAmount: number | null; rule: string | null })[]>`
+    ? await db<(Omit<CheckoutPrintLine, 'perks' | 'lineDiscount' | 'skuCode'> & { billId: number; finalAmount: number | null; rule: string | null; skuCode: string | null })[]>`
         SELECT l.id, l.bill_id, l.name, l.unit_price, l.quantity, l.amount, ${technicianTextSql(db, 'l')} AS technician,
-               d.final_amount, d.rule
+               d.final_amount, d.rule, ${lineSkuCodeSql(db, 'l')} AS sku_code
         FROM bill_lines l JOIN checkouts c ON c.id = ${id}
         -- 结账那一刻这一行的单项打折（8.2.1；8.2.8 / 8.2.19 的自动折扣也在这张表）
         LEFT JOIN LATERAL (SELECT x.final_amount, x.rule FROM bill_line_discounts x
@@ -73,7 +74,7 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
       const own = lines
         .filter((l) => l.billId === b.billId)
         .map(
-          ({ id: lineId, name, unitPrice, quantity, amount, technician, finalAmount, rule }): CheckoutPrintLine => ({
+          ({ id: lineId, name, unitPrice, quantity, amount, technician, finalAmount, rule, skuCode }): CheckoutPrintLine => ({
             id: Number(lineId),
             perks: [...new Set(detail.perks.filter((p) => p.lineIds.includes(Number(lineId))).map((p) => p.kind))],
             name,
@@ -81,6 +82,7 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
             quantity,
             amount,
             technician,
+            skuCode,
             lineDiscount: finalAmount === null ? null : { finalAmount: Number(finalAmount), rule: (rule as NonNullable<CheckoutPrintLine['lineDiscount']>['rule']) ?? null },
           }),
         );
