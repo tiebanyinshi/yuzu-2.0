@@ -17,7 +17,7 @@ import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared
 import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '../src/shared/dining-meals';
 import { splitPrepay } from '../src/shared/tag-deposit';
-import { pickTicket, type PickInput, type PickTicketType } from '../src/shared/ticket-pick';
+import { cardPassAmounts, pickTicket, type PickInput, type PickTicketType } from '../src/shared/ticket-pick';
 import { fc, forAll } from './property';
 
 const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
@@ -651,6 +651,43 @@ describe('团队分账拆门票里的畅玩券（src/shared/play-pass.ts splitPa
       const r = splitPassFromTicket(gross, gross, passes);
       expect(r.passes).toEqual(passes);
       expect(r.ticket).toBe(gross - sum(passes));
+    });
+  });
+});
+
+describe('一张票里分几次单独买的畅玩券（src/shared/ticket-pick.ts passOf、cardPassAmounts，验收 2026-12-11 P1）', () => {
+  const H12: PickTicketType = { id: 1, name: '12小时浴票', hours: 12, price12h: 16800, price24h: 33600, meals12h: 0, meals24h: 0, mealPeriods: [], mealPrices: {}, window: null, sortOrder: 1 };
+  const inAt = new Date('2026-12-10T00:00:00Z');
+  const at = (minutes: number) => ({ at: new Date(inAt.getTime() + minutes * 60_000) });
+
+  it('cardPassAmounts：一张一笔，加起来正好是并进门票的畅玩券；都是非负整数分，多出来的每张是券价', () => {
+    forAll([fc.integer({ min: 0, max: 200_000 }), fc.integer({ min: 0, max: 6 }), fc.integer({ min: 1, max: 200_000 })], (main, count, price) => {
+      const pass = { source: 'manual' as const, amount: main + count * price, ...(count ? { extra: { count, amount: count * price } } : {}) };
+      const parts = cardPassAmounts({ pass });
+      expect(sum(parts)).toBe(pass.amount);
+      expect(parts.every(isCents)).toBe(true);
+      expect(parts).toHaveLength((main > 0 ? 1 : 0) + count);
+      expect(parts.slice(parts.length - count)).toEqual(Array.from({ length: count }, () => price));
+    });
+  });
+
+  it('12 小时票、在店 7–11 小时：单独买的每一份（折成 0 的）都收到钱——门票 = 票价 + 份数 × 券价，与照价挂过几行无关；拆成几笔加起来不变', () => {
+    forAll([fc.integer({ min: 0, max: 5 }), fc.integer({ min: 0, max: 2 }), fc.integer({ min: 420, max: 660 }), fc.integer({ min: 1, max: 50_000 })], (manual, paid, stay, price) => {
+      const p = pickTicket({
+        checkedInAt: inAt,
+        end: new Date(inAt.getTime() + stay * 60_000),
+        graceMinutes: 30,
+        segmentsDelta: 0,
+        booked: H12,
+        candidates: [H12],
+        auto: true,
+        floor: false,
+        meals: [],
+        periods: {},
+        playPass: { price, autoSwap: true, leisure: [], parks: [], manual: Array.from({ length: manual }, (_, i) => at(10 + i)), manualPaid: Array.from({ length: paid }, (_, i) => at(5 + i)) },
+      });
+      expect(p.ticketAmount).toBe(16800 + manual * price);
+      expect(sum(p.cards.flatMap((c) => cardPassAmounts(c)))).toBe(manual * price);
     });
   });
 });
