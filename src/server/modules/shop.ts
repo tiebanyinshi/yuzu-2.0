@@ -1,6 +1,6 @@
 // 采购商城（8.1.32，店主 2026-11-24：商城模块并进柚子、由我们开发，docs/MALL_V8132.md）。
 //
-// · 目录：在用的受管物料 × 已上架的供应商 SKU；按门店（业态）判断能不能采购（供应商准入、SKU 上架、没有改价在审、价格没过期、适用这家门店）。
+// · 目录：在用的受管物料（没有报价的也列，店主 2026-12-11 ES37）× 已上架的供应商 SKU；按门店（业态）判断能不能采购（供应商准入、SKU 上架、没有改价在审、价格没过期、适用这家门店）。
 // · 提交：选品清单与商城外自主申请都生成采购需求单（来源「商城」），走 270 的建单写法（操作编号幂等、主管确认、核库）。
 //   选品在建单的事务里按 SKU 编号升序锁住（FOR SHARE）再核对：价格版本对不上（加清单以后改过价）拒绝 PRICE_CHANGED，
 //   不能采购了拒绝 SKU_UNAVAILABLE，数量低于起订量拒绝 BELOW_MOQ。商城单号用「YZ-操作编号」（柚子里提的）。
@@ -120,21 +120,22 @@ async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<S
     byMaterial.set(Number(k.materialId), list);
   }
   const imagesOf = await materialImages(db);
-  const items: ShopItem[] = materials
-    .map((m) => {
-      const offers = byMaterial.get(Number(m.id)) ?? [];
-      const ok = offers.filter((o) => o.block === null);
-      return {
-        material: { ...m, id: Number(m.id), imageIds: imagesOf.get(Number(m.id)) ?? [] },
-        offers,
-        fromGrossCents: ok.length ? Math.min(...ok.map((o) => o.grossCents)) : null,
-        purchasable: ok.length,
-      };
-    })
-    // 目录里只列有报价的物料；没有报价的走自主申请
-    .filter((i) => i.offers.length > 0);
+  // 物品资料里在用的受管物品都列出来（店主 2026-12-11 ES37「导入 SKU 以后商城里就该有，仓库没货也要有」）：
+  // 没有报价的照样列、写「暂无报价」，只能走自主申请；以前只列有报价的（docs/ERP_SUPPLY_1209.md 第 15.2、19 节）
+  const items: ShopItem[] = materials.map((m) => {
+    const offers = byMaterial.get(Number(m.id)) ?? [];
+    const ok = offers.filter((o) => o.block === null);
+    return {
+      material: { ...m, id: Number(m.id), imageIds: imagesOf.get(Number(m.id)) ?? [] },
+      offers,
+      fromGrossCents: ok.length ? Math.min(...ok.map((o) => o.grossCents)) : null,
+      purchasable: ok.length,
+    };
+  });
+  // 分类照物品资料的顺序（分类、编码）数；列表里这家门店能下单的排前面，其次有报价但现在买不了的，没有报价的排最后（同一档里仍按分类、编码）
   const counts = new Map<string, number>();
   for (const i of items) counts.set(i.material.category || '未分类', (counts.get(i.material.category || '未分类') ?? 0) + 1);
+  items.sort((a, b) => catalogRank(a) - catalogRank(b));
   const me = await myContext(db, actor);
   const { purposes } = await loadExpenseRules(db);
   const free = actor.role === 'owner' || me.canReview;
@@ -159,6 +160,9 @@ async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<S
     today,
   };
 }
+
+/** 目录里的排法：能下单的 0，有报价但这家门店现在买不了的 1，没有报价的 2（Array.sort 稳定，同一档保留分类、编码的顺序） */
+const catalogRank = (i: ShopItem) => (i.purchasable > 0 ? 0 : i.offers.length > 0 ? 1 : 2);
 
 const OffersQuery = z.object({
   materialId: z.coerce.number().int().positive('物料编号不正确'),

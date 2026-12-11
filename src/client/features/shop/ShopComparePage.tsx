@@ -379,7 +379,8 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
             description="当前门店下未查到该物料的供应商报价，可提交自主申请由采购寻源报价。"
             testId="compare-empty"
             action={
-              <Link to={`${BASE}/custom`}>
+              // 物品资料里有、还没有报价的（ES37）：带上这样物品，自主申请里名称、规格、单位先填好
+              <Link to={result?.material ? `${BASE}/custom?material=${result.material.id}` : `${BASE}/custom`}>
                 <Button variant="primary" icon={<PencilLine className="size-4" />}>
                   提交自主申请
                 </Button>

@@ -5,6 +5,7 @@ import {
   applyCompareCartSelection,
   buildCompareOffers,
   catalogCardSummary,
+  customPrefillOf,
   filterAndSortCompareOffers,
   findMaterialCartLine,
   formatTaxRate,
@@ -279,5 +280,31 @@ describe('清单按供应商分组、起订量进度与商品卡摘要（批次 
     expect(catalogCardSummary(cat.items[0]!)).toEqual({ fastestLeadDays: 3, hasFreeShipping: true, minMoqMilli: 10_000 });
     const allBlocked = makeCatalog([makeOffer({ skuId: 1, leadDays: 2, freightCents: 0, block: 'store' })]);
     expect(catalogCardSummary(allBlocked.items[0]!)).toEqual({ fastestLeadDays: null, hasFreeShipping: false, minMoqMilli: null });
+  });
+});
+
+// 店主 2026-12-11 ES37：物品资料都进商城，没有报价的点「自主申请」带着物品（docs/ERP_SUPPLY_1209.md 第 19 节）
+describe('没有报价的物品：自主申请预先填好', () => {
+  const m = { code: 'A0101', name: '  生菜  ', specification: '500g/袋', unit: '袋', category: '食品类/蔬菜' };
+
+  it('名称、规格与 SKU 编码、采购单位、分类照物品资料带上', () => {
+    expect(customPrefillOf(m)).toEqual({ name: '生菜', details: '规格：500g/袋；SKU 编码：A0101', unit: '袋', expectedCategory: '食品类/蔬菜' });
+  });
+
+  it('没写规格只带编码；没有报价的卡片照样算摘要（没有可下单的）', () => {
+    expect(customPrefillOf({ ...m, specification: ' ' }).details).toBe('SKU 编码：A0101');
+    expect(catalogCardSummary({ material: { ...m, id: 1, note: '', imageIds: [] }, offers: [], fromGrossCents: null, purchasable: 0 })).toEqual({
+      fastestLeadDays: null,
+      hasFreeShipping: false,
+      minMoqMilli: null,
+    });
+  });
+
+  it('超出自主申请上限的：单位（8 个字）、分类（32 个字）不带，名称截到 100 个字', () => {
+    const long = customPrefillOf({ ...m, name: '菜'.repeat(120), unit: '一二三四五六七八九', category: '类'.repeat(33) });
+    expect(long.name).toHaveLength(100);
+    expect(long.unit).toBeNull();
+    expect(long.expectedCategory).toBe('');
+    expect(customPrefillOf({ ...m, unit: ' ' }).unit).toBeNull();
   });
 });
