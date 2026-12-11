@@ -295,7 +295,7 @@ export function RoomCard({
             </span>
           ) : (
             !isLobbyBusinessType(room.businessType) && (
-              <span className="shrink-0 text-[12px] text-ink-3" title="在「房态房型」里给这间填几人间" data-testid="rc-capacity" data-unset="true">
+              <span className="shrink-0 text-[12px] text-ink-3" title="到后台「空间台账 → 房态房型」点这个房型的「房间名字与人数」填几人间" data-testid="rc-capacity" data-unset="true">
                 未设人数
               </span>
             )

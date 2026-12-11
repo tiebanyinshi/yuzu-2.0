@@ -301,3 +301,9 @@ export interface SpaceBatchResult extends SpaceBatchPlan {
   import?: { id: number };
   replayed: boolean;
 }
+
+/** 批量设几人间（店主 2026-12-11，房态房型的「房间名字与人数」）：改了几间（已经是这个人数的不算），与最新的台账 */
+export interface SpaceBulkCapacityResult {
+  changed: number;
+  ledger: SpaceLedger;
+}

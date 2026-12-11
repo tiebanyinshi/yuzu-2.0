@@ -87,6 +87,13 @@ export const tagLike = (s: string) => TAG_CODE_PATTERN.test(normalizeTagCode(s))
 
 /** 技师服务的房间、休息大厅的床位（能在这里登记项目的空间） */
 export const isServiceRoom = (r: RoomCard) => r.spaceId !== null && (r.kind === 'service' || (r.kind === 'hall' && isLobbyBusinessType(r.businessType)));
+/** 休息大厅的床位：看板上开单即占用的棋牌房、轰趴房 kind 也是 hall，不算 */
+export const isLobbyBed = (r: Pick<RoomCard, 'kind' | 'businessType'>) => r.kind === 'hall' && isLobbyBusinessType(r.businessType);
+/**
+ * 休息大厅分区（第几排）那一行数的床位（店主 2026-12-11「只显示在康美养生里的休息大厅模块」，docs/CRM_ROOM_FLOW.md 第 31 节）：
+ * 只在选了一个房型页签（allTabs = 「全部」页签时没有）、里面有休息大厅床位时有；没有床位的页签不出分区那一行、不按分区筛
+ */
+export const zoneBedsOf = <R extends Pick<RoomCard, 'kind' | 'businessType'>>(inTab: readonly R[], allTabs: boolean): R[] => (allTabs ? [] : inTab.filter(isLobbyBed));
 /** 能安排项目、而且现在空着的（已预订的也能排，照柚子现在的规矩） */
 export const canHost = (r: RoomCard) => isServiceRoom(r) && (r.status === 'free' || r.status === 'booked');
 

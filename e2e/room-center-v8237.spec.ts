@@ -78,8 +78,15 @@ test.describe('8.2.37 房态中心改造', () => {
       ],
     });
 
-    // 房态（8.3.23 起新版在原地址，验收单 R-13）：休息大厅的分区条，选分区只看那个分区的床位
+    // 房态（8.3.23 起新版在原地址，验收单 R-13）：休息大厅的分区条，选分区只看那个分区的床位。
+    // 店主 2026-12-11：分区条只在休息大厅那个页签里出，「全部」和别的页签不出（docs/CRM_ROOM_FLOW.md 第 31 节）
     await page.goto('/crm/room-center');
+    await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
+    await expect(page.getByTestId('room-zones')).toHaveCount(0);
+    await page
+      .getByTestId('room-tabs')
+      .getByRole('tab', { name: /^休息大厅/ })
+      .click();
     const zoneBar = page.getByTestId('room-zones');
     await zoneBar.getByRole('button', { name: new RegExp(`^${ZONE}`) }).click();
     await expect(page).toHaveURL(/zone=/);
@@ -104,6 +111,21 @@ test.describe('8.2.37 房态中心改造', () => {
     await expect(dlg).toHaveCount(0);
     await expect(card.getByTestId(`hall-bed-no-${B2}`)).toHaveText('E8237');
     expect((await cardBySpace(page, ids[B2]!)).code).toBe('E8237');
+
+    // 店主 2026-12-11：多选床位一次放进分区——两张都勾上放进去，再只勾床位二移出分区（Shift 选一段见 tests/hall-bed-select.test.ts）
+    const zoneOf = async (code: string) => (await getJson<HallZonesAdmin>(page, '/api/admin/hall-zones')).beds.find((b) => b.code === code)!.zoneId;
+    await card.getByTestId(`hall-bed-pick-${B1}`).check();
+    await card.getByTestId(`hall-bed-pick-${B2}`).check();
+    await expect(card.getByTestId('hall-beds-picked')).toContainText('已选 2 张');
+    await card.getByTestId('hall-beds-target').selectOption({ label: ZONE });
+    await card.getByTestId('hall-beds-move').click();
+    await expect(card.getByTestId('hall-beds-picked')).toContainText('已选 0 张');
+    await expect.poll(() => zoneOf(B2)).toBe(zoneId);
+    expect(await zoneOf(B1)).toBe(zoneId);
+    await card.getByTestId(`hall-bed-pick-${B2}`).check();
+    await card.getByTestId('hall-beds-target').selectOption('none');
+    await card.getByTestId('hall-beds-move').click();
+    await expect.poll(() => zoneOf(B2)).toBeNull();
 
     // 删分区：写明还有几张床位；选「取消删除」不能确认；选「转为未分区」确认后床位还在、不在分区里
     await card.getByTestId(`hall-zone-remove-${ZONE}`).click();
