@@ -1060,7 +1060,15 @@ export function StudioPage() {
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {right === 'props' && (
-              <EditActions tpl={tplMode && !tpl.state ? tpl : null} doc={doc} selection={selection} canUndo={history.canUndo} onUndo={history.undo} onDeleteNodes={deleteSelection} onChange={change} />
+              <EditActions
+                tpl={tplMode && !tpl.state ? tpl : null}
+                doc={doc}
+                selection={tplMode ? [] : selection}
+                canUndo={history.canUndo}
+                onUndo={history.undo}
+                onDeleteNodes={deleteSelection}
+                onChange={change}
+              />
             )}
             {right === 'props' ? (
               tplMode ? (
