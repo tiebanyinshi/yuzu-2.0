@@ -3,7 +3,7 @@
 //   ② 需求 5、7：申请人在需求单每行写供应商信息，详情里看得到；转采购单时采购看得到；下单后库管在「库存 → 采购在途」看到这一行和申请部门；
 //   ③ 需求 8：盘点单可选盘点库位，默认全部，点一个库位只剩那个范围；
 //   ④ 店主 2026-12-10（第 13 节）：证照由新增供应商的人在「新增供应商」里一并填，档案里打开一家是管理与审批（证照只读、准入），补登 / 换证收起来。
-//   ⑤ 需求 10（第 7 节）：按店主的模板导入供应商——有问题整份不写；改好后新建「待审核」；已有的列出会改什么、选「覆盖」才更新；
+//   ⑤ 需求 10（第 7 节）：按店主的模板导入供应商——有问题的行跳过、其余照写（ES32）；新建「待审核」；已有的列出会改什么、选「覆盖」才更新；
 //      批量准入里没营业执照的勾不了；档案里打开看得到入库资料。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
 // 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
@@ -206,7 +206,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     expect((await page.request.put(`/api/inventory/suppliers/${sup.id}`, { data: { code, name, active: false } })).ok()).toBe(true);
   });
 
-  test('需求 10：按模板导入供应商 → 有问题整份不写 → 改好后新建待审核 → 已有的选覆盖才更新 → 批量准入勾不了没执照的 → 档案里看得到入库资料', async ({ page }) => {
+  test('需求 10：按模板导入供应商 → 只有问题行没有可写的 → 跳过有问题的行、其余新建待审核 → 已有的选覆盖才更新 → 批量准入勾不了没执照的 → 档案里看得到入库资料', async ({ page }) => {
     const tag = String(Date.now()).slice(-6);
     // 编码排在演示供应商（S001…）后面，不挤动别的用例按顺序选的供应商
     const code = `ZM${tag}`;
@@ -220,22 +220,28 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await expect(page).toHaveURL(/\/inventory\/suppliers\/import/);
     await expect(page.getByTestId('supplier-import-template')).toBeVisible();
 
-    // 校验位不对：报出来，写入按钮不能点
+    // 校验位不对：报出来；只有这一行，跳过它就没有可写的，写入按钮不能点
     const fileInput = page.getByTestId('supplier-import-file');
     const apply = page.getByTestId('supplier-import-apply');
-    await fileInput.setInputFiles({ name: '主档-错.csv', mimeType: 'text/csv', buffer: Buffer.from(csv(`${credit.slice(0, 17)}${credit.endsWith('0') ? '1' : '0'}`), 'utf8') });
+    const wrong = `${credit.slice(0, 17)}${credit.endsWith('0') ? '1' : '0'}`;
+    await fileInput.setInputFiles({ name: '主档-错.csv', mimeType: 'text/csv', buffer: Buffer.from(csv(wrong), 'utf8') });
     await page.getByTestId('supplier-import-preview').click();
     await expect(page.getByTestId('supplier-import-issues')).toContainText('校验位');
     await expect(apply).toBeDisabled();
 
-    // 改好以后：新建一家、待审核
-    await fileInput.setInputFiles({ name: '主档.csv', mimeType: 'text/csv', buffer: Buffer.from(csv(credit), 'utf8') });
+    // 店主 2026-12-11（ES32）：一份里有好有坏——有问题的那一行跳过，其余照写（新建一家、待审核）
+    const badName = `E2E 模板跳过 ${tag}`;
+    const mixed = [csv(credit), `${badName},境内企业,${wrong},布草,林,0755-1,宝安店,现货,`].join('\n');
+    await fileInput.setInputFiles({ name: '主档.csv', mimeType: 'text/csv', buffer: Buffer.from(mixed, 'utf8') });
     await page.getByTestId('supplier-import-preview').click();
     await expect(page.getByTestId('supplier-import-lines')).toContainText(name);
-    await expect(page.getByTestId('supplier-import-lines')).toContainText('新建 · 待审核');
-    await expect(apply).toHaveText(/新建 1 家/);
+    await expect(page.getByTestId('supplier-import-outcome-2')).toContainText('新建 · 待审核');
+    await expect(page.getByTestId('supplier-import-outcome-3')).toContainText('有问题 · 不写入');
+    await expect(page.getByTestId('supplier-import-skip-hint')).toContainText('有 1 行有问题');
+    await expect(apply).toHaveText(/跳过有问题的 1 行，新建 1 家/);
     await apply.click();
     await expect(page.getByTestId('supplier-import-result')).toContainText(`${code} ${name}`);
+    await expect(page.getByTestId('supplier-import-rejected')).toContainText(badName);
     await expect(page.getByTestId('supplier-import-history')).toContainText('主档.csv');
 
     // 店主 2026-12-10：已有的不悄悄跳过——改了电话再导，列出会改什么，不选不能写入；选「覆盖」以后按表更新

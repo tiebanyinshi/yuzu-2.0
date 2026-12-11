@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
 import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import {
+  importSkipOf,
   PAY_TERMS_LABELS,
   SUPPLIER_ENTITY_LABELS,
   SUPPLIER_IMPORT_MAX_ROWS,
@@ -29,7 +30,8 @@ import { useInvalidateInventory } from './queries';
 // 供应商按模板导入（需求 10，店主 2026-12-10《供应商入库信息表模版》，docs/ERP_SUPPLY_1209.md 第 7 节）：
 // 下载模板 → 新增供应商的同事填「供应商主档」、应付岗填「结算资料」→ 预览 → 写入。
 // 档案里已有、资料不一样的：预览里逐家选更新（覆盖）还是不更新（追加），不选不能写入（店主 2026-12-10「已有的不能跳过，需要提示和选择是否更新」
-// 「也需要支持覆盖和追加」）；新的一律先「待审核」（补登营业执照、负责人准入）；有一处问题整份不写。
+// 「也需要支持覆盖和追加」）；新的一律先「待审核」（补登营业执照、负责人准入）。
+// 有问题的行（店主 2026-12-11「只导入没有错误项」，ES32）：写入按钮写明跳过几行，其余照写；表头缺列、没有应付权限的整份不写。
 
 const TEMPLATE_URL = '/api/inventory/supplier-imports/template';
 const HISTORY_KEY = ['inv', 'supplier-imports'];
@@ -67,7 +69,11 @@ export function SupplierImportPage() {
   const undecided = preview ? preview.existing.filter((e) => choice[e.supplierId] === undefined).length : 0;
   const updates = preview ? preview.existing.filter((e) => choice[e.supplierId] === true).length : 0;
   const work = preview ? preview.createCount + updates : 0;
-  const blocked = !preview || preview.issues.length > 0 || undecided > 0 || work === 0 || !!preview.duplicateOf || pending.length > 0;
+  // 挡住整份的问题（表头、权限）；其余有问题的行写入时跳过（写入带上这几行，锁里重新算的要一样）
+  const whole = !!preview && preview.issues.some((i) => i.wholeFile);
+  const skip = preview ? importSkipOf(preview.issues) : { main: [], settle: [] };
+  const skipRows = skip.main.length + skip.settle.length;
+  const blocked = !preview || whole || undecided > 0 || work === 0 || !!preview.duplicateOf || pending.length > 0;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -81,8 +87,13 @@ export function SupplierImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/supplier-imports',
-        body: { ...body(), clientKey, choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })) },
-        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}`,
+        body: {
+          ...body(),
+          clientKey,
+          choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })),
+          ...(skipRows > 0 ? { skip } : {}),
+        },
+        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}${skipRows ? ` · 跳过有问题的 ${skipRows} 行` : ''}`,
         staffName: session.staff.displayName,
       });
       await invalidate();
@@ -112,7 +123,7 @@ export function SupplierImportPage() {
             按模板导入供应商
           </span>
         }
-        subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有一处问题整份不写，按预览改好再导"
+        subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有问题的行可以跳过、其余照写"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="supplier-import">
@@ -140,6 +151,7 @@ export function SupplierImportPage() {
                 <b className="text-ink-2">结算资料</b>
                 ：应付岗填，可以和主档一起导，也可以以后单独导（按编码或全称对上档案里的供应商）。带了收款账户的，要另一位应付或店主在供应商的「收款账户」里复核，批量付款才用它。
               </li>
+              <li>有问题的行写入时跳过、其余照写；改好那几行以后整份再导一次就行，已经写进去的会认成「资料一样，不用动」。表头缺列的整份不写。</li>
               <li>CSV 只能放一张表；Excel 按工作表名「供应商主档」「结算资料」读。一份最多 {SUPPLIER_IMPORT_MAX_ROWS} 家。</li>
             </ul>
             {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护物料、供应商、部门档案」的同事导入" />}
@@ -169,17 +181,22 @@ export function SupplierImportPage() {
                 预览
               </Button>
               <Button variant="primary" disabled={blocked} loading={busy === 'apply'} icon={<CircleCheck className="size-4" />} onClick={apply} data-testid="supplier-import-apply">
-                {applyLabel(preview, updates)}
+                {applyLabel(preview, updates, skipRows)}
               </Button>
             </div>
-            {preview && preview.issues.length > 0 && <p className="text-[12.5px] text-clay">有 {preview.issues.length} 处问题，改好表以后重新选文件预览</p>}
-            {preview && preview.issues.length === 0 && undecided > 0 && (
+            {whole && <p className="text-[12.5px] text-clay">表头或权限有问题，整份不能写入：改好表以后重新选文件预览</p>}
+            {preview && !whole && skipRows > 0 && (
+              <p className="text-[12.5px] text-ember" data-testid="supplier-import-skip-hint">
+                有 {skipRows} 行有问题（见下面）：写入时跳过这几行，其余照写。也可以先改好表再预览
+              </p>
+            )}
+            {preview && !whole && undecided > 0 && (
               <p className="text-[12.5px] text-ember" data-testid="supplier-import-undecided">
                 档案里已有的还有 {undecided} 家没选更新还是不更新（在下面选）
               </p>
             )}
-            {preview && preview.issues.length === 0 && undecided === 0 && work === 0 && !preview.duplicateOf && (
-              <p className="text-[12.5px] text-ink-3">没有新的供应商，已有的也都选了不更新：没有要写的</p>
+            {preview && !whole && undecided === 0 && work === 0 && !preview.duplicateOf && (
+              <p className="text-[12.5px] text-ink-3">{skipRows ? '跳过有问题的行以后' : ''}没有新的供应商，已有的也都选了不更新：没有要写的</p>
             )}
             {pending.length > 0 && <Notice tone="warning" title="上一次导入结果待确认：请先在页面上方处理，再写入新的一份" />}
             {error && <Notice tone="error" title={error} />}
@@ -208,10 +225,11 @@ export function SupplierImportPage() {
   );
 }
 
-function applyLabel(p: SupplierProfileImportPreview | null, updates: number) {
-  if (!p || p.issues.length > 0) return '写入';
+function applyLabel(p: SupplierProfileImportPreview | null, updates: number, skipRows: number) {
+  if (!p || p.issues.some((i) => i.wholeFile)) return '写入';
   const parts = [p.createCount > 0 && `新建 ${p.createCount} 家`, updates > 0 && `更新已有的 ${updates} 家`].filter(Boolean);
-  return parts.length ? parts.join('、') : '写入';
+  const what = parts.length ? parts.join('、') : '写入';
+  return skipRows > 0 ? `跳过有问题的 ${skipRows} 行，${what}` : what;
 }
 
 function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview; choice: Record<number, boolean>; onChoice: (next: Record<number, boolean>) => void }) {
@@ -226,7 +244,9 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
       key: 'outcome',
       header: '导入后',
       cell: (l) =>
-        l.outcome.kind === 'existing' ? (
+        l.bad ? (
+          <Badge tone="clay">有问题 · 不写入</Badge>
+        ) : l.outcome.kind === 'existing' ? (
           <span className="flex flex-wrap gap-1">
             <Badge tone="lake">
               已有 {l.outcome.existingCode}（{l.outcome.matchedBy}对上）
@@ -254,7 +274,12 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
   const settleCols: DataColumn<SupplierProfileImportSettleLine>[] = [
     { key: 'row', header: '行', numeric: true, cell: (l) => l.row },
     { key: 'name', header: '供应商', cell: (l) => <span className="font-semibold">{l.name}</span>, cellClassName: 'max-w-[16rem] whitespace-normal [overflow-wrap:anywhere]' },
-    { key: 'target', header: '对上', cell: (l) => (l.target.kind === 'new' ? `主档第 ${l.target.mainRow} 行（新建）` : `档案里的 ${l.target.code}（看上面选不选更新）`) },
+    {
+      key: 'target',
+      header: '对上',
+      cell: (l) => (l.bad ? <Badge tone="clay">有问题 · 不写入</Badge> : l.target.kind === 'new' ? `主档第 ${l.target.mainRow} 行（新建）` : `档案里的 ${l.target.code}（看上面选不选更新）`),
+      cellTestId: (l) => `supplier-import-target-${l.row}`,
+    },
     { key: 'terms', header: '结算方式', cell: (l) => (l.payTerms ? PAY_TERMS_LABELS[l.payTerms] : '—') },
     { key: 'days', header: '账期', numeric: true, cell: (l) => (l.paymentDays === null ? '—' : `${l.paymentDays} 天`) },
     { key: 'currency', header: '币种', cell: (l) => <span className="num">{l.currency || (l.target.kind === 'new' ? 'CNY' : '不改')}</span> },
@@ -265,6 +290,8 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
       cellTestId: (l) => `supplier-import-bank-${l.row}`,
     },
   ];
+  const whole = p.issues.some((i) => i.wholeFile);
+  const skip = importSkipOf(p.issues);
   return (
     <section className="space-y-3" data-testid="supplier-import-preview-result">
       <div className="flex flex-wrap items-center gap-2 text-[13px]">
@@ -274,7 +301,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
         <Badge tone="pine">新建 {p.createCount}</Badge>
         {p.existingCount > 0 && <Badge tone="lake">档案里已有 {p.existingCount}</Badge>}
         {p.existing.length > 0 && <Badge tone="ember">资料不一样 {p.existing.length}</Badge>}
-        {p.issues.length > 0 && <Badge tone="clay">有问题 {p.issues.length}</Badge>}
+        {p.issues.length > 0 && <Badge tone="clay">{whole ? `有问题 ${p.issues.length} 处` : `有问题 ${skip.main.length + skip.settle.length} 行`}</Badge>}
       </div>
       {p.duplicateOf && (
         <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(p.duplicateOf.createdAt)} 由 ${p.duplicateOf.createdByName} 导入过`}>
@@ -283,7 +310,9 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
       )}
       {p.issues.length > 0 && (
         <div className="rounded-lg border border-clay/40 bg-clay-soft/30" data-testid="supplier-import-issues">
-          <p className="border-b border-line/70 px-4 py-2 text-[12.5px] font-bold text-ink-2">有问题的地方（整份不写入）</p>
+          <p className="border-b border-line/70 px-4 py-2 text-[12.5px] font-bold text-ink-2">
+            {whole ? '有问题的地方（整份不写入）' : '有问题的行（写入时跳过，其余照写；改好以后整份再导一次就行）'}
+          </p>
           <ul className="max-h-72 divide-y divide-line/70 overflow-y-auto overscroll-contain text-[13px]">
             {p.issues.map((i) => (
               <li key={`${i.sheet}-${i.row}-${i.message}`} className="px-4 py-2">
@@ -303,7 +332,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
           ))}
         </ul>
       )}
-      {p.issues.length === 0 && p.existing.length > 0 && <ExistingChoices list={p.existing} choice={choice} onChoice={onChoice} />}
+      {!whole && p.existing.length > 0 && <ExistingChoices list={p.existing} choice={choice} onChoice={onChoice} />}
       {p.lines.length > 0 && <DataTable caption="供应商主档" columns={lineCols} rows={p.lines} rowKey={(l) => String(l.row)} testId="supplier-import-lines" />}
       {p.settleLines.length > 0 && <DataTable caption="结算资料" columns={settleCols} rows={p.settleLines} rowKey={(l) => String(l.row)} testId="supplier-import-settle" />}
     </section>
@@ -412,6 +441,11 @@ function ResultLists({ r }: { r: SupplierProfileImportResult }) {
           <b>已有、没动</b>：{r.skipped.map((s) => `第 ${s.row} 行 ${s.code} ${s.name}（${s.reason}）`).join('、')}
         </p>
       )}
+      {r.rejected.length > 0 && (
+        <p className="text-clay" data-testid="supplier-import-rejected">
+          <b>有问题、没写</b>：{r.rejected.map((x) => `${x.sheet}第 ${x.row} 行${x.name ? ` ${x.name}` : ''}（${x.reason}）`).join('；')}
+        </p>
+      )}
     </div>
   );
 }
@@ -447,6 +481,7 @@ function resultTitle(r: SupplierProfileImportResult) {
     r.updated.length > 0 && `更新已有的 ${r.updated.length} 家`,
     r.settled.length > 0 && `写了 ${r.settled.length} 家的结算资料${bank ? `（${bank} 家改了收款账户，待复核）` : ''}`,
     r.skipped.length > 0 && `已有的 ${r.skipped.length} 家没动`,
+    r.rejected.length > 0 && `有问题的 ${r.rejected.length} 行没写`,
   ]
     .filter(Boolean)
     .join('，');

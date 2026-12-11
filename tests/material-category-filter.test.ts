@@ -1,4 +1,4 @@
-// SKU 维护「物品资料」的分类下拉（店主 2026-12-11，ES30）：选项怎么分组、怎么筛、选的分类没了怎么办
+// SKU 维护「物品资料」的分类下拉（店主 2026-12-11，ES31）：选项怎么分组、怎么筛、选的分类没了怎么办
 import { describe, expect, it } from 'vitest';
 import { categoryGroups, inCategory, validPick } from '../src/client/features/inventory/materialCategories';
 
