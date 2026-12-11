@@ -277,7 +277,8 @@ test.describe('价目表模板替换（店主 2026-11-24）：各模块单独导
     const exported = await page.request.get(`/api/admin/price-catalog/sets/${ov.draft.id}/export-sheets?sheet=room`);
     expect(exported.ok()).toBe(true);
     const { readXlsx } = await import('../src/server/lib/xlsx-read');
-    const rows = [...readXlsx(Buffer.from(await exported.body())).sheets[0]!.rows.values()].map((r) => [...r.values()].map((c) => c.value));
+    // 照列号放回原位（只取有值的单元格会把空着的区域、CRM模块那几列挤掉，房号就错到区域里了）
+    const rows = [...readXlsx(Buffer.from(await exported.body())).sheets[0]!.rows.values()].map((r) => Array.from({ length: Math.max(...r.keys()) + 1 }, (_, i) => r.get(i)?.value ?? null));
     expect(rows.flat()).toContain('399/2H起开');
     const edited = buildWorkbook([
       {
