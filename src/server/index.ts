@@ -6,6 +6,7 @@ import { loadConfig } from './config';
 import { createSql } from './db';
 import { migrate } from './migrate';
 import { backfillPriceItemCodes, backfillStoreLinkedCodes } from './modules/price-catalog';
+import { syncProductLibrary } from './modules/product-library';
 import { runMinuteJobs, type JobLog } from './jobs';
 import { checkDevicesOnce, recoverJobs, resumeWaitingJobs } from './modules/devices';
 import { dispatchKitchenTickets } from './modules/kitchen-print';
@@ -46,6 +47,8 @@ async function main() {
   await backfillPriceItemCodes(sql, (msg) => console.log(msg));
   // 门票、餐价的项目编码（店主 2026-12-11，PL2）：还没编码的票种与四段餐接着门店的号补上（做过的不再做）
   await backfillStoreLinkedCodes(sql, (msg) => console.log(msg));
+  // 商品库（店主 2026-12-11，迁移 670）：内置类目补齐、存量商品一次建档发编码（做过的不再做）；之后每分钟的任务补新来的
+  await syncProductLibrary(sql, (msg) => console.log(msg));
   await purgeExpiredSessions(sql);
 
   const app = await buildApp(sql, config);

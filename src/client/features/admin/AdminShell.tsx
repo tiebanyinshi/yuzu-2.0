@@ -10,6 +10,7 @@ import { useSlidingIndicator } from '../../lib/motion';
 import {
   ArchiveRestore,
   ArrowLeft,
+  Barcode,
   BedDouble,
   BookOpenText,
   BookType,
@@ -71,6 +72,7 @@ const ICONS: Record<AdminSection, LucideIcon> = {
   membership: Crown,
   coupons: Ticket,
   gifts: Signature,
+  products: Barcode,
   catalog: Gift,
   tags: Tags,
   technicians: HandHeart,

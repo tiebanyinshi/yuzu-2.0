@@ -14,6 +14,7 @@ import { dropSchemaInBatches } from '../lib/drop-schema';
 import { migrate } from '../migrate';
 import { ensureMembershipLive } from '../modules/membership';
 import { backfillPriceItemCodes, backfillStoreLinkedCodes } from '../modules/price-catalog';
+import { syncProductLibrary } from '../modules/product-library';
 import { loadSettings } from '../modules/settings';
 import { createBackup, type BackupManifest } from '../ops/backup';
 import { consistencyChecks } from '../ops/consistency';
@@ -86,6 +87,8 @@ export async function demoPrepare(sql: Sql, config: AppConfig, opts: { previousD
   // 不在这里补的话，下一次跑 migrate 或任何先迁移的命令（含在试用 / 正式环境被拒绝的演示命令）会补上，改了演示库的数据
   await backfillPriceItemCodes(sql);
   await backfillStoreLinkedCodes(sql);
+  // 商品库的内置类目也在这里补（演示数据写完以后，最后那一次每分钟的任务把演示商品建档）
+  await syncProductLibrary(sql);
   const blocks: BlockResult[] = [];
   const notes: string[] = [];
   const skip = (block: string) => blocks.push({ block, written: false, detail: '已存在，跳过' });
