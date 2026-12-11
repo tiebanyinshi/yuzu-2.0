@@ -34,6 +34,7 @@
     "verify": "node scripts/verify.mjs",
     "check:reliability": "node scripts/reliability.mjs",
     "scorecard": "node scripts/scorecard.mjs",
+    "evolve:preflight": "node scripts/evolve-preflight.mjs",
     "review:tier": "node scripts/review-tier.mjs",
     "check:migrations": "node scripts/check-migrations.mjs",
     "test:watch": "vitest",
