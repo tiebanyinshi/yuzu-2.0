@@ -2,6 +2,8 @@
 //   · 存清单套餐：每人价 = 清单合计、发牌票种 = 第一种门票；多档项目没选档、重复行、不存在的项目拒绝；清单套餐用旧页面改拒绝（STALE_PAGE）；
 //   · 建预订照套餐现在的清单抄一份，之后改价目不影响已建的预订；改预订没换套餐的照旧用抄好的那一份；
 //   · 先离场分账：清单里的份数挂主手牌、超出的自付（同项目换档主付清单单价、差价自付），团队卡片写明清单与每人价。
+//     店主 2026-12-11 团队套餐按成交价收（TD2、TD7，docs/GROUP_DEAL_PRICE.md）以后，清单套餐的预订都记了成交价（没设优惠价的是清单合计）：
+//     主手牌付 1 份成交价，清单里的份数在团员这边写「（套餐内）」0 元，超出与清单外的照旧自付，本人应付不变。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { VisitDetail } from '@shared/frontdesk';
@@ -136,16 +138,20 @@ describe('先离场分账（部分自付）', () => {
     await charge(v.P002!, { itemId: fruit, quantity: 1 }, 7800);
     const s = await split(v.P002!);
     const of = (name: string) => s.lines.filter((l) => l.name === name).map((l) => [l.payer, l.amount]);
-    expect(of('足底')).toEqual([['master', 2 * 9800]]);
+    // 主手牌付 1 份成交价（这个套餐没设优惠价，成交价 = 清单合计）；清单里的份数「套餐内」0 元
+    const deal = ticket.price + 2 * 9800 + 29800;
+    expect(of('团队套餐（1 份）')).toEqual([['master', deal]]);
+    expect(of('足底（套餐内）')).toEqual([['master', 0]]);
     expect(of('足底（超出套餐）')).toEqual([['self', 9800]]);
     expect(s.lines.filter((l) => l.name.startsWith('精油 SPA')).map((l) => [l.payer, l.amount])).toEqual([
-      ['master', 29800],
+      ['master', 0],
       ['self', 10000],
     ]);
     expect(of('水果拼盘')).toEqual([['self', 7800]]);
-    // 门票（此刻计的那一张）同票种全额挂主
-    expect(s.lines.filter((l) => l.lineId === null && l.name.startsWith('门票')).every((l) => l.payer === 'master')).toBe(true);
+    // 门票（此刻计的那一张）同票种在套餐内
+    expect(s.lines.filter((l) => l.lineId === null && l.name.startsWith('门票')).every((l) => l.payer === 'master' && l.amount === 0)).toBe(true);
     expect(s.selfAmount).toBe(9800 + 10000 + 7800);
+    expect(s.masterAmount).toBe(deal);
 
     const card = (await api<{ team: VisitTeamCard | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.P002!}/team`)).body.team!;
     expect(card.quota!.map((l) => l.name)).toEqual([ticket.name, '足底', '精油 SPA（专业）']);
