@@ -191,7 +191,7 @@ describe('目录列出物品资料里的物品（ES37）', () => {
     const withSku = at(mat.id);
     expect(items[withSku]!.offers.some((o) => o.skuId === s.id)).toBe(true);
     const rank = (i: Item) => (i.purchasable > 0 ? 0 : i.offers.length > 0 ? 1 : 2);
-    expect(items.map(rank)).toEqual([...items.map(rank)].sort((a, b) => a - b));
+    expect(items.map(rank)).toEqual(items.map(rank).sort((a, b) => a - b));
     expect(withSku).toBeLessThan(at(bare));
     // 分类按全部物品数（没有报价的也算）
     expect((cat.categories as { name: string; count: number }[]).find((c) => c.name === 'ES37/没报价')).toEqual({ name: 'ES37/没报价', count: 2 });

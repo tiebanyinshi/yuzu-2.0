@@ -533,11 +533,12 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
                     </div>
                   ) : (
                     <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
-                      <span className="text-[12px] text-ink-3">采购寻源报价</span>
+                      {/* 手机上两列卡片很窄：只留「自主申请 →」，不挤成两行 */}
+                      <span className="hidden truncate text-[12px] text-ink-3 sm:inline">采购寻源报价</span>
                       <Link
                         to={`${BASE}/custom?material=${i.material.id}`}
                         onClick={rememberPosition}
-                        className="tap relative inline-flex items-center text-[12.5px] font-semibold text-pine hover:underline"
+                        className="tap relative ml-auto inline-flex shrink-0 items-center text-[12.5px] font-semibold whitespace-nowrap text-pine hover:underline"
                         aria-label={`自主申请 ${i.material.name}`}
                         data-testid={`shop-custom-link-${i.material.id}`}
                       >
