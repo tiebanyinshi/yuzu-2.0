@@ -3,7 +3,7 @@
  * 服务端与页面共用的类型、文案与签名笔画的格式。
  */
 
-import type { PriceTier } from './catalog';
+import { PRICE_TIERS, type PriceTier } from './catalog';
 import { formatYuan } from './money';
 
 /** 团队怎么买单：全部挂主手牌 / 部分挂主、其余自付 */
@@ -74,6 +74,25 @@ export interface GroupQuotaLine {
   qty: number;
   unitCents: number;
 }
+
+/** 存着的清单（jsonb）读出来：格式不对的行不认；不是数组（旧套餐、没清单）为 null */
+export const storedQuota = (raw: unknown): GroupQuotaLine[] | null =>
+  Array.isArray(raw)
+    ? raw.flatMap((x: Partial<GroupQuotaLine>) =>
+        (x?.kind === 'ticket' || x?.kind === 'item') && Number(x.refId) > 0 && Number(x.qty) > 0
+          ? [
+              {
+                kind: x.kind,
+                refId: Number(x.refId),
+                tier: (PRICE_TIERS as readonly string[]).includes(x.tier ?? '') ? x.tier! : null,
+                qty: Number(x.qty),
+                name: String(x.name ?? ''),
+                unitCents: Number(x.unitCents ?? 0),
+              },
+            ]
+          : [],
+      )
+    : null;
 
 /** 清单的每人套餐价（分）= 各行 单价 × 数量 之和 */
 export const quotaTotal = (lines: readonly Pick<GroupQuotaLine, 'qty' | 'unitCents'>[]) => lines.reduce((n, l) => n + l.qty * l.unitCents, 0);
@@ -391,6 +410,11 @@ export interface TeamSplit {
   tagCode: string;
   groupId: number;
   bookingNo: string;
+  /**
+   * 团队套餐按成交价收（店主 2026-12-11 TD7）：每人成交价（分）；不是、升级前的服务端为 null / 没有。
+   * 有的团员不能「本人全部自己结清」（TD8），套餐由主手牌最后一起结
+   */
+  dealPrice?: number | null;
   teamName: string;
   payMode: GroupPayMode;
   /** 这张是主手牌 */
@@ -432,9 +456,9 @@ export interface TeamSplit {
 export interface TeamPrepayEstimate {
   /** 全团此刻应收（在店的都算，口径同结账） */
   teamDue: number;
-  /** 套餐每人价（清单套餐是清单合计）；没选套餐或套餐没写每人价为 null */
+  /** 套餐每人价（清单套餐是清单合计；按成交价收的是每人成交价，2026-12-11 TD7）；没选套餐或套餐没写每人价为 null */
   perPerson: number | null;
-  /** 人数：这个团发过的牌（撤销的不算，先走的也算） */
+  /** 人数：这个团发过的牌（撤销的不算，先走的也算）；按成交价收、设了保底人数的不少于保底人数 */
   headcount: number;
   /** 估的数：teamDue 与 perPerson × headcount 取大的 */
   amount: number;

@@ -19,8 +19,9 @@ import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { derivedKey } from '../../lib/derived-key';
-import { badRequest, conflict, notFound } from '../../lib/errors';
+import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
+import { dealCoverOfVisit } from '../group-deal';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './common';
 import { visitTicket } from './tickets';
 
@@ -121,6 +122,9 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
     const day = await businessDate(tx, deps, at);
     const ticket = await visitTicket(tx, visitId, at, day, deps.config.timezone);
     if (!ticket) throw conflict('TICKET_REQUIRED', `手牌 ${tagCode} 还没选票种，先选票种再打折`);
+    // 店主 2026-12-11 TD10：团队套餐含门票的，门票按成交价收，不能再打折
+    const deal = await dealCoverOfVisit(tx, visit);
+    if (deal?.ticket) throw unprocessable('GROUP_DEAL_NO_DISCOUNT', `手牌 ${tagCode} 的门票在团队「${deal.teamName}」的套餐内，按成交价收，不能再打折`);
     const listAmount = ticket.amount;
     if (listAmount <= 0) throw conflict('TICKET_FREE', `手牌 ${tagCode} 的门票不收钱，不用打折`);
     if (listAmount !== input.expectedAmount) {

@@ -324,7 +324,7 @@ describe('已随门票结、结账前规则变了', () => {
 });
 
 // 店主 2026-12-11：单独买的畅玩券买单时核算（WQ15「按套餐收」）、随门票结的那几行能转单（WQ21）、
-// 团队套餐清单配了畅玩卷的主手牌付（WQ19「照付」）、没配的自动收的畅玩券团员自付（WQ20）。
+// 团队套餐清单配了畅玩卷的主手牌付（WQ19「照付」；店主 2026-12-11 TD 起算在 1 份成交价里，门票与畅玩卷写「套餐内」）、没配的自动收的畅玩券团员自付（WQ20）。
 // 拦的是：单独买了券又 6 小时内走的多收 99；挂错手牌的网吧费转不走（作废重挂会漏收）；团员自己玩超了券价的畅玩券记到主手牌上。
 describe('单独买的畅玩券、转单、团队（2026-12-11）', () => {
   let passItemId = 0;
@@ -433,18 +433,22 @@ describe('单独买的畅玩券、转单、团队（2026-12-11）', () => {
 
     const withPass = await team('PP-1', true);
     const s1 = (await splitAt(withPass.id, later))!;
+    // 团队套餐按成交价收（店主 2026-12-11 TD7、TD12）：主手牌付 1 份成交价（门票 + 畅玩卷的清单合计），门票与畅玩卷都在套餐内
     expect(s1.lines.filter((l) => l.lineId === null).map((l) => [l.name, l.payer, l.amount])).toEqual([
-      [expect.stringContaining('门票'), 'master', 16800],
-      ['畅玩卷（随门票）', 'master', 9900],
+      ['团队套餐（1 份）', 'master', 16800 + 9900],
+      [expect.stringContaining('门票'), 'master', 0],
+      ['畅玩卷（随门票）（套餐内）', 'master', 0],
     ]);
     expect(s1.selfAmount).toBe(0);
+    expect(s1.masterAmount).toBe(16800 + 9900);
 
     const noPass = await team('PP-2', false);
     const park = await api(ctx.app, ctx.clerk, 'POST', '/api/leisure/park-tickets', { clientKey: randomUUID(), tagCode: noPass.tagCode });
     expect(park.status, JSON.stringify(park.body)).toBe(200);
     const s2 = (await splitAt(noPass.id, later))!;
     expect(s2.lines.filter((l) => l.lineId === null).map((l) => [l.name, l.payer, l.amount])).toEqual([
-      [expect.stringContaining('门票'), 'master', 16800],
+      ['团队套餐（1 份）', 'master', 16800],
+      [expect.stringContaining('门票'), 'master', 0],
       ['畅玩卷（随门票）', 'self', 9900],
     ]);
     expect(s2.selfAmount).toBe(9900);

@@ -13,6 +13,7 @@ import { openSessionsOf } from '../clockroom';
 import { countCardOptions } from '../count-cards';
 import { couponLines, couponMomentOf, memberCouponOptions, withTicketLines } from '../coupon-checkout';
 import { unservedDishesOf } from '../dining';
+import { dealAmountsOf, dealGroupViews, dealPlanOf, passAmountsOf } from '../group-deal';
 import { memberDiscountPreview } from '../member-discounts';
 import { otaPrepaidHints } from '../ota';
 import { cashierRoomFees } from '../room-center-fees';
@@ -186,6 +187,42 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       v.lineDiscount += v.ticket.discount.discount;
       ticketDiscountTotal += v.ticket.discount.discount;
     }
+    // 团队套餐（店主 2026-12-11 TD7–TD10，group-deal.ts，与结账同一个算法）：套餐团每张牌收 1 份成交价、套餐内的抵掉（算进这位客人的应收与
+    // 单项打折）；主手牌在这次里的收保底差额。不能结的原因（主手牌不在这次里、套餐内的打过折或登了团购券）给页面，结账时整笔拒绝
+    const dealPlan = await dealPlanOf(
+      tx,
+      visits.map((v) => ({
+        visitId: Number(v.visitId),
+        billId: Number(v.billId),
+        tagCode: v.tagCode,
+        ticket: v.ticket
+          ? {
+              typeId: v.ticket.typeId,
+              name: v.ticket.name,
+              amount: v.ticket.amount,
+              discounted: !!v.ticket.discount,
+              passes: passAmountsOf(v.ticket.pick?.cards),
+              leisure: v.ticket.pick?.leisureAmount ?? 0,
+            }
+          : null,
+      })),
+    );
+    let dealCoveredTotal = 0;
+    let dealAddTotal = 0;
+    const visitsOut = visits.map((v) => {
+      const d = dealPlan.visits.get(Number(v.visitId));
+      if (!d) return { ...v, deal: null };
+      const { add, covered } = dealAmountsOf(dealPlan, Number(v.visitId));
+      dealCoveredTotal += covered;
+      dealAddTotal += add;
+      return {
+        ...v,
+        amount: v.amount + add,
+        lineDiscount: v.lineDiscount + covered,
+        lines: v.lines.map((l) => ({ ...l, dealCovered: d.lineCovered.get(Number(l.id)) ?? 0 })),
+        deal: { price: d.deal, covered: d.covered, coveredTotal: d.coveredTotal, shortfall: dealPlan.shortfalls.get(Number(v.visitId))?.amount ?? 0 },
+      };
+    });
     // 门店需求 1205-00：手牌结账的服务费（结账时每位客人挂一行）。店主 2026-12-07 CX03 一律折后：这里只给每位客人的计费基数，
     // 收款里的会员折扣、券、次卡、团购券、优惠扣完以后再乘比例（页面与结账都用 @shared/frontdesk-billing checkoutServiceFee），
     // 所以 amount、totalAmount 不含服务费
@@ -198,6 +235,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0,
         roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0),
         mealExtra: (v.ticket?.pick?.mealAmount ?? 0) + (v.ticket?.pick?.leisureAmount ?? 0),
+        dealCovered: dealAmountsOf(dealPlan, Number(v.visitId)).covered,
       })),
     );
     // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除
@@ -208,9 +246,12 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       holds.flatMap((h) => h.lineIds ?? []),
     );
     const ticketNet = new Map(visits.map((v) => [Number(v.visitId), v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0]));
-    const dueNow = visits.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal;
-    const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: dueNow });
-    const couponTicket = (v: (typeof visits)[number]) => (v.ticket && !v.ticket.discount && !holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId)) ? v.ticket : null);
+    const dueNow = visitsOut.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal - dealCoveredTotal;
+    // 团队套餐的成交价与保底差额不再用团购券（通用代金券）、整单打折（TD10）
+    const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: dueNow - dealAddTotal });
+    // 打过折的门票、团购券抵掉的门票、团队套餐抵到的门票不再用券、次卡、会员折扣、抹零
+    const couponTicket = (v: (typeof visits)[number]) =>
+      v.ticket && !v.ticket.discount && !holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId)) && !(dealPlan.visits.get(Number(v.visitId))?.ticketCovered ?? 0) ? v.ticket : null;
     // 门店需求 1205-18 自动抹零：抹零的档与能记的行，页面按收款里的优惠用同一个算法算抹多少（@shared/frontdesk-billing）
     const roundOff = await roundOffPlanOf(
       tx,
@@ -265,16 +306,17 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       ),
     );
     return {
-      visits,
-      totalAmount: visits.reduce((s, v) => s + v.amount, 0),
-      lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal,
+      visits: visitsOut,
+      totalAmount: visitsOut.reduce((s, v) => s + v.amount, 0),
+      groupDeals: dealGroupViews(dealPlan, ids),
+      lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal + dealCoveredTotal,
       serviceFeeBp: rules.serviceFeeBp,
       serviceFee,
       roundOff,
       billAdjustments: await activeAdjustmentsOf(tx, ids),
       groupBuys: groupBuys.items,
       groupBuyAmount: groupBuys.total,
-      discountBase: Math.max(0, dueNow - groupBuys.total),
+      discountBase: Math.max(0, dueNow - dealAddTotal - groupBuys.total),
       deposits,
       members,
       storeCoupons,
