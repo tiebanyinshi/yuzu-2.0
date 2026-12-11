@@ -6,17 +6,18 @@
 // 一种业态同时只归一个在用的房型，或是台位；修改都带着看到的版本号，刚被别人改过的拒绝。
 // 有空间、却没归到房型的业态照旧列在最上面，就地整批归进一个房型，或用它新建一个房型（店主 2026-12-10 第 18 节）。
 // 「批量建房间」（店主 2026-11-24 / 2026-12-02，RoomCountDialog）、「房间显示名」（8.3.11，RoomNamesDialog）、「点单开关」（8.2.37，RoomOrderSwitchDialog）照旧。
+// 店主 2026-12-11：「空间」页签删了，台账一栏（几个在用、没核对的、停用的空间，SpaceLedgerBar）与「导出空间清单」「新建空间」挪到这张卡片的上面。
 // 键盘：树上 ↑↓ 走、→ 展开 / 进下一级、← 收起 / 回上一级、Home / End、回车或空格展开收起（WAI-ARIA 树的做法）。
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight, Download, Plus } from 'lucide-react';
 import { categoryProblem, MAX_CATEGORY_NAME, MAX_CATEGORY_TYPES, roomKindOf, type RoomCategoriesAdmin, type RoomCategory } from '@shared/room-center';
 import { buildRoomTree, filterRoomTree, roomTreePath, visibleRoomTree, type RoomTreeNode } from '@shared/room-tree';
 import type { SpaceLedger } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
 import { prefersReducedMotion } from '../../lib/motion';
-import { cn } from '../../lib/utils';
+import { cn, downloadUrl } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
@@ -29,6 +30,7 @@ import { RoomNamesDialog } from './RoomNamesDialog';
 import { OrderSwitchDialog } from './RoomOrderSwitchDialog';
 import { ChildList, countText, NodeDetail, RecodeDialog, secondaryText, type TreeDialog, type TreeSaved } from './RoomTreePanels';
 import { SpaceDialog } from './SpacesSection';
+import { SpaceLedgerBar } from './SpaceLedgerBar';
 
 const KEY = ['admin', 'room-categories'] as const;
 
@@ -210,10 +212,24 @@ export function RoomCategoriesCard() {
     <Card className="space-y-4 p-5" data-testid="room-categories">
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle className="flex-1">房态房型</SectionTitle>
+        <Button
+          variant="secondary"
+          icon={<Download className="size-4" />}
+          className="h-11"
+          onClick={() => downloadUrl('/api/admin/spaces/export')}
+          disabled={!ledger.data?.counts.spaces}
+          data-testid="spaces-export"
+        >
+          导出空间清单
+        </Button>
+        <Button variant="secondary" icon={<Plus className="size-4" />} className="h-11" onClick={() => setDialog({ kind: 'space-new' })} disabled={!ledger.data} data-testid="spaces-new">
+          新建空间
+        </Button>
         <Button variant="primary" icon={<Plus className="size-4" />} className="h-11" onClick={() => setDialog({ kind: 'category', category: null })} data-testid="room-category-new">
           新建房型
         </Button>
       </div>
+      {ledger.data ? <SpaceLedgerBar ledger={ledger.data} onOpen={(spaceId) => setDialog({ kind: 'space', spaceId })} /> : ledger.isError ? null : <Skeleton className="h-6" />}
       <PriceSheetLink sheet="room" />
       <p className="text-[13px] text-ink-2">
         左边一层层点开：板块（侧栏「康美养生」「休闲娱乐」两页）→ 大类（在房态页上合成一个页签）→ 房型 → 房间；休闲娱乐下的「台位」是台球、PS5
@@ -342,6 +358,7 @@ export function RoomCategoriesCard() {
         <OrderSwitchDialog admin={d} category={d.categories.find((c) => c.id === dialog.categoryId)!} onClose={close} onSaved={saved} />
       )}
       {dialog?.kind === 'space' && space && ledger.data && <SpaceDialog target={space} ledger={ledger.data} onClose={close} />}
+      {dialog?.kind === 'space-new' && ledger.data && <SpaceDialog target="new" ledger={ledger.data} onClose={close} />}
       {dialog?.kind === 'recode' && (
         <RecodeDialog space={dialog.space} version={ledger.data?.spaces.find((s) => s.id === dialog.space.spaceId)?.version ?? null} onClose={close} onDone={ledgerSaved} />
       )}

@@ -105,11 +105,12 @@ test.describe('视口冒烟', () => {
     await expectFits(page);
   });
 
-  test('管理后台：空间台账（v0.7.14）的空间、楼层与区域、导入', async ({ page }) => {
+  test('管理后台：空间台账（v0.7.14）的房态房型、楼层与区域、导入', async ({ page }) => {
     await login(page, 'linlan');
+    // 店主 2026-12-11：「空间」页签删了，台账一栏在「房态房型」上面
     await page.goto('/admin/spaces');
     await expect(page.getByTestId('spaces-summary')).toBeVisible();
-    await expect(page.getByTestId('spaces-list')).toBeVisible();
+    await expect(page.getByTestId('room-categories')).toBeVisible();
     await expectFits(page);
     await page.getByTestId('subnav-zones').click();
     await expect(page.getByTestId('floor-L3')).toBeVisible();

@@ -4,15 +4,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LeisurePlan, LeisureSetupResult } from '../src/shared/leisure';
-import type { PriceCatalogOverview } from '../src/shared/price-catalog';
+import type { PriceActivateResult, PriceCatalogOverview, PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { RoomCard, RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import { blockUsageFee, usageEstimate, type UsageBoard, type UsageDetail, type UsageRules } from '../src/shared/usages';
 import type { Deps, OpContext } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
+import { syncLeisureTables } from '../src/server/modules/leisure';
+import { createStaff } from '../src/server/modules/staff';
 import { endUsage } from '../src/server/modules/usages';
-import { api, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
 
 let ctx: TestContext;
@@ -54,8 +56,18 @@ beforeAll(async () => {
   });
   expect(imp.status, JSON.stringify(imp.body)).toBe(201);
   const ov = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
-  const act = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: ov.draft!.id, opKey: randomUUID(), countReason: '用例：只有娱乐价格' });
+  // 店总切换生效（有「管理价目」、没有「系统设置」）：价目表照常生效，台位不自动建（店主 2026-12-11，改的是开单即占用的规则），下面「一键建」照旧
+  await createStaff(ctx.sql, { username: 'boss', displayName: '店总', role: 'store_manager', password: PASSWORD, mustChangePassword: false });
+  const act = await api<PriceActivateResult>(ctx.app, await login(ctx.app, 'boss'), 'POST', '/api/admin/price-catalog/activate', {
+    draftId: ov.draft!.id,
+    opKey: randomUUID(),
+    countReason: '用例：只有娱乐价格',
+  });
   expect(act.status, JSON.stringify(act.body)).toBe(200);
+  expect(act.body.active?.id).toBe(ov.draft!.id);
+  expect(act.body.leisure?.skippedAll).toContain('系统设置');
+  expect(act.body.leisure?.created).toEqual([]);
+  expect((await ctx.sql`SELECT 1 FROM spaces WHERE code = 'NB01'`).length).toBe(0);
 });
 afterAll(async () => ctx?.close());
 
@@ -227,5 +239,62 @@ describe('一张手牌只开一台（8.3.47 休1，店主按原型）', () => {
     } finally {
       expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', rules)).status).toBe(200);
     }
+  });
+});
+
+describe('价目表切换生效自动建台位（店主 2026-12-11）', () => {
+  it('只追加：原来有的不动、只加新的；「其他备注」的设备号就是台位编码；店主切换生效时自动设成台位、建台位，再做一遍不重复', async () => {
+    // 新模版：类型、数量、价格、备注、其他备注。网吧原来就有（这里写了别的价，只追加时不动）；PS5 按设备号（号里多打了空格），乒乓球没写设备号按数量
+    const sheet = priceSheet('娱乐价格', [
+      ['合成门店'],
+      ['类型', '数量', '价格', '备注', '其他备注'],
+      ['网吧', 20, '59/2h', '加钟/29.9', null],
+      ['PS5游戏机', 3, '39/2h', '加钟/19.9', '设备号：PS01～P S03'],
+      ['乒乓球', 1, '39/2h', '加钟/19.9', null],
+    ]);
+    const xlsxBase64 = buildWorkbook([sheet]).toString('base64');
+    const body = { fileName: 'entertainment-append.xlsx', xlsxBase64, sheet: 'entertainment' };
+    const p = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', { ...body, mode: 'append' })).body;
+    expect(p.errorCount).toBe(0);
+    expect(p.append).toMatchObject({ added: 2, existing: ['网吧'] });
+    expect(p.entries.find((e) => e.name === 'PS5游戏机')!.roomNumbers).toEqual(['PS01', 'PS02', 'PS03']);
+    // 预览时选的只追加，导入时换成以新表为准：摘要对不上，拒绝
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, mode: 'replace', previewDigest: p.digest, opKey: randomUUID() })).status).toBe(422);
+    const imp = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, mode: 'append', previewDigest: p.digest, opKey: randomUUID() });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+    const ent = imp.body.entries.filter((e) => e.sheet === 'entertainment' && e.active);
+    expect(ent.map((e) => e.name)).toEqual(['网吧', '桌球', '畅玩卷', 'PS5游戏机', '乒乓球']);
+    expect(ent.find((e) => e.name === '网吧')).toMatchObject({ priceCents: 3900, extraPriceCents: 1990 });
+    expect(imp.body.title).toContain('追加');
+
+    // 新表里全是原来有的：没有要追加的，拒绝（不生成一份一样的草稿）
+    const same = buildWorkbook([priceSheet('娱乐价格', [['合成门店'], ['类型', '数量', '价格', '备注'], ['网吧', 20, '39/2h', '加钟/19.9']])]).toString('base64');
+    const sameBody = { fileName: 'same.xlsx', xlsxBase64: same, sheet: 'entertainment', mode: 'append' };
+    const sp = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', sameBody)).body;
+    expect(sp.append).toMatchObject({ added: 0, existing: ['网吧'] });
+    const none = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...sameBody, previewDigest: sp.digest, opKey: randomUUID() });
+    expect(none.status).toBe(422);
+    expect(none.body.error.code).toBe('IMPORT_NOTHING');
+
+    // 店主切换生效：PS5 按设备号建 PS01–PS03，乒乓球按数量建 PP01；网吧、桌球原来就是台位、计费一样，不动
+    const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：只有娱乐价格' });
+    expect(act.status, JSON.stringify(act.body)).toBe(200);
+    expect(act.body.leisure).toMatchObject({ skippedAll: null, blocked: [] });
+    expect(act.body.leisure!.types.sort()).toEqual(['PS5游戏机', '乒乓球'].sort());
+    expect(act.body.leisure!.created).toEqual(['PS01', 'PS02', 'PS03', 'PP01']);
+    const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
+    expect(rules.leisureTypes).toEqual(expect.arrayContaining(['网吧', '桌球', 'PS5游戏机', '乒乓球']));
+    expect(rules.pricing['PS5游戏机']).toMatchObject({ minMinutes: 120, stepMinutes: 60, extraPrice: 1990 });
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/usages/board')).body as UsageBoard;
+    expect(board.spaces.filter((s) => s.businessType === 'PS5游戏机').map((s) => s.code)).toEqual(['PS01', 'PS02', 'PS03']);
+    // 房态的「台位」里出来（休闲娱乐板块）
+    const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/room-center')).body as RoomCenterBoard;
+    expect(rc.tables.map((t) => t.code)).toEqual(expect.arrayContaining(['PS01', 'PS03', 'PP01']));
+
+    // 再做一遍：什么都不建、不写规则
+    const settings = await ctx.sql`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'settings_updated'`;
+    const again = await syncLeisureTables(deps, { actor: { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner', duties: [], mustChangePassword: false } });
+    expect(again).toMatchObject({ types: [], created: [], blocked: [], skippedAll: null });
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'settings_updated'`)[0]!.n).toBe(settings[0]!.n);
   });
 });

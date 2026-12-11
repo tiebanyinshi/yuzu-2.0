@@ -9,7 +9,7 @@
 import type { FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { PRICE_SHEET_NAMES, PRICE_SHEETS, priceCounts, type PriceCatalogEntry, type PriceCatalogSet, type PriceImportPreview } from '@shared/price-catalog';
+import { PRICE_IMPORT_MODES, PRICE_SHEET_NAMES, PRICE_SHEETS, priceCounts, splitAppend, type PriceCatalogEntry, type PriceCatalogSet, type PriceImportPreview } from '@shared/price-catalog';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
@@ -50,6 +50,8 @@ const FileFields = z.object({
     .record(z.string().min(1).max(200), z.number().int().positive())
     .refine((m) => Object.keys(m).length <= IMAGES_MAX, `图片最多 ${IMAGES_MAX} 张`)
     .optional(),
+  /** 以新表为准（覆盖，默认，与原来一样）或只追加原来没有的（店主 2026-12-11） */
+  mode: z.enum(PRICE_IMPORT_MODES, '导入方式不对').default('replace'),
 });
 const ImportInput = FileFields.extend({
   /** 覆盖餐厅原有的菜：这份切换生效时，餐厅里没对上这份零点菜品的菜下架（只在导零点菜品、或整份导入时有意义） */
@@ -120,8 +122,9 @@ function previewOf(f: z.infer<typeof FileFields>, opts: { strict?: boolean } = {
     ...(f.sheet ? { sheet: f.sheet } : {}),
     ...(imageRefs.length ? { imageRefs } : {}),
   };
+  // 导入方式也算进摘要：预览时选的「只追加」，导入时换成「以新表为准」的拒绝（要重新预览、看清楚再导）
   const digest = createHash('sha256')
-    .update(JSON.stringify({ sheet: f.sheet ?? null, entries: parsed.entries, notes: parsed.notes }))
+    .update(JSON.stringify({ sheet: f.sheet ?? null, mode: f.mode, entries: parsed.entries, notes: parsed.notes }))
     .digest('hex');
   return { ...preview, digest };
 }
@@ -137,10 +140,27 @@ async function assertImages(db: Db | Tx, entries: PriceCatalogEntry[]): Promise<
   if (missing.length) throw unprocessable('IMAGE_MISSING', `有 ${missing.length} 张图片在系统里找不到（编号 ${missing.slice(0, 5).join('、')}），请重新选文件再预览`);
 }
 
+/** 只导一张表、只追加时对着的那一份：现在的草稿，没有草稿就是生效中的 */
+async function baseSet(db: Db | Tx, draft?: { id: number; title: string; notes: Record<string, string> | null }) {
+  return (
+    draft ??
+    (
+      await db<{ id: number; title: string; notes: Record<string, string> | null }[]>`
+      SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'active'`
+    )[0]
+  );
+}
+
 export async function previewPriceCatalog(deps: Deps, raw: unknown): Promise<PriceImportPreview & { digest: string }> {
-  const p = previewOf(parse(FileFields, raw));
+  const f = parse(FileFields, raw);
+  const p = previewOf(f);
   await assertImages(deps.sql, p.entries);
-  return p;
+  if (f.mode !== 'append') return p;
+  const [draft] = await deps.sql<{ id: number; title: string; notes: Record<string, string> | null }[]>`
+    SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft'`;
+  const base = await baseSet(deps.sql, draft);
+  const { added, existing } = splitAppend(base ? await entriesOf(deps.sql, Number(base.id)) : [], p.entries);
+  return { ...p, append: { base: base?.title ?? null, added: added.length, existing: existing.map((e) => e.name) } };
 }
 
 export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContext): Promise<PriceCatalogSet> {
@@ -149,6 +169,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
   if (p.digest !== f.previewDigest) throw unprocessable('IMPORT_STALE', '这份文件与预览时的不一样，请重新预览、核对后再导入');
   if (p.errorCount > 0) throw unprocessable('IMPORT_INVALID', `有 ${p.errorCount} 处问题，整份没有导入；请按预览里写的工作表、行号改好再导`);
   if (f.replaceDishes && f.sheet && f.sheet !== 'dish') throw unprocessable('IMPORT_INVALID', '「覆盖餐厅原有的菜」只在导零点菜品时用');
+  if (f.replaceDishes && f.mode === 'append') throw unprocessable('IMPORT_INVALID', '只追加时不能勾「覆盖餐厅原有的菜」（那是以新表为准）');
   await assertImages(deps.sql, p.entries);
   const id = await deps.sql.begin(async (tx) => {
     // 同一个操作编号排队；已经做过的返回第一次的那份草稿（草稿后来被替换或放弃的拒绝，不再替换别人新导的）
@@ -166,32 +187,47 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
     await lockStoreCatalog(tx);
     const [old] = await tx<{ id: number; title: string; notes: Record<string, string> | null }[]>`
       SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft' FOR UPDATE`;
-    // 只导一张表：别的表照现在的草稿（没有草稿就照生效中的那份）原样带过来，只换这一张
+    // 只导一张表：别的表照现在的草稿（没有草稿就照生效中的那份）原样带过来，只换这一张。
+    // 只追加（店主 2026-12-11）：那一份的项目全都带过来、不动，新表里只加原来没有的（排在同一张表的后面）
+    const append = f.mode === 'append';
     let kept: PriceCatalogEntry[] = [];
     let keptNotes: Record<string, string> = {};
     let baseTitle = '';
-    if (f.sheet) {
-      const base =
-        old ??
-        (
-          await tx<{ id: number; title: string; notes: Record<string, string> | null }[]>`
-        SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'active'`
-        )[0];
+    if (f.sheet || append) {
+      const base = await baseSet(tx, old);
       if (base) {
-        kept = (await entriesOf(tx, Number(base.id))).filter((e) => e.sheet !== f.sheet);
+        const all = await entriesOf(tx, Number(base.id));
+        kept = append ? all : all.filter((e) => e.sheet !== f.sheet);
         keptNotes = base.notes ?? {};
         baseTitle = base.title;
       }
     }
+    let incoming = p.entries;
+    let existing: PriceCatalogEntry[] = [];
+    if (append) {
+      const split = splitAppend(kept, p.entries);
+      existing = split.existing;
+      if (split.added.length === 0) throw unprocessable('IMPORT_NOTHING', `新表里的 ${p.entries.length} 项原来都有，没有要追加的（要按新表改价，选「以新表为准」）`);
+      const last = new Map<string, number>();
+      for (const e of kept) last.set(e.sheet, Math.max(last.get(e.sheet) ?? 0, e.sortOrder));
+      incoming = split.added.map((e) => {
+        const n = (last.get(e.sheet) ?? 0) + 1;
+        last.set(e.sheet, n);
+        return { ...e, sortOrder: n };
+      });
+    }
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
-    const title = (f.title || (f.sheet ? `${baseTitle.replace(/（导入[^）]*）$/, '') || '价目表'}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)).slice(0, 60);
+    const stem = baseTitle.replace(/（(导入|追加)[^）]*）$/, '') || '价目表';
+    const title = (
+      f.title || (append ? `${stem}（追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}）` : f.sheet ? `${stem}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)
+    ).slice(0, 60);
     const [set] = await tx<{ id: number }[]>`
       INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes)
-      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json({ ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
+      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json(append ? { ...p.notes, ...keptNotes } : { ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
     // 只用来对图的路径不进库。项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
-    const coded = await assignItemCodes(tx, [...kept, ...p.entries.map(({ imageRef: _ref, ...e }) => e)], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
+    const coded = await assignItemCodes(tx, [...kept, ...incoming.map(({ imageRef: _ref, ...e }) => e)], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'import' });
     const rows = coded.entries;
     for (let i = 0; i < rows.length; i += 100) {
       await tx`INSERT INTO price_catalog_entries ${tx(rows.slice(i, i + 100).map((e) => rowOf(setId, e)) as never[])}`;
@@ -203,7 +239,13 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       targetId: String(setId),
       detail: {
         action: 'import',
-        label: f.sheet ? `导入${PRICE_SHEET_NAMES[f.sheet]}到草稿「${title}」（${p.total.actual} 项，别的表照原样）` : `导入草稿「${title}」（${p.total.actual} 项）`,
+        label: append
+          ? `追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}到草稿「${title}」（新加 ${incoming.length} 项，原来有的 ${existing.length} 项不动）`
+          : f.sheet
+            ? `导入${PRICE_SHEET_NAMES[f.sheet]}到草稿「${title}」（${p.total.actual} 项，别的表照原样）`
+            : `导入草稿「${title}」（${p.total.actual} 项）`,
+        mode: f.mode,
+        ...(append ? { added: incoming.map((e) => e.name), existing: existing.map((e) => e.name) } : {}),
         fileName: f.fileName,
         sha256: p.sha256,
         total: p.total.actual,
@@ -229,7 +271,8 @@ export function priceCatalogTemplate(): Buffer {
   const dishHead = ['序号', '菜品分类', '菜品名称', '售价', '单位'];
   const sheets: WbSheet[] = [
     { name: PRICE_SHEET_NAMES.store, widths: [10, 16, 10, 16, 24], rows: [title('门店价格', 5), head(['类型', '项目', '价格', '备注', '时间'])], merges: ['A1:E1'] },
-    { name: PRICE_SHEET_NAMES.entertainment, widths: [14, 8, 12, 16], rows: [title('娱乐价格', 4), head(['类型', '数量', '价格', '备注'])], merges: ['A1:D1'] },
+    // 店主 2026-12-11 新模版：多一列「其他备注」写设备号 / 房间号（休闲娱乐的台位按它建）
+    { name: PRICE_SHEET_NAMES.entertainment, widths: [14, 8, 12, 16, 48], rows: [title('娱乐价格', 5), head(['类型', '数量', '价格', '备注', '其他备注'])], merges: ['A1:E1'] },
     { name: PRICE_SHEET_NAMES.room, widths: [12, 8, 22, 18, 30, 30], rows: [head(['房型', '总数', '收费参考', '', '备注', ''])] },
     {
       name: PRICE_SHEET_NAMES.dish,

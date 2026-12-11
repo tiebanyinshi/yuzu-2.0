@@ -14,8 +14,10 @@ export interface LeisurePlanRow {
   extraPrice: number;
   stepMinutes: number;
   extraGuessed: boolean;
-  /** 价目表写的台数、台账里这个业态已有的台位数 */
+  /** 价目表写的台数（写了设备号的是设备号的个数）、台账里这个业态已有的台位数 */
   units: number;
+  /** 价目表「其他备注」写的设备号 / 房间号（店主 2026-12-11）：台位就用这些编码建；没写为空，按台数用前缀编号 */
+  codes: string[];
   existing: number;
   /** 建台位用的编码前缀（大写字母开头） */
   prefix: string;
@@ -34,6 +36,20 @@ export interface LeisureSetupResult {
   created: string[];
   /** 编码已经有了（同一业态的不重复建；别的业态占用的也跳过） */
   skipped: { code: string; reason: string }[];
+}
+
+/**
+ * 价目表切换生效以后按「娱乐价格」自动设台位的结果（店主 2026-12-11：导入的娱乐要在房态「休闲娱乐 → 台位」里出来），随切换生效的结果回给页面
+ */
+export interface LeisureSyncResult {
+  /** 设成台位或跟着价目表更新了计费的业态 */
+  types: string[];
+  /** 新建的台位（编码） */
+  created: string[];
+  /** 没设成台位、台位没建够的：业态与原因（没对接收银项目、还在房型里、没有楼层……） */
+  blocked: { name: string; reason: string }[];
+  /** 整个没做的原因（经办人没有「系统设置」权限、出错了）；做了或不用做为 null */
+  skippedAll: string | null;
 }
 
 /** 常见娱乐的编码前缀；别的按 E + 序号字母 */
