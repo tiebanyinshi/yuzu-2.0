@@ -25,6 +25,7 @@ import {
   normalizeCreditCode,
   PAY_TERMS,
   PERSON_NO_CREDIT_CODE,
+  stripInvisible,
   SUPPLIER_ENTITY_TYPES,
   SUPPLIER_PROFILE_LIMITS,
   SUPPLY_MODES,
@@ -184,7 +185,8 @@ const ReplenishModeInput = z.object({
 
 export const SupplierInput = z.object({
   code: required(16, '供应商编码'),
-  name: required(40, '供应商名称'),
+  // 从网页复制的名称常夹着零宽空格之类看不见的字符：先去掉（店主 2026-12-11，与按模板导入一致）
+  name: z.string().transform(stripInvisible).pipe(required(40, '供应商名称')),
   contact: text(40, '联系人').default(''),
   phone: text(32, '电话').default(''),
   note: text(200, '备注').default(''),

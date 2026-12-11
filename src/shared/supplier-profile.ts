@@ -76,8 +76,10 @@ export const SUPPLIER_PROFILE_LIMITS = {
  * 屏幕上看不出来，长度却多一位（店主 2026-12-11 导入时「统一社会信用代码要 18 位（现在 19 位）」）
  */
 const INVISIBLE = /[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
-/** 去掉看不见的字符、全角转半角（NFKC：全角的字母、数字、＠、．都换成半角） */
-export const plainText = (text: string) => text.normalize('NFKC').replace(INVISIBLE, '');
+/** 只去掉看不见的字符（全称、联系人这类文字用：不做全角转半角，「（集团）」的全角括号照原样） */
+export const stripInvisible = (text: string) => text.replace(INVISIBLE, '');
+/** 去掉看不见的字符、全角转半角（NFKC：全角的字母、数字、＠、．都换成半角；只用在信用代码、邮箱这类只有半角的项） */
+export const plainText = (text: string) => stripInvisible(text.normalize('NFKC'));
 
 /** 信用代码：去掉看不见的字符与空格、全角转半角、转大写 */
 export const normalizeCreditCode = (text: string) => plainText(text).replace(/\s+/g, '').toUpperCase();

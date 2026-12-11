@@ -26,6 +26,7 @@ import {
   PAY_TERMS_SETTLEMENT,
   PERSON_NO_CREDIT_CODE,
   readImportEmail,
+  stripInvisible,
   SUPPLIER_AUTO_CODE_PREFIX,
   SUPPLIER_ENTITY_LABELS,
   SUPPLIER_IMPORT_MAX_ROWS,
@@ -91,7 +92,7 @@ type FileData = z.output<typeof FileInput>;
 
 /** 表头写法放宽：去空格、半角括号当全角、去掉标必填的星号 */
 const headName = (h: string) =>
-  h
+  stripInvisible(h)
     .replace(/\s+/g, '')
     .replace(/\(/g, '（')
     .replace(/\)/g, '）')
@@ -180,7 +181,8 @@ function columns(sheet: Sheet, known: readonly string[], sheetName: string, noti
     has: (name: string) => at.has(name),
     get: (r: Sheet['rows'][number], name: string) => {
       const i = at.get(name);
-      return i === undefined ? '' : (r.cells[i] ?? '').trim();
+      // 每一格都先去掉看不见的字符（店主 2026-12-11：从网页复制的全称夹着零宽空格，对不上档案里同名的那家）
+      return i === undefined ? '' : stripInvisible(r.cells[i] ?? '').trim();
     },
     link: (r: Sheet['rows'][number], name: string) => {
       const i = at.get(name);
@@ -343,6 +345,8 @@ function shown(field: MainField | SettleField, value: unknown): string {
   if (field === 'entityType') return SUPPLIER_ENTITY_LABELS[value as SupplierEntityType];
   if (field === 'supplyMode') return SUPPLY_MODE_LABELS[value as SupplyMode];
   if (field === 'payTerms') return PAY_TERMS_LABELS[value as PayTerms];
+  // 档案里原来夹着看不见的字符的（以前从网页复制进来的）：改前改后看着一样，写明白
+  if (typeof value === 'string' && stripInvisible(value) !== value) return `${stripInvisible(value)}（夹着看不见的字符）`;
   return String(value);
 }
 
@@ -409,7 +413,8 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
   const byCode = new Map(existing.map((s) => [s.code, s]));
   const byCredit = new Map(existing.filter((s) => s.creditCode !== '').map((s) => [s.creditCode, s]));
   const byName = new Map<string, Existing>();
-  for (const s of existing) if (!byName.has(s.name)) byName.set(s.name, s);
+  // 档案里的全称也按去掉看不见的字符认（以前夹着零宽空格存进来的，表里干净的全称照样对得上；按表更新时全称算一项改动，存成干净的）
+  for (const s of existing) if (!byName.has(stripInvisible(s.name))) byName.set(stripInvisible(s.name), s);
   // 档案里登记着（没撤下）的营业执照，按登记先后
   const licensesOf = new Map<number, License[]>();
   const licenseRows = await db<{ supplierId: number; licenseNo: string; validUntil: string | null }[]>`
@@ -531,7 +536,7 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
         if (coded && coded.id !== credit.id) problems.push(`编码 ${code} 是「${coded.name}」的，统一社会信用代码却是 ${credit.code}「${credit.name}」的，对不上`);
         else match = { existing: credit, matchedBy: '统一社会信用代码' };
       } else if (coded) {
-        if (coded.name !== name) problems.push(`编码 ${code} 已经是「${coded.name}」的了，全称对不上（新的供应商编码请空着；改名请填统一社会信用代码对上）`);
+        if (stripInvisible(coded.name) !== name) problems.push(`编码 ${code} 已经是「${coded.name}」的了，全称对不上（新的供应商编码请空着；改名请填统一社会信用代码对上）`);
         else if (coded.creditCode && creditCode) problems.push(`编码 ${code} 的「${coded.name}」登记的统一社会信用代码是 ${coded.creditCode}，与表里的不一样`);
         else match = { existing: coded, matchedBy: '编码' };
       } else if (named) {
@@ -658,7 +663,7 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
         target = { kind: 'new', mainRow: fromNew.row };
       } else if (mainLine?.outcome.kind === 'existing' || old) {
         const ex = mainLine?.outcome.kind === 'existing' ? touched.get(mainLine.outcome.supplierId)!.existing : old!;
-        if (code && name && ex.name !== name && mainLine?.name !== name) problems.push(`编码 ${code} 是「${ex.name}」的，全称对不上`);
+        if (code && name && stripInvisible(ex.name) !== name && mainLine?.name !== name) problems.push(`编码 ${code} 是「${ex.name}」的，全称对不上`);
         targetExisting = ex;
         matchedBy = mainLine ? touched.get(ex.id)!.matchedBy : code ? '编码' : '全称';
         target = { kind: 'existing', supplierId: ex.id, code: ex.code, name: ex.name };
