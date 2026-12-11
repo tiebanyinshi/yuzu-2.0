@@ -153,6 +153,55 @@ describe('SKU 上架与改价', () => {
   });
 });
 
+// 店主 2026-12-11（ES37，docs/ERP_SUPPLY_1209.md 第 19 节）：「导入SKU之后这些商品就应该出现在商城上……即使这件商品现在仓库没有货」
+describe('目录列出物品资料里的物品（ES37）', () => {
+  type Item = { material: { id: number; category: string }; offers: { skuId: number }[]; fromGrossCents: number | null; purchasable: number };
+  const make = async (code: string, extra: Record<string, unknown> = {}) => {
+    const r = await api(ctx.app, boss, 'POST', '/api/inventory/materials', {
+      code,
+      name: `ES37 ${code}`,
+      category: 'ES37/没报价',
+      inventoryUnit: '包',
+      purchaseUnit: '包',
+      purchaseFactorMilli: 1000,
+      ...extra,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    return Number((r.body as { id: number }).id);
+  };
+
+  it('在用的受管物品没有报价、没有库存也列出来（空报价、没有价）；排在能下单的后面；停用的、候选物料不列；比价接口给空报价', async () => {
+    const s = await listed((await sku()).id);
+    const stamp = randomUUID().slice(0, 6).toUpperCase();
+    const bare = await make(`E${stamp}A`);
+    // 只有草稿报价的：部门看不到草稿，当没有报价列出
+    const drafted = await make(`E${stamp}B`);
+    await sku({ materialId: drafted });
+    const off = await make(`E${stamp}C`);
+    expect((await api(ctx.app, boss, 'PUT', `/api/erp/shop/materials/${off}`, { clientKey: randomUUID(), active: false })).status).toBe(200);
+    const candidate = await make(`E${stamp}D`, { tracked: false });
+
+    const cat = await catalog(reqA);
+    const items = cat.items as Item[];
+    const at = (id: number) => items.findIndex((i) => i.material.id === id);
+    for (const id of [bare, drafted]) expect(items[at(id)], `物品 ${id} 应该在目录里`).toMatchObject({ offers: [], fromGrossCents: null, purchasable: 0 });
+    expect(at(off), '停用的不列').toBe(-1);
+    expect(at(candidate), '候选物料（不受管）不列').toBe(-1);
+    // 能下单的排前面，没有报价的排最后（同一档里照分类、编码）
+    const withSku = at(mat.id);
+    expect(items[withSku]!.offers.some((o) => o.skuId === s.id)).toBe(true);
+    const rank = (i: Item) => (i.purchasable > 0 ? 0 : i.offers.length > 0 ? 1 : 2);
+    expect(items.map(rank)).toEqual([...items.map(rank)].sort((a, b) => a - b));
+    expect(withSku).toBeLessThan(at(bare));
+    // 分类按全部物品数（没有报价的也算）
+    expect((cat.categories as { name: string; count: number }[]).find((c) => c.name === 'ES37/没报价')).toEqual({ name: 'ES37/没报价', count: 2 });
+    // 比价接口：物品在、报价是空的（页面写「暂无可用报价」、给自主申请）
+    const cmp = await api(ctx.app, reqA, 'GET', `/api/erp/shop/offers?materialId=${bare}&storeId=${storeId}`);
+    expect(cmp.status).toBe(200);
+    expect(cmp.body).toMatchObject({ material: { id: bare }, offers: [], recommendedSkuId: null });
+  });
+});
+
 describe('提交', () => {
   it('选品：一张需求单、来源商城、带 SKU 与价格版本、含税参考价、意向供应商；要主管确认的照规则', async () => {
     const s = await listed((await sku({ priceCents: 1000, taxRateBp: 1300, freightCents: 500 })).id);

@@ -361,6 +361,34 @@ export function buildCompareOffers(catalog: ShopCatalog, materialId: number, qty
   };
 }
 
+/** 目录首页一次排出来的卡片数（店主 2026-12-11 ES37：物品资料都进商城，几千样一次全排会卡）；往下翻到底再接着排这么多 */
+export const SHOP_CATALOG_PAGE = 60;
+
+/** 自主申请预先填好的几项 */
+export interface ShopCustomPrefill {
+  name: string;
+  details: string;
+  /** 采购单位；超过自主申请的 8 个字时为空（照原来的默认） */
+  unit: string | null;
+  expectedCategory: string;
+}
+
+/**
+ * 商城里还没有报价的物品点「自主申请」（店主 2026-12-11 ES37）：带上物品资料的名称、规格与 SKU 编码、采购单位、分类，
+ * 部门只要填数量和理由。超出自主申请字数上限的不带（单位 8 个字、分类 32 个字），名称、说明按上限截断（100、1000 个字，同 shop.ts CustomSubmit）。
+ */
+export function customPrefillOf(m: Pick<ShopItem['material'], 'code' | 'name' | 'specification' | 'unit' | 'category'>): ShopCustomPrefill {
+  const spec = m.specification.trim();
+  const unit = m.unit.trim();
+  const category = m.category.trim();
+  return {
+    name: m.name.trim().slice(0, 100),
+    details: [spec && `规格：${spec}`, `SKU 编码：${m.code}`].filter(Boolean).join('；').slice(0, 1000),
+    unit: unit && unit.length <= 8 ? unit : null,
+    expectedCategory: category.length <= 32 ? category : '',
+  };
+}
+
 export interface ShopCardMeta {
   fastestLeadDays: number | null;
   hasFreeShipping: boolean;

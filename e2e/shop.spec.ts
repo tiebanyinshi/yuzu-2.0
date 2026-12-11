@@ -119,6 +119,35 @@ test.describe('采购商城', () => {
     for (const id of skuIds) await page.request.post(`/api/erp/shop/skus/${id}/disable`, { data: {} });
   });
 
+  // 店主 2026-12-11 ES37：物品资料里的物品都进商城，没有报价的写「暂无报价」，自主申请带好名称与规格（docs/ERP_SUPPLY_1209.md 第 19 节）
+  test('没有报价的物品（ES37）：商城里搜得到、写「暂无报价」→ 商品页说明 → 自主申请带好名称、规格与单位', async ({ page }) => {
+    await login(page);
+    const stamp = Date.now().toString(36).slice(-6).toUpperCase();
+    const code = `ES37${stamp}`;
+    const name = `E2E 没报价 ${stamp}`;
+    const r = await page.request.post('/api/inventory/materials', {
+      data: { code, name, category: 'E2E/没报价', specification: '500g/袋', inventoryUnit: '袋', purchaseUnit: '袋', purchaseFactorMilli: 1000 },
+    });
+    expect(r.status()).toBe(201);
+    const id = ((await r.json()) as { id: number }).id;
+    await page.goto('/erp/shop');
+    await page.getByTestId('shop-search').fill(code);
+    const card = page.getByTestId(`shop-item-${id}`);
+    await expect(card).toContainText('暂无报价');
+    await expect(page.getByTestId(`shop-card-meta-${id}`)).toHaveText('还没有供应商报价');
+    await expect(page.getByTestId(`shop-custom-link-${id}`)).toBeVisible();
+    // 商品页：写明没有报价，给自主申请；店主能维护报价，多一个「去加报价」
+    await card.click();
+    await expect(page.getByTestId('shop-item-no-quote')).toBeVisible();
+    await expect(page.getByTestId('shop-item-add-quote')).toBeVisible();
+    await page.getByTestId('shop-item-custom').click();
+    // 带进来的物品填好以后，地址里的 material 拿掉
+    await expect(page).toHaveURL(/\/erp\/shop\/custom$/);
+    await expect(page.locator('#sc-name')).toHaveValue(name);
+    await expect(page.locator('#sc-details')).toHaveValue(`规格：500g/袋；SKU 编码：${code}`);
+    await expect(page.locator('#sc-unit')).toHaveValue('袋');
+  });
+
   test('SKU 批量导入（8.3.60）：选 CSV → 预览分能建、有问题 → 写入建成草稿，列表里看得到', async ({ page }) => {
     await login(page);
     const stamp = Date.now().toString(36);
