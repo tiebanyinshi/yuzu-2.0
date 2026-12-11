@@ -212,12 +212,19 @@ export function CashierDeskPage() {
     if (!leavePay()) return;
     setChoice(id, choiceFor(id) === 'leave' ? 'skip' : 'leave');
   };
-  /** ⇧空格（CX11）：留下 · 先付到现在 ↔ 这次不管（付此刻全额，不能改金额；F12 / 回车和离场的一起收） */
-  const toggleStay = (id: number) => {
-    if (op.locked) return;
-    if (payByMap[id]) return toast({ tone: 'info', title: `${codeOf(id)} 由 ${codeOf(payByMap[id]!)} 代付`, body: '要先付它自己的，先在这张牌上按 F7 撤销代付' });
-    if (!leavePay()) return;
+  /**
+   * ⇧空格（CX11）与命令栏「/买单不离场」（QY5）：留下 · 先付到现在 ↔ 这次不管（付此刻全额，不能改金额；F12 / 回车和离场的一起收）。
+   * 标上了、改回了是 true；没动（结果待确认锁着、被代付、收了扫码的钱不能丢下）是 false
+   */
+  const toggleStay = (id: number): boolean => {
+    if (op.locked) return false;
+    if (payByMap[id]) {
+      toast({ tone: 'info', title: `${codeOf(id)} 由 ${codeOf(payByMap[id]!)} 代付`, body: '要先付它自己的，先在这张牌上按 F7 撤销代付' });
+      return false;
+    }
+    if (!leavePay()) return false;
     setChoice(id, choiceFor(id) === 'stay' ? 'skip' : 'stay');
+    return true;
   };
 
   // 小票：勾选的手牌按此刻计价（和柚子结账用同一个核对接口）
@@ -592,7 +599,16 @@ export function CashierDeskPage() {
     if (id === 'merge') return void cmdMerge();
     if (id === 'reduce') return void cmdReduce();
     if (id === 'member') return void member.cmdMember(v);
-    if (id === 'deposit' || id === 'prepay' || id === 'stay') return void (id === 'deposit' ? cmdDeposit(v) : cmdPrepay(v, id === 'stay'));
+    if (id === 'deposit') return void cmdDeposit(v);
+    if (id === 'prepay') return void cmdPrepay(v);
+    if (id === 'stay') {
+      // QY5（店主 2026-12-11）：与 ⇧空格 一样只标记，不再当场弹整组的全额预付（那是 8.3.77 简化版的做法）
+      const was = choiceFor(v.id);
+      if (!toggleStay(v.id)) return;
+      return was === 'stay'
+        ? toast({ tone: 'info', title: `${v.tag.code} 改回「这次不管」`, body: '这次不收它的钱' })
+        : toast({ tone: 'info', title: `${v.tag.code} 标成「留下 · 先付到现在」`, body: '按 F12 和离场的一起收；⇧空格 也能标、能改回' });
+    }
     if (id === 'refund') return void cmdRefundDeposit(v);
     if (id === 'coupon') return void groupBuy.add();
     if (id === 'swap') return void cmdSwap(v);

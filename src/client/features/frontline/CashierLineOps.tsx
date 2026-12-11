@@ -2,14 +2,17 @@
  * 收银台明细行的「单项操作」（一线前端调整 · 样板，照 demo 的做法）：选中一行按 → 就地展开，
  * 数字键选「赠送 / 打折 / 改价 / 退项 / 恢复原价」，填完回车，Esc 退一步。不弹窗（要经理授权时才出授权框）。
  * 接口与规则用现成的：赠送、打折、改价走单项打折（8.2.1，超过自己那档下限要当场授权），退项走明细作废。
+ * 餐饮的菜（店主 2026-12-11 同意按推荐做）也在这里退，照退菜现成的规矩（服务端 authorizeLineVoid）：小额直接退、经理直接退、
+ * 本人规定分钟内直接退，别的回 VOID_NEEDS_GRANT，这里弹「退菜」当场授权、带授权再提一次；挂在这道菜上没退的加料一起退（withAddons）。
+ * 按「已出菜 / 没出菜」分开的规矩没定，暂不分（docs/PENDING_DECISIONS.md QY3）。
  */
 import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { DEFAULT_FRONTDESK_RULES, type BillLine, type FrontdeskBoardRules, type VisitDetail } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, discountedAmount, floorLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, rateLabel, withinFloor, type LineDiscountScope } from '@shared/line-discount';
-import type { LineDiscountGrant } from '@shared/grants';
+import type { LineDiscountGrant, LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
@@ -56,6 +59,8 @@ export function LineOpStrip({
   const [authOpen, setAuthOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [voidError, setVoidError] = useState('');
+  /** 餐饮的菜超过小额又不是自己能退的：服务端回 VOID_NEEDS_GRANT 后弹「退菜」当场授权 */
+  const [voidAuth, setVoidAuth] = useState(false);
   const numRef = useRef<HTMLInputElement>(null);
   const reasonRef = useRef<HTMLInputElement>(null);
   /** 数字键选操作 / 原因先等一下再选：读卡器打卡号时前几个字会先到这里（cashierDeskModel 的 PICK_DELAY_MS） */
@@ -65,6 +70,9 @@ export function LineOpStrip({
   const op = useFrontdeskOp<VisitDetail>({ type: 'line_discount', visitId: visit.id, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
 
   const dining = line.source === 'dining';
+  /** 挂在这道菜上、还没退的加料：退菜时一起退（同点单页「加料一起退」默认勾上） */
+  const addons = dining ? visit.lines.filter((l) => l.status === 'active' && l.addonOf === line.id) : [];
+  const addonText = addons.length ? `连同加料${addons.map((a) => `「${a.name}」`).join('')}` : '';
   const ops: LineOp[] = ['free', 'rate', 'price', 'void', ...(line.discount ? (['restore'] as const) : [])];
   // 退项前的权限提示（同旧版账单行上灰着的「作废」）：不是自己挂的、超过规定分钟的要「前台更正」；赠送、打折、改价要结账权限
   const selfMinutes = rules?.selfVoidMinutes ?? DEFAULT_FRONTDESK_RULES.selfVoidMinutes;
@@ -86,8 +94,7 @@ export function LineOpStrip({
   const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > Date.now());
   const reasonOk = reason.trim().length >= 2;
   const busy = op.busy || voiding;
-  const ready =
-    !busy && !op.locked && !blocked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
+  const ready = !busy && !op.locked && !blocked && (kind === 'restore' ? true : kind === 'void' ? reasonOk : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
   const scope: LineDiscountScope | null = discounting && finalAmount !== null ? { lineId: line.id, name: line.name, listAmount: list, finalAmount, reason: reason.trim() } : null;
   const reasons = kind === 'void' ? voidReasons : discountReasons;
 
@@ -105,25 +112,38 @@ export function LineOpStrip({
     else if (kind === 'free' || kind === 'void') reasonRef.current?.focus();
   }, [kind]);
 
+  /**
+   * 退项（明细作废）。没有操作编号：断网、超时时这一行可能已经退了，照点单页的说法请再按一次回车核对
+   * （同一行只能退一次，已经退了的回 ALREADY_VOIDED，照退成了处理，不会重复冲减）
+   */
+  const sendVoid = async (grantId?: string) => {
+    setVoiding(true);
+    setVoidError('');
+    const what = `「${line.name} × ${line.quantity}」${addonText}`;
+    try {
+      const v = await api.post<VisitDetail>(`/api/frontdesk/lines/${line.id}/void`, {
+        reason: reason.trim(),
+        ...(addons.length ? { withAddons: true } : {}),
+        ...(grantId ? { grantId } : {}),
+      });
+      onDone(v, `已退${what}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'ALREADY_VOIDED') return onDone(visit, `${what}已经退掉了：${e.message}`);
+      if (e instanceof ApiError && e.code === 'VOID_NEEDS_GRANT' && dining && !grantId) return setVoidAuth(true);
+      // 服务端明确没处理的（4xx）照它说的写；断网、超时、5xx 可能已经退了（R14）：照点单页请再按一次核对，同一行只能退一次
+      setVoidError(isRejected(e) ? e.message : `${errorMessage(e)}，这次退项可能已经生效：再按一次回车核对（已经退掉的直接完成，不会重复冲减）`);
+    } finally {
+      setVoiding(false);
+    }
+  };
+
   const submit = async () => {
     if (!ready || !kind) return;
     if (needsGrant && !grantOk) {
       setAuthOpen(true);
       return;
     }
-    if (kind === 'void') {
-      setVoiding(true);
-      setVoidError('');
-      try {
-        const v = await api.post<VisitDetail>(`/api/frontdesk/lines/${line.id}/void`, { reason: reason.trim() });
-        onDone(v, `已退「${line.name} × ${line.quantity}」`);
-      } catch (e) {
-        setVoidError(errorMessage(e));
-      } finally {
-        setVoiding(false);
-      }
-      return;
-    }
+    if (kind === 'void') return sendVoid();
     if (kind === 'restore') {
       const v = await op.submit((key) => ({
         url: `/api/frontdesk/lines/${line.id}/discount/revoke`,
@@ -152,7 +172,7 @@ export function LineOpStrip({
   // 读卡器的回车 restore 时都调 picker.cancel）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || authOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || authOpen || voidAuth) return;
       const deferred = later.current!;
       // 数字键等着选的时候：回车马上选（这一下回车不再确认），别的键作废（多半是读卡器在打卡号）
       if (e.key === 'Enter' && deferred.flush()) {
@@ -231,10 +251,6 @@ export function LineOpStrip({
         <div className="mt-3 space-y-2">
           {blocked ? (
             <Notice tone="warning" title={blocked} data-testid="line-op-blocked" />
-          ) : kind === 'void' && dining ? (
-            <Notice tone="warning" title="餐饮的菜要走退菜">
-              退菜要分已出菜、没出菜，新版收银台暂未开放，先到餐饮点单页退。
-            </Notice>
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2">
@@ -289,7 +305,10 @@ export function LineOpStrip({
                 </div>
               )}
               <p className="text-[12.5px] text-ink-3">
-                {kind === 'void' && `退掉以后不算进应收，明细留着并写上原因和经办人。原价 ${formatYuan(list)}。`}
+                {kind === 'void' &&
+                  (dining
+                    ? `退菜：出品单改成已退，扣过的沽清加回${addonText ? `，${addonText}一起退` : ''}。原价 ${formatYuan(list)}。小额直接退；超过小额上限、又不是你 ${selfMinutes} 分钟内点的，回车后请值班经理当场授权。`
+                    : `退掉以后不算进应收，明细留着并写上原因和经办人。原价 ${formatYuan(list)}。`)}
                 {kind === 'restore' && `恢复成原价 ${formatYuan(list)}，回车确认。`}
                 {discounting &&
                   (finalAmount !== null && !problem
@@ -326,6 +345,18 @@ export function LineOpStrip({
             setGrant(g);
             setAuthOpen(false);
             op.clearError();
+          }}
+        />
+      )}
+      {dining && (
+        <AuthorizeDialog<LineVoidGrantRequest>
+          open={voidAuth}
+          request={{ purpose: 'line_void', scope: { lineId: line.id, amount: list, name: line.name, reason: reason.trim() } }}
+          lines={[`手牌 ${visit.tag.code} · ${line.name} × ${line.quantity}`, `金额 ${formatYuan(list)}${addonText ? `（${addonText}一起退）` : ''}`, `原因：${reason.trim()}`]}
+          onClose={() => setVoidAuth(false)}
+          onGranted={(g) => {
+            setVoidAuth(false);
+            void sendVoid(g.grantId);
           }}
         />
       )}
