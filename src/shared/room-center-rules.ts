@@ -66,6 +66,20 @@ export interface RoomCenterRules {
    * rev：2 是这个写法；没有的是第一份文档时存的（业态只写了「另外加的」），读的时候补上派对房、宠物轰趴房
    */
   leisure: { categoryIds: number[]; businessTypes: string[]; rev: 2 };
+  /**
+   * 房态优化需求 6（店主 2026-12-11）：开单时「加入 VIP 队列」。enabled 关了开单不问、不收；byGrade：同是 VIP 的按会员等级从高到低、
+   * 同等级再按登记先后；alertMinutes：VIP 候排（还没排到技师）超过几分钟标红提醒前台（预留时长，0 不提醒）。默认开、按等级、10 分钟（待确认 RF42）
+   */
+  vipQueue: { enabled: boolean; byGrade: boolean; alertMinutes: number };
+  /** 房态优化需求 10：不加入自动排房的房间（空间编号）；自动排房、排队等房自动留房都跳过它们，手动敲房号照样能选（待确认 RF43） */
+  autoExcluded: number[];
+  /**
+   * 店主 2026-12-11 追加第 2、3 条：技师服务的房间在价目表「房间价格」里有价的（足浴房 399/2H起开、超时 199/H……），
+   * 房间结束（退房、下钟后自动转待清、立即转待清、收银台结账）时按「从开房到结束用了多少时间」照这个价结房费、记进客人的消费；
+   * 有房费的退房要经办人看过金额确认，不许直接退。graceMinutes：超出起步价含的时间几分钟以内不算超时。
+   * 关掉照旧按上面 roomFees 的规则（下钟后免费时长、按小时价）。默认开、宽限 10 分钟（待确认 RF45）
+   */
+  roomPrice: { enabled: boolean; graceMinutes: number };
 }
 
 /** 默认归「休闲娱乐」的业态（第二份文档需求 3：轰趴房、电竞房等；娱乐室即棋牌房归康美养生） */
@@ -86,7 +100,12 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   autoDirtyMinutes: 20,
   designatedIdleOnly: true,
   leisure: { categoryIds: [], businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES], rev: 2 },
+  vipQueue: { enabled: true, byGrade: true, alertMinutes: 10 },
+  autoExcluded: [],
+  roomPrice: { enabled: true, graceMinutes: 10 },
 };
+/** 不加入自动排房的房间最多几间 */
+export const MAX_AUTO_EXCLUDED = 200;
 
 export const MAX_RULE_MINUTES = 240;
 export const ROOM_FEE_STEP_OPTIONS = [15, 30, 60] as const;
@@ -116,6 +135,16 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
     autoDirtyMinutes: num(r.autoDirtyMinutes, DEFAULT_ROOM_CENTER_RULES.autoDirtyMinutes),
     designatedIdleOnly: typeof r.designatedIdleOnly === 'boolean' ? r.designatedIdleOnly : DEFAULT_ROOM_CENTER_RULES.designatedIdleOnly,
     leisure: normalizeLeisure(l),
+    vipQueue: {
+      enabled: typeof r.vipQueue?.enabled === 'boolean' ? r.vipQueue.enabled : DEFAULT_ROOM_CENTER_RULES.vipQueue.enabled,
+      byGrade: typeof r.vipQueue?.byGrade === 'boolean' ? r.vipQueue.byGrade : DEFAULT_ROOM_CENTER_RULES.vipQueue.byGrade,
+      alertMinutes: num(r.vipQueue?.alertMinutes, DEFAULT_ROOM_CENTER_RULES.vipQueue.alertMinutes),
+    },
+    autoExcluded: Array.isArray(r.autoExcluded) ? [...new Set(r.autoExcluded.filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0))].slice(0, MAX_AUTO_EXCLUDED) : [],
+    roomPrice: {
+      enabled: typeof r.roomPrice?.enabled === 'boolean' ? r.roomPrice.enabled : DEFAULT_ROOM_CENTER_RULES.roomPrice.enabled,
+      graceMinutes: num(r.roomPrice?.graceMinutes, DEFAULT_ROOM_CENTER_RULES.roomPrice.graceMinutes),
+    },
   };
 }
 

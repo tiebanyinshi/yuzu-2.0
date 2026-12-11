@@ -228,6 +228,11 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   cs_review_forward: { label: '差评评查 · 转发抄送', tone: 'lake' },
   cs_review_reply: { label: '差评评查 · 部门回复', tone: 'lake' },
   room_center_add_item: { label: '房态中心 · 加项目', tone: 'lake' },
+  // 房态功能优化（店主 2026-12-11）
+  room_reminder: { label: '房态中心 · 客人提醒', tone: 'lake' },
+  room_clean_assign: { label: '房态中心 · 指派清扫', tone: 'pine' },
+  room_credit: { label: '房态中心 · 提成人 / 扩钟人', tone: 'yuzu' },
+  frontdesk_line_split: { label: '前台 · 拆项', tone: 'yuzu' },
   room_wait: { label: '房态中心 · 排队等房', tone: 'lake' },
   room_center_goods: { label: '房态中心 · 零售与杂项', tone: 'yuzu' },
   room_center_wormhole: { label: '房态中心 · 虫洞', tone: 'lake' },

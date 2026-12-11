@@ -1,0 +1,37 @@
+-- yuzu:no-transaction
+-- 985_room_desk_1211.sql 的外键与 CHECK 校验（三张新表没有旧数据；room_registrations 的两列都是默认值 false / 0；房间事件的种类只多不少，校验不会失败）。
+-- 风险已知：新表、新列没有旧数据，VALIDATE 不会失败。
+-- 回滚：docs/rollback/986_room_desk_1211_validate.down.sql。
+
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_store_id_fkey;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_space_id_fkey;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_visit_id_fkey;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_created_by_fkey;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_ended_by_fkey;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_status_check;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_content_check;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_tag_code_check;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_end_note_check;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_ended_check;
+ALTER TABLE room_reminders VALIDATE CONSTRAINT room_reminders_notified_check;
+
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_store_id_fkey;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_space_id_fkey;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_assignee_id_fkey;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_assigned_by_fkey;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_ended_by_fkey;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_mode_check;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_status_check;
+ALTER TABLE room_clean_tasks VALIDATE CONSTRAINT room_clean_tasks_ended_check;
+
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_store_id_fkey;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_registration_id_fkey;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_session_id_fkey;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_replaces_id_fkey;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_created_by_fkey;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_kind_check;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_person_check;
+ALTER TABLE room_credit_marks VALIDATE CONSTRAINT room_credit_marks_note_check;
+
+ALTER TABLE room_registrations VALIDATE CONSTRAINT room_registrations_vip_level_check;
+ALTER TABLE space_room_events VALIDATE CONSTRAINT space_room_events_kind_check;

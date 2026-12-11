@@ -345,14 +345,16 @@ describe('FT-11 换房只能换同类型', () => {
   });
 });
 
-describe('FT-10 下钟后免房费 + FT-17 按时间计费（房费只在收银台收，店主 2026-11-26）', () => {
+// 店主 2026-12-11 追加第 2 条改了「房费只在收银台收」（2026-11-26）：房态中心退房时就按规则结房费、记进客人的消费，
+// 有房费的不带看过的金额（seenRoomFee）不许退；收银台不再另收（docs/CRM_ROOM_FLOW.md 第 37 节）
+describe('FT-10 下钟后免房费 + FT-17 按时间计费（退房时结房费，店主 2026-12-11）', () => {
   const cashier = async (visitId: number) =>
     (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {
       totalAmount: number;
       visits: { visitId: number; roomFees: { room: string; chargedMinutes: number; amount: number }[]; amount: number }[];
     };
 
-  it('没设计费的不收；设了以后房态中心退房不记房费（只给看）；收银台结账时按截止退房那一刻算、挂到账单上，房间历史有「房费」，只收一次', async () => {
+  it('没设计费的不收；设了以后房态中心退房要看过房费才退、退房时记到账单上；收银台不再另收，房间历史有「房费」，只收一次', async () => {
     const [g] = await enter();
     expect((await register('S301', { tagCode: g!.tagCode, technicianId: tech['01'] })).status).toBe(200);
     for (const s of (await room('S301')).guests[0]!.sessions) expect((await finish(s.id)).status).toBe(200);
@@ -364,19 +366,26 @@ describe('FT-10 下钟后免房费 + FT-17 按时间计费（房费只在收银�
     await ageEnd('S301', 10); // 下钟 20 分钟：计费 5 分钟，按起步 60 分钟 = 60 元
     const p = await preview('S301');
     expect(p.roomFee).toMatchObject({ amount: 6000, chargedMinutes: 60 });
-    // 房态中心退房：不记房费，账单还是 198 元（不用为房费确认在店也照样要确认，账上本来就有没结的）
-    expect((await act('S301', 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true })).status).toBe(200);
+    // 房态中心退房：没带看过的房费不许退（ROOM_FEE_CONFIRM），带错的也不许（ROOM_FEE_CHANGED）
+    const noFee = await act('S301', 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true });
+    expect(noFee.status).toBe(422);
+    expect(noFee.body.error).toMatchObject({ code: 'ROOM_FEE_CONFIRM', details: { roomFee: 6000 } });
+    expect((await act('S301', 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true, seenRoomFee: 5000 })).body.error.code).toBe('ROOM_FEE_CHANGED');
     expect((await bill(g!.visitId)).bill.amountCents).toBe(19800);
+    // 看过 60 元：退房，房费记进手牌账单（198 + 60）
+    expect((await act('S301', 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true, seenRoomFee: 6000 })).status).toBe(200);
+    expect((await bill(g!.visitId)).bill.amountCents).toBe(25800);
     await act('S301', 'cleaned');
-    // 收银台：预览里有这一笔房费、算进应收
+    // 收银台：房费已经在账上，预览里不再另算
     const cp = await cashier(g!.visitId);
-    expect(cp.visits[0]!.roomFees).toEqual([{ room: expect.stringContaining('S301'), chargedMinutes: 60, amount: 6000 }]);
+    expect(cp.visits[0]!.roomFees).toEqual([]);
     await pay(g!.visitId);
     const b = await bill(g!.visitId);
+    // 只收一次：账单上一行房费
     expect(
-      b.lines.some((l) => l.status === 'active' && l.name.includes('房费') && l.amount === 6000),
+      b.lines.filter((l) => l.status === 'active' && l.name.includes('房费')).map((l) => l.amount),
       JSON.stringify(b.lines),
-    ).toBe(true);
+    ).toEqual([6000]);
     const [c] = await ctx.sql<{ amount: number; chargedMinutes: number }[]>`
       SELECT c.amount, c.charged_minutes FROM room_fee_charges c JOIN room_registrations r ON r.id = c.registration_id WHERE r.visit_id = ${g!.visitId}`;
     expect(c).toEqual({ amount: 6000, chargedMinutes: 60 });

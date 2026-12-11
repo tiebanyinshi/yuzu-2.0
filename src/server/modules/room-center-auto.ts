@@ -8,8 +8,12 @@
  *   · 自动退房与前台退房一样：登记单按退房结束（记下手牌上还没结的金额，客人带着手牌继续在店、离店时在收银台结），并房关系解除，
  *     房态版本号加一，记房间事件（detail.auto）与审计，经办人「系统」。
  *
- * 加锁顺序与前台退房（room-center-ops.ts checkoutRoom）一样：房态行（id 升序，带并房的几间）→ 登记单（id 升序）。
+ *   · 店主 2026-12-11 追加第 3 条：自动退房时房费照前台退房一样按规则结（按导入的房间价格或规则里的房费设置），记进先登记的那位客人的消费；
+ *     那位客人锁了单的不记（留给收银台结账时收）。
+ *
+ * 加锁顺序与前台退房（room-center-ops.ts checkoutRoom）一样：房态行（id 升序，带并房的几间）→ 来访（id 升序）→ 账单 → 登记单（id 升序）。
  */
+import { randomUUID } from 'node:crypto';
 import { roomKindOf } from '@shared/room-center';
 import { autoDirtyDue } from '@shared/room-center-rules';
 import type { Sql, Tx } from '../db';
@@ -19,9 +23,10 @@ import { currentStoreId, forEachStore } from '../lib/store-context';
 import { eachIsolated } from '../lib/throttle';
 import { setTxTimeouts } from '../lib/tx';
 import { businessDate } from './frontdesk';
+import { lockVisits } from './frontdesk';
 import { autoDirtyLastEnd, bumpRoomVersion, loadRoomFacts, logRoomEvent, statusOfFacts, type RoomFacts } from './room-center-core';
 import { openRooms, roomOf } from './room-center-ops';
-import { loadRoomCenterRules } from './room-center-fees';
+import { chargeRoomEndFeeTx, loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
 import { systemStaffId } from './system-staff';
 import { loadUsageRules } from './usages';
 
@@ -85,15 +90,41 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
       SELECT auto_dirty_from, auto_dirty_at FROM space_room_states WHERE space_id = ${spaceId}`;
     const due = autoDirtyDue(lastEnd, minutes, { from: state?.autoDirtyFrom ?? null, at: state?.autoDirtyAt ?? null });
     if (!due || new Date(due).getTime() > at.getTime()) return 0;
-    // 登记单按 id 升序锁（与前台退房、结账时结束登记单同一个顺序）
+    // 来访（id 升序）→ 账单（记房费的那一张）→ 登记单（id 升序）：与前台退房、撤房、收银台结账同一个顺序（店主 2026-12-11 追加第 3 条：房间结束就结房费）
+    const visits = await lockVisits(
+      tx,
+      x.room.guests.filter((g) => g.registration).map((g) => Number(g.visit.id)),
+    );
+    // 房费：照退房一样按规则结（锁了单的客人不动：留给收银台结账时收）
+    // 规则里的房费项目停用了（ROOM_FEE_ITEM，没有数据库错误）的不在这里卡住转待清：留给收银台结账时拦
+    const fee = await quoteRoomFee(tx, x.room, at).catch(() => null);
+    const payer = fee && fee.amount > 0 ? visits.get(fee.visitId) : undefined;
+    if (payer && !payer.billLockedAt) await tx`SELECT id FROM bills WHERE id = ${payer.billId} FOR UPDATE`;
     const regs = await tx<{ id: number }[]>`SELECT id FROM room_registrations WHERE space_id = ${spaceId} AND status = 'open' ORDER BY id FOR UPDATE`;
     const guests = x.room.guests.filter((g) => g.registration && regs.some((r) => Number(r.id) === Number(g.registration!.id)));
     if (guests.length === 0 || guests.length !== x.room.guests.length) return 0;
     const staffId = await systemStaffId(tx);
+    let feeAmount = 0;
+    if (fee && payer && !payer.billLockedAt) {
+      const reg = guests.find((g) => Number(g.visit.id) === fee.visitId)!;
+      feeAmount = await chargeRoomEndFeeTx(tx, fee, {
+        registrationId: Number(reg.registration!.id),
+        spaceId,
+        label: x.label,
+        businessType: x.room.space.businessType,
+        code: x.room.space.code,
+        billId: Number(payer.billId),
+        key: randomUUID(),
+        at,
+        today,
+        staffId,
+      });
+    }
+    const owedOf = (g: (typeof guests)[number]) => g.visit.billAmount + (fee && Number(g.visit.id) === fee.visitId ? feeAmount : 0);
     for (const g of guests) {
       await tx`
         UPDATE room_registrations SET status = 'closed', closed_at = greatest(opened_at, ${at}), closed_by = ${staffId}, close_kind = 'checkout',
-               unpaid_cents = ${g.visit.billAmount}
+               unpaid_cents = ${owedOf(g)}
         WHERE id = ${g.registration!.id}`;
     }
     const partners = await tx<{ spaceId: number }[]>`
@@ -101,7 +132,7 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
     await tx`UPDATE space_room_states SET auto_dirty_from = NULL, auto_dirty_at = NULL WHERE space_id = ${spaceId}`;
     await bumpRoomVersion(tx, [spaceId, ...partners.map((p) => Number(p.spaceId))], staffId, at);
     for (const g of guests) {
-      const detail = { room: x.label, tag: g.visit.tagCode, unpaid: g.visit.billAmount, inHouse: g.visit.billAmount > 0, auto: true, minutes, clockOffAt: lastEnd };
+      const detail = { room: x.label, tag: g.visit.tagCode, unpaid: owedOf(g), inHouse: owedOf(g) > 0, auto: true, minutes, clockOffAt: lastEnd };
       await logRoomEvent(tx, { spaceId, kind: 'checkout', registrationId: Number(g.registration!.id), detail, staffId, at });
     }
     await writeAudit(tx, {
@@ -109,7 +140,14 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
       action: 'room_center_auto_checkout',
       targetType: 'space',
       targetId: spaceId,
-      detail: { room: x.label, tags: guests.map((g) => g.visit.tagCode), minutes, clockOffAt: lastEnd, unpaid: guests.reduce((s, g) => s + g.visit.billAmount, 0) },
+      detail: {
+        room: x.label,
+        tags: guests.map((g) => g.visit.tagCode),
+        minutes,
+        clockOffAt: lastEnd,
+        unpaid: guests.reduce((s, g) => s + owedOf(g), 0),
+        ...(feeAmount > 0 ? { roomFee: feeAmount } : {}),
+      },
       businessDate: today,
     });
     return 1;

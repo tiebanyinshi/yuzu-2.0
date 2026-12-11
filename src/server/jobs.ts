@@ -46,6 +46,8 @@ import { sweepPrepOverdue } from './modules/clockroom-prep';
 import { sweepRoomWaits } from './modules/room-waits';
 import { sweepAutoDirty } from './modules/room-center-auto';
 import { syncProductLibrary } from './modules/product-library';
+import { sweepCleanTasks } from './modules/room-clean';
+import { sweepRoomReminders } from './modules/room-reminders';
 
 export interface JobLog {
   info: (msg: string) => void;
@@ -225,6 +227,16 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('下钟转待清', '下钟后自动转待清没做完，下一分钟重试', async () => {
     const n = await sweepAutoDirty({ sql, config }, now);
     if (n > 0) log.info(`下钟转待清：自动退了 ${n} 间房`);
+  });
+  // 房态功能优化需求 2（店主 2026-12-11）：到点的客人提醒推给前台、钟房与服务员（同一条只推一次）；客人已离店的记取消
+  await step('客人提醒', '客人提醒没推完，下一分钟重试', async () => {
+    const n = await sweepRoomReminders({ sql, config }, now);
+    if (n > 0) log.info(`客人提醒：推了 ${n} 条`);
+  });
+  // 房态功能优化需求 7：房间已经不待清了还挂着的清扫，记「没打扫就结束」
+  await step('待清指排收尾', '待清指排没收完，下一分钟重试', async () => {
+    const n = await sweepCleanTasks({ sql, config }, now);
+    if (n > 0) log.info(`待清指排：收掉 ${n} 条`);
   });
   // 超时提醒（8.1.17 BW-1；收银台改版 CX37 起按浴票）：每到一张新浴票开始（满 24、48……小时）在「异常待办」里记一条（每一张只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {

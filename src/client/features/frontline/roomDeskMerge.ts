@@ -8,7 +8,7 @@ import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
 import type { BookingDetail } from '@shared/bookings';
 import { shiftDate } from '@shared/labels';
-import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
+import { ROOM_SORT_KEYS, ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomSortKey, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
 import { HOUSEKEEPING_LABELS, MAX_ROOM_TIMELINE_DAYS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
 import { tierFor, type TechnicianRules } from '@shared/technicians';
@@ -271,6 +271,25 @@ export function saveRoomOrder(v: RoomOrder) {
   try {
     if (v === 'asc') localStorage.removeItem(ROOM_ORDER_PREF);
     else localStorage.setItem(ROOM_ORDER_PREF, v);
+  } catch {
+    /* 存不进只影响下次打开 */
+  }
+}
+
+// 房态优化需求 8（店主 2026-12-11）：按哪一样排（房号 / 房型 / 房态），同样记在这台设备上；没记过、读不出的按房号（原来的）
+const ROOM_SORT_PREF = 'yuzu.roomCenter.sortKey';
+export function readRoomSortKey(): RoomSortKey {
+  try {
+    const v = localStorage.getItem(ROOM_SORT_PREF);
+    return (ROOM_SORT_KEYS as readonly string[]).includes(v ?? '') ? (v as RoomSortKey) : 'code';
+  } catch {
+    return 'code';
+  }
+}
+export function saveRoomSortKey(v: RoomSortKey) {
+  try {
+    if (v === 'code') localStorage.removeItem(ROOM_SORT_PREF);
+    else localStorage.setItem(ROOM_SORT_PREF, v);
   } catch {
     /* 存不进只影响下次打开 */
   }

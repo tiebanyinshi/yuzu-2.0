@@ -28,7 +28,7 @@
 //      走完作废房费、撤销入住与来访、房间打扫好，客房功能原来关着的关回去。
 //   ⑨ 没有房间的钟（QM13，第 2.11 节，只在门店电脑跑）：接口派一个不选房间的钟 → 房间卡片上方列出来 → 点「上钟」不选房间开始计时 →
 //      输 wf（库里还有别的没房间的钟时先敲手牌号选这一个）→ 选房间、敲房号 → 钟出现在那间房里 → F5 下钟、待清、回车清洁完成；走完撤销来访。
-//   ⑩ 补单不填手工单号（8.3.43，只在门店电脑跑）：选中技师房输 bd → 手牌、项目、技师、点钟、0 分钟前 → 手工单号空着回车 → 补上，
+//   ⑩ 补单不填手工单号（8.3.43，只在门店电脑跑）：选中技师房输 bd → 手牌、项目、技师、点钟、0 分钟前 → 手工单号、提成人与扩钟人空着回车 → 补上，
 //      房间历史写「单号 BD-月日-时分（没填手工单号）」；走完作废这一笔、撤销来访。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
@@ -113,7 +113,15 @@ async function clearRoom(page: Page, spaceId: number) {
   r = await cardBySpace(page, spaceId);
   if (r.guests.some((g) => g.registrationId !== null)) {
     const p = await getJson<RoomCheckoutPreview>(page, `/api/room-center/rooms/${spaceId}/checkout-preview`);
-    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, { clientKey: randomUUID(), expectedVersion: p.version, seenUnpaid: p.unpaidTotal, inHouse: true });
+    // 店主 2026-12-11 追加第 2 条：有房费的退房要带看过的房费金额（退房时记进客人的消费）
+    const fee = p.roomFee && p.roomFee.amount > 0 ? p.roomFee.amount : null;
+    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, {
+      clientKey: randomUUID(),
+      expectedVersion: p.version,
+      seenUnpaid: p.unpaidTotal,
+      inHouse: true,
+      seenRoomFee: fee,
+    });
   }
   r = await cardBySpace(page, spaceId);
   if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
@@ -406,7 +414,7 @@ test.describe('前端线 · 房态（新版）· 没有房间的钟（QM13）', 
 });
 
 test.describe('前端线 · 房态（新版）· 补单不填手工单号（8.3.43）', () => {
-  test('选中技师房输 bd：手牌 → 项目 → 技师 → 点钟 → 0 分钟前 → 手工单号空着回车 → 备注空着回车，补上；房间历史写「没填手工单号」', async ({ page }, testInfo) => {
+  test('选中技师房输 bd：手牌 → 项目 → 技师 → 点钟 → 0 分钟前 → 手工单号空着回车 → 提成人、扩钟人空着回车 → 备注空着回车，补上；房间历史写「没填手工单号」', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会挂账，只在门店电脑尺寸跑一次');
     await login(page, 'linlan');
     const spaceId = await ensureRoom(page);
@@ -434,6 +442,9 @@ test.describe('前端线 · 房态（新版）· 补单不填手工单号（8.3.
       await typeEnter(page, '0');
       await expect(ask).toContainText('手工单号');
       await expect(ask).toContainText('没有纸质单直接回车');
+      await page.keyboard.press('Enter');
+      // 房态优化需求 3（店主 2026-12-11）：补单多问一句提成人、扩钟人（选填），空着回车
+      await expect(ask).toContainText('提成人 / 扩钟人');
       await page.keyboard.press('Enter');
       await expect(ask).toContainText('备注');
       await page.keyboard.press('Enter');

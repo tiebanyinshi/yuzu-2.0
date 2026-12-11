@@ -81,6 +81,12 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
               过夜
             </span>
           )}
+          {/* 房态优化需求 6：VIP 队列的客人 */}
+          {room.guests.some((g) => g.vip) && (
+            <span className="shrink-0 rounded bg-ember-soft px-1.5 text-[12px] font-bold text-ember" data-testid="rc-vip">
+              VIP
+            </span>
+          )}
           {/* 括单（福田店 FT-07）：技师自己带来的客人 */}
           {room.guests.some((g) => g.kind === 'bracket') && (
             <span className="shrink-0 rounded bg-yuzu-soft px-1.5 text-[12px] font-semibold text-yuzu-deep" data-testid="rc-bracket">
@@ -161,6 +167,12 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
           )}
         </p>
         {room.dirtyNote && <p className="truncate text-[12.5px] text-ink-3">{room.dirtyNote}</p>}
+        {/* 房态优化需求 7：指派给了谁打扫 */}
+        {room.cleanTask && (
+          <p className="truncate text-[12.5px] font-semibold text-pine" data-testid="rc-clean">
+            {room.cleanTask.assigneeName} 打扫中
+          </p>
+        )}
       </>
     );
   }

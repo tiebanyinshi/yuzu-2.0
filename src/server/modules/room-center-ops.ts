@@ -43,7 +43,7 @@ import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { extensionLine, loadClockroomRules, lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
-import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
 import {
   assertRoomVersion,
   bumpRoomVersion,
@@ -59,9 +59,10 @@ import {
   type RoomStatusFacts,
 } from './room-center-core';
 import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages';
-import { loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
+import { chargeRoomEndFeeTx, loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
 import { assertDesignatedIdle, assertNoBookingClash, conflictText, guestConflicts, remainingMinutes } from './room-center-conflicts';
 import { assertItemsFitRoom, claimRoomForItem, takeHeldRoom } from './room-waits';
+import { memberGradeBadges } from './membership';
 import { plannedEndMs } from '@shared/clockroom';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -221,6 +222,10 @@ export const RegisterInput = z
     overnight: z.boolean().default(false),
     /** 括单（福田店 FT-07）：技师自己约的客人；只能点钟（就是约他的那位技师）。不带时与以前的请求一样（摘要不变） */
     bracket: z.boolean().optional(),
+    /** 房态优化需求 6（店主 2026-12-11）：加入 VIP 队列（候排补排技师时排在普通单前面）。不带时与以前的请求一样（摘要不变） */
+    vip: z.boolean().optional(),
+    /** 房态优化需求 10：房间是系统推荐（自动排房）的，记进排房记录。不带时与以前的请求一样 */
+    autoRoom: z.boolean().optional(),
     expectedTotal: positiveCents('本次合计'),
   })
   .refine((v) => v.start !== 'at' || !!v.startedAt, '已经开始了的，请填写几点开始的')
@@ -270,7 +275,7 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     const today = await businessDate(tx, deps, at);
     const opened = await openRooms(tx, today, [spaceId]);
     const plan = await prepareRegister(tx, deps, { spaceId, input, opened, at, ctx });
-    if (input.awaitTech) return registerAwaiting(tx, { input, key, requestHash, x: plan.x, spaceId, visitId: plan.visitId, seller: plan.seller, at, today, ctx });
+    if (input.awaitTech) return registerAwaiting(tx, { input, key, requestHash, x: plan.x, spaceId, visitId: plan.visitId, seller: plan.seller, at, today, ctx, rules: plan.rules });
     return finishRegister(tx, deps, plan, { key, requestHash, at, today, ctx });
   });
 }
@@ -351,6 +356,24 @@ export async function prepareRegister(
 }
 
 /**
+ * VIP 队列（房态优化需求 6）：勾了的记下客人此刻的会员等级（散客 0）；后台关了 VIP 队列的不收（VIP_QUEUE_OFF）。没勾的为 null
+ */
+export async function vipOf(tx: Tx, a: { vip?: boolean; visitId: number; today: string; rules: RoomCenterRules }): Promise<{ level: number } | null> {
+  if (!a.vip) return null;
+  if (!a.rules.vipQueue.enabled) throw unprocessable('VIP_QUEUE_OFF', '后台没有开 VIP 队列（「房态中心规则」），请不要勾「加入 VIP 队列」');
+  const [v] = await tx<{ memberId: number | null }[]>`SELECT member_id FROM visits WHERE id = ${a.visitId}`;
+  if (!v?.memberId) return { level: 0 };
+  const badge = (await memberGradeBadges(tx, [Number(v.memberId)], a.today)).get(Number(v.memberId));
+  return { level: Math.max(0, Math.min(9, badge?.grade ?? 0)) };
+}
+
+/** 登记事件里记下的 VIP 与自动排房（房间历史、排房记录用） */
+const registerFlags = (vip: { level: number } | null, autoRoom?: boolean) => ({
+  ...(vip ? { vip: true, vipLevel: vip.level } : {}),
+  ...(autoRoom ? { autoRoom: true } : {}),
+});
+
+/**
  * 登记的后半段：挂账 + 派钟（来访 → 账单 → 技师队列 → 空间一行 → 钟单 → 技师状态 → 位置；操作编号 key 也在这里写下），
  * 补记开始时间，写登记单、房间事件与审计。返回来访 id
  */
@@ -397,10 +420,11 @@ export async function finishRegister(tx: Tx, deps: Deps, plan: RegisterPlan, a: 
     }
     await tx`UPDATE technician_sessions SET started_at = ${new Date(Math.min(startedAt.getTime(), at.getTime()))} WHERE id = ${sessionId} AND status = 'serving'`;
   }
+  const vip = await vipOf(tx, { vip: input.vip, visitId, today, rules });
   const [reg] = await tx<{ id: number }[]>`
-    INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind)
+    INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind, vip, vip_level)
     VALUES (${spaceId}, ${visitId}, ${sessionId}, ${seller.no}, ${seller.name}, ${input.note}, ${at}, ${ctx.actor.id}, ${key}, ${input.overnight},
-            ${input.bracket ? 'bracket' : 'normal'})
+            ${input.bracket ? 'bracket' : 'normal'}, ${vip !== null}, ${vip?.level ?? 0})
     RETURNING id`;
   await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
   const detail = {
@@ -419,6 +443,7 @@ export async function finishRegister(tx: Tx, deps: Deps, plan: RegisterPlan, a: 
     ...(input.join ? { join: true } : {}),
     ...(input.overnight ? { overnight: true } : {}),
     ...(input.bracket ? { bracket: true } : {}),
+    ...registerFlags(vip, input.autoRoom),
   };
   await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
   await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
@@ -445,6 +470,7 @@ export async function registerAwaiting(
     at: Date;
     today: string;
     ctx: OpContext;
+    rules: RoomCenterRules;
   },
 ): Promise<number> {
   const { input, key, requestHash, x, spaceId, visitId, seller, at, today, ctx } = a;
@@ -455,11 +481,12 @@ export async function registerAwaiting(
   // 与挂账同一顺序锁来访并复核仍在店：收银同时结账时，不会给已结账的来访留下一张开着的登记单
   assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
   await saveKey(tx, key, 'bill_post', requestHash, visitId, ctx.actor.id);
+  const vip = await vipOf(tx, { vip: input.vip, visitId, today, rules: a.rules });
   const [reg] = await tx<{ id: number }[]>`
     INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind,
-                                    pending_item_id, pending_tier, pending_quantity)
+                                    pending_item_id, pending_tier, pending_quantity, vip, vip_level)
     VALUES (${spaceId}, ${visitId}, NULL, ${seller.no}, ${seller.name}, ${input.note}, ${at}, ${ctx.actor.id}, ${key}, ${input.overnight}, 'normal',
-            ${input.itemId}, ${input.tier ?? null}, ${input.quantity})
+            ${input.itemId}, ${input.tier ?? null}, ${input.quantity}, ${vip !== null}, ${vip?.level ?? 0})
     RETURNING id`;
   await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
   const detail = {
@@ -473,6 +500,7 @@ export async function registerAwaiting(
     ...(input.note ? { note: input.note } : {}),
     ...(input.join ? { join: true } : {}),
     ...(input.overnight ? { overnight: true } : {}),
+    ...registerFlags(vip, input.autoRoom),
   };
   await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
   await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
@@ -804,9 +832,24 @@ export async function roomCheckoutPreview(deps: Deps, spaceId: number): Promise<
   const room = (await loadRoomFacts(deps.sql, today, [spaceId])).get(spaceId);
   if (!room) throw notFound('房间不存在，请刷新后重试');
   const guests = checkoutGuests(room);
-  // 房费（福田店 FT-10 / FT-17）：按现在退房、截止到这一刻要收多少（只给人看：在收银台结账时收）
+  // 房费：按现在退房、截止到这一刻要收多少（店主 2026-12-11 追加第 2 条起退房时就记进客人的消费，退房要带回这个金额）
   const q = roomKindOf(room.space.businessType, (await loadUsageRules(deps.sql)).businessTypes) === 'service' ? await quoteRoomFee(deps.sql, room, new Date()) : null;
-  const roomFee = q ? { amount: q.amount, minutes: q.minutes, chargedMinutes: q.chargedMinutes, startsAt: q.startsAt, freeMinutes: q.freeMinutes, capped: q.capped, tagCode: q.tagCode } : null;
+  const roomFee = q
+    ? {
+        amount: q.amount,
+        minutes: q.minutes,
+        chargedMinutes: q.chargedMinutes,
+        startsAt: q.startsAt,
+        freeMinutes: q.freeMinutes,
+        capped: q.capped,
+        tagCode: q.tagCode,
+        mode: q.mode,
+        priceText: q.priceText,
+        includedMinutes: q.includedMinutes,
+        overMinutes: q.overMinutes,
+        alreadyCharged: q.alreadyCharged,
+      }
+    : null;
   return { spaceId, code: room.space.code, version: room.state?.version ?? 0, guests, unpaidTotal: guests.reduce((n, g) => n + g.billAmount, 0), roomFee };
 }
 
@@ -817,6 +860,11 @@ export const RoomCheckoutInput = z.object({
   seenUnpaid: z.number('请先看一遍结账预览').int().min(0),
   /** 账还没结时的确认：客人带着手牌继续在店，离店时在收银台结 */
   inHouse: z.boolean().default(false),
+  /**
+   * 店主 2026-12-11 追加第 2 条：预览里看到的房费（分）。有房费的退房要带着它（经办人看过金额），房费按使用时间记进客人的消费；
+   * 没带、或与这一刻算出来的对不上的拒绝（ROOM_FEE_CONFIRM / ROOM_FEE_CHANGED），不许直接退
+   */
+  seenRoomFee: z.number().int().min(0).nullable().default(null),
 });
 
 /**
@@ -833,6 +881,16 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     assertRoomVersion(x.version, input.expectedVersion, x.label);
     if (x.kind === 'hotel') throw unprocessable('ROOM_NOT_SERVICE', HOTEL_ELSEWHERE);
+    // 来访（id 升序）→ 账单（记房费的那一张）→ 登记单（id 升序）：与撤房、收银台结账同一个顺序（店主 2026-12-11 追加第 2 条起退房要记房费，先锁来访与账单）
+    const visits = await lockVisits(
+      tx,
+      x.room.guests.filter((g) => g.registration).map((g) => Number(g.visit.id)),
+    );
+    // 房费（店主 2026-12-11 追加第 2、3 条，改了福田店 2026-11-26「只在收银台收」）：房间结束就按规则结——有房费的要经办人看过金额，
+    // 记进先登记的那位客人的消费（收银台结账时不再收）；超过规定时间的提示超了多少。没带、对不上的不许直接退
+    const fee = x.kind === 'service' ? await quoteRoomFee(tx, x.room, at) : null;
+    const payer = fee && fee.amount > 0 ? visits.get(fee.visitId) : undefined;
+    if (payer) await tx`SELECT id FROM bills WHERE id = ${payer.billId} FOR UPDATE`;
     // 登记单按 id 升序锁（与结账时结束登记单同一个顺序）；锁住以后以它为准
     const regs = await tx<{ id: number }[]>`SELECT id FROM room_registrations WHERE space_id = ${spaceId} AND status = 'open' ORDER BY id FOR UPDATE`;
     const guests = checkoutGuests(x.room).filter((g) => regs.some((r) => Number(r.id) === g.registrationId));
@@ -857,14 +915,42 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (queued) throw conflict('QUEUE_PENDING', `手牌 ${queued.tagCode} 还有排着的钟（${queued.itemName}）：先在「排队的钟」里现在就派或退掉，再退房`);
     const billed = guests.reduce((n, g) => n + g.billAmount, 0);
     if (billed !== input.seenUnpaid) throw conflict('BILL_CHANGED', `账单在你看过预览以后有变化（现在 ${formatYuan(billed)}），请重新看一遍再退房`, { unpaid: billed });
-    // 房费（福田店 FT-10 / FT-17，店主 2026-11-26 定）：只在收银台结账时收（按退房这一刻截止），这里不记
-    const unpaid = billed;
+    const feeAmount = fee && guests.some((g) => g.visitId === fee.visitId) ? fee.amount : 0;
+    if (fee && feeAmount > 0) {
+      const over = fee.overMinutes > 0 ? `已超过规定时间 ${fee.overMinutes} 分钟（${fee.priceText}），` : '';
+      if (input.seenRoomFee === null) {
+        throw unprocessable('ROOM_FEE_CONFIRM', `${x.label} ${over}房费 ${formatYuan(feeAmount)} 要按使用时间（${fee.minutes} 分钟）记进手牌 ${fee.tagCode} 的消费：请看过金额、确认以后再退房`, {
+          roomFee: feeAmount,
+        });
+      }
+      if (input.seenRoomFee !== feeAmount)
+        throw conflict('ROOM_FEE_CHANGED', `房费在你看过以后变了（现在 ${formatYuan(feeAmount)}，用了 ${fee.minutes} 分钟），请重新看一遍再退房`, { roomFee: feeAmount });
+      assertBillUnlocked(visits.get(fee.visitId)!, fee.tagCode);
+    }
+    const unpaid = billed + feeAmount;
     if (unpaid > 0 && !input.inHouse) {
       throw unprocessable('UNPAID_CONFIRM', `账单还有 ${formatYuan(unpaid)} 没结：请客人到收银台结清，或确认「客人带着手牌继续在店，离店时在收银台结」再退房`, { unpaid });
     }
+    if (fee && feeAmount > 0) {
+      const v = visits.get(fee.visitId)!;
+      const reg = guests.find((g) => g.visitId === fee.visitId)!;
+      await chargeRoomEndFeeTx(tx, fee, {
+        registrationId: reg.registrationId,
+        spaceId,
+        label: x.label,
+        businessType: x.room.space.businessType,
+        code: x.room.space.code,
+        billId: Number(v.billId),
+        key,
+        at,
+        today,
+        staffId: ctx.actor.id,
+      });
+    }
     for (const g of guests) {
+      const owed = g.billAmount + (fee && g.visitId === fee.visitId ? feeAmount : 0);
       await tx`
-        UPDATE room_registrations SET status = 'closed', closed_at = greatest(opened_at, ${at}), closed_by = ${ctx.actor.id}, close_kind = 'checkout', unpaid_cents = ${g.billAmount}
+        UPDATE room_registrations SET status = 'closed', closed_at = greatest(opened_at, ${at}), closed_by = ${ctx.actor.id}, close_kind = 'checkout', unpaid_cents = ${owed}
         WHERE id = ${g.registrationId}`;
     }
     // 并房：这间房退了，它的并房关系解除
@@ -873,7 +959,8 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
     await bumpRoomVersion(tx, [spaceId, ...partners.map((p) => Number(p.spaceId))], ctx.actor.id, at);
     const events: number[] = [];
     for (const g of guests) {
-      const detail = { room: x.label, tag: g.tagCode, roomAmount: g.roomAmount, unpaid: g.billAmount, inHouse: g.billAmount > 0 };
+      const owed = g.billAmount + (fee && g.visitId === fee.visitId ? feeAmount : 0);
+      const detail = { room: x.label, tag: g.tagCode, roomAmount: g.roomAmount, unpaid: owed, inHouse: owed > 0, ...(fee && g.visitId === fee.visitId && feeAmount > 0 ? { roomFee: feeAmount } : {}) };
       events.push(await logRoomEvent(tx, { spaceId, kind: 'checkout', registrationId: g.registrationId, detail, staffId: ctx.actor.id, at }));
     }
     await writeAudit(tx, {
@@ -881,7 +968,7 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
       action: 'room_center_checkout',
       targetType: 'space',
       targetId: spaceId,
-      detail: { room: x.label, tags: guests.map((g) => g.tagCode), unpaid, inHouse: unpaid > 0 },
+      detail: { room: x.label, tags: guests.map((g) => g.tagCode), unpaid, inHouse: unpaid > 0, ...(feeAmount > 0 ? { roomFee: feeAmount, roomMinutes: fee!.minutes } : {}) },
       ip: ctx.ip,
       businessDate: today,
     });
@@ -983,6 +1070,10 @@ async function changeState(
     assertRoomVersion(x.version, request.expectedVersion, x.label);
     if (x.kind === 'hotel') throw unprocessable('ROOM_IS_HOTEL', HOTEL_ELSEWHERE);
     const detail = { room: x.label, ...(await apply(tx, x, at)) };
+    // 待清指排（房态优化需求 7，room-clean.ts）：清洁完成的记「已完成」（点的人），设了维修的记「没打扫就结束」
+    if (kind === 'cleaned' || kind === 'maintenance') {
+      await tx`UPDATE room_clean_tasks SET status = ${kind === 'cleaned' ? 'done' : 'dropped'}, ended_by = ${ctx.actor.id}, ended_at = ${at} WHERE space_id = ${spaceId} AND status = 'assigned'`;
+    }
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const eventId = await logRoomEvent(tx, { spaceId, kind, detail, staffId: ctx.actor.id, at });
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_state', targetType: 'space', targetId: spaceId, detail: { change: kind, ...detail }, ip: ctx.ip, businessDate: today });
@@ -1037,6 +1128,8 @@ export const DirtyInput = z.object({ clientKey, expectedVersion, note: z.string(
 export async function markDirty(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const input = parse(DirtyInput, raw);
   await changeState(deps, spaceId, input, 'dirty', ctx, async (tx, x, at) => {
+    // 店主 2026-12-11 追加第 1 条：有登记的客人、钟都做完了的房间也能马上转待清——那是退房（按规则结房费），页面走退房；这里只收空闲、已预订的
+    if (x.st.inUse) throw conflict('ROOM_NOT_FREE', `${x.label} 还有客人：钟都做完了的点「退房」马上转待清（按规则结房费），不用等自动转待清`);
     if (x.st.status !== 'free' && x.st.status !== 'booked') throw conflict('ROOM_NOT_FREE', `${x.label} 现在不是空闲，不用标待清，请刷新`);
     await tx`UPDATE space_room_states SET dirty_at = ${at}, dirty_note = ${input.note} WHERE space_id = ${spaceId}`;
     return input.note ? { note: input.note } : {};

@@ -83,6 +83,10 @@ export type Order = {
   seat: number;
   /** Esc 退回到的那一步（需求 7）：填过的都留着，回车往下走；null 是没退回 */
   back: OrderStep | null;
+  /** 房态优化需求 6：加入 VIP 队列（F11 切换；候排时 VIP 先排，等级按会员等级，服务端定） */
+  vip: boolean;
+  /** 房态优化需求 10：房间是自动排房推荐、照推荐用的（记进排房记录；之后照样能换房） */
+  autoRoom: boolean;
 };
 
 /** 一次安排几位最多几位（没填核定人数的房间也按这个数拦着，防敲错） */
@@ -107,6 +111,8 @@ export const newOrder = (guest: RoomGuestLookup, roomKey: string | null = null, 
   party: 1,
   seat: 1,
   back: null,
+  vip: false,
+  autoRoom: false,
 });
 
 export interface ArrangeCtx {
@@ -232,7 +238,10 @@ export function useArrange(c: ArrangeCtx) {
     // 需求 6：这一单的时段里有预约的不推荐；需求 11：休闲娱乐的房间不在房态中心排
     const minutes = it?.durationMinutes ?? c.clock?.rules.defaultMinutes ?? 60;
     const nowMs = serverNowMs();
-    const usable = (r: Room) => canHost(r) && r.department !== 'leisure' && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
+    // 房态优化需求 10：后台设了「不加入自动排房」的房间不推荐（手动敲房号照样能开）
+    const excluded = new Set(c.board?.autoExcluded ?? []);
+    const usable = (r: Room) =>
+      canHost(r) && r.department !== 'leisure' && !(r.spaceId !== null && excluded.has(r.spaceId)) && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
     const party = comingOf(cur);
     const how = { check: capacityCheck, held: mine, prefer: sel?.key ?? null };
     const list = rankRooms(rooms.filter(usable), party, how);
@@ -267,7 +276,7 @@ export function useArrange(c: ArrangeCtx) {
     const h = heldFor(waits, typed);
     if (h && h.visitId !== cur.guest.visitId) return no(`${roomName(typed)} 留给了排队等房的手牌 ${h.tagCode}`, '先给这位客人安排，或在页面上方「排队等房」里取消');
     if (!fitsParty(typed, party, capacityCheck)) return no(`已达房间人数上限：${roomName(typed)}核定 ${typed.capacity} 人`, `放不下 ${party} 位；换一间，或按 F10 改人数`);
-    setOrder((o) => (o ? { ...o, roomKey: typed.key, back: null } : o));
+    setOrder((o) => (o ? { ...o, roomKey: typed.key, back: null, autoRoom: typed.key === best.key } : o));
   };
 
   /** 敲了（对上了）一个项目：双价的先问专业价 / 资深价（照柚子登记框），还没定房间的接着问房间 */
@@ -351,6 +360,16 @@ export function useArrange(c: ArrangeCtx) {
     if (!askNight) return no(`${roomName(room)}不记过夜`, '过夜只记技师房（休息大厅的床位不记）');
     setOrder({ ...order, overnight: !order.overnight });
     no(order.overnight ? '改回不过夜' : '记为过夜：客人做完在房里过夜，卡片上会标「过夜」');
+  };
+  /** F11 加入 / 退出 VIP 队列（房态优化需求 6）：后台关了 VIP 队列的不给勾 */
+  const turnVip = () => {
+    if (!order) return;
+    if (c.board?.vipQueue && !c.board.vipQueue.enabled) return no('店里没开 VIP 队列', '后台「房态中心规则」里开');
+    setOrder({ ...order, vip: !order.vip });
+    no(
+      order.vip ? '退出 VIP 队列' : '加入 VIP 队列',
+      order.vip ? '按普通客人排' : `没技师先开房候排时排在普通客人前面${c.board?.vipQueue?.byGrade ? '，同是 VIP 按会员等级高的先' : ''}；也能点钟（F2 敲工号）`,
+    );
   };
   /** F6 开始时间（8.3.23，照柚子旧版登记框）：稍后上钟 / 现在开始 / 已经开始了（几分钟前）；到房核对开着、候排的一律稍后上钟 */
   const pickStart = async () => {
@@ -480,6 +499,8 @@ export function useArrange(c: ArrangeCtx) {
         startedAt: startedAtOf(start, order.ago, serverNowMs()),
         join: order.join,
         expectedTotal: Math.max(1, price.unit!),
+        ...(order.vip ? { vip: true } : {}),
+        ...(order.autoRoom && !order.join ? { autoRoom: true } : {}),
       },
       tagCodes: [order.guest.tagCode],
       summary: `房态登记 ${where}：${item.name}（${waiting ? '暂不指定技师 · 候排' : `${techLabel(tech!)} · ${CALL_TYPE_LABELS[order.call]}`}，出单员 ${sellerNow.no}）${askNight && order.overnight ? '（过夜）' : ''}${start === 'later' ? '' : `（${ROOM_START_LABELS[start]}）`}`,
@@ -573,7 +594,8 @@ export function useArrange(c: ArrangeCtx) {
       return void pickRoom(order);
     }
     if (key === 'F10') return void pickParty();
-    no('正在安排项目', 'F2 选技师 / 改点钟，F3 出单员，F4 档次，F5 过夜，F6 开始时间，F7 备注，F8 自动排房，F10 人数，Enter 确认，Esc 上一步');
+    if (key === 'F11') return turnVip();
+    no('正在安排项目', 'F2 选技师 / 改点钟，F3 出单员，F4 档次，F5 过夜，F6 开始时间，F7 备注，F8 自动排房，F10 人数，F11 VIP 队列，Enter 确认，Esc 上一步');
   };
 
   const need = missing ? ORDER_STEP_LABELS[missing] : null;
@@ -609,6 +631,10 @@ export function useArrange(c: ArrangeCtx) {
         { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
         // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）
         { k: '人数', v: order.party > 1 ? `${order.party} 位 · 第 ${order.seat} 位` : '1 位', ok: true },
+        // 房态优化需求 6：VIP 队列（F11 切换，默认不加）
+        ...(c.board?.vipQueue?.enabled !== false
+          ? [{ k: 'VIP', v: order.vip ? `加入 VIP 队列${order.guest.memberGradeLabel ? ` · ${order.guest.memberGradeLabel}` : ''}` : '不加入（F11 加入 VIP 队列）', ok: true }]
+          : []),
         // 第二份文档需求 8：过夜单独一项，默认不过夜；点按钮或按 F5 切换，随这一单保存
         {
           k: '过夜',

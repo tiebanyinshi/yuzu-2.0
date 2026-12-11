@@ -32,7 +32,7 @@ export const ROOM_KEYS: DeskKey[] = [
   { key: 'F12', name: '按状态筛', st: 'ok' },
 ];
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
-export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd' | 'wf' | 'hx';
+export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd' | 'wf' | 'hx' | 'tx' | 'tc' | 'xf' | 'dy' | 'qs' | 'cx';
 export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   jl: 'jl',
   记录: 'jl',
@@ -72,6 +72,25 @@ export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   wf: 'wf',
   没房间: 'wf',
   无房: 'wf',
+  // 房态优化 2026-12-11（roomDesk1211.tsx）：客人提醒、提成人 / 扩钟人、消费明细、打消费单、清扫指派
+  tx: 'tx',
+  提醒: 'tx',
+  叫醒: 'tx',
+  tc: 'tc',
+  提成: 'tc',
+  提成人: 'tc',
+  扩钟人: 'tc',
+  xf: 'xf',
+  消费: 'xf',
+  消费明细: 'xf',
+  dy: 'dy',
+  打单: 'dy',
+  打消费单: 'dy',
+  qs: 'qs',
+  清扫: 'qs',
+  cx: 'cx',
+  查记录: 'cx',
+  房态记录: 'cx',
 };
 
 /** 派了钟多久还没到房算超时（分钟）：跟钟房统一（店主 2026-11-28 给钟房定的 5 分钟；需求方 2026-11-30 同意按默认做） */

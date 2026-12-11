@@ -103,6 +103,9 @@ export interface RegistrationFact {
   overnight: boolean;
   /** 普通 / 括单 / 补单（福田店整改 FT-07、FT-19；开着的不会是补单） */
   kind: RegistrationKind;
+  /** 开单时加进 VIP 队列（房态功能优化需求 6）与那时的会员等级（0 = 没有等级） */
+  vip: boolean;
+  vipLevel: number;
 }
 
 /** 房间里的一位客人：登记单（钟房直接派进来的没有）与他在这间房的钟单 */
@@ -160,7 +163,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   // 开着的登记单（客人还在店；结账、撤销来访时登记单一起结束，这里再按来访核对一次）
   const regs = await db<RegistrationFact[]>`
     SELECT r.id, r.space_id, r.visit_id, r.session_id, r.seller_no, r.seller_name, r.note, r.opened_at, r.overnight, r.kind,
-           r.pending_item_id, pi.name AS pending_item_name, r.pending_tier, r.pending_quantity
+           r.vip, r.vip_level, r.pending_item_id, pi.name AS pending_item_name, r.pending_tier, r.pending_quantity
     FROM room_registrations r JOIN visits v ON v.id = r.visit_id LEFT JOIN service_items pi ON pi.id = r.pending_item_id
     WHERE r.status = 'open' AND v.status = 'open' AND r.store_id = ${store} ${only('r.space_id')}
     ORDER BY r.id`;

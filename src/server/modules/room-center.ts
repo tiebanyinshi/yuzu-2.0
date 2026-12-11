@@ -46,6 +46,7 @@ import {
   type RoomStartMode,
   type RoomStatus,
 } from '@shared/room-center';
+import type { RoomCreditView } from '@shared/room-center-1211';
 import type { RoomBoardStatus } from '@shared/rooms';
 import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, SPACE_BATCH_PREFIX_RE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
 import { durationText } from '@shared/usages';
@@ -57,6 +58,9 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { monthDayTime, readBookings } from './bookings';
+import { openCleanTasks, registerCleanRoutes } from './room-clean';
+import { loadCredits, registerCreditRoutes } from './room-credits';
+import { loadOpenReminders, registerReminderRoutes } from './room-reminders';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
 import { memberGradeBadges } from './membership';
 import { queuedClocksOf, queueEventText, registerQueueRoutes } from './room-center-queue';
@@ -430,6 +434,9 @@ function statusOnlyCard(r: RoomCard): RoomCard {
       billAmount: 0,
       pending: null,
       queued: [],
+      vip: false,
+      vipLevel: 0,
+      credits: [],
     })),
     guestText: tags.length ? tags.map((t) => `手牌 ${t}`).join('、') : r.wormhole?.stay ? `手牌 ${r.wormhole.stay.tagCode}` : null,
     // 房内点单的单数与金额照给（店主 2026-11-26：康美部能看到）
@@ -472,6 +479,9 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
   // 过夜的留夜确认单照片（FT-03）：挂在登记单上的附件
   const regIds = [...facts.values()].flatMap((f) => f.guests.flatMap((g) => (g.registration ? [Number(g.registration.id)] : [])));
   const photos = await overnightPhotos(db, regIds);
+  // 房态功能优化（店主 2026-12-11）：提成人 / 扩钟人（需求 3）、待清房上谁在扫（需求 7）
+  const credits = showGuests ? await loadCredits(db, regIds) : new Map<number, RoomCreditView[]>();
+  const cleanTasks = await openCleanTasks(db);
   // 排队的钟（8.3.57 FL3，房2）
   const queuedOf = await queuedClocksOf(
     db,
@@ -531,6 +541,9 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
             }
           : null,
       queued: queuedOf.get(Number(g.visit.id)) ?? [],
+      vip: g.registration?.vip ?? false,
+      vipLevel: g.registration?.vip ? Number(g.registration.vipLevel) : 0,
+      credits: g.registration ? (credits.get(Number(g.registration.id)) ?? []) : [],
     };
   };
 
@@ -611,6 +624,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       dirtySince: st.dirtySince,
       dirtyNote: st.status === 'dirty' ? (f.state?.dirtyNote ?? '') : '',
       dirtyOvernight: st.status === 'dirty' && dirtyOvernight.has(id),
+      cleanTask: st.status === 'dirty' ? (cleanTasks.get(id) ?? null) : null,
       booking: f.booking
         ? {
             id: Number(f.booking.id),
@@ -664,6 +678,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       dirtySince: null,
       dirtyNote: '',
       dirtyOvernight: false,
+      cleanTask: null,
       booking: null,
       merged: [],
       guestText: r.stay ? (showGuests ? (r.stay.memberName ?? (r.stay.guestLabel || `手牌 ${r.stay.tagCode}`)) : `手牌 ${r.stay.tagCode}`) : null,
@@ -733,6 +748,10 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     tagAlerts: fullRead && !statusOnly ? await openTagAlerts(db) : [],
     // 1206-05 排队等房：只看房态的岗位看得到哪间留给了谁（手牌号），看不到客人称呼
     waits: fullRead ? await loadWaitViews(db, !statusOnly && showGuests) : [],
+    // 房态功能优化（店主 2026-12-11）需求 2、6、10
+    reminders: fullRead && !statusOnly ? await loadOpenReminders(db) : [],
+    vipQueue: rules.vipQueue,
+    autoExcluded: rules.autoExcluded,
   };
 }
 
@@ -804,7 +823,8 @@ const START_TEXT = (d: Record<string, unknown>, tz: string) =>
       ? ROOM_START_LABELS[d.start as RoomStartMode]
       : '';
 
-function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string): string {
+/** 房间事件说成一句话（房间历史、房态记录页共用） */
+export function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string): string {
   const s = (k: string) => (typeof d[k] === 'string' ? (d[k] as string) : '');
   const n = (k: string) => (typeof d[k] === 'number' ? (d[k] as number) : 0);
   const list = (k: string) => (Array.isArray(d[k]) ? (d[k] as unknown[]).filter((x): x is string => typeof x === 'string') : []);
@@ -819,6 +839,9 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
         s('technician'),
         `出单员 ${s('seller')}`,
         d.awaitTech ? '先开房，补排技师时挂账' : formatYuan(n('amount')),
+        // 房态功能优化（迁移 985）：VIP 队列、自动排的房间
+        d.vip ? `VIP 队列${n('vipLevel') > 0 ? ` L${n('vipLevel')}` : ''}` : '',
+        d.autoRoom ? '自动排房' : '',
         START_TEXT(d, tz),
         s('note') ? `备注：${s('note')}` : '',
       ]);
@@ -856,6 +879,8 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
         `出单员 ${s('seller')}`,
         // 没填手工单号的（8.3.43 起记 BD-月日-时分）写「单号」，不写「手工单」
         s('slipNo') ? (d.slipAuto === true ? `单号 ${s('slipNo')}（没填手工单号）` : `手工单 ${s('slipNo')}`) : '',
+        s('commission') ? `提成人 ${s('commission')}` : '',
+        s('extender') ? `扩钟人 ${s('extender')}` : '',
         s('note'),
       ]);
     case 'room_fee':
@@ -876,6 +901,19 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
       return queueEventText(d, s, n('amount') ? formatYuan(n('amount')) : '');
     case 'amend':
       return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, s('reason') ? `原因：${s('reason')}` : '']);
+    // 房态功能优化（店主 2026-12-11，迁移 985）
+    case 'remind':
+      return parts([`手牌 ${s('tag')}`, typeof d.remindAt === 'string' ? `${monthDayTime(new Date(d.remindAt), tz)} 提醒` : '', s('content')]);
+    case 'remind_end':
+      return parts([`手牌 ${s('tag')} 的提醒「${s('content')}」${d.status === 'done' ? '已完成' : '已取消'}`, s('note')]);
+    case 'credit':
+      return parts([
+        `手牌 ${s('tag')} ${s('kindLabel')}${s('session') ? `（${s('session')}）` : ''}：${s('person') || '清掉'}`,
+        s('from') ? `原来 ${s('from')}` : '',
+        s('note') ? `原因：${s('note')}` : '',
+      ]);
+    case 'clean_assign':
+      return parts([`${d.mode === 'auto' ? '一键分配' : '指派'}给 ${s('assignee')} 打扫`, s('from') ? `原来 ${s('from')}` : '']);
   }
 }
 
@@ -1088,6 +1126,10 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   // 8.3.57 FL3（房2）排队的钟：排进去、退掉、现在就派
   registerQueueRoutes(app, deps, { post, board, space });
   registerRoomWaitRoutes(app, deps, { post, board });
+  // 房态功能优化（店主 2026-12-11）：客人提醒（需求 2）、提成人 / 扩钟人（需求 3）、待清指排（需求 7）；记录查询（需求 9）在 app.ts 里挂（room-records.ts 引这个文件的 eventText）
+  registerReminderRoutes(app, deps, { board, space });
+  registerCreditRoutes(app, deps, { board, space });
+  registerCleanRoutes(app, deps, { board, space });
   // 8.3.57 FL4（房4 / 房5）安排记录、改已做完的安排
   registerAmendRoutes(app, deps);
   app.post('/api/room-center/rooms/:id/goods', { preHandler: guard('frontdesk.operate') }, async (req) => {
