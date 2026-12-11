@@ -252,13 +252,11 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page.getByRole('dialog', { name: '新增物料' }).getByRole('textbox', { name: '名称', exact: true })).toHaveValue('信息管理验收');
     await page.goto('/inventory/usage');
     await expect(page).toHaveURL(/\/erp\/info\/usage$/);
-    // 采购商城原来的「供应商档案」并进来做第二个视图（商城报价与 SKU），商城的页签里没有了
+    // 采购商城原来的「供应商档案」并进来，商城的页签里没有了；店主 2026-12-11（ES33）两个视图合成一个，没有切换
     await page.goto('/erp/shop/suppliers');
-    await expect(page).toHaveURL(/\/erp\/info\/suppliers\?view=shop$/);
-    await expect(page.getByTestId('shop-suppliers-page')).toBeVisible({ timeout: 20_000 });
-    await page.getByRole('radiogroup', { name: '供应商档案的视图' }).getByRole('radio', { name: '档案维护' }).click();
     await expect(page).toHaveURL(/\/erp\/info\/suppliers$/);
-    await expect(page.getByTestId('info-suppliers')).toBeVisible();
+    await expect(page.getByTestId('info-suppliers')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('radiogroup', { name: '供应商档案的视图' })).toHaveCount(0);
     await page.goto('/erp/shop');
     await expect(page.getByRole('link', { name: '供应商档案', exact: true })).toHaveCount(0);
     // SKU 维护（店主 2026-12-10）：商城的页签里没有了，旧地址跳到信息管理
@@ -269,7 +267,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page.getByTestId('shop-skus')).toBeVisible({ timeout: 20_000 });
   });
 
-  test('物品资料按分类筛（店主 2026-12-11，ES30）：下拉选一个分类只剩这一种；筛不到给「清除筛选」，搜索与分类一起清', async ({ page }) => {
+  test('物品资料按分类筛（店主 2026-12-11，ES31）：下拉选一个分类只剩这一种；筛不到给「清除筛选」，搜索与分类一起清', async ({ page }) => {
     await login(page, 'linlan');
     // 别的用例会同时建物品，不核总件数，只核留下的都是选的那一种、别的分类的不在了
     const all = (await (await page.request.get('/api/inventory/materials?all=1')).json()) as { code: string; category: string }[];
@@ -293,11 +291,42 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     expect(cats.length).toBeGreaterThan(0);
     expect(new Set(cats.map((x) => x.trim()))).toEqual(new Set([cat]));
     // 分类里筛不到的关键词：写明没有符合条件的，「清除筛选」一起清
-    await box.getByLabel('搜索物品资料').fill('没有这样的物品-ES30');
+    await box.getByLabel('搜索物品资料').fill('没有这样的物品-ES31');
     await expect(box.getByText('没有符合条件的物品')).toBeVisible();
     await box.getByTestId('material-filter-clear').click();
     await expect(box.getByLabel('搜索物品资料')).toHaveValue('');
     await expect(filter).toHaveValue('');
     if (other) await expect(box.getByRole('cell', { name: other.code, exact: true })).toBeVisible();
+  });
+
+  test('供应商档案只留一个视图（店主 2026-12-11，ES33）：搜索、按状态筛，卡片写在架报价，打开一家看得到它的报价与历史采购', async ({ page }) => {
+    await login(page, 'linlan');
+    const rows = (await (await page.request.get('/api/erp/shop/suppliers')).json()) as { id: number; code: string; name: string; active: boolean; totalSkuCount: number }[];
+    const quoted = rows.find((r) => r.active && r.totalSkuCount > 0);
+    test.skip(!quoted, '演示库里没有带报价的供应商');
+    const q = quoted!;
+    const other = rows.find((r) => r.id !== q.id && !r.name.includes(q.name) && !q.name.includes(r.name));
+    const named = (n: string) => new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    await page.goto('/erp/info/suppliers?view=shop');
+    const box = page.getByTestId('info-suppliers');
+    const list = box.getByTestId('supplier-list');
+    await expect(list.getByTestId(`supplier-quotes-${q.id}`)).toContainText(`共 ${q.totalSkuCount}`, { timeout: 20_000 });
+    await box.getByTestId('supplier-search').fill(q.name);
+    await expect(list.getByRole('button', { name: named(q.name) })).toBeVisible();
+    if (other) await expect(list.getByRole('button', { name: named(other.name) })).toHaveCount(0);
+    // 按状态筛：在用的这家不在「已停用」里；筛不到给「清除筛选」，搜索与状态一起清
+    await box.getByRole('combobox', { name: '按准入状态筛选' }).selectOption('inactive');
+    await expect(box.getByRole('button', { name: named(q.name) })).toHaveCount(0);
+    await box.getByTestId('supplier-search').fill('没有这一家-ES33');
+    await expect(box.getByText('没有符合条件的供应商')).toBeVisible();
+    await box.getByTestId('supplier-filter-clear').click();
+    await expect(box.getByTestId('supplier-search')).toHaveValue('');
+    await expect(box.getByRole('combobox', { name: '按准入状态筛选' })).toHaveValue('all');
+    // 打开这家：原来商城视图里的报价、历史采购在对话框里
+    await box.getByTestId('supplier-search').fill(q.name);
+    await list.getByRole('button', { name: named(q.name) }).click();
+    const shop = page.getByRole('dialog').getByTestId('supplier-shop-section');
+    await expect(shop).toContainText(`商城报价（${q.totalSkuCount}）`, { timeout: 20_000 });
+    await expect(shop).toContainText('历史采购');
   });
 });
