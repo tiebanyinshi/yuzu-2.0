@@ -171,6 +171,7 @@ import { registerTechnicianRankingRoutes } from './modules/technician-ranking';
 import { registerClockroomRoutes } from './modules/clockroom-routes';
 import { registerDiningRoutes } from './modules/dining';
 import { registerTableRoutes } from './modules/tables';
+import { registerTableImportRoutes } from './modules/tables-import';
 import { registerTableChargeRoutes } from './modules/table-charges';
 import { registerTablesV8224Routes } from './modules/tables-v8224';
 import { registerMealEntryRoutes } from './modules/dining-meals';
@@ -581,6 +582,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerClockroomRoutes(app, deps);
   registerDiningRoutes(app, deps);
   registerTableRoutes(app, deps);
+  registerTableImportRoutes(app, deps);
   registerTableChargeRoutes(app, deps);
   // 8.2.4 餐饮：包房房型、返台（docs/V8224_DINING.md）
   registerTablesV8224Routes(app, deps);
