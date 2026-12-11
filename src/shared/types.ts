@@ -218,6 +218,8 @@ export interface ServiceItem {
   catalogLinked?: boolean;
   /** 删除了（店主 2026-12-11，消费项目与菜品管理同一个标记）：一定是停用的，消费项目默认不列，能恢复 */
   deleted?: boolean;
+  /** 这一行的版本（updated_at 的微秒数，与菜品管理的 rev 同一个写法）：删除、恢复带上，别人先改过就拒绝（VERSION_CONFLICT） */
+  rev?: string;
 }
 
 /** 收银项目上的价目表分类：编码 + 名称（表格原文）+ 上一级（零点菜品是餐段，其余是工作表名）+ 排序 */

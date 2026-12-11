@@ -523,7 +523,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     setRemoving(true);
     setDeleteError(null);
     try {
-      const result: Catalog = await api.post(`/api/items/${item.id}/${deleted ? 'delete' : 'restore'}`, {});
+      // 带页面看到的版本：别人先改过（恢复、启用、保存）就被拒绝，晚到的旧请求不会把别人刚改的又改回去
+      const result: Catalog = await api.post(`/api/items/${item.id}/${deleted ? 'delete' : 'restore'}`, { rev: item.rev ?? '' });
       qc.setQueryData(['catalog', true], result);
       void qc.invalidateQueries({ queryKey: ['catalog', false] });
       toast(
@@ -535,7 +536,11 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     } catch (err) {
       if (err instanceof UncertainError) {
         void qc.invalidateQueries({ queryKey: ['catalog'] });
-        toast({ tone: 'info', title: `「${item.name}」${deleted ? '删除' : '恢复'}的结果没收到`, body: '列表正在刷新，看一下它现在的样子；没成的再点一次（做过的不会重复记）。' });
+        toast({
+          tone: 'info',
+          title: `「${item.name}」${deleted ? '删除' : '恢复'}的结果没收到`,
+          body: '列表正在刷新，看一下它现在的样子；没成的再点一次（做过的不会重复记，别人在这之后改过的不会被改回去）。',
+        });
         onClose();
       } else setDeleteError(errorMessage(err));
     } finally {

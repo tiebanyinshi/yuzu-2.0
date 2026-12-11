@@ -42,6 +42,9 @@ const tierPriceInput = positiveCents('价格').nullable().optional();
 const genderInput = z.enum(['male', 'female'], '性别限定应为男宾或女宾').nullable();
 const durationInput = z.number().int().min(1, '时长至少 1 分钟').max(1440, '时长最多 1440 分钟').nullable();
 
+/** 删除、恢复（CY2）：页面看到的这一行的版本 */
+const DeleteInput = z.object({ rev: z.string().regex(/^\d{1,20}$/) });
+
 const ItemInput = z
   .object({
     name: z.string().trim().min(1, '请填写项目名称').max(32, '名称最多 32 个字'),
@@ -86,7 +89,7 @@ export type ItemData = z.output<typeof ItemInput>;
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
   i.technician_required, i.room_category_ids, i.room_space_ids, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
-  i.dish_deleted_at IS NOT NULL AS deleted,
+  i.dish_deleted_at IS NOT NULL AS deleted, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
        ELSE json_build_object('code', i.catalog_category_code, 'name', i.catalog_category_name, 'group', coalesce(i.catalog_group, ''), 'sort', coalesce(i.catalog_sort, 0)) END AS catalog_category`;
@@ -260,15 +263,19 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
 
   // 删除、恢复（店主 2026-12-11《餐饮后台管理需求汇总》第 1 条，PENDING_DECISIONS CY2、CY3）：与菜品管理的删除同一个标记
   // （迁移 196 的 dish_deleted_at：删了的一定是停用的，从哪里重新启用都自动清掉）。项目不真删，以前的单据、报表照旧；
-  // 恢复后仍是停用。对接了全品类价目表的不在这里删（PRICE_LINKED，在价目表里停用）。本来就是这个样子的不动（再点一次不会多记一条）。
+  // 恢复后仍是停用。对接了全品类价目表的不在这里删（PRICE_LINKED，在价目表里停用）。本来就是这个样子的不动（再点一次不会多记一条）；
+  // 不是的要带页面看到的版本（rev），别人先改过（恢复、启用、保存）就拒绝（VERSION_CONFLICT）：晚到的旧请求不会把别人刚改的又改回去。
   // 锁：这个项目一行（FOR UPDATE，与上面的保存同一个顺序）→ 查对接 → 改这一行、写审计
   const setDeleted = async (req: FastifyRequest, deleted: boolean) => {
     const { id } = parse(idParam, req.params);
+    const { rev } = parse(DeleteInput, req.body ?? {});
     await sql.begin(async (tx) => {
-      const [cur] = await tx<{ name: string; active: boolean; deleted: boolean }[]>`
-        SELECT name, active, dish_deleted_at IS NOT NULL AS deleted FROM service_items WHERE id = ${id} FOR UPDATE`;
+      const [cur] = await tx<{ name: string; active: boolean; deleted: boolean; rev: string }[]>`
+        SELECT name, active, dish_deleted_at IS NOT NULL AS deleted, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS rev
+        FROM service_items WHERE id = ${id} FOR UPDATE`;
       if (!cur) throw notFound('项目不存在');
       if (cur.deleted === deleted) return;
+      if (cur.rev !== rev) throw conflict('VERSION_CONFLICT', `「${cur.name}」刚被别人改过，刷新后看一下现在的样子再操作`);
       if (deleted) {
         await assertNotPriceLinked(tx, [id], { what: '删除' });
         await tx`
