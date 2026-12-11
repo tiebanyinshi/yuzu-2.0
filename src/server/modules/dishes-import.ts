@@ -10,6 +10,8 @@
 // 出品档口、售卖状态对到系统的列；「分类」是点单页的小类，出品口跟着小类走（新菜的价目分类也写它）；出品档口空着的新菜用小类的默认档口；
 // 「关联消费分区」写这道菜只在哪几个分区能点（dish-zones.ts）；规格等别的列系统里没有对应的设置，不导入，填了内容的在预览上列出来。
 // 原来的表（导出全部、旧模板）照旧认，也多认一列「关联消费分区」。
+// 「售卖餐段」（店主 2026-12-11，两种表都认，门店模板接在最后一列）：全天，或早餐、午餐、晚餐、夜宵里的几个，同菜品编辑的「按餐段卖」；
+// 空着不改（新菜不按餐段卖），写「无」是不按餐段卖。
 //
 // 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 → 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）
 // → 写到分区限制的那几行再取门店的「分区」咨询锁（与单道保存同一个顺序）。
@@ -53,6 +55,7 @@ import {
   priceDiff,
   pricesText,
   isStoreDishSheet,
+  parseSalePeriodsCell,
   parseZonesCell,
   sheetHeaderKey,
   splitSheetList,
@@ -74,6 +77,7 @@ import { readSheet, type Sheet } from '../lib/sheet-read';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook } from '../lib/xlsx';
+import { isSalePeriod, normalizeSalePeriods, salePeriodsText, type SalePeriod } from '@shared/menu-rules';
 import { loadDiningRules } from './dining';
 import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
@@ -112,6 +116,8 @@ interface RowPlan {
   comboParts?: { name: string; quantity: number }[];
   /** 限定能点的分区（2026-12-11）：空数组去掉限制；undefined 不改 */
   zoneIds?: number[];
+  /** 按餐段卖（2026-12-11「售卖餐段」）：null 不按餐段卖；undefined 不改 */
+  salePeriods?: SalePeriod[] | null;
   /** 这一行新建 / 修改以后是哪道菜 */
   itemId?: number;
   /** 加料、套餐内容按菜名找到的那几道（预览摘要里带上它们的版本） */
@@ -196,6 +202,11 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   const zoneByName = new Map(zones.map((z) => [norm(z.name), z]));
   const zoneLimits = await loadDishZoneLimits(tx, zones);
   const zoneNames = (ids: readonly number[]) => ids.map((id) => zones.find((z) => z.id === id)?.name ?? '').join('、');
+  // 每道菜现在的售卖餐段（「售卖餐段」一列比较有没有变）
+  const periodsNow = new Map<number, SalePeriod[] | null>();
+  for (const r of await tx<{ id: number; salePeriods: string[] }[]>`SELECT id, sale_periods FROM service_items WHERE sale_periods IS NOT NULL`)
+    periodsNow.set(r.id, normalizeSalePeriods(r.salePeriods.filter(isSalePeriod)));
+  const periodsText = (p: SalePeriod[] | null | undefined) => (p ? salePeriodsText(p) : '不按餐段');
   // 现在的做法、加料、套餐内容（比较有没有变）
   const kids = new Map<number, Kids>();
   const kidsOf = (id: number) => {
@@ -371,6 +382,13 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
         bad(`分区${unknown.map((n) => `「${n}」`).join('')}不存在（${zones.length ? `有 ${zones.map((z) => z.name).join('、')}` : '还没有分区'}；分区在「餐饮设置 → 分区」里加）`);
       } else p.zoneIds = parsed === 'all' ? [] : zones.filter((z) => parsed.some((n) => norm(n) === norm(z.name))).map((z) => z.id);
     }
+    // 售卖餐段（空着不改；「无」不按餐段卖）
+    const periodsCell = cell(r, '售卖餐段');
+    if (periodsCell) {
+      const parsed = parseSalePeriodsCell(periodsCell);
+      if ('error' in parsed) bad(parsed.error);
+      else p.salePeriods = parsed.periods;
+    }
     return p;
   });
 
@@ -420,13 +438,14 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       const active = p.active ?? true;
       const zoneIds = p.zoneIds ?? [];
       const ok = await attempt(p, async (sp) => {
-        p.itemId = await createDishTx(sp, ctx, { ...f, zoneIds, prices: p.prices!, active }, { reason: '导入新建', source: 'import' });
+        p.itemId = await createDishTx(sp, ctx, { ...f, zoneIds, salePeriods: p.salePeriods, prices: p.prices!, active }, { reason: '导入新建', source: 'import' });
       });
       if (!ok) continue;
       p.created = true;
       p.fields.push(
         `${slotLabel(p.slot!)} · ${stationName(p.stationId!)} · ${pricesText(p.prices!)}${active ? '' : ' · 下架'}${f.methods.length ? ` · 做法 ${methodsTextOf(f)}` : ''}` +
-          (zoneIds.length ? ` · 只在${zoneNames(zoneIds)}能点` : ''),
+          (zoneIds.length ? ` · 只在${zoneNames(zoneIds)}能点` : '') +
+          (p.salePeriods ? ` · 售卖餐段 ${periodsText(p.salePeriods)}` : ''),
       );
       fieldsNow.set(p.itemId!, f);
       indexAdd(p.name, p.itemId!);
@@ -445,19 +464,27 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       methods: p.methods?.options ?? base.methods,
       methodGroups: p.methods?.groups ?? base.methodGroups,
       zoneIds: p.zoneIds,
+      salePeriods: p.salePeriods,
     };
     const zonesNow = zoneLimits.get(cur.id) ?? [];
     const zonesChanged = p.zoneIds !== undefined && zoneNames(p.zoneIds) !== zoneNames(zonesNow);
+    const periodsChanged = p.salePeriods !== undefined && periodsText(p.salePeriods) !== periodsText(periodsNow.get(cur.id));
     const basicChanged =
-      next.name !== base.name || next.category !== base.category || next.slot !== base.slot || next.stationId !== base.stationId || methodsTextOf(next) !== methodsTextOf(base) || zonesChanged;
+      next.name !== base.name ||
+      next.category !== base.category ||
+      next.slot !== base.slot ||
+      next.stationId !== base.stationId ||
+      methodsTextOf(next) !== methodsTextOf(base) ||
+      zonesChanged ||
+      periodsChanged;
     const diff = p.prices ? priceDiff(cur.prices, p.prices) : [];
     const activeChanged = p.active !== undefined && p.active !== cur.active;
     if (!basicChanged && diff.length === 0 && !activeChanged) {
       fieldsNow.set(cur.id, base);
       continue;
     }
-    // 第 2 步再改加料、套餐内容时分区不用再带（这一步已经写了）
-    const after: DishFieldsData = { ...next, zoneIds: undefined };
+    // 第 2 步再改加料、套餐内容时分区、售卖餐段不用再带（这一步已经写了）
+    const after: DishFieldsData = { ...next, zoneIds: undefined, salePeriods: undefined };
     const fields: string[] = [];
     const ok = await attempt(p, async (sp) => {
       if (basicChanged) for (const c of await updateDishTx(sp, ctx, cur.id, next)) fields.push(`${c.label} ${c.before} → ${c.after}`);
