@@ -202,10 +202,10 @@
 | 表                                 | 内容                                                                                                   |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `emenu_images`                     | 图片（内容摘要去重，只追加）                                                                           |
-| `emenu_dishes`                     | 一道菜的图文：展示名、英文名、小字、介绍、属性行、单位、大图、特写图、启用、版本号                     |
+| `emenu_dishes`                     | 一道菜的图文：展示名、英文名、小字、介绍、属性行、单位、大图、特写图、启用、版本号；删除标记（`672`）  |
 | `emenu_dish_specs`                 | 规格：哪道菜、价目表的哪个项目、规格名、顺序；一个项目只能在一道菜里                                   |
 | `emenu_categories`                 | 分类：名称、英文名、供应时段（起止分钟，空为全天）、排序、启用、版本号                                 |
-| `emenu_pages`、`emenu_page_dishes` | 分类的各页：版面、小标题；每页每个位置放哪道菜                                                         |
+| `emenu_pages`、`emenu_page_dishes` | 分类的各页：版面、小标题、各图片位置的裁切（`672`）；每页每个位置放哪道菜                              |
 | `emenu_orders`                     | 点餐单（只追加）：操作编号、来访、手牌、桌号、人数、备注、出品单号、合计、确认的服务员、哪台平板的账号 |
 | `staff_order_pins`                 | 点单密码：员工、前三位（用来找人，不重复）、整个密码的 scrypt 摘要                                     |
 
@@ -232,7 +232,7 @@
 | `POST /api/emenu/orders/by-key/:key/abandon` | 确认作废（带点单密码）                                                                                        |
 | `GET /api/emenu/images/:id`                  | 图片                                                                                                          |
 
-后台（「维护电子菜单」）：`GET /api/admin/emenu`、`PUT /api/admin/emenu/rules`、`POST|PUT /api/admin/emenu/categories[/:id]`、`PUT /api/admin/emenu/categories/:id/pages`、`POST|PUT /api/admin/emenu/dishes[/:id]`、`POST /api/admin/emenu/images`、`POST /api/admin/emenu/draft`（从价目表生成初稿）、`POST /api/admin/emenu/replace`（按价目表覆盖）。
+后台（「维护电子菜单」）：`GET /api/admin/emenu`、`PUT /api/admin/emenu/rules`、`POST|PUT /api/admin/emenu/categories[/:id]`、`PUT /api/admin/emenu/categories/:id/pages`、`POST|PUT /api/admin/emenu/dishes[/:id]`、`POST /api/admin/emenu/dishes/:id/delete`（删菜，第 24 节）、`POST /api/admin/emenu/images`、`POST /api/admin/emenu/draft`（从价目表生成初稿）、`POST /api/admin/emenu/replace`（按价目表覆盖）。
 
 点单密码：`POST /api/staff/:id/order-pin`、`POST /api/staff/:id/order-pin/clear`（管理员工账号）；`GET|POST /api/auth/order-pin`（本人，要「餐饮点单」）。
 
@@ -918,3 +918,10 @@
 
 - 工作台嵌在某一页里的图（版面里图片的 `page`）画在那一页里面，跟着那一页翻页、切分类，别的页没有；垫在菜下面的在菜的卡片下面。没嵌在某一页的照旧是每一页都有的装饰。
 - 切到 EN 时页面上不留中文：分类页签、封面、菜名、规格、选项、售罄、弹窗标题下面那行中文小字都不画（取代 EN2 的「中文菜名缩成下面一行小字」）；介绍、卖点、口味标签、单位缺英文的不显示（取代 EN4 的「显示中文」，菜名、分类等必须有的名字缺英文时仍显示中文）；服务员那一步的提示只写英文（取代 QZ6 的「英文为主、中文小字在下」）；版权行有英文（设置里「版权行的英文」，不填按中文那一行自动换）；设计师写的字没填英文的不显示。切回中文与以前一样。
+
+## 24. 8.4.x 品牌部：工作台多选对齐、删除撤回、返回上一版；后台删菜、页面预览与裁切（店主 2026-12-11）
+
+店主转来品牌部《品牌部电子菜单工作台需求汇总》五条。设计与验收对照单独成文：[`EMENU_STUDIO_1211.md`](EMENU_STUDIO_1211.md)；默认做法 `PENDING_DECISIONS.md`「8.4.x 工作台多选对齐与后台删菜、预览、裁切」WT1–WT10。平板这边看得到的变化：
+
+- 后台删掉的菜不再出现在任何一页上，只放了这一道菜的页没了。
+- 后台在某一页上裁过的图片照裁的画（焦点、放大），比工作台里这个位置的裁切优先；没裁过的页逐像素不变。版面格式不变，平板上的菜单多一个可选的 `crops`（只有裁过的页才有）。

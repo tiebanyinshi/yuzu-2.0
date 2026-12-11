@@ -90,30 +90,35 @@ export function spacingSnap(b: Box, others: readonly Box[], tol: number): { dx: 
   return { dx, dy, marks };
 }
 
-export type AlignHow = 'left' | 'right' | 'vcenter' | 'hspace' | 'vspace';
+export type AlignHow = 'left' | 'hcenter' | 'right' | 'vcenter' | 'hspace' | 'vspace';
 
 /**
  * 对齐、等距均分（需求六）：给回每一块要挪多少。left / right：对齐到选中的几块最左 / 最右的边；vcenter：上下居中——
- * 几块时对到它们合起来那一圈的中线，只有一块时对到 mid（顶栏的中线、页面安全区的中线）；hspace / vspace：
- * 两头的不动、中间的挪到间距一样（至少三块）
+ * 几块时对到它们合起来那一圈的中线，只有一块时对到 mid（顶栏的中线、页面安全区的中线）；hcenter：左右居中，对到合起来那一圈的中线；
+ * hspace / vspace：两头的不动、中间的挪到间距一样（至少三块）。
+ * ref（店主 2026-12-11《品牌部电子菜单工作台需求汇总》第 1 条）：给了参考（先选中的那一个）时，左、右、左右居中、上下居中都对到参考的边或中线，参考自己不动
  */
-export function alignPlan(boxes: ReadonlyMap<string, Box>, how: AlignHow, mid?: number): Map<string, { dx: number; dy: number }> {
+export function alignPlan(boxes: ReadonlyMap<string, Box>, how: AlignHow, mid?: number, ref?: string): Map<string, { dx: number; dy: number }> {
   const out = new Map<string, { dx: number; dy: number }>();
   const list = [...boxes.entries()];
   if (!list.length) return out;
   const set = (k: string, dx: number, dy: number) => {
     if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) out.set(k, { dx, dy });
   };
+  const r0 = ref !== undefined ? boxes.get(ref) : undefined;
   if (how === 'left') {
-    const x = Math.min(...list.map(([, b]) => b.x));
+    const x = r0 ? r0.x : Math.min(...list.map(([, b]) => b.x));
     for (const [k, b] of list) set(k, x - b.x, 0);
   } else if (how === 'right') {
-    const r = Math.max(...list.map(([, b]) => b.x + b.w));
+    const r = r0 ? r0.x + r0.w : Math.max(...list.map(([, b]) => b.x + b.w));
     for (const [k, b] of list) set(k, r - b.x - b.w, 0);
+  } else if (how === 'hcenter') {
+    const c = r0 ? r0.x + r0.w / 2 : (Math.min(...list.map(([, b]) => b.x)) + Math.max(...list.map(([, b]) => b.x + b.w))) / 2;
+    for (const [k, b] of list) set(k, c - (b.x + b.w / 2), 0);
   } else if (how === 'vcenter') {
     const top = Math.min(...list.map(([, b]) => b.y));
     const btm = Math.max(...list.map(([, b]) => b.y + b.h));
-    const c = list.length === 1 && mid !== undefined ? mid : (top + btm) / 2;
+    const c = r0 ? r0.y + r0.h / 2 : list.length === 1 && mid !== undefined ? mid : (top + btm) / 2;
     for (const [k, b] of list) set(k, 0, c - (b.y + b.h / 2));
   } else {
     if (list.length < 3) return out;

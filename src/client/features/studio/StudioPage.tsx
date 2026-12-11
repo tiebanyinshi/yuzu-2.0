@@ -42,6 +42,8 @@ import { emenuEditorBlocks, flatPages } from './emenuBlocks';
 import { dropPages, fixPageImages } from './menuSync';
 import { MenuSyncBar, useMenuSync } from './MenuSyncBar';
 import { MoreMenu, ToolButton, useTargetDevice, Wide, ZoomControls } from './toolbar';
+import { EditActions } from './editActions';
+import { PreviousVersionDialog } from './previousVersion';
 import { useDocHistory } from './history';
 import {
   componentIdOf,
@@ -135,7 +137,7 @@ export function StudioPage() {
   const [lang, setLang] = useState<'zh' | 'en'>('zh');
   const [big, setBig] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
-  const [dialog, setDialog] = useState<null | 'publish' | 'versions' | 'preview' | 'copy' | 'pack'>(null);
+  const [dialog, setDialog] = useState<null | 'publish' | 'versions' | 'preview' | 'copy' | 'pack' | 'previous'>(null);
   const tplMode = isEmenu && left === 'templates';
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 画布上直接改字的那一段（8.4.x）：双击文字或刚加上一段示例字时打开
@@ -795,6 +797,7 @@ export function StudioPage() {
           items={[
             { key: 'copy', label: '中英文案', hint: '所有的字列成一张表，中英对着改；可以导出给人翻译', icon: <Languages className="size-4" />, onClick: () => setDialog('copy') },
             { key: 'pack', label: '设计包', hint: '版面连同用到的图存成一个文件，换个地方导进来', icon: <Package className="size-4" />, onClick: () => setDialog('pack') },
+            { key: 'previous', label: '返回上一版', hint: '发布后发现问题：内容全部换回上一次发布以前的，接着改再发布', icon: <History className="size-4" />, onClick: () => setDialog('previous') },
           ]}
         />
         <Button
@@ -947,6 +950,7 @@ export function StudioPage() {
               langOn={menuQ.data?.rules.langSwitch !== false}
               onBoxes={tpl.setBoxes}
               onParts={tpl.setParts}
+              onAllParts={tpl.setAllParts}
               bleed={bleed}
               scale={scale}
               lang={lang}
@@ -1055,6 +1059,9 @@ export function StudioPage() {
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {right === 'props' && (
+              <EditActions tpl={tplMode && !tpl.state ? tpl : null} doc={doc} selection={selection} canUndo={history.canUndo} onUndo={history.undo} onDeleteNodes={deleteSelection} onChange={change} />
+            )}
             {right === 'props' ? (
               tplMode ? (
                 tpl.state ? (
@@ -1153,6 +1160,21 @@ export function StudioPage() {
           onShowChecks={() => {
             setDialog(null);
             setRight('checks');
+          }}
+        />
+      )}
+      {dialog === 'previous' && (
+        <PreviousVersionDialog
+          surface={surface}
+          canPublish={canPublish}
+          staffName={session.staff.displayName}
+          onClose={() => setDialog(null)}
+          onUse={(d, label) => {
+            history.set(d);
+            setSelection([]);
+            tpl.select(null);
+            setDialog(null);
+            toast({ tone: 'success', title: `已返回上一版（${label}）`, body: `在草稿里接着改，改好再发布；${SHOWN_ON[surface].where}要发布以后才换。点「撤回」能回到刚才的草稿。` });
           }}
         />
       )}

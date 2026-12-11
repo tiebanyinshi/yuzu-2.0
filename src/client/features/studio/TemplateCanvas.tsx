@@ -13,7 +13,8 @@
 // 8.4.x（《工作台元素自由编辑需求》，docs/STUDIO_FREE_EDIT.md）：选中一块以后它里面的元素（菜名、英文名、介绍、货币符号、价格、
 // 单位、加号……）各画一个框，点一下单独选中：拖着挪（不推动旁边的），拉角改字号（加号改大小），拉左右两边改宽。
 // 改动默认只落在画布上这一页（scope.page），两档联动时另一档按比例跟着（sync）；锁了的块、元素点得到、拖不动；
-// Shift 点加选几块（右边对齐、等距均分）。挪的时候往页面安全边、顶栏下沿、中线、别的块的边与中线上吸，左右（上下）两块之间
+// Shift 点加选几块（右边对齐、等距均分）。2026-12-11（《品牌部电子菜单工作台需求汇总》第 1 条）：Ctrl / ⌘ 点也加选，选中的是元素时
+// 加选的是点到的那个元素（别的菜里的也行），先选中的那个标「参考」，对齐都对到它（pickAlign.ts）。挪的时候往页面安全边、顶栏下沿、中线、别的块的边与中线上吸，左右（上下）两块之间
 // 空得差不多时吸成等距；选中的块四边到相邻块（没有就是安全边）的距离实时标出来，出了安全边标「超出安全边：右 12」。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -57,7 +58,7 @@ import { frameBatcher, round1, screenOf, snapBox, type Box, type Guide } from '.
 import { pageInState } from './templateModel';
 import { neighborGaps } from './headerGaps';
 import { isSafeLine, ratioResize, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from './snapping';
-import type { PartInfo, TplSelectOpts } from './tplEditor';
+import { splitPick, type PartBox, type PartInfo, type TplSelectOpts } from './tplEditor';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const CURSORS: Record<Handle, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
@@ -123,6 +124,7 @@ export function TemplateCanvas({
   langOn = true,
   onBoxes,
   onParts,
+  onAllParts,
   bleed,
 }: {
   doc: StudioDoc;
@@ -157,6 +159,8 @@ export function TemplateCanvas({
   onBoxes?: (boxes: ReadonlyMap<string, Box>) => void;
   /** 选中的那一块里各元素量到的框与字的样子（右边属性栏用） */
   onParts?: (parts: ReadonlyMap<string, PartInfo>) => void;
+  /** 每一块里每个元素量到的框（键是「块/元素」）：加选别的菜里的元素、按参考对齐用 */
+  onAllParts?: (parts: ReadonlyMap<string, PartBox>) => void;
   /** 目标设备的出血（8.4.x，docs/STUDIO_DEVICE.md）：设计稿两边多画这一圈，与那台平板上看到的一样 */
   bleed?: { x: number; y: number };
 }) {
@@ -204,6 +208,10 @@ export function TemplateCanvas({
   boxesOut.current = onBoxes;
   const partsOut = useRef(onParts);
   partsOut.current = onParts;
+  const allOut = useRef(onAllParts);
+  allOut.current = onAllParts;
+  const [allParts, setAllParts] = useState<Map<string, PartBox>>(new Map());
+  const lastAll = useRef(new Map<string, PartBox>());
   // 上一次交出去的（量到的没变就不再叫，免得外面白白重画）
   const lastBoxes = useRef(new Map<string, Box>());
   const lastParts = useRef(new Map<string, PartInfo>());
@@ -275,6 +283,24 @@ export function TemplateCanvas({
       lastParts.current = parts;
       partsOut.current?.(parts);
     }
+    // 每一块里的每个元素（Ctrl / ⌘ 加选别的菜里的元素、按参考对齐用）：只量框；放大了几倍按每一块里最宽的那一段
+    const all = new Map<string, PartBox>();
+    const kOf = new Map<string, { widest: number; k: number }>();
+    root.querySelectorAll<HTMLElement>('[data-studio-part]').forEach((el) => {
+      const id = el.dataset.studioPart!;
+      const b = rect(el);
+      if (!b) return;
+      const sk = splitPick(id).slot;
+      const u = all.get(id);
+      all.set(id, { box: u ? union(u.box, b) : b, k: 1 });
+      if (el.offsetWidth > (kOf.get(sk)?.widest ?? 0)) kOf.set(sk, { widest: el.offsetWidth, k: Math.round((b.w / el.offsetWidth) * 100) / 100 });
+    });
+    for (const [id, v] of all) v.k = kOf.get(splitPick(id).slot)?.k ?? 1;
+    setAllParts((m) => (sameAll(m, all) ? m : all));
+    if (!sameAll(lastAll.current, all)) {
+      lastAll.current = all;
+      allOut.current?.(all);
+    }
     // fontsTick：字体到了以后重新量
   }, [doc, page, layout, big, lang, scale, fontsTick, W, previewState, isHead, selected, scope.page]);
 
@@ -313,6 +339,20 @@ export function TemplateCanvas({
   const selPart = sel && part ? findPartDef(sel.def, part) : undefined;
   const partLocked = (s: ResolvedSlot, k: string) => s.locked || !!s.parts?.[k]?.locked;
 
+  /** 点在哪个元素上（任意一块里的；叠在一起时取最小的那个）：「块/元素」 */
+  const partAt = (p: { x: number; y: number }): string | null => {
+    let best: { id: string; area: number } | null = null;
+    for (const [id, v] of allParts) {
+      const b = v.box;
+      if (p.x < b.x || p.x > b.x + b.w || p.y < b.y || p.y > b.y + b.h) continue;
+      const s = slots.find((x) => x.def.key === splitPick(id).slot);
+      if (!s || ghost(s)) continue;
+      const area = b.w * b.h;
+      if (!best || area < best.area) best = { id, area };
+    }
+    return best?.id ?? null;
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const t = e.target as HTMLElement;
@@ -320,6 +360,19 @@ export function TemplateCanvas({
     if (handle && sel) {
       e.preventDefault();
       begin(e, t.dataset.partHandle ? 'partResize' : 'resize', sel, handle, t.dataset.partHandle);
+      return;
+    }
+    // Ctrl / ⌘ / Shift 点：加选、去掉（2026-12-11）。选中的是元素（或还没选中）时加选点到的元素，选中的是整块时加选整块
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      e.preventDefault();
+      const hit = !selected || part ? partAt(pointAt(e)) : null;
+      if (hit) {
+        const h = splitPick(hit);
+        onSelect(h.slot, { part: h.part, add: !!selected });
+        return;
+      }
+      const key = t.dataset.slot ?? (t.dataset.part && sel ? sel.def.key : undefined);
+      if (key) onSelect(key, { add: !!selected });
       return;
     }
     // 元素（只有选中的那一块画）：点一下选中；能单独挪的拖着挪，不能的拖着挪整块
@@ -342,17 +395,14 @@ export function TemplateCanvas({
       onSelect(null);
       return;
     }
-    if (e.shiftKey) {
-      onSelect(s.def.key, { add: true });
-      return;
-    }
-    // 已经加选了几块、点的是其中一块：选中的照旧，几块一起拖
-    const inGroup = extra.length > 0 && (extra.includes(s.def.key) || s.def.key === selected);
+    // 已经加选了几块（整块）、点的是其中一块：选中的照旧，几块一起拖
+    const group = !part ? [selected!, ...extra.filter((x) => !splitPick(x).part)] : [];
+    const inGroup = extra.length > 0 && !!selected && group.includes(s.def.key);
     if (!inGroup) onSelect(s.def.key);
     // 藏起来的、锁了的只选中（在右边取消），不拖（顶栏里关着的中英切换照样能挪）
     if (!s.hidden && !s.locked) {
       e.preventDefault();
-      begin(e, 'move', s, undefined, undefined, inGroup ? [selected!, ...extra].filter((k) => k !== s.def.key) : []);
+      begin(e, 'move', s, undefined, undefined, inGroup ? group.filter((k) => k !== s.def.key) : []);
     }
   };
 
@@ -617,6 +667,32 @@ export function TemplateCanvas({
               />
             );
           })}
+        {/* Ctrl / ⌘ 加选的元素（别的块里的也画）；选中了几个时标号，1 是参考（先选中的那个） */}
+        {extra.map((id) => {
+          const { slot: sk, part: pk } = splitPick(id);
+          const v = pk ? allParts.get(id)?.box : undefined;
+          return pk && v && sk !== selected ? (
+            <div key={`pick-${id}`} className="pointer-events-none absolute border-2 border-[rgb(139_92_246)]" style={px(v)} data-testid={`studio-pick-${id}`} />
+          ) : null;
+        })}
+        {extra.length > 0 &&
+          !dragging &&
+          [pickRef(selected, part), ...extra].map((id, i) => {
+            if (!id) return null;
+            const { part: pk } = splitPick(id);
+            const v = pk ? (allParts.get(id)?.box ?? (splitPick(id).slot === selected ? partBoxes.get(pk)?.box : undefined)) : measured.get(id);
+            if (!v) return null;
+            return (
+              <div
+                key={`no-${id}`}
+                className={cn('pointer-events-none absolute z-10 rounded px-1 py-px text-[12px] leading-none font-bold text-white tabular-nums', i === 0 ? 'bg-ember' : 'bg-[rgb(139_92_246)]')}
+                style={{ left: v.x * scale, top: Math.max(0, v.y * scale - 14) }}
+                data-testid={i === 0 ? 'studio-pick-ref' : undefined}
+              >
+                {i === 0 ? '1 参考' : i + 1}
+              </div>
+            );
+          })}
         {/* 名字：选中的与鼠标指着的 */}
         {slots
           // 拖着的时候只看间距（名字、大小的小牌子收起来，免得叠在小图标的间距数上）
@@ -809,6 +885,17 @@ function sameBoxes(a: Map<string, Box>, b: Map<string, Box>): boolean {
   for (const [k, v] of a) {
     const w = b.get(k);
     if (!w || !near(v, w)) return false;
+  }
+  return true;
+}
+
+const pickRef = (slot: string | null, part: string | null) => (slot ? (part ? `${slot}/${part}` : slot) : null);
+
+function sameAll(a: Map<string, PartBox>, b: Map<string, PartBox>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) {
+    const w = b.get(k);
+    if (!w || !near(v.box, w.box) || v.k !== w.k) return false;
   }
   return true;
 }

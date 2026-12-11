@@ -543,6 +543,8 @@ export interface EmenuPageView {
   title: string;
   titleEn: string;
   dishes: (EmenuDishView | null)[];
+  /** 这一页各个图片位置的裁切（店主 2026-12-11，后台「分类与版面」点图片裁切）：有的照它画，比工作台里的优先；没裁过的页不带 */
+  crops?: import('./emenu-crops').EmenuCrops;
 }
 
 export interface EmenuCategoryView {
@@ -778,6 +780,8 @@ export interface EmenuPageAdmin {
   titleEn: string;
   /** 每个位置放哪道菜（没放为 null；长度不超过这种版面的位置数） */
   dishIds: (number | null)[];
+  /** 这一页各个图片位置的裁切（店主 2026-12-11）：位置键 → 焦点与放大；没裁过的为空对象 */
+  crops?: import('./emenu-crops').EmenuCrops;
 }
 
 export interface EmenuCategoryAdmin {
