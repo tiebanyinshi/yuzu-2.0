@@ -17,7 +17,7 @@ const BASE = '/erp/shop';
 // 物料、供应商档案与 SKU 维护的链接：进得去信息管理的去那里，进不去的走商城的旧地址（./useInfoArchives）
 const archiveLinks = (canInfo: boolean) => ({
   materials: canInfo ? MATERIAL_ARCHIVE_PATH : `${BASE}/materials`,
-  suppliers: canInfo ? `${SUPPLIER_ARCHIVE_PATH}?view=shop` : `${BASE}/suppliers`,
+  suppliers: canInfo ? SUPPLIER_ARCHIVE_PATH : `${BASE}/suppliers`,
   skus: skuAdminPath(canInfo),
 });
 

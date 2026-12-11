@@ -2,7 +2,7 @@
 //   · 档案多入库资料与结算资料（迁移 664）：对话框新建、修改带 profile，信用代码核校验位、同一个代码只一家、境内主体必填、个人不许填；
 //   · 按模板导入：主档由维护档案的人导（新的一律待审核、写停用的建成停用、编码空着按 S + 流水号、已有的跳过不覆盖），
 //     结算资料只有应付岗能导（对上新建的或已有的供应商；收款账户记成导入的人改的、待另一人复核，店主导入的算复核过）；
-//     有一处问题整份不写；同一个文件只写一次；操作编号重提得到原来那次。
+//     有一处问题整份不写，预览里同意跳过的只写没问题的行（ES32）；同一个文件只写一次；操作编号重提得到原来那次。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -269,6 +269,75 @@ describe('按模板导入', () => {
     expect(r.status).toBe(422);
     expect(r.body.error.code).toBe('IMPORT_INVALID');
     expect(await supplier('好的一家')).toBeUndefined();
+  });
+
+  it('跳过有问题的行（店主 2026-12-11，ES32）：其余照写，结算资料对上有问题的主档行跟着跳过；跳过的行要与锁里算的一样；表头、权限的问题跳过也不写', async () => {
+    const main = (name: string, contact: string) => mainRow({ 供应商全称: name, 主体类型: '其他', 供货品类: '杂货', 联系人: contact, 联系电话: '1', 适用门店: '宝安店' });
+    const sheets = (contactOfB: string, accountOfA: string) => [
+      { name: '供应商主档', rows: [MAIN_HEAD, main('跳过甲', '甲'), main('跳过乙', contactOfB), main('跳过丙', '丙')] },
+      {
+        name: '结算资料',
+        rows: [
+          SETTLE_HEAD,
+          settleRow({ 供应商全称: '跳过甲', 结算方式: '月结', 收款户名: '跳过甲', 开户银行及支行: '工行', 银行账号: accountOfA }),
+          settleRow({ 供应商全称: '跳过乙', 结算方式: '预付' }),
+          settleRow({ 供应商全称: '跳过丙', 结算方式: '货到付款', '账期（天）': 15 }),
+        ],
+      },
+    ];
+    const b64 = book(sheets('', '6.22E+18'));
+    const pv = await preview(ctx.owner, file('跳过.xlsx', b64));
+    expect(pv.status).toBe(200);
+    const issues = pv.body.issues as { sheet: string; row: number; message: string; wholeFile: boolean }[];
+    expect(issues.every((i) => !i.wholeFile)).toBe(true);
+    expect([...new Set(issues.map((i) => `${i.sheet}:${i.row}`))].sort()).toEqual(['供应商主档:3', '结算资料:2', '结算资料:3']);
+    expect(issues.find((i) => i.sheet === '结算资料' && i.row === 3)!.message).toContain('主档第 3 行「跳过乙」有问题');
+    expect(pv.body.createCount).toBe(2);
+    expect(pv.body.lines.map((l: { row: number; bad: boolean }) => [l.row, l.bad])).toEqual([
+      [2, false],
+      [3, true],
+      [4, false],
+    ]);
+    const skip = { main: [3], settle: [2, 3] };
+
+    // 不带 skip：照旧整份不写；带的与锁里算的不一样：请重新预览
+    const none = await apply(ctx.owner, file('跳过.xlsx', b64));
+    expect([none.status, none.body.error.code]).toEqual([422, 'IMPORT_INVALID']);
+    const stale = await apply(ctx.owner, { ...file('跳过.xlsx', b64), skip: { main: [3], settle: [2] } });
+    expect([stale.status, stale.body.error.code]).toEqual([409, 'IMPORT_STALE']);
+    expect(await supplier('跳过甲')).toBeUndefined();
+
+    const key = randomUUID();
+    const done = await apply(ctx.owner, { ...file('跳过.xlsx', b64), skip }, key);
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    const r = done.body.import;
+    expect(r.created.map((c: { name: string }) => c.name)).toEqual(['跳过甲', '跳过丙']);
+    expect(r.settled.map((x: { name: string }) => x.name)).toEqual(['跳过丙']);
+    expect(r.rejected.map((x: { sheet: string; row: number; name: string }) => `${x.sheet}:${x.row}:${x.name}`)).toEqual(['供应商主档:3:跳过乙', '结算资料:2:跳过甲', '结算资料:3:']);
+    expect(await supplier('跳过乙')).toBeUndefined();
+    const a = (await supplier('跳过甲'))!;
+    const c = (await supplier('跳过丙'))!;
+    expect([a.admission, a.payTerms, a.bankAccount]).toEqual(['pending', '', '']);
+    expect([c.payTerms, c.paymentDays, c.settlement]).toEqual(['cod', 15, 'cash']);
+    // 原样重提得到原来那次；导入记录里留着跳过的行
+    const again = await apply(ctx.owner, { ...file('跳过.xlsx', b64), skip }, key);
+    expect([again.status, again.body.replayed, again.body.import.id]).toEqual([200, true, r.id]);
+    const list = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/supplier-imports');
+    expect(list.body.find((h: { id: number }) => h.id === r.id).rejected).toHaveLength(3);
+
+    // 改好那几行整份再导：写进去的两家认成已有（甲多了结算资料要选，丙一样不用动），乙新建
+    const fixed = book(sheets('乙', '62220202000012346'));
+    const pv2 = await preview(ctx.owner, file('跳过-改好.xlsx', fixed));
+    expect(pv2.body.issues).toEqual([]);
+    expect([pv2.body.createCount, pv2.body.existingCount, pv2.body.existing.map((e: { name: string }) => e.name)]).toEqual([1, 2, ['跳过甲']]);
+
+    // 采购带了结算资料：权限的问题挡住整份，跳过有问题的行也不写
+    const pv3 = await preview(buyer, file('跳过-采购.xlsx', fixed));
+    const whole = (pv3.body.issues as { wholeFile: boolean }[]).filter((i) => i.wholeFile);
+    expect(whole).toHaveLength(1);
+    const blocked = await apply(buyer, { ...file('跳过-采购.xlsx', fixed), skip: { main: [], settle: [] } });
+    expect([blocked.status, blocked.body.error.code]).toEqual([422, 'IMPORT_INVALID']);
+    expect(await supplier('跳过乙')).toBeUndefined();
   });
 
   it('结算资料只有应付岗能导：采购导带结算资料的报问题；应付岗导主档 403', async () => {

@@ -1,14 +1,13 @@
 // 采购商城 · 主数据两页（批次 D：FR-03 供应商档案页 + FR-04 集团物料主档页 + UX-07 桌面表格/移动端卡片化）。
+// 店主 2026-12-11（ES33）：进得去信息管理的人只用「信息管理 → 供应商档案」一份（这一页的报价、历史采购并进了档案对话框）；
+// 这一页只留给进不去信息管理、能维护或审核报价的人（采购商城 → 供应商档案）。
 // 复用 ERP 同一套 suppliers / supplier_licenses / materials / mall_skus 数据源，不另建审批体系、不绕过物料单位变更重审规则。
 
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ExternalLink, FileText, Search, Store as StoreIcon } from 'lucide-react';
-import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
+import { FileText, Search, Store as StoreIcon } from 'lucide-react';
 import { formatYuan } from '@shared/money';
-import { formatQty } from '@shared/quantity';
-import { formatTaxRate, SHOP_SKU_STATUS_LABELS, type ShopCatalog, type ShopSupplierDetail, type ShopSupplierRow } from '@shared/shop';
+import type { ShopCatalog, ShopSupplierDetail, ShopSupplierRow } from '@shared/shop';
 import { api } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -32,7 +31,7 @@ function supplierStatusBadge(s: Pick<ShopSupplierRow, 'active' | 'admission'>): 
 }
 
 import { useShopMasterWrite } from './useShopMasterWrite';
-import { skuAdminPath, useInfoArchives } from './useInfoArchives';
+import { SupplierQuoteList } from './SupplierShopSection';
 
 // ───────────────────────── FR-03 供应商档案页 ─────────────────────────
 
@@ -137,10 +136,8 @@ export function ShopSuppliersPage({ catalog }: { catalog: ShopCatalog }) {
             <option value="inactive">已停用</option>
           </Select>
         </div>
-        <Link to={SUPPLIER_ARCHIVE_PATH} className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline">
-          去「档案维护」办准入与证照
-          <ExternalLink className="size-3.5" />
-        </Link>
+        {/* 这一页只给进不去信息管理的人（ES33）：准入与证照写明在哪办，不给打不开的链接 */}
+        <p className="text-[12.5px] text-ink-3">准入与证照在「信息管理 → 供应商档案」办（要「查看库存」）</p>
       </div>
 
       {q.error ? (
@@ -207,7 +204,6 @@ export function ShopSuppliersPage({ catalog }: { catalog: ShopCatalog }) {
 
 function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: number; canEdit: boolean; onClose: () => void }) {
   const { run, busy, blocked } = useShopMasterWrite();
-  const skusTo = skuAdminPath(useInfoArchives());
   const q = useQuery({
     queryKey: ['shop', 'supplier', supplierId],
     queryFn: () => api.get<ShopSupplierDetail>(`/api/erp/shop/suppliers/${supplierId}`),
@@ -280,10 +276,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
 
           {d.admission !== 'approved' && (
             <Notice tone="warning" title={`准入状态：${badge?.text ?? d.admission}`}>
-              {d.admissionNote || '该供应商当前未通过准入，其关联 SKU 在商城中将统一拦截不可下单。'} 发起准入或登记证照请前往{' '}
-              <Link to={SUPPLIER_ARCHIVE_PATH} className="font-semibold text-pine hover:underline">
-                供应商档案维护 →
-              </Link>
+              {d.admissionNote || '该供应商当前未通过准入，其关联 SKU 在商城中将统一拦截不可下单。'} 准入与登记证照在「信息管理 → 供应商档案」办。
             </Notice>
           )}
 
@@ -345,7 +338,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           <div className="space-y-2">
             <h4 className="text-[13.5px] font-bold text-ink">资质证照（{d.licenses.length}）</h4>
             {d.licenses.length === 0 ? (
-              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在「信息管理 → 供应商档案 → 档案维护」补充营业执照与资质。</p>
+              <p className="text-[12.5px] text-ink-3">暂未登记证照，可在「信息管理 → 供应商档案」补充营业执照与资质。</p>
             ) : (
               <ul className="divide-y divide-line rounded-lg border border-line">
                 {d.licenses.map((l) => (
@@ -370,34 +363,7 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
             )}
           </div>
 
-          {/* 关联 SKU 与报价 */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h4 className="text-[13.5px] font-bold text-ink">关联 SKU 与报价（{d.skus.length}）</h4>
-              <Link to={skusTo} onClick={onClose} className="text-[12.5px] font-semibold text-pine hover:underline">
-                前往 SKU 维护 →
-              </Link>
-            </div>
-            {d.skus.length === 0 ? (
-              <p className="text-[12.5px] text-ink-3">该供应商尚未挂载商城 SKU。</p>
-            ) : (
-              <ul className="divide-y divide-line rounded-lg border border-line">
-                {d.skus.map((k) => (
-                  <li key={k.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-ink">
-                        {k.materialName}（{k.skuCode}）
-                      </p>
-                      <p className="text-[12.5px] text-ink-3">
-                        含税 {formatYuan(k.grossCents)}/{k.unit}（税 {formatTaxRate(k.taxRateBp)}）· 起订 {formatQty(k.moqMilli)} {k.unit} · 交期 {k.leadDays} 天 · 有效至 {k.validUntil}
-                      </p>
-                    </div>
-                    <Badge tone={k.status === 'approved' ? 'pine' : k.status === 'pending' ? 'ember' : 'neutral'}>{SHOP_SKU_STATUS_LABELS[k.status]}</Badge>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          <SupplierQuoteList skus={d.skus} onNavigate={onClose} />
         </div>
       )}
     </Dialog>

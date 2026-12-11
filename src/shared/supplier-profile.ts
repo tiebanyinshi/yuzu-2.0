@@ -186,6 +186,8 @@ export interface SupplierProfileImportLine {
   license: boolean;
   /** 结算资料里有没有这一家的一行 */
   settlement: boolean;
+  /** 这一行有问题（见 issues）：跳过有问题的行写入时不写它（店主 2026-12-11，ES32） */
+  bad: boolean;
 }
 
 /** 预览里结算资料的一行 */
@@ -200,6 +202,8 @@ export interface SupplierProfileImportSettleLine {
   currency: string;
   /** 带了收款账户（写入后待另一人复核；店主导入的直接算复核过） */
   bank: boolean;
+  /** 这一行有问题（见 issues），或它对上的主档那一行有问题：跳过有问题的行写入时不写它 */
+  bad: boolean;
 }
 
 /** 会改的一项：原来 → 表里（收款账号只显示后四位） */
@@ -236,17 +240,39 @@ export interface SupplierProfileImportChoice {
   update: boolean;
 }
 
+export interface SupplierProfileImportIssue {
+  sheet: '供应商主档' | '结算资料';
+  row: number;
+  message: string;
+  wholeFile: boolean;
+}
+
+/** 写入时同意跳过的行（预览里有问题的那几行，主档、结算资料各一组） */
+export interface SupplierProfileImportSkip {
+  main: number[];
+  settle: number[];
+}
+
+/** 预览里要跳过的行：不挡整份的问题所在的行，按表分开、去重、升序 */
+export function importSkipOf(issues: SupplierProfileImportIssue[]): SupplierProfileImportSkip {
+  const rows = (sheet: SupplierProfileImportIssue['sheet']) => [...new Set(issues.filter((i) => !i.wholeFile && i.sheet === sheet).map((i) => i.row))].sort((a, b) => a - b);
+  return { main: rows('供应商主档'), settle: rows('结算资料') };
+}
+
 export interface SupplierProfileImportPreview {
   fileName: string;
   fileSha256: string;
   /** 主档、结算资料各有几行（只算填了供应商全称的） */
   mainCount: number;
   settleCount: number;
-  /** 会新建几家；档案里对上几家（其中资料不一样、要选的在 existing 里） */
+  /** 会新建几家（有问题的行不算）；档案里对上几家（其中资料不一样、要选的在 existing 里） */
   createCount: number;
   existingCount: number;
-  /** 有问题的行：有任何一行有问题整份不能写入；sheet 是哪张表 */
-  issues: { sheet: '供应商主档' | '结算资料'; row: number; message: string }[];
+  /**
+   * 有问题的地方；sheet 是哪张表。店主 2026-12-11（ES32）：有问题的行可以跳过、其余照写（写入时带上 skip，要与锁里重新算出来的一样）；
+   * wholeFile 的（表头缺列、结算资料没有应付权限）挡住整份，跳过也写不了
+   */
+  issues: SupplierProfileImportIssue[];
   /** 不挡写入的提醒（表头多出来没读的列、写了启用但要负责人准入……） */
   notices: string[];
   lines: SupplierProfileImportLine[];
@@ -270,6 +296,8 @@ export interface SupplierProfileImportResult {
   settled: { row: number; code: string; name: string; bank: boolean }[];
   /** 登记了营业执照的（新建的、选了更新的） */
   licensed: { row: number; code: string; name: string }[];
+  /** 有问题、跳过没写的行（店主 2026-12-11，ES32；以前的导入记录没有这一项） */
+  rejected: { sheet: SupplierProfileImportIssue['sheet']; row: number; name: string; reason: string }[];
   createdByName: string;
   createdAt: string;
 }

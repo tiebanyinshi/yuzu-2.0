@@ -218,9 +218,8 @@ export function ShopPage() {
   else if (path.startsWith('mine/') || path.startsWith('pool/')) body = <RequestDetail id={Number(path.split('/')[1])} cart={cart} setCart={setCart} c={q.data} />;
   else if (path === 'overview') body = canAdminView ? <ShopOverviewPage catalog={q.data} /> : <Navigate to={BASE} replace />;
   else if (path === 'skus') body = canInfo ? <Navigate to={SKU_ADMIN_PATH} replace /> : <SkuAdmin catalog={q.data} />;
-  // 供应商档案（8.1.50）：2026-12-09《ERP 供应链模块优化》需求 4 并进「信息管理 → 供应商档案」的「商城报价与 SKU」视图
-  else if (path === 'suppliers')
-    body = canInfo ? <Navigate to={`${SUPPLIER_ARCHIVE_PATH}?view=shop`} replace /> : canAdminView ? <ShopSuppliersPage catalog={q.data} /> : <Navigate to={BASE} replace />;
+  // 供应商档案（8.1.50）：2026-12-09《ERP 供应链模块优化》需求 4 并进「信息管理 → 供应商档案」；2026-12-11（ES33）那里只留一个视图
+  else if (path === 'suppliers') body = canInfo ? <Navigate to={SUPPLIER_ARCHIVE_PATH} replace /> : canAdminView ? <ShopSuppliersPage catalog={q.data} /> : <Navigate to={BASE} replace />;
   // 物料主档（8.1.50）：店主 2026-12-09《ERP 供应链模块优化》需求 1 与库存的物料档案去重，只留物料档案一份（商品图、批量改分类也挪过去了）
   else if (path === 'materials') body = canInfo ? <Navigate to={MATERIAL_ARCHIVE_PATH} replace /> : canAdminView ? <MaterialsMoved /> : <Navigate to={BASE} replace />;
   else body = <Navigate to={BASE} replace />;

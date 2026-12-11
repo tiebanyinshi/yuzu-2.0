@@ -3,6 +3,7 @@
 // 现在收成一个 ERP 模块。每个页签里还是原来那一块（接口、权限、保存都没变），数据一条不动。
 // 旧地址 /inventory/master（带着查询参数，入库页「新建物料」靠它）、/inventory/usage、/erp/shop/suppliers 跳过来。
 // 店主 2026-12-10（第 13 节）：采购商城的「SKU 维护」（上架、改价审核）也收进来做一个页签，旧地址 /erp/shop/skus 跳过来。
+// 店主 2026-12-11（第 16 节）：供应商档案的「档案维护」「商城报价与 SKU」两个视图合成一个（ES33）。
 // 店主 2026-12-10（第 14 节）：「sku维护和物料档案功能冗余了、只保留SKU维护板块在信息管理模块」——物料档案页签拿掉，并进「SKU 维护」：
 // 一样东西一个 SKU 编码（就是物料编码），「物品资料」是原来的物料档案（谁都能看，维护照旧要档案权限），
 // 「供应商报价」是原来商城的 SKU 维护（各家报价、上架与改价审核，只给能维护或审核报价的人，看不到价格的同事没有这一块）。
@@ -19,7 +20,6 @@ import { PageHeader } from '../../components/AppShell';
 import { LoadFailed } from '../../components/LoadFailed';
 import { SubNav, useSubTabs, type SubTab } from '../../components/SubNav';
 import { Segmented, Skeleton } from '../../components/ui';
-import { ShopSuppliersPage } from '../shop/ShopMasterPages';
 import { SkuAdmin } from '../shop/SkuAdmin';
 import { MasterSection, type MasterSectionKey, type MaterialQuotes } from './MasterTab';
 import { useMaterials } from './queries';
@@ -31,7 +31,7 @@ const SUPPLIERS: SubTab = { key: 'suppliers', label: '供应商档案', testId: 
 const DEPARTMENTS: SubTab = { key: 'departments', label: '部门档案', testId: 'info-tab-departments' };
 const USAGE: SubTab = { key: 'usage', label: '用料与扣料', testId: 'info-tab-usage' };
 
-/** 采购商城的目录（带着「我」能不能维护、审核 SKU）：ERP 开着采购商城才取；供应商档案的商城视图与 SKU 维护共用这一份 */
+/** 采购商城的目录（带着「我」能不能维护、审核 SKU）：ERP 开着采购商城才取；SKU 维护用 */
 function useShopCatalog(enabled: boolean) {
   return useQuery({ queryKey: ['shop', 'catalog', null], queryFn: () => api.get<ShopCatalog>('/api/erp/shop/catalog'), enabled });
 }
@@ -53,7 +53,9 @@ export function InfoPage() {
   if (active === 'skus')
     body = <SkuViews catalog={c} shopOn={shopOn} loading={catalog.isPending && shopOn} failed={!!catalog.error} retry={() => void catalog.refetch()} retrying={catalog.isFetching} />;
   else if (active === 'usage') body = <UsageTab />;
-  else if (active === 'suppliers') body = <SupplierViews catalog={c} />;
+  // 供应商档案只有一个视图（店主 2026-12-11「档案维护和商城报价与SKU功能冗余、只留一个」，ES33）：商城那个视图独有的报价、历史采购并进档案；
+  // 原来的 ?view=shop 地址照样打开这里
+  else if (active === 'suppliers') body = <MasterSection section="suppliers" />;
   else body = <MasterSection section={active as MasterSectionKey} />;
   return (
     <>
@@ -128,35 +130,4 @@ function SkuViews({
     );
   }
   return <MasterSection section="materials" extra={switcher} quotes={quotes} />;
-}
-
-/**
- * 供应商档案：维护（准入、证照、收款账户、合同）是库存原来那一块；采购商城原来的「供应商档案」（合作品类、在架 SKU、报价、交期）
- * 并进来做第二个视图，只给原来看得到它的人（商城的 SKU 维护或审核），ERP 关着「采购商城」时没有
- */
-function SupplierViews({ catalog: c }: { catalog: ShopCatalog | undefined }) {
-  const [params, setParams] = useSearchParams();
-  const canShop = !!c && (c.me.canManageSku || c.me.canApproveSku);
-  const view = canShop && params.get('view') === 'shop' ? 'shop' : 'archive';
-  const switcher = canShop ? (
-    <Segmented<'archive' | 'shop'>
-      size="sm"
-      className="mb-3"
-      value={view}
-      onChange={(v) => setParams(v === 'shop' ? { view: 'shop' } : {}, { replace: true })}
-      ariaLabel="供应商档案的视图"
-      options={[
-        { value: 'archive', label: '档案维护' },
-        { value: 'shop', label: '商城报价与 SKU' },
-      ]}
-    />
-  ) : null;
-  if (view === 'shop' && c)
-    return (
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid="info-suppliers-shop">
-        {switcher}
-        <ShopSuppliersPage catalog={c} />
-      </div>
-    );
-  return <MasterSection section="suppliers" extra={switcher} />;
 }

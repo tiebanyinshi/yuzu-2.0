@@ -46,6 +46,7 @@ import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSumm
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
 import { categoryGroups, inCategory, validPick, type CategoryPick } from './materialCategories';
+import { SupplierShopSection, useShopQuoteAccess, useShopSupplierRows } from '../shop/SupplierShopSection';
 
 export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
 
@@ -90,7 +91,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
     setEditing('new');
     setParams({}, { replace: true });
   }, [params, editable, setParams]);
-  // 分类下拉（店主 2026-12-11，ES30）：与搜索一起筛；选的分类已经没有了（改了分类）回到全部
+  // 分类下拉（店主 2026-12-11，ES31）：与搜索一起筛；选的分类已经没有了（改了分类）回到全部
   const [catPick, setCatPick] = useState<CategoryPick>('');
   const groups = useMemo(() => categoryGroups(materials.data ?? []), [materials.data]);
   const cat = validPick(groups, catPick);
@@ -696,10 +697,35 @@ function toForm(m: Material | null) {
 
 // ───────────────────────── 供应商 ─────────────────────────
 
+/** 供应商按状态筛（原来商城那个视图的筛法，ES33 并进来） */
+type SupplierFilter = 'all' | 'approved' | 'pending' | 'suspended' | 'inactive';
+const SUPPLIER_FILTERS: { value: SupplierFilter; label: string; test: (s: Supplier) => boolean }[] = [
+  { value: 'all', label: '全部状态', test: () => true },
+  { value: 'approved', label: '已准入', test: (s) => s.active && s.admission === 'approved' },
+  { value: 'pending', label: '待准入', test: (s) => s.active && s.admission === 'pending' },
+  { value: 'suspended', label: '准入暂停', test: (s) => s.active && s.admission === 'suspended' },
+  { value: 'inactive', label: '已停用', test: (s) => !s.active },
+];
+
+/**
+ * 供应商档案（店主 2026-12-11 两个视图合成一个，ES33）：原来商城那个视图的搜索、按状态筛、在架报价几条并进来，
+ * 这家的报价与历史采购在对话框里看（能维护或审核报价的人才有）
+ */
 function Suppliers({ editable }: { editable: boolean }) {
   const suppliers = useSuppliers(true);
   const can = useCan();
   const session = useSession();
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState<SupplierFilter>('all');
+  const quoteAccess = useShopQuoteAccess();
+  const shopRows = useShopSupplierRows(quoteAccess);
+  const shopById = useMemo(() => new Map((shopRows.data ?? []).map((r) => [r.id, r])), [shopRows.data]);
+  const kw = q.trim().toLowerCase();
+  const filtered = !!kw || status !== 'all';
+  const statusTest = SUPPLIER_FILTERS.find((f) => f.value === status)!.test;
+  const list = (suppliers.data ?? []).filter(
+    (s) => statusTest(s) && (!kw || `${s.code} ${s.name} ${s.contact} ${s.phone} ${s.note} ${s.profile.categories} ${s.profile.mainGoods} ${s.profile.creditCode}`.toLowerCase().includes(kw)),
+  );
   // 负责人（「审核」权限）没有维护档案的权限也能打开，看证照、准入或暂停（8.0.7 2.1）
   const openable = editable || can('inventory.approve') || can('payable.manage');
   const [editing, setEditing] = useState<Supplier | 'new' | null>(null);
@@ -714,7 +740,34 @@ function Suppliers({ editable }: { editable: boolean }) {
   );
   return (
     <>
-      <div className="mb-3 flex flex-wrap justify-end gap-2">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="名称 / 编码 / 联系人 / 供货品类"
+            aria-label="搜索供应商"
+            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
+            data-testid="supplier-search"
+          />
+        </div>
+        <Select
+          value={status}
+          onChange={(e) => setStatus(e.target.value as SupplierFilter)}
+          fullWidth={false}
+          aria-label="按准入状态筛选"
+          className="h-9 w-36 text-[13px]"
+          disabled={!suppliers.data}
+          data-testid="supplier-status-filter"
+        >
+          {SUPPLIER_FILTERS.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label}（{(suppliers.data ?? []).filter(f.test).length}）
+            </option>
+          ))}
+        </Select>
+        <span className="flex-1" />
         {/* 按模板导入（需求 10）：主档由维护档案的人导，结算资料由应付岗导 */}
         {(editable || can('payable.manage')) && (
           <Link
@@ -742,9 +795,30 @@ function Suppliers({ editable }: { editable: boolean }) {
         <Skeleton className="h-48" />
       ) : suppliers.data?.length === 0 ? (
         <EmptyState art="leaf" title="还没有供应商" className="rounded-lg border border-dashed border-line-strong" />
+      ) : list.length === 0 ? (
+        <EmptyState
+          art="search"
+          title="没有符合条件的供应商"
+          description="换个关键词或状态再找。"
+          className="rounded-lg border border-dashed border-line-strong"
+          action={
+            filtered ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setQ('');
+                  setStatus('all');
+                }}
+                data-testid="supplier-filter-clear"
+              >
+                清除筛选
+              </Button>
+            ) : undefined
+          }
+        />
       ) : (
-        <ul className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-          {suppliers.data?.map((s) => (
+        <ul className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3" data-testid="supplier-list">
+          {list.map((s) => (
             <li key={s.id}>
               <button
                 type="button"
@@ -764,6 +838,7 @@ function Suppliers({ editable }: { editable: boolean }) {
                 </p>
                 <p className="mt-0.5 truncate text-[12.5px] text-ink-3">{[s.contact, s.phone].filter(Boolean).join(' · ') || '未填写联系人'}</p>
                 {s.note && <p className="truncate text-[12px] text-ink-3">{s.note}</p>}
+                <ShopQuoteLine row={shopById.get(s.id)} />
                 <CustomFieldInline data={supplierCustom.data} id={s.id} />
               </button>
             </li>
@@ -784,6 +859,17 @@ function Suppliers({ editable }: { editable: boolean }) {
         }}
       />
     </>
+  );
+}
+
+/** 列表上一家供应商在商城里的报价：在架几条 / 共几条（看得到报价的人才有） */
+function ShopQuoteLine({ row }: { row: { id: number; activeSkuCount: number; totalSkuCount: number; avgLeadDays: number | null } | undefined }) {
+  if (!row) return null;
+  return (
+    <p className="truncate text-[12px] text-ink-3" data-testid={`supplier-quotes-${row.id}`}>
+      商城报价：{row.totalSkuCount ? `在架 ${row.activeSkuCount} / 共 ${row.totalSkuCount}` : '还没有'}
+      {row.avgLeadDays !== null ? ` · 交期约 ${row.avgLeadDays} 天` : ''}
+    </p>
   );
 }
 
@@ -809,6 +895,7 @@ function SupplierDialog({
   const rules = useSession().rules;
   const invalidate = useInvalidateInventory();
   const purchaseRules = usePurchaseRules(!!editing);
+  const quoteAccess = useShopQuoteAccess();
   const blank = {
     code: '',
     name: '',
@@ -929,6 +1016,7 @@ function SupplierDialog({
           <SupplierProfileSummary profile={s.profile} />
           <AdmissionSection key={s.id} supplier={s} />
           <SupplierBankSection supplier={s} />
+          {quoteAccess && <SupplierShopSection supplierId={s.id} onNavigate={onClose} />}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-3">
@@ -1016,6 +1104,8 @@ function SupplierDialog({
           {s && <ContractFiles supplier={s} pendingContracted={form.contracted} />}
           {/* 收款账户（8.0.21 安全审查后补）：应付岗单独改、另一人复核，不随上面的「保存」 */}
           {s && <SupplierBankSection supplier={s} />}
+          {/* 这家的商城报价与历史采购（ES33，原来商城那个视图的详情） */}
+          {s && quoteAccess && <SupplierShopSection supplierId={s.id} onNavigate={onClose} />}
           {/* 自定义字段（8.0.21）：单独保存，不动供应商本身 */}
           {s && <CustomFieldsCard entity="supplier" entityId={s.id} bare readOnly={readOnly} className="border-t border-line pt-3 sm:col-span-3" />}
         </div>
