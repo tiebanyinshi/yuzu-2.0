@@ -145,7 +145,8 @@ export function ProductListPane({ library, loading, failed, onRetry, retrying }:
     },
     {
       key: 'ops',
-      header: '档案在哪',
+      // 手机上固定在右边的这一列只留「归类」按钮（档案在哪点开抽屉看），不挡住名称
+      header: <span className="max-sm:hidden">档案在哪</span>,
       align: 'right',
       sticky: 'right',
       className: 'whitespace-nowrap',
@@ -157,14 +158,14 @@ export function ProductListPane({ library, loading, failed, onRetry, retrying }:
           {p.link && (
             <Link
               to={p.link}
-              className="tap relative inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12.5px] font-bold text-ink-3 hover:text-ink"
+              className="tap relative inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12.5px] font-bold text-ink-3 hover:text-ink max-sm:hidden"
               title={`名称、价格、上下架在「${PRODUCT_SOURCE_LABELS[p.sourceKind]}」里改`}
             >
               {PRODUCT_SOURCE_LABELS[p.sourceKind]}
               <ExternalLink className="size-3.5" />
             </Link>
           )}
-          {!p.link && <span className="px-2 text-[12.5px] text-ink-3">{PRODUCT_SOURCE_LABELS[p.sourceKind]}</span>}
+          {!p.link && <span className="px-2 text-[12.5px] text-ink-3 max-sm:hidden">{PRODUCT_SOURCE_LABELS[p.sourceKind]}</span>}
         </span>
       ),
     },
