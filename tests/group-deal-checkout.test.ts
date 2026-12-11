@@ -4,12 +4,15 @@
 //   · 团员不能撇开主手牌结（TD8，GROUP_DEAL_BLOCKED）；
 //   · 成交价含服务费：套餐那一行与套餐抵掉的不算服务费；
 //   · 套餐抵到的明细不再用券、次卡、会员折扣（结账核对给页面的明细里没有它们）；
-//   · 部门营业额快照里「团队套餐」单列；反结账作废那几行、撤下抵扣，重新结账按那时重算。
+//   · 部门营业额快照里「团队套餐」单列；反结账作废那几行、撤下抵扣，重新结账按那时重算；
+//   · 团员分账：1 份成交价挂主手牌，套餐外的照买单方式（部分自付的自付）；负责人先走的定金按 成交价 × max(人数, 保底)；
+//   · 主手牌最后一起结完：不能再发牌、成交价与保底人数锁住，反结账后恢复（TD9）；
+//   · 套餐内的不能单项打折、门票打折、登记团购券（TD10）。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CheckoutPreview } from '@shared/checkout';
 import { checkoutServiceFee } from '@shared/frontdesk-billing';
-import type { GroupBookingDetail, GroupPackage, GroupPackageOptions } from '@shared/group-reception';
+import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, TeamSplit } from '@shared/group-reception';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -43,12 +46,11 @@ const team = async (body: object, codes: string[]) => {
   return { booking: b.body, v: Object.fromEntries(r.body.visits.map((x) => [x.tagCode, x.id])) as Record<string, number> };
 };
 const post = async (visitId: number, itemId: number, quantity = 1) => {
-  const before = await api<{ bill: { amountCents: number } }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`);
   const price = itemId === foot ? 9800 : 8800;
   const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, {
     clientKey: randomUUID(),
     lines: [{ itemId, quantity }],
-    expectedTotal: before.body.bill.amountCents + price * quantity,
+    expectedTotal: price * quantity,
   });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
@@ -87,7 +89,7 @@ const dealDiscounts = (ids: number[]) =>
 
 beforeAll(async () => {
   ctx = await setup();
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
   const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足底', category: '足疗', price: 9800 });
   foot = a.body.items.find((i: { name: string }) => i.name === '足底').id;
   const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '果盘', category: '饮品', price: 8800 });
@@ -212,5 +214,95 @@ describe('结账按成交价收（TD7）', () => {
     expect(p.groupDeals).toEqual([]);
     expect(p.visits.every((x) => x.deal === null)).toBe(true);
     expect(p.totalAmount - p.lineDiscountAmount!).toBe(2 * ticket.price + 9800);
+  });
+});
+
+const split = async (visitId: number) => {
+  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return r.body.split!;
+};
+
+describe('分账、发牌与改价、打折入口', () => {
+  it('团员分账：1 份成交价挂主手牌、套餐外的部分自付；负责人先走的定金按成交价 × 保底', async () => {
+    const { v } = await team({ teamName: '自付团', expectedCount: 3, minCount: 3, dealPriceCents: DEAL, payMode: 'partial_self' }, ['K031', 'K032']);
+    const [a, b] = [v.K031!, v.K032!];
+    await post(b, foot);
+    await post(b, fruit);
+    const s = await split(b);
+    expect(s.masterAmount).toBe(DEAL);
+    expect(s.selfAmount).toBe(8800);
+    expect(s.lines.filter((l) => l.amount > 0)).toEqual([
+      { lineId: null, name: '团队套餐（1 份）', amount: DEAL, payer: 'master' },
+      expect.objectContaining({ name: '果盘', amount: 8800, payer: 'self' }),
+    ]);
+    expect(s.lines.find((l) => l.name === '足底（套餐内）')).toMatchObject({ amount: 0, payer: 'master' });
+    // 负责人先走：实到 2 人、保底 3 人，按 3 人估
+    const m = await split(a);
+    expect(m.estimate).toMatchObject({ perPerson: DEAL, headcount: 3 });
+    expect(m.estimate!.amount).toBeGreaterThanOrEqual(3 * DEAL);
+    expect(m.lines.find((l) => l.name === '团队套餐保底差额')).toMatchObject({ amount: DEAL, payer: 'master' });
+  });
+
+  it('主手牌结完不能再发牌、成交价锁住；反结账后恢复（TD9）', async () => {
+    const { booking, v } = await team({ teamName: '结完团', expectedCount: 4, minCount: 2, dealPriceCents: DEAL }, ['K041', 'K042']);
+    const ids = [v.K041!, v.K042!];
+    const { r } = await settle(ids);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const more = () => api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'K043', zone: 'male' }], groupBookingId: booking.id });
+    expect(code(await more())).toBe('GROUP_DEAL_SETTLED');
+    const cur = (await api<GroupBookingDetail>(ctx.app, ctx.owner, 'GET', `/api/group-bookings/${booking.id}`)).body;
+    const put = (patch: object) =>
+      api(ctx.app, ctx.owner, 'PUT', `/api/group-bookings/${booking.id}`, {
+        businessDate: cur.businessDate,
+        teamName: cur.teamName,
+        leaderName: cur.leaderName,
+        leaderPhone: cur.leaderPhone,
+        expectedCount: cur.expectedCount,
+        packageId: cur.packageId,
+        ticketTypeId: cur.ticketTypeId,
+        payMode: cur.payMode,
+        rules: cur.rules,
+        specialRequirements: cur.specialRequirements,
+        butlerId: null,
+        ...patch,
+      });
+    expect(code(await put({ dealPriceCents: DEAL - 1000 }))).toBe('GROUP_DEAL_SETTLED');
+    expect(code(await put({ minCount: 1 }))).toBe('GROUP_DEAL_SETTLED');
+    // 不改价的照样能改（特殊要求）
+    expect((await put({ specialRequirements: '结完补一句' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${r.body.id}/void`, { reason: '结早了' })).status).toBe(200);
+    expect((await put({ dealPriceCents: DEAL - 1000 })).status).toBe(200);
+    const again = await more();
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+  });
+
+  it('套餐内的不能单项打折、门票打折、登记团购券；套餐外的照旧能打折（TD10）', async () => {
+    const { v } = await team({ teamName: '不打折团', expectedCount: 2, dealPriceCents: DEAL }, ['K051', 'K052']);
+    const b = v.K052!;
+    await post(b, foot);
+    await post(b, fruit);
+    const lines = (await preview([b])).visits[0]!.lines;
+    const footLine = lines.find((l) => l.name === '足底')!.id;
+    const fruitLine = lines.find((l) => l.name === '果盘')!.id;
+    const disc = (lineId: number) => api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), rate: 90, reason: '老客' });
+    const no = await disc(footLine);
+    expect(code(no)).toBe('GROUP_DEAL_NO_DISCOUNT');
+    expect(message(no)).toContain('不打折团');
+    expect((await disc(fruitLine)).status).toBe(200);
+    const tk = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/visits/${b}/ticket-discount`, {
+      clientKey: randomUUID(),
+      reason: '老客',
+      expectedAmount: ticket.price,
+      rate: 90,
+    });
+    expect(code(tk)).toBe('GROUP_DEAL_NO_DISCOUNT');
+    const gb = (body: object) =>
+      api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${b}/group-buys`, { clientKey: randomUUID(), platform: 'meituan', dealName: '双人套餐', code: 'MT0000000951', faceCents: 5000, ...body });
+    expect(code(await gb({ coverTicket: true }))).toBe('GROUP_DEAL_NO_GROUP_BUY');
+    expect(code(await gb({ lineIds: [footLine] }))).toBe('GROUP_DEAL_NO_GROUP_BUY');
+    // 结账核对：套餐外打过折的照常，套餐内的没有拦的原因
+    const p = await preview([v.K051!, b]);
+    expect(p.groupDeals![0]!.blockers).toEqual([]);
   });
 });

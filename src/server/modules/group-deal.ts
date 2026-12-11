@@ -298,3 +298,13 @@ export async function lockTeamBookings(tx: Tx, groupIds: readonly (number | null
     WHERE b.id IN (SELECT g.group_booking_id FROM visit_groups g WHERE g.id IN ${tx(ids)} AND g.group_booking_id IS NOT NULL)
     ORDER BY b.id FOR UPDATE OF b`;
 }
+
+/**
+ * TD10（店主 2026-12-11：套餐内的不能打折、不能用团购券）：这张牌是套餐团的，套餐此刻抵到哪几行明细、抵不抵门票（清单里有门票就抵）。
+ * 单项打折、门票打折、登记团购券时在已锁的来访里调；不是套餐团为 null。结账时还按结账那一刻再核对一遍（dealVisitPlan 的 blockers）
+ */
+export async function dealCoverOfVisit(db: Db, visit: { id: number; billId: number }): Promise<{ teamName: string; lines: Set<number>; ticket: boolean } | null> {
+  const team = (await dealTeamsOf(db, [Number(visit.id)])).get(Number(visit.id));
+  if (!team) return null;
+  return { teamName: team.teamName, lines: await dealCoveredLineIds(db, [Number(visit.billId)]), ticket: team.quota.some((q) => q.kind === 'ticket') };
+}

@@ -190,7 +190,8 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta): Buffer {
       // 单项打折（8.2.1）与含餐、自助、首杯赠（8.2.8 / 8.2.19）：前面标【赠】（折到 0 或首杯）/【折】，写原价、实收
       const ld = l.lineDiscount;
       if (ld) {
-        const mark = ld.finalAmount === 0 || ld.rule === 'first_cup' ? '【赠】' : '【折】';
+        // 团队套餐（店主 2026-12-11 TD7）：套餐内的标【套餐内】，不当赠送
+        const mark = ld.rule === 'group_package' ? '【套餐内】' : ld.finalAmount === 0 || ld.rule === 'first_cup' ? '【赠】' : '【折】';
         s.pair(`${mark}${l.name}${perkMarks(l.perks)}`, yuan(ld.finalAmount));
         s.text(`原价 ${yuan(l.amount)} · 实收 ${yuan(ld.finalAmount)}`, 2);
       } else s.pair(`${l.name}${perkMarks(l.perks)}`, yuan(l.amount));

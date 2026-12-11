@@ -410,6 +410,11 @@ export interface TeamSplit {
   tagCode: string;
   groupId: number;
   bookingNo: string;
+  /**
+   * 团队套餐按成交价收（店主 2026-12-11 TD7）：每人成交价（分）；不是、升级前的服务端为 null / 没有。
+   * 有的团员不能「本人全部自己结清」（TD8），套餐由主手牌最后一起结
+   */
+  dealPrice?: number | null;
   teamName: string;
   payMode: GroupPayMode;
   /** 这张是主手牌 */
@@ -451,9 +456,9 @@ export interface TeamSplit {
 export interface TeamPrepayEstimate {
   /** 全团此刻应收（在店的都算，口径同结账） */
   teamDue: number;
-  /** 套餐每人价（清单套餐是清单合计）；没选套餐或套餐没写每人价为 null */
+  /** 套餐每人价（清单套餐是清单合计；按成交价收的是每人成交价，2026-12-11 TD7）；没选套餐或套餐没写每人价为 null */
   perPerson: number | null;
-  /** 人数：这个团发过的牌（撤销的不算，先走的也算） */
+  /** 人数：这个团发过的牌（撤销的不算，先走的也算）；按成交价收、设了保底人数的不少于保底人数 */
   headcount: number;
   /** 估的数：teamDue 与 perPerson × headcount 取大的 */
   amount: number;

@@ -17,6 +17,7 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
+import { dealCoverOfVisit } from '../group-deal';
 import { lockPlatformCode, redemptionOfCode } from '../platform-redemptions';
 import { assertNotVerified, lockVerificationForUse } from '../platform-verify';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './common';
@@ -86,6 +87,11 @@ export async function holdGroupBuy(deps: Deps, visitId: number, raw: unknown, ct
     const tagCode = await tagCodeOf(tx, Number(visit.tagId));
     const held = await groupBuyHoldsOf(tx, [visitId]);
     if (held.length >= GROUP_BUY_MAX_PER_VISIT) throw conflict('GROUP_BUY_TOO_MANY', `手牌 ${tagCode} 已经登记了 ${held.length} 张团购券，先结账或撤掉几张`);
+    // 店主 2026-12-11 TD10：团队套餐内的（门票、项目）按成交价收，不能用团购券
+    const deal = await dealCoverOfVisit(tx, visit);
+    if (deal && ((input.coverTicket && deal.ticket) || (lineIds ?? []).some((id) => deal.lines.has(id)))) {
+      throw unprocessable('GROUP_DEAL_NO_GROUP_BUY', `手牌 ${tagCode} 要抵的${input.coverTicket && deal.ticket ? '门票' : '项目'}在团队「${deal.teamName}」的套餐内，按成交价收，不能用团购券`);
+    }
     if (input.coverTicket) {
       const [v] = await tx<{ typeId: number | null }[]>`SELECT ticket_type_id AS type_id FROM visits WHERE id = ${visitId}`;
       if (!v?.typeId) throw conflict('TICKET_REQUIRED', `手牌 ${tagCode} 还没选票种，先选票种再登记抵门票的团购券`);

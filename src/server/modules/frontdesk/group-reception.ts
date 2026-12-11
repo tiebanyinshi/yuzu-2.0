@@ -235,7 +235,6 @@ async function quotaOf(db: Db, lines: readonly QuotaInput[], strict: boolean): P
   });
 }
 
-
 interface PackageRow {
   id: number;
   code: string;
@@ -573,12 +572,15 @@ export interface LockedGroupBooking {
   visitGroupId: number | null;
   /** 保底人数（店主 2026-12-11）；没设为 null */
   minCount: number | null;
+  /** 每人成交价（店主 2026-12-11）；没设为 null（照门市价逐项收） */
+  dealPriceCents: number | null;
 }
 
 /** 锁住一张团队预订（发牌、改、调人数、结束、取消、签字都先锁它） */
 export async function lockGroupBooking(tx: Tx, id: number): Promise<LockedGroupBooking> {
   const [b] = await tx<(Omit<LockedGroupBooking, 'rules'> & { masterCoverRules: Partial<GroupCoverRules> })[]>`
-    SELECT id, booking_no, team_name, business_date::text AS business_date, expected_count, status, pay_mode, master_cover_rules, visit_group_id, min_count
+    SELECT id, booking_no, team_name, business_date::text AS business_date, expected_count, status, pay_mode, master_cover_rules, visit_group_id, min_count,
+           deal_price_cents
     FROM group_bookings WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
   if (!b) throw notFound('团队预订不存在，请刷新');
   const { masterCoverRules, ...rest } = b;
@@ -588,7 +590,19 @@ export async function lockGroupBooking(tx: Tx, id: number): Promise<LockedGroupB
     visitGroupId: b.visitGroupId === null ? null : Number(b.visitGroupId),
     rules: rulesOf(masterCoverRules),
     minCount: b.minCount === null ? null : Number(b.minCount),
+    dealPriceCents: b.dealPriceCents === null ? null : Number(b.dealPriceCents),
   };
+}
+
+/**
+ * TD9（店主 2026-12-11）：按成交价收的预订，主手牌已经最后一起结过（没反结账）——套餐、保底差额都收了，不能再发牌，成交价、保底人数锁住。
+ * 调用方已锁预订一行（结账也先锁它），反结账以后主手牌回到在店，又能发、能改
+ */
+export async function dealSettledOf(tx: Tx, bookingId: number): Promise<boolean> {
+  const [r] = await tx<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM visits x JOIN visit_groups g ON g.master_visit_id = x.id
+    WHERE x.group_booking_id = ${bookingId} AND x.status = 'settled'`;
+  return Number(r!.n) > 0;
 }
 
 /** 这张预订已发了几张（撤销的不算） */
@@ -603,6 +617,9 @@ export async function assertGroupIssuable(tx: Tx, b: LockedGroupBooking, count: 
   if (b.status === 'completed') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」已结束接待，不能再续发；要再发请先在预订里重新打开（或新建一张）`);
   // 1205-07：团队成员可能跨天到店，没结束的团过了预订那天照样能续发；还没到预订那天的不能发
   if (b.businessDate > date) throw unprocessable('GROUP_BOOKING_NOT_TODAY', `团队「${b.teamName}」预订的是 ${b.businessDate}，还没到（今天 ${date}），请先改预订的日期`);
+  if (b.dealPriceCents !== null && (await dealSettledOf(tx, b.id))) {
+    throw conflict('GROUP_DEAL_SETTLED', `团队「${b.teamName}」的套餐已由主手牌最后一起结完（保底差额也收了），这张预订不能再发牌；再来的人按散客或另建一个团。结错了先反结账`);
+  }
   const issued = await issuedCountOf(tx, b.id);
   if (issued + count > b.expectedCount) {
     throw unprocessable(
@@ -843,6 +860,10 @@ export async function updateBooking(deps: Deps, id: number, raw: unknown, ctx: O
     const min = input.minCount !== undefined ? input.minCount : lines && !pkgChanged ? (cur!.minCount === null ? null : Number(cur!.minCount)) : null;
     const extraLines = input.extras ?? extrasOf(cur!.extras);
     checkDealTerms(lines, deal, min, input.expectedCount);
+    const curMin = cur!.minCount === null ? null : Number(cur!.minCount);
+    if ((deal !== curDeal || min !== curMin) && curDeal !== null && (await dealSettledOf(tx, id))) {
+      throw conflict('GROUP_DEAL_SETTLED', '主手牌已经按成交价最后一起结完，成交价、保底人数不能再改；要改先反结账');
+    }
     await tx`
       UPDATE group_bookings SET business_date = ${input.businessDate}, team_name = ${input.teamName}, leader_name = ${input.leaderName},
              leader_phone = ${input.leaderPhone}, expected_count = ${input.expectedCount}, package_id = ${input.packageId}, ticket_type_id = ${input.ticketTypeId},
