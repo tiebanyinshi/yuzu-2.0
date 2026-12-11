@@ -135,7 +135,8 @@ function roomEntryRows(e: PriceCatalogEntry): Cell[][] {
   if (/客房/.test(e.name)) {
     const nights = e.variants.filter((v) => v.unit === '晚').map((v) => `${v.label.replace(/\s*过夜$/, '')} ${y(v.priceCents)}/晚`.trim());
     const hours = e.variants.filter((v) => v.unit !== '晚' && v.minutes !== null).map((v) => `${y(v.priceCents)}/${v.minutes! / 60}小时`);
-    return [[e.name, units, nights.join('\n'), hours.join('\n'), roomsText(e.roomNumbers), '', code(e)]];
+    // 说明（其他备注、按楼层写的房号）写在最后一列，导回来照样认
+    return [[e.name, units, nights.join('\n'), hours.join('\n'), roomsText(e.roomNumbers), e.note, code(e)]];
   }
   const start = e.priceCents !== null && e.durationMinutes !== null ? `${y(e.priceCents)}/${dur(e.durationMinutes)}起开` : y(e.priceCents);
   const rule = [

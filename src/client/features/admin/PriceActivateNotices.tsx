@@ -1,0 +1,95 @@
+// 价目表切换生效以后跟着做的两件事的结果（店主 2026-12-11）：按「娱乐价格」设台位、按「房间价格」的房号写房型与房间。
+// 写在切换生效按钮下面，关掉或下一次操作才消失；什么都不用做的不显示。
+
+import type { ReactNode } from 'react';
+import type { LeisureSyncResult } from '@shared/leisure';
+import { compressRooms, type RoomTypeSyncResult } from '@shared/room-types';
+import { Button, Notice } from '../../components/ui';
+
+function SyncNotice({
+  testId,
+  warn,
+  title,
+  onClose,
+  blocked,
+  children,
+}: {
+  testId: string;
+  warn: boolean;
+  title: string;
+  onClose: () => void;
+  blocked: { name: string; reason: string }[];
+  children?: ReactNode;
+}) {
+  return (
+    <div className="mt-3 space-y-2" data-testid={testId}>
+      <Notice
+        tone={warn ? 'warning' : 'success'}
+        title={title}
+        action={
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            知道了
+          </Button>
+        }
+      >
+        {children}
+        {blocked.length > 0 && (
+          <ul className="mt-1 space-y-0.5">
+            {blocked.map((b) => (
+              <li key={b.name}>
+                {b.name}：{b.reason}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Notice>
+    </div>
+  );
+}
+
+/** 「娱乐价格」自动设台位：建了哪几台、哪几种没建成与原因 */
+export function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClose: () => void }) {
+  const done = r.created.length > 0 || r.types.length > 0;
+  if (!done && !r.blocked.length && !r.skippedAll) return null;
+  if (r.skippedAll) return <SyncNotice testId="price-catalog-leisure" warn title={r.skippedAll} onClose={onClose} blocked={[]} />;
+  return (
+    <SyncNotice
+      testId="price-catalog-leisure"
+      warn={r.blocked.length > 0}
+      title={done ? `休闲娱乐的台位跟着「娱乐价格」设好了${r.created.length ? `：新建 ${r.created.length} 台` : ''}` : '「娱乐价格」里有几种没设成台位'}
+      onClose={onClose}
+      blocked={r.blocked}
+    >
+      {r.types.length > 0 && <p>设成台位、计费跟着价目表：{r.types.join('、')}</p>}
+      {r.created.length > 0 && <p className="num">新建的台位：{r.created.join('、')}（房态「休闲娱乐 → 台位」里开台；楼层、显示名在空间台账「房态房型 → 台位」里改）</p>}
+    </SyncNotice>
+  );
+}
+
+/** 「房间价格」的房号写房型与房间：新建了哪些房型、房间，改归了哪些，哪些房型没写成与原因 */
+export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose: () => void }) {
+  const changed = r.createdTypes.length + r.reactivatedTypes.length + r.createdRooms.length + r.movedRooms.length > 0;
+  if (!changed && !r.blocked.length) return null;
+  const parts = [
+    r.createdTypes.length ? `新建 ${r.createdTypes.length} 个房型` : '',
+    r.reactivatedTypes.length ? `重新启用 ${r.reactivatedTypes.length} 个房型` : '',
+    r.createdRooms.length ? `新建 ${r.createdRooms.length} 间房` : '',
+    r.movedRooms.length ? `${r.movedRooms.length} 间改归房型` : '',
+  ].filter(Boolean);
+  return (
+    <SyncNotice
+      testId="price-catalog-rooms"
+      warn={r.blocked.length > 0}
+      title={changed ? `房型与房间跟着「房间价格」的房号建好了：${parts.join('、')}` : '「房间价格」里有几个房型没按房号建'}
+      onClose={onClose}
+      blocked={r.blocked}
+    >
+      {r.createdTypes.length > 0 && <p>新建的房型：{r.createdTypes.join('、')}</p>}
+      {r.reactivatedTypes.length > 0 && <p>重新启用的房型：{r.reactivatedTypes.join('、')}</p>}
+      {r.createdRooms.length > 0 && <p className="num">新建的房间：{compressRooms(r.createdRooms)}</p>}
+      {r.movedRooms.length > 0 && <p className="num">改归房型（或重新启用）的房间：{compressRooms(r.movedRooms)}</p>}
+      {changed && <p>表里没写的房型、房间不动；楼层、显示名在空间台账「房态房型」里改。</p>}
+      {r.noRooms.length > 0 && <p>备注里没写房号、没建房间的：{r.noRooms.join('、')}</p>}
+    </SyncNotice>
+  );
+}

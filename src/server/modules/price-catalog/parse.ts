@@ -103,12 +103,13 @@ export function windowOf(text: string): [number, number] | null {
   return [ha * 60 + ma, hb * 60 + mb];
 }
 
-/** 房号清单：「S301-S339」「F301-307」「H203-209」「R01-R08」「Q301 Q302」「S328—S336」，去重、保持先后；认到 PRICE_ROOM_NUMBERS_MAX + 1 个就停 */
-export function roomNumbersOf(text: string): string[] {
+/**
+ * 房号清单：「S301-S339」「F301-307」「H203-209」「R01-R08」「Q301 Q302」「S328—S336」，去重、保持先后；认到 PRICE_ROOM_NUMBERS_MAX + 1 个就停。
+ * fromRange：哪些是区间展开出来的（「总数」对不上时，只有区间里尾号 4 的可以不算，SL3）
+ */
+export function roomCodesOf(text: string): { codes: string[]; fromRange: Set<string> } {
   const out = new Set<string>();
-  const add = (n: string) => {
-    out.add(n);
-  };
+  const fromRange = new Set<string>();
   const t = half(text);
   const re = /([A-Za-z]{1,2})(\d{2,4})(?:\s*[-—–~～]\s*([A-Za-z]{1,2})?(\d{2,4}))?/g;
   for (const m of t.matchAll(re)) {
@@ -116,20 +117,55 @@ export function roomNumbersOf(text: string): string[] {
     const prefix = m[1]!.toUpperCase();
     const from = m[2]!;
     if (!m[4]) {
-      add(prefix + from);
+      out.add(prefix + from);
       continue;
     }
     const to = m[4];
     const a = Number(from);
     const b = Number(to.length < from.length ? from.slice(0, from.length - to.length) + to : to);
     if (b < a) {
-      add(prefix + from);
+      out.add(prefix + from);
       continue;
     }
     // 区间照实展开，最多展开到超过上限一个（够调用方报「房号太多」），不把长区间悄悄当成一个房号
-    for (let n = a; n <= b && out.size <= PRICE_ROOM_NUMBERS_MAX; n++) add(prefix + String(n).padStart(from.length, '0'));
+    for (let n = a; n <= b && out.size <= PRICE_ROOM_NUMBERS_MAX; n++) {
+      const code = prefix + String(n).padStart(from.length, '0');
+      if (!out.has(code)) fromRange.add(code);
+      out.add(code);
+    }
   }
-  return [...out].slice(0, PRICE_ROOM_NUMBERS_MAX + 1);
+  return { codes: [...out].slice(0, PRICE_ROOM_NUMBERS_MAX + 1), fromRange };
+}
+
+export const roomNumbersOf = (text: string): string[] => roomCodesOf(text).codes;
+
+/** 「2楼：」「4层：」——备注里按楼层写房号的标签（要有冒号，「3楼餐厅」这种说明不算） */
+const FLOOR_LABEL = /(\d{1,2})\s*(?:楼|层)\s*:/;
+
+/**
+ * 备注里按楼层写的房号（店主 2026-12-11 房间价格模版「2楼：V999、V888 4楼：V777、V666、V555」）：房号 → 第几层。
+ * 切换生效按房号建新房间时，先按这里放楼层（docs/CRM_ROOM_FLOW.md 第 27 节）；没写楼层的房号不在里面
+ */
+export function floorHintsOf(text: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of half(text).split('\n')) {
+    const marks = [...line.matchAll(new RegExp(FLOOR_LABEL.source, 'g'))];
+    marks.forEach((m, i) => {
+      const seg = line.slice(m.index + m[0].length, marks[i + 1]?.index ?? line.length);
+      for (const code of roomNumbersOf(seg)) if (!out.has(code)) out.set(code, Number(m[1]));
+    });
+  }
+  return out;
+}
+
+/** 说明里补上备注中写了楼层的那几行（已经在说明里的不重复）：价目表只存房号，楼层靠说明里的这句带到切换生效 */
+function withFloorLines(note: string, remark: string): string {
+  const lines = remark
+    .split('\n')
+    .filter((l) => FLOOR_LABEL.test(half(l)))
+    .map(oneLine)
+    .filter((l) => !half(note).includes(half(l)));
+  return [...lines, note].filter(Boolean).join('；');
 }
 
 /** 设备号、房间号前面的那几个字（娱乐价格「其他备注」「备注」里写的，店主 2026-12-11 新模版） */
@@ -378,9 +414,21 @@ function hourTiers(text: string): PriceVariant[] {
 function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
   const S: PriceSheet = 'room';
   const roomsAt = (row: number, text: string) => {
-    const list = roomNumbersOf(text);
-    if (list.length > PRICE_ROOM_NUMBERS_MAX) ctx.error(S, row, '备注', `房号太多（超过 ${PRICE_ROOM_NUMBERS_MAX} 个），请核对房号清单`);
-    return list.slice(0, PRICE_ROOM_NUMBERS_MAX);
+    const { codes, fromRange } = roomCodesOf(text);
+    if (codes.length > PRICE_ROOM_NUMBERS_MAX) ctx.error(S, row, '备注', `房号太多（超过 ${PRICE_ROOM_NUMBERS_MAX} 个），请核对房号清单`);
+    return { list: codes.slice(0, PRICE_ROOM_NUMBERS_MAX), fromRange };
+  };
+  /**
+   * SL3（与房型台账导入同一条）：总数与区间展开的房号对不上、去掉区间里尾号 4 的正好对上，按门店不设尾号 4 的房间算，写一条提示；
+   * 明写出来的尾号 4 照算；别的对不上照原样（checkRooms 提醒核对）。切换生效按这里的房号建房间（docs/CRM_ROOM_FLOW.md 第 27 节）
+   */
+  const noFours = (row: number, type: string, units: number | null, rooms: { list: string[]; fromRange: Set<string> }) => {
+    const { list, fromRange } = rooms;
+    if (units === null || list.length === units) return list;
+    const skip = new Set(list.filter((c) => fromRange.has(c) && c.endsWith('4')));
+    if (!skip.size || list.length - skip.size !== units) return list;
+    ctx.warn(S, row, '备注', `${type}：总数 ${units} 间，区间里尾号 4 的 ${[...skip].join('、')} 不算（按门店不设尾号 4 的房间理解；真有这几间请把总数改成 ${list.length}）`);
+    return list.filter((c) => !skip.has(c));
   };
   const head = headerRow(g, ctx, S, ['房型', '总数'], ['房型', '总数', '收费参考', '备注']);
   if (!head) return [];
@@ -428,7 +476,14 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     const base = { ...blank(S, 'room_type', grp.type, r, sort), unitsCount: units !== null && Number.isInteger(units) ? units : null };
 
     if (/轰趴/.test(grp.type)) {
-      // 一行一档：面积、房号、几人位、6 / 12 小时与包天的价
+      // 一行一档：面积、房号、几人位、6 / 12 小时与包天的价；尾号 4 按整个房型的总数算
+      const rowRooms = new Map(grp.rows.map((x) => [x, roomsAt(x, half(at(g, x, cNote)))]));
+      const keep = new Set(
+        noFours(r, grp.type, base.unitsCount, {
+          list: [...new Set([...rowRooms.values()].flatMap((v) => v.list))],
+          fromRange: new Set([...rowRooms.values()].flatMap((v) => [...v.fromRange])),
+        }),
+      );
       const variants: PriceVariant[] = [];
       for (const x of grp.rows) {
         const desc = half(at(g, x, cNote));
@@ -446,18 +501,20 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
         const t12 = tiers.find((t) => t.minutes === 720)?.priceCents;
         if (t6 && t12 && t12 < t6) ctx.warn(S, x, '收费参考', `${area ?? ''}平：12 小时价（${t12 / 100}）比 6 小时价（${t6 / 100}）还低，请门店核对表格`);
         for (const t of tiers) {
-          variants.push({ ...t, label: `${area ? `${area}平 ` : ''}${t.label}`, roomNumbers: roomsAt(x, desc), ...(seats ? { seats: Number(seats) } : {}) });
+          const roomNumbers = rowRooms.get(x)!.list.filter((c) => keep.has(c));
+          variants.push({ ...t, label: `${area ? `${area}平 ` : ''}${t.label}`, roomNumbers, ...(seats ? { seats: Number(seats) } : {}) });
         }
       }
       const prices = variants.map((v) => v.priceCents).filter((v): v is number => v !== null);
+      const rooms = [...new Set(variants.flatMap((v) => v.roomNumbers ?? []))];
       out.push({
         ...single({ ...base, kind: 'party_room' }, minOf(prices)),
         durationMinutes: 360,
-        roomNumbers: [...new Set(variants.flatMap((v) => v.roomNumbers ?? []))],
+        roomNumbers: rooms,
         variants,
-        note: extraNote,
+        note: withFloorLines(extraNote, grp.rows.map((x) => at(g, x, cNote)).join('\n')),
       });
-      checkRooms(ctx, S, r, grp.type, base.unitsCount, [...new Set(variants.flatMap((v) => v.roomNumbers ?? []))]);
+      checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
       continue;
     }
 
@@ -483,16 +540,18 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       }
       if (!variants.length) ctx.error(S, r, '收费参考', '没认出位价（写 688元/位）');
       const perHead = variants.filter((v) => v.unit === '位').map((v) => v.priceCents!);
+      const rooms = noFours(r, grp.type, base.unitsCount, roomsAt(r, note));
       out.push({
         ...single({ ...base, kind: 'dining_room' }, minOf(perHead)),
         unit: '位',
         extraPriceCents: over ? yuanToCents(over[1]!) : null,
         extraMinutes: over ? 60 : null,
-        roomNumbers: roomsAt(r, note),
+        roomNumbers: rooms,
         variants,
-        // 开瓶费、超时费等原样留作备注
-        note: oneLine([rule, /次日[^，。,\n]*退房[^。\n]*/.exec(t)?.[0] ?? '', extraNote].filter(Boolean).join('；')),
+        // 开瓶费、超时费等原样留作备注；备注里按楼层写的房号（「2楼：V999、V888」）也留下，建房间时按它放楼层
+        note: withFloorLines(oneLine([rule, /次日[^，。,\n]*退房[^。\n]*/.exec(t)?.[0] ?? '', extraNote].filter(Boolean).join('；')), note),
       });
+      checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
       continue;
     }
 
@@ -525,8 +584,8 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
         ...hourly.map((h, i) => ({ label: `${night[i]?.label ?? ''} ${h.minutes / 60}小时`.trim(), priceCents: h.cents, minutes: h.minutes, unit: '' })),
       ];
       const nights = night.map((n) => n.cents).filter((v): v is number => v !== null);
-      const rooms = roomsAt(r, note);
-      out.push({ ...single(base, minOf(nights)), unit: '晚', roomNumbers: rooms, variants });
+      const rooms = noFours(r, grp.type, base.unitsCount, roomsAt(r, note));
+      out.push({ ...single(base, minOf(nights)), unit: '晚', roomNumbers: rooms, variants, note: withFloorLines(extraNote, note) });
       checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
       continue;
     }
@@ -553,7 +612,7 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
         /^包天\s*:\s*(\d+(?:\.\d+)?)$/.exec(line);
       if (looksTier && (!tier || yuanToCents(tier[1]!) === null)) ctx.error(S, r, '收费参考', `价格档「${oneLine(line)}」看不懂或金额不对（一行写一档，例如 699/8H）`);
     }
-    const rooms = roomsAt(r, note.split('\n')[0] ?? note);
+    const rooms = noFours(r, grp.type, base.unitsCount, roomsAt(r, note.split('\n')[0] ?? note));
     out.push({
       ...single(base, start?.cents ?? null),
       durationMinutes: start?.minutes ?? null,
@@ -562,7 +621,7 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       capCents: cap,
       roomNumbers: rooms,
       variants: hourTiers(rule.replace(/超时[^\n]*/g, '')),
-      note: oneLine(note.split('\n').slice(1).join('；')),
+      note: withFloorLines(oneLine(note.split('\n').slice(1).join('；')), note),
     });
     checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
   }

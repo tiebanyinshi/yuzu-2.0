@@ -3,6 +3,7 @@
 // 单价、无价格（待定价或免费，空值不存 0、页面不显示「0 元」）；服务费按比例存。时长一律分钟。
 
 import type { LeisureSyncResult } from './leisure';
+import type { RoomTypeSyncResult } from './room-types';
 
 /** 六张表（储值政策本次不录入，只记下那一句） */
 export const PRICE_SHEETS = ['store', 'entertainment', 'room', 'dish', 'massage'] as const;
@@ -223,9 +224,13 @@ export interface PriceCatalogOverview {
   previous: PriceCatalogSetSummary | null;
 }
 
-/** 切换生效的结果：价目表的样子，加上按「娱乐价格」自动设台位的结果（店主 2026-12-11；没有按时长收费的娱乐时什么都不做） */
+/**
+ * 切换生效的结果：价目表的样子，加上按「娱乐价格」自动设台位、按「房间价格」的房号写房型与房间的结果
+ * （店主 2026-12-11；没有按时长收费的娱乐、没写房号的房型时什么都不做）
+ */
 export interface PriceActivateResult extends PriceCatalogOverview {
   leisure: LeisureSyncResult | null;
+  rooms: RoomTypeSyncResult | null;
 }
 
 /** 条数对照（导入预览、数据集都用）：停用的不算 */
