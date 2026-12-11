@@ -1,7 +1,8 @@
 // 商品库浏览器验收（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）：后台「商品库」四个页签走一遍。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。可重复执行：
+//   · 第一条只看不改，各个尺寸都跑（清单、搜编码、归类弹窗点得到、档案抽屉）；会改数据的两条只在门店电脑跑。
 //   · 归类只在「其他收费」这个一级下面来回换（编码不变，换完放回原处）；新建的类目名带时间，不会重名（类目不能删，只留在一次性演示库里）。
-// 拦的缺陷：页面进不去或登记处没接上、清单里没有编码、搜编码搜不到、归类弹窗发不出去或换二级把编码换了、页签地址不对。
+// 拦的缺陷：页面进不去或登记处没接上、清单里没有编码、搜编码搜不到、窄屏上「换类目」按钮被挤出屏幕、归类弹窗发不出去或换二级把编码换了、页签地址不对。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -19,7 +20,7 @@ async function login(page: Page, username: string) {
 const rowOf = (page: Page, name: string) => page.getByTestId('product-table').locator('tbody tr').filter({ hasText: name });
 
 test.describe('商品库', () => {
-  test('清单：系统收费各有一个 QT 编码；按编码搜得到；归类弹窗里换二级编码不变；档案抽屉写着编码与改动记录', async ({ page }) => {
+  test('清单：系统收费各有一个 QT 编码；按编码搜得到；归类弹窗点得开；档案抽屉写着编码', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/admin/products');
     await expect(page.getByRole('heading', { name: '商品库' })).toBeVisible();
@@ -35,7 +36,34 @@ test.describe('商品库', () => {
     await expect(row).toContainText('其他收费 / 系统加收');
     await expect(row).toContainText('系统收费');
 
-    // 换二级：编码不变；再放回去
+    // 归类弹窗：每个尺寸上「换类目」都点得到；这一条不提交
+    await row.getByRole('button', { name: '换类目' }).click();
+    const dialog = page.getByTestId('product-file-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('product-file-category')).toBeVisible();
+    await page.getByRole('button', { name: '取消' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // 档案抽屉：编码
+    await row.getByText('低消补差').click();
+    const sheet = page.getByTestId('product-sheet');
+    await expect(sheet).toBeVisible();
+    await expect(page.getByTestId('product-sheet-code')).toHaveText('QT0001');
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+
+    // 导出是一个下载链接
+    await expect(page.getByTestId('product-export')).toHaveAttribute('href', '/api/admin/product-library/export');
+  });
+
+  test('归类：同一个一级下面换二级，编码不变；换完放回原处；档案抽屉里有这样商品的改动记录', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会改数据的只跑一个尺寸');
+    await login(page, 'linlan');
+    await page.goto('/admin/products');
+    await page.getByTestId('product-search').fill('qt0001');
+    const row = rowOf(page, '低消补差');
+    await expect(row).toContainText('其他收费 / 系统加收');
+
     await row.getByRole('button', { name: '换类目' }).click();
     const dialog = page.getByTestId('product-file-dialog');
     await expect(dialog).toBeVisible();
@@ -50,18 +78,13 @@ test.describe('商品库', () => {
     await expect(dialog).toHaveCount(0);
     await expect(row).toContainText('其他收费 / 系统加收');
 
-    // 档案抽屉：编码、这样商品的改动记录（建档、归类）
+    // 档案抽屉：这样商品的改动记录（建档、归类）
     await row.getByText('低消补差').click();
     const sheet = page.getByTestId('product-sheet');
     await expect(sheet).toBeVisible();
     await expect(page.getByTestId('product-sheet-code')).toHaveText('QT0001');
     await expect(sheet).toContainText('建档');
     await expect(sheet).toContainText('归类');
-    await page.keyboard.press('Escape');
-    await expect(sheet).toHaveCount(0);
-
-    // 导出是一个下载链接
-    await expect(page.getByTestId('product-export')).toHaveAttribute('href', '/api/admin/product-library/export');
   });
 
   test('页签写进地址：类目（十个一级、能加二级）、编码规则、改动记录', async ({ page }, info) => {
