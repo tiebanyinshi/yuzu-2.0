@@ -75,6 +75,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   canteen_employee: { label: '员工食堂名单', tone: 'pine' },
   plan_saved: { label: '保存套餐', tone: 'neutral' },
   item_saved: { label: '保存项目', tone: 'neutral' },
+  item_deleted: { label: '删除项目', tone: 'clay' },
+  item_restored: { label: '恢复项目', tone: 'neutral' },
   export: { label: '导出', tone: 'neutral' },
   opening_imported: { label: '导入期初余额', tone: 'ember' },
   member_history_imported: { label: '导入旧系统流水', tone: 'ember' },

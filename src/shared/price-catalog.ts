@@ -515,7 +515,23 @@ export const PRICE_ITEM_CODE_PREFIX: Record<PriceSheet, string> = { store: 'MD',
 export const priceItemCode = (sheet: PriceSheet, n: number): string => `${PRICE_ITEM_CODE_PREFIX[sheet]}${String(n).padStart(4, '0')}`;
 
 /** 名称重复的键：同一张表、同一个板块 / 餐段、同一个分类里，不分大小写、不管空格 */
-export const priceNameKey = (e: Pick<PriceCatalogEntry, 'sheet' | 'section' | 'category' | 'name'>) => `${e.sheet}|${e.section}|${e.category}|${e.name.replace(/\s+/g, '').toLowerCase()}`;
+/** 名称比对用的写法：去掉所有空格、不分大小写（查重键与新增时的同名提醒共用） */
+export const priceNameNorm = (name: string) => name.replace(/\s+/g, '').toLowerCase();
+export const priceNameKey = (e: Pick<PriceCatalogEntry, 'sheet' | 'section' | 'category' | 'name'>) => `${e.sheet}|${e.section}|${e.category}|${priceNameNorm(e.name)}`;
+
+/**
+ * 新增时的同名提醒（店主 2026-12-11《餐饮后台管理需求汇总》第 2 条，docs/PENDING_DECISIONS.md CY4）：这份价目表里在用的、
+ * 名称相同（去空格、不分大小写）的项目，不管在哪张表、哪个板块 / 分类、编号是什么，服务端回 PRICE_NAME_SAME 并列出来，页面弹框确认后带
+ * confirmSameName 再提交
+ */
+export interface PriceSameNameItem {
+  sheet: PriceSheet;
+  section: string;
+  category: string;
+  code: string;
+  itemCode: string | null;
+  name: string;
+}
 
 /** 切换生效前的条数核对：与表格对不上的写成一句一句 */
 export function countMismatches(counts: PriceCountCheck[]): string[] {

@@ -12,6 +12,8 @@ export const CLIENT_ERROR_CODES = {
   VERSION_CONFLICT: '记录在打开页面以后被别人改过（按版本号核对）',
   // ── 商品库（docs/PRODUCT_LIBRARY.md）：归类弹窗把「会换编码」那一句确认亮出来 ──
   PRODUCT_RECODE_CONFIRM: '归类的商品里有要换到另一个一级类目的（会换成新编码）：要先确认',
+  // ── 全品类价目表新增同名提醒（店主 2026-12-11，docs/PENDING_DECISIONS.md CY4）：弹框列出已有的同名项，确认后再提交 ──
+  PRICE_NAME_SAME: '新增的项目与这份价目表里在用的项目同名（不管哪张表、分类、编号）：要先确认',
   PASSWORD_CHANGE_REQUIRED: '首次登录要先改密码',
   POSITION_REQUIRED: '要先选好岗位',
   POSITION_STALE: '岗位的建议权限刚被别人改过',

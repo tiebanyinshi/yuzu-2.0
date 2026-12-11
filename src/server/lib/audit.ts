@@ -108,6 +108,9 @@ export type AuditAction =
   | 'store_switched'
   | 'plan_saved'
   | 'item_saved'
+  // 消费项目的删除、恢复（店主 2026-12-11，与菜品管理同一个删除标记）
+  | 'item_deleted'
+  | 'item_restored'
   | 'price_list_imported'
   | 'bonus_expired'
   | 'opening_imported'

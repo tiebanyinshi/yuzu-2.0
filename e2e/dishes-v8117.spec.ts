@@ -157,8 +157,19 @@ test.describe('8.1.17 菜品补完', () => {
       const [a, b] = [await dishOf(page, FRUIT_A), await dishOf(page, FRUIT_B)];
       expect(b.sort).not.toBeNull();
       expect(b.sort!).toBeLessThan(a.sort!);
+      // 菜品表这一页按第一次取到的先后排（12-11，CY6）：排序以后照新的先后重排
+      const listed = () => page.locator('[data-testid^="dish-row-"]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-testid')!.replace('dish-row-', '')));
+      await expect.poll(async () => (await listed()).indexOf(FRUIT_B) < (await listed()).indexOf(FRUIT_A)).toBe(true);
 
-      // ⑤ 批量下架、上架
+      // ⑤ 批量下架、上架：12-11 起点顶栏「多选」才出勾选框，批量做完留在多选里（CY5）；
+      //    上下架以后这几道留在原处，不挪到「上架的在前」那一段去（CY6：挪了浏览器跟着滚，页面就跳了，店主 12-11 报的）
+      await expect(page.getByTestId(`dish-select-${FRUIT_A}`)).toBeHidden();
+      await expect(page.getByTestId('dishes-bulk')).toHaveCount(0);
+      await page.getByTestId('dishes-multi').click();
+      await expect(page.getByTestId('dishes-multi')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('dishes-bulk')).toContainText('已选 0 道');
+      await expect(page.getByTestId('dishes-bulk-on')).toBeDisabled();
+      const placed = await listed();
       await page.getByTestId(`dish-select-${FRUIT_A}`).check();
       await page.getByTestId(`dish-select-${FRUIT_B}`).check();
       await expect(page.getByTestId('dishes-bulk')).toContainText('已选 2 道');
@@ -167,11 +178,27 @@ test.describe('8.1.17 菜品补完', () => {
       await expect(page.getByText('已批量下架 2 道')).toBeVisible();
       await expect(row(page, FRUIT_A)).toHaveAttribute('data-active', 'false');
       await expect(row(page, FRUIT_B)).toHaveAttribute('data-active', 'false');
+      expect(await listed()).toEqual(placed);
       await page.getByTestId(`dish-select-${FRUIT_A}`).check();
       await page.getByTestId(`dish-select-${FRUIT_B}`).check();
       await page.getByTestId('dishes-bulk-on').click();
       await expect(page.getByText('已批量上架 2 道')).toBeVisible();
       await expect(row(page, FRUIT_A)).toHaveAttribute('data-active', 'true');
+      expect(await listed()).toEqual(placed);
+      // 全选 = 现在列着的里能维护、没删除的；退出多选，勾选框收起来
+      await page.getByTestId('dishes-bulk-all').click();
+      await expect(page.getByTestId(`dish-select-${FRUIT_A}`)).toBeChecked();
+      await expect(page.getByTestId(`dish-select-${FRUIT_B}`)).toBeChecked();
+      await page.getByTestId('dishes-bulk-clear').click();
+      await expect(page.getByTestId('dishes-bulk')).toHaveCount(0);
+      await expect(page.getByTestId(`dish-select-${FRUIT_A}`)).toBeHidden();
+      // 单个下架、上架也留在原处
+      await page.getByTestId(`dish-toggle-${FRUIT_B}`).click();
+      await expect(row(page, FRUIT_B)).toHaveAttribute('data-active', 'false');
+      expect(await listed()).toEqual(placed);
+      await page.getByTestId(`dish-toggle-${FRUIT_B}`).click();
+      await expect(row(page, FRUIT_B)).toHaveAttribute('data-active', 'true');
+      expect(await listed()).toEqual(placed);
 
       // ⑥ 删除与恢复：删除 = 下架并隐藏；勾「显示已删除」找回来、恢复（还是下架的）
       await page.getByTestId(`dish-edit-${FRUIT_A}`).click();

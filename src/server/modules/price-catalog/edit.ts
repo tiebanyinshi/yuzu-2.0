@@ -27,6 +27,7 @@ import {
   priceCounts,
   priceEntryProblems,
   priceNameKey,
+  priceNameNorm,
   priceSignature,
   withDerivedPrice,
   type PriceActivateResult,
@@ -35,6 +36,8 @@ import {
   type PriceChange,
   type PriceChangeAction,
   type PriceKind,
+  type PriceSameNameItem,
+  type PriceSheet,
 } from '@shared/price-catalog';
 import type { LeisureSyncResult } from '@shared/leisure';
 import type { RoomTypeSyncResult } from '@shared/room-types';
@@ -112,7 +115,14 @@ const EntryFields = z.object({
 const Reason = z.string().trim().max(200, '原因最多 200 个字').default('');
 /** 操作编号：结果不确定原样重提时返回这一项现在的样子、不再写一次（编号记在改动留痕上，迁移 235） */
 const OpKey = z.uuid('缺少操作编号');
-const CreateInput = EntryFields.extend({ sheet: z.enum(PRICE_SHEETS), kind: z.enum(KINDS), reason: Reason, opKey: OpKey });
+const CreateInput = EntryFields.extend({
+  sheet: z.enum(PRICE_SHEETS),
+  kind: z.enum(KINDS),
+  reason: Reason,
+  opKey: OpKey,
+  /** 已经看过同名提醒、仍然新增（CY4）：不带时有同名的回 PRICE_NAME_SAME */
+  confirmSameName: z.boolean().optional(),
+});
 const UpdateInput = EntryFields.extend({ version: z.number().int().positive(), reason: Reason, opKey: OpKey });
 const ActiveInput = z.object({ version: z.number().int().positive(), active: z.boolean(), reason: Reason, opKey: OpKey });
 const ActivateInput = z.object({
@@ -164,6 +174,24 @@ async function lockSet(tx: Tx, setId: number): Promise<LockedSet> {
   if (!s) throw notFound('没有这份价目表');
   if (s.status === 'retired') throw unprocessable('PRICE_SET_RETIRED', '这是换下来的旧版价目表，不能再改；要用它请「整体回滚」，或导入新的');
   return { ...s, id: Number(s.id) };
+}
+
+/**
+ * 新增时的同名提醒（CY4）：同一份价目表里在用的、名称相同的项（任何一张表、板块 / 分类、编号），没确认过就回 PRICE_NAME_SAME
+ * 并列出来。只在新增时提醒（改名、导入不提醒）；严格重复（同表同板块同分类）在这之前已经被 assertUniqueName 拒绝。调用前已锁住这份价目表
+ */
+async function assertSameNameConfirmed(tx: Tx, setId: number, e: PriceCatalogEntry, confirmed: boolean) {
+  if (confirmed) return;
+  const norm = priceNameNorm(e.name);
+  const rows = await tx<{ sheet: PriceSheet; section: string; category: string; code: string; itemCode: string | null; name: string }[]>`
+    SELECT sheet, section, category, code, item_code, name FROM price_catalog_entries
+    WHERE set_id = ${setId} AND active ORDER BY sheet, sort_order, id`;
+  const same: PriceSameNameItem[] = rows
+    .filter((r) => priceNameNorm(r.name) === norm)
+    .map((r) => ({ sheet: r.sheet, section: r.section, category: r.category, code: r.code, itemCode: r.itemCode ?? null, name: r.name }));
+  if (!same.length) return;
+  const where = same.map((r) => [PRICE_SHEET_NAMES[r.sheet], r.section, r.category].filter(Boolean).join(' · ')).join('、');
+  throw conflict('PRICE_NAME_SAME', `这份价目表里已经有同名的「${e.name}」（${where}），确认后才新增`, { sameName: same });
 }
 
 /** 名称重复：同一张表、同一个板块 / 餐段、同一个分类里在用的（不分大小写、不管空格）。调用前已锁住这份价目表 */
@@ -236,6 +264,7 @@ export async function createPriceEntry(deps: Deps, setId: number, raw: unknown, 
     const draft: PriceCatalogEntry = withDerivedPrice({ ...fieldsOf(f), sheet: f.sheet, kind: f.kind, active: true, sourceRow: null, sortOrder: 0 });
     assertValid(draft);
     await assertUniqueName(tx, set.id, draft, null);
+    await assertSameNameConfirmed(tx, set.id, draft, f.confirmSameName === true);
     // 项目编码（2026-12-09 需求 11）：同名的以前有过编码就用回它（这一份里没被别的项用着），否则取新号；页面上不能填
     const [entry] = (await assignItemCodes(tx, [draft], { storeId: currentStoreId(), staffId: ctx.actor.id, source: 'add', used: await usedItemCodes(tx, set.id) })).entries as [PriceCatalogEntry];
     const [last] = await tx<{ next: number }[]>`

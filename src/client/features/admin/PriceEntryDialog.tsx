@@ -23,11 +23,12 @@ import {
   type PriceGender,
   type PriceKind,
   type PriceMode,
+  type PriceSameNameItem,
   type PriceSheet,
   type PriceVenue,
 } from '@shared/price-catalog';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
@@ -217,17 +218,20 @@ export function PriceEntryDialog({
   const [form, setForm] = useState(() => formOf(base));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 服务端说这份价目表里已经有同名的（CY4）：弹框列出来，确认后带 confirmSameName 再提交 */
+  const [sameName, setSameName] = useState<PriceSameNameItem[] | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
   const { entry: next, problems } = entryOf(base, form);
   const creating = !entry;
   const isFee = form.kind === 'service_fee';
-  const save = async () => {
+  const save = async (confirmSameName = false) => {
     setBusy(true);
     setError(null);
     try {
       // 每次保存用新的操作编号：先把编号和原请求记在本机并读回核对，记不下就不发（AGENTS.md「结果待确认」）
+      // 同名确认后再提交也换新编号：前一次已被明确拒绝（PRICE_NAME_SAME），这是新的一笔
       const key = uuid();
-      const body = { ...next, reason: form.reason.trim(), opKey: key };
+      const body = { ...next, reason: form.reason.trim(), opKey: key, ...(creating && confirmSameName ? { confirmSameName: true } : {}) };
       const saved = await sendErpOp<PriceCatalogEntry>({
         key,
         type: 'price_entry',
@@ -236,9 +240,12 @@ export function PriceEntryDialog({
         summary: `${creating ? '新增' : '修改'}「${next.name}」`,
         staffName: session.staff.displayName,
       });
+      setSameName(null);
       onSaved(saved);
     } catch (e) {
+      setSameName(null);
       if (e instanceof UncertainError) onUncertain();
+      else if (e instanceof ApiError && e.code === 'PRICE_NAME_SAME' && Array.isArray(e.details?.sameName)) setSameName(e.details.sameName as PriceSameNameItem[]);
       else setError(errorMessage(e));
     } finally {
       setBusy(false);
@@ -257,7 +264,7 @@ export function PriceEntryDialog({
       onClose={onClose}
       width="max-w-2xl"
       title={creating ? '新增一项' : `修改「${entry.name}」`}
-      description={creating ? '新增的项目排在这张表最后；名称在同一个板块 / 餐段、同一个分类里不能重复。' : '改价留痕：记下经办人、时间与旧价 → 新价。'}
+      description={creating ? '新增的项目排在这张表最后；名称在同一个板块 / 餐段、同一个分类里不能重复；别处已有同名的，会先请你确认。' : '改价留痕：记下经办人、时间与旧价 → 新价。'}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -474,6 +481,34 @@ export function PriceEntryDialog({
         </ul>
       )}
       {error && <Notice tone="error" title={error} className="mt-4" />}
+      <Dialog
+        open={!!sameName}
+        onClose={() => !busy && setSameName(null)}
+        title={`已经有同名的「${next.name}」`}
+        description="名称相同的项目在收银、点单里容易选错。确认是另一样东西（比如不同分类、不同规格）再新增。"
+        width="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setSameName(null)} data-testid="price-entry-same-cancel">
+              不加了
+            </Button>
+            <Button variant="primary" loading={busy} onClick={() => void save(true)} data-testid="price-entry-same-confirm">
+              仍然新增
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-ink-2">这份价目表里在用的同名项目：</p>
+        <ul className="mt-2 space-y-1.5" data-testid="price-entry-same-list">
+          {(sameName ?? []).map((r, i) => (
+            <li key={`${r.sheet}-${r.code}-${i}`} className="rounded-lg border border-line px-3 py-2 text-[13px]">
+              <span className="font-semibold text-ink">{r.name}</span>
+              <span className="ml-2 text-ink-3">{[PRICE_SHEET_NAMES[r.sheet], r.section, r.category].filter(Boolean).join(' · ')}</span>
+              {(r.itemCode || r.code) && <span className="ml-2 font-mono text-[12px] text-ink-3">{r.itemCode || r.code}</span>}
+            </li>
+          ))}
+        </ul>
+      </Dialog>
     </Dialog>
   );
 }
