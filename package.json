@@ -1,6 +1,6 @@
 {
   "name": "yuzu",
-  "version": "8.4.108",
+  "version": "8.4.109",
   "private": true,
   "description": "柚子 yuzu · 汤泉门店经营系统（会员充值、消费、撤销、流水与日结）",
   "type": "module",
@@ -34,6 +34,7 @@
     "verify": "node scripts/verify.mjs",
     "check:reliability": "node scripts/reliability.mjs",
     "scorecard": "node scripts/scorecard.mjs",
+    "evolve:preflight": "node scripts/evolve-preflight.mjs",
     "review:tier": "node scripts/review-tier.mjs",
     "check:migrations": "node scripts/check-migrations.mjs",
     "test:watch": "vitest",
