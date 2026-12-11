@@ -43,6 +43,7 @@ import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { CanvasImageFocus, FocusField } from './focusField';
 import { ImagePlacement, type ImageOps } from './imagePanels';
+import { NodeAlign } from './nodeAlign';
 import {
   canAddNode,
   componentIdOf,
@@ -246,7 +247,7 @@ export function LayersPanel({
           key={n.id}
           className={cn('group flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-1 text-[12.5px]', on ? 'bg-pine-tint text-pine' : 'hover:bg-paper-2')}
           style={{ paddingLeft: 6 + depth * 14 }}
-          onClick={(e) => onSelect(e.shiftKey ? (on ? selection.filter((x) => x !== n.id) : [...selection, n.id]) : [n.id])}
+          onClick={(e) => onSelect(e.shiftKey || e.ctrlKey || e.metaKey ? (on ? selection.filter((x) => x !== n.id) : [...selection, n.id]) : [n.id])}
           data-testid={`studio-layer-${n.id}`}
         >
           <span className="w-4 shrink-0 text-center text-[12px] text-ink-3">
@@ -976,7 +977,8 @@ export function PropsPanel({
           </>
         )}
         <p className="text-[12px] leading-snug text-ink-3">
-          点画布上的一块选中它；按住 Shift 点可以多选。方向键挪 1 像素（Shift 10 像素；在自动排列里是往前、往后排），Delete 删除，⌘/Ctrl+Z 撤销，⌘/Ctrl+D 复制一份。
+          点画布上的一块选中它；按住 Ctrl（Mac 是 ⌘）或 Shift 点可以多选，先选中的是对齐的参考。方向键挪 1 像素（Shift 10 像素；在自动排列里是往前、往后排），Delete 删除，⌘/Ctrl+Z 撤销，⌘/Ctrl+D
+          复制一份。
         </p>
       </div>
     );
@@ -985,7 +987,8 @@ export function PropsPanel({
     return (
       <div className="space-y-3">
         <PanelTitle>选了 {selection.length} 块</PanelTitle>
-        <p className="text-[12px] text-ink-3">可以一起拖动、一起删掉、一起复制。改样式请一块一块选。</p>
+        <p className="text-[12px] text-ink-3">可以一起拖动、一起删掉、一起复制、对齐（先选中的是参考）。改样式请一块一块选。</p>
+        <NodeAlign doc={doc} screen={screen} surface={surface} selection={selection} onChange={onChange} />
         <button type="button" className="tap relative flex h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12.5px] text-clay hover:border-clay" onClick={onDelete}>
           <Trash2 className="size-3.5" /> 删掉这几块
         </button>

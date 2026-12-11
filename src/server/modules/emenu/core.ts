@@ -54,6 +54,7 @@ import {
 } from '@shared/emenu';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_IMAGE_BYTES } from '@shared/requests';
+import { hasCrops, type EmenuCrops } from '@shared/emenu-crops';
 import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { clockIn } from '../../lib/dates';
@@ -351,8 +352,8 @@ export async function emenuMenu(db: Db, deps: Deps, view?: EmenuMenuView, actor?
   const minute = minuteOfDay(now, deps.config.timezone);
   const cats = await db<{ id: number; name: string; nameEn: string; periods: string[]; startMinute: number | null; endMinute: number | null }[]>`
     SELECT id, name, name_en, periods, start_minute, end_minute FROM emenu_categories WHERE active ORDER BY sort_order, id`;
-  const pages = await db<{ id: number; categoryId: number; layout: EmenuLayout; title: string; titleEn: string }[]>`
-    SELECT p.id, p.category_id, p.layout, p.title, p.title_en FROM emenu_pages p JOIN emenu_categories c ON c.id = p.category_id AND c.active
+  const pages = await db<{ id: number; categoryId: number; layout: EmenuLayout; title: string; titleEn: string; crops: EmenuCrops | null }[]>`
+    SELECT p.id, p.category_id, p.layout, p.title, p.title_en, p.crops FROM emenu_pages p JOIN emenu_categories c ON c.id = p.category_id AND c.active
     ORDER BY p.category_id, p.sort_no`;
   const slots = pages.length
     ? await db<{ pageId: number; slotNo: number; dishId: number }[]>`
@@ -403,7 +404,8 @@ export async function emenuMenu(db: Db, deps: Deps, view?: EmenuMenuView, actor?
       const size = mineSlots.reduce((m, s) => Math.max(m, s.slotNo + 1), 0);
       const list: (EmenuDishView | null)[] = Array.from({ length: size }, () => null);
       for (const s of mineSlots) list[s.slotNo] = dishes.get(Number(s.dishId)) ?? null;
-      return { layout: p.layout, title: p.title, titleEn: p.titleEn, dishes: list };
+      // 后台点图片裁过的位置（店主 2026-12-11）：带上，平板照它画；没裁过的页不带
+      return { layout: p.layout, title: p.title, titleEn: p.titleEn, dishes: list, ...(hasCrops(p.crops ?? undefined) ? { crops: p.crops! } : {}) };
     });
     categories.push({ id: Number(c.id), name: c.name, nameEn: c.nameEn, periods, window, open, pages: views });
   }

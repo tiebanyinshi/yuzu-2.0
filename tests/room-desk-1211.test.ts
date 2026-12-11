@@ -76,11 +76,12 @@ const rules = async (patch: Partial<RoomCenterRules>) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomCenterRules;
 };
-/** 记录按营业日前后各一天查：晚上 11 点以后「一小时以后」的提醒落在明天；零点到营业日切换（默认 6 点）之间营业日还是昨天，刚记的落在明天（可靠性清单 R40，#438 的 CI 在北京 23:44 红过） */
+/** 记录按门店时区的自然日查。用例里的时刻在「现在」前后一小时内：深夜 23 点以后会跨过零点，零点到营业日切换（6 点）之间营业日还是昨天，
+ *  只查营业日当天的话这两段时间跑会少几条（合并列车 2026-12-11 23:07 撞上），所以按门店的自然日前后各查一天（每个用例文件是新库，查宽了不会多出别的） */
 const records = async (kind: string, extra: Record<string, string> = {}) => {
-  const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;
-  const day = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  const q = new URLSearchParams({ kind, from: day(-1), to: day(1), ...extra });
+  const day = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.calendarToday as string;
+  const near = (n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const q = new URLSearchParams({ kind, from: near(-1), to: near(1), ...extra });
   const r = await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records/list?${q}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomRecordsResult;

@@ -132,6 +132,7 @@ E2E_BASE_URL=… npx playwright test e2e/resilience.spec.ts --project=门店电�
 E2E_BASE_URL=… npx playwright test e2e/studio.spec.ts --project=门店电脑   # 8.1.1 UI 工作台（docs/HANDOFF_V811.md）：店主建（或重置）设计师 e2esheji，第一次登录改密码 → 改起始页、拖字标、撤销重做、换主题色、发布 → 平板菜单带上这一版、预览码看得到 → 用完照默认版面再发一版、停用 e2esheji（只要 seed-demo 的店主，可重复执行）
 E2E_BASE_URL=… npx playwright test e2e/studio-free-edit.spec.ts --project=门店电脑   # 8.4.x 工作台元素自由编辑（docs/STUDIO_FREE_EDIT.md 第 9 节）：专用分类三页「两菜 · 并排」→ 元素各自选中改字号、元素恢复默认 → 只改这一页 / 应用到同版式的所有页 → 吸附安全边、越界的画布提示与检查、点检查选中 → 两档联动 → 图片裁切焦点 → 顶栏一键等距（会写工作台草稿、用完放回默认，专用分类用完停用，可重复执行）
 E2E_BASE_URL=… npx playwright test e2e/studio-images.spec.ts --project=门店电脑   # 8.4.x 工作台导入图片、英文页面不留中文（docs/STUDIO_IMAGES.md 第 5 节）：工作台菜单页（合成的菜单）导入一张 PNG → 只在这一页、垫在菜下面、铺满整页 → 换一页看不到 → 右边改成盖在上面、每一页都有 → 草稿里没有 page；平板（预览码、合成菜单，只读）嵌在第 1 页的图跟着翻走，切到英文分类、详情、已点抽屉里没有汉字、版权行是英文，切回中文照旧（会写工作台草稿、用完放回默认，可重复执行）
+E2E_BASE_URL=… npx playwright test e2e/emenu-studio-edit.spec.ts --project=门店电脑   # 8.4.x 工作台多选按参考对齐、删除撤回、返回上一版；后台删菜、页面预览、点图裁切（docs/EMENU_STUDIO_1211.md 第 7 节）
 E2E_BASE_URL=… npx playwright test e2e/v8022.spec.ts --project=门店电脑   # 8.0.22（docs/HANDOFF_V8022.md）：后台新建一家店（用完停用）、左侧导航换店、库存「调拨」页签；AI 辅助的昨日小结、问数、合同条款提示、后台开关（应用带 INTEGRATIONS_MOCK=true 时问一次；没带时核对「还没配置」）
 E2E_BASE_URL=… npx playwright test e2e/v8020.spec.ts --project=门店电脑   # 8.0.20（docs/ERP_V8020.md）：用料与扣料、成本、自动补货、布草洗涤、房型会员价；物料、项目、品类都是现造的，可重复执行
 E2E_BASE_URL=… npx playwright test e2e/store-entries.spec.ts --project=门店电脑   # 门店的日常入口（8.0.19，docs/IA_V8017.md 第 3.4 节）：会员工作台的「发券」「停车登记」、会员详情的「微信小程序」一行（解绑的接口在用例里是拦下来模拟的）、头像菜单的「本机终端」

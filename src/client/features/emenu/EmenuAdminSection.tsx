@@ -9,10 +9,10 @@
 // 价格、沽清、上下架不在这里维护：价格读价目表，沽清在厨房出品屏，价目项目停用、没挂出品档口的菜平板上自动标「已下架」。
 // 各页整批保存、带版本号：别人先改过会被拒绝（EMENU_CHANGED），重新载入再排。
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Download, ExternalLink, ImagePlus, Languages, Pencil, Plus, Search, Trash2, Upload, Wand2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, ExternalLink, Eye, ImagePlus, Languages, Pencil, Plus, Search, Trash2, Upload, Wand2, X } from 'lucide-react';
 import {
   DEFAULT_EMENU_RULES,
   dishMissingEnglish,
@@ -42,9 +42,7 @@ import {
   sortPeriods,
   type EmenuAdmin,
   type EmenuCategoryAdmin,
-  type EmenuCategoryView,
   type EmenuDishAdmin,
-  type EmenuDishView,
   type EmenuEnglishGap,
   type EmenuEnglishParsed,
   type EmenuEnglishResult,
@@ -65,14 +63,12 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
-import { useBrandFont } from './brandFont';
 import { BrandFontNotice } from './BrandFontNotice';
-import { Header } from './header';
-import { LangProvider } from './i18n';
-import { pageKeyOf } from '@shared/studio';
-import { PageCanvas } from './pages';
-import { EmenuTemplatesProvider } from './templates';
-import { BigProvider } from './stage';
+import { cropsWithoutDish, hasCrops, type EmenuCrop } from '@shared/emenu-crops';
+import { PagePreview, PreviewLang } from './adminPreview';
+import { PageCropPanel, startCrop } from './pageCrop';
+import { PagePreviewDialog } from './pagePreviewDialog';
+import { DishDeleteDialog } from './dishDelete';
 import './emenu.css';
 import { SubPane, useGoSubTab } from '../../components/SubNav';
 
@@ -323,83 +319,6 @@ function Checklist({ data, onDishes }: { data: EmenuAdmin; onDishes: () => void 
 
 // ───────────────────────── 预览 ─────────────────────────
 
-const noop = () => {};
-
-/** 后台里的菜品 → 平板上的样子（预览用：价格、图片都是现在的；停用的、点不了的照平板上的样子标出来） */
-function previewDish(d: EmenuDishAdmin): EmenuDishView {
-  return {
-    id: d.id,
-    name: d.name,
-    nameEn: d.nameEn,
-    tagline: d.tagline,
-    description: d.description,
-    attrs: d.attrs,
-    unit: d.unit,
-    taglineEn: d.taglineEn,
-    descriptionEn: d.descriptionEn,
-    attrsEn: d.attrsEn,
-    unitEn: d.unitEn,
-    imageUrl: emenuImageUrl(d.imageId),
-    detailUrl: emenuImageUrl(d.detailImageId),
-    specs: d.specs.map((s) => ({ itemId: s.itemId, label: s.label, labelEn: s.labelEn, price: s.price, state: d.active && s.orderable ? 'ok' : 'off', remaining: null })),
-  };
-}
-
-/** 版面预览用哪种语言看（「分类与版面」上面的开关） */
-const PreviewLang = createContext<EmenuLang>('zh');
-
-/** 照平板的样子画一页（整页 1024×768 等比缩小；不能点） */
-function PagePreview({ page, category, data, scale }: { page: EmenuPageAdmin; category: EmenuCategoryAdmin; data: EmenuAdmin; scale: number }) {
-  const lang = useContext(PreviewLang);
-  const dishOf = new Map(data.dishes.map((d) => [d.id, d]));
-  const info = EMENU_LAYOUT_INFO[page.layout];
-  const dishes = Array.from({ length: info.slots }, (_, i) => {
-    const d = page.dishIds[i] != null ? dishOf.get(page.dishIds[i]!) : undefined;
-    return d ? previewDish(d) : null;
-  });
-  const brandEn = useBrandFont();
-  const tabs: EmenuCategoryView[] = data.categories
-    .filter((c) => c.active || c.id === category.id)
-    .map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn, periods: c.periods, window: c.window, open: true, pages: [] }));
-  return (
-    <div
-      className="emenu shrink-0 overflow-hidden rounded-md border border-line"
-      style={{ position: 'relative', width: 1024 * scale, height: 768 * scale, background: 'var(--em-bg)' }}
-      aria-hidden
-      data-brand-en={brandEn ? '' : undefined}
-      data-testid="emenu-admin-preview"
-    >
-      <div style={{ position: 'absolute', left: 0, top: 0, width: 1024, height: 768, transform: `scale(${scale})`, transformOrigin: '0 0', pointerEvents: 'none' }}>
-        {/* 预览跟着设置里「字与按钮的大小」：平板上放大，这里也放大 */}
-        <BigProvider value={data.rules.textSize !== 'design'}>
-          <LangProvider value={lang}>
-            {/* 卡片模板（8.1.2）：照现在发布的版面里改过的位置画 */}
-            <EmenuTemplatesProvider templates={data.templates} dishStates={data.dishStates} pages={data.pages}>
-              <PageCanvas
-                page={{ layout: page.layout, title: page.title, titleEn: page.titleEn, dishes }}
-                ctx={{ categoryName: category.name, categoryNameEn: category.nameEn, open: true, preview: true, pageKey: pageKeyOf(category.id, category.pages.indexOf(page)) }}
-              />
-            </EmenuTemplatesProvider>
-            <Header
-              categories={tabs}
-              activeId={category.id}
-              onCategory={noop}
-              tagCode="A8060"
-              count={0}
-              bump={0}
-              pending={false}
-              onSearch={noop}
-              onOrder={noop}
-              onTag={noop}
-              onLang={data.rules.langSwitch ? noop : undefined}
-            />
-          </LangProvider>
-        </BigProvider>
-      </div>
-    </div>
-  );
-}
-
 // ───────────────────────── 分类与版面 ─────────────────────────
 
 interface PagesDraft {
@@ -408,7 +327,9 @@ interface PagesDraft {
   pages: EmenuPageAdmin[];
 }
 
-const samePages = (a: EmenuPageAdmin[], b: EmenuPageAdmin[]) => JSON.stringify(a) === JSON.stringify(b);
+/** 裁切：空的与没有一样，位置按名字排（库里存的 jsonb 会换顺序） */
+const pageKey = ({ crops, ...p }: EmenuPageAdmin) => (hasCrops(crops) ? { ...p, crops: Object.fromEntries(Object.entries(crops).sort(([x], [y]) => (x < y ? -1 : 1))) } : p);
+const samePages = (a: EmenuPageAdmin[], b: EmenuPageAdmin[]) => JSON.stringify(a.map(pageKey)) === JSON.stringify(b.map(pageKey));
 
 /** 这一页有什么不对（与门店系统保存时核对的一样，先在页面上说） */
 function pageProblem(p: EmenuPageAdmin): string | null {
@@ -426,6 +347,8 @@ function PagesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewLang, setPreviewLang] = useState<EmenuLang>('zh');
+  // 「预览」打开的是第几页（店主 2026-12-11）；null 为没打开
+  const [previewAt, setPreviewAt] = useState<number | null>(null);
 
   // 「英文还缺」里点了去补（8.1.6）：分类名打开这个分类的弹窗；页的小标题选中这个分类、光标放到那一页的英文小标题
   useEnFocus(['category', 'pageTitle'], (g) => {
@@ -453,21 +376,44 @@ function PagesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const problems = pages.map(pageProblem);
   const stale = !!draft && !!cat && draft.id === cat.id && draft.version !== cat.version;
 
-  const save = async () => {
-    if (!cat || !draft) return;
+  // body：要存的页（点图片裁切的「保存」带上刚裁的那一页，与手上别的改动一起存）；成功返回 true
+  const save = async (body: EmenuPageAdmin[] = pages): Promise<boolean> => {
+    if (!cat || !draft) return false;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.put<EmenuAdmin>(`/api/admin/emenu/categories/${cat.id}/pages`, { version: draft.version, pages });
+      const next = await api.put<EmenuAdmin>(`/api/admin/emenu/categories/${cat.id}/pages`, { version: draft.version, pages: body });
       const saved = next.categories.find((c) => c.id === cat.id);
       apply(next);
       if (saved) setDraft({ id: saved.id, version: saved.version, pages: saved.pages });
       toast({ tone: 'success', title: `「${cat.name}」的版面已保存`, body: '平板上 15 秒内跟上。' });
+      return true;
     } catch (e) {
       setError(errorMessage(e));
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * 点图片裁切的「保存」（店主 2026-12-11）：裁切写进这一页，马上保存这个分类（手上别的改动一起存）。
+   * 别的页有问题存不了：裁切留在手上、右边回到原来的样子，改好以后点「保存版面」。crop 为 null 是去掉这一页单独的裁切
+   */
+  const saveCrop = async (i: number, slot: string, crop: EmenuCrop | null): Promise<boolean> => {
+    const next = pages.map((p, k) => {
+      if (k !== i) return p;
+      const crops = { ...p.crops };
+      if (crop) crops[slot] = crop;
+      else delete crops[slot];
+      return { ...p, crops };
+    });
+    setPages(next);
+    if (next.map(pageProblem).some(Boolean)) {
+      setError('裁切已经放进这一页，但别的页还有问题：改好以后点「保存版面」。');
+      return true;
+    }
+    return save(next);
   };
 
   return (
@@ -558,7 +504,7 @@ function PagesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
                   放弃改动
                 </Button>
               )}
-              <Button variant="primary" loading={busy} disabled={!dirty || problems.some(Boolean)} onClick={save} data-testid="emenu-admin-pages-save">
+              <Button variant="primary" loading={busy} disabled={!dirty || problems.some(Boolean)} onClick={() => void save()} data-testid="emenu-admin-pages-save">
                 保存版面
               </Button>
             </div>
@@ -587,14 +533,27 @@ function PagesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
                     setPages(next);
                   }}
                   onRemove={() => setPages(pages.filter((_, k) => k !== i))}
+                  onPreview={() => setPreviewAt(i)}
+                  onSaveCrop={(slot, crop) => saveCrop(i, slot, crop)}
+                  dirty={dirty}
                 />
               ))}
             </PreviewLang.Provider>
+            <PagePreviewDialog
+              open={previewAt !== null}
+              onClose={() => setPreviewAt(null)}
+              data={data}
+              category={cat}
+              pages={pages}
+              start={previewAt ?? 0}
+              lang={data.rules.langSwitch ? previewLang : 'zh'}
+              dirty={dirty}
+            />
             <Button
               variant="secondary"
               icon={<Plus className="size-4" />}
               disabled={pages.length >= EMENU_MAX_PAGES}
-              onClick={() => setPages([...pages, { layout: pages.length === 0 ? 'cover' : 'duo_row', title: '', titleEn: '', dishIds: [] }])}
+              onClick={() => setPages([...pages, { layout: pages.length === 0 ? 'cover' : 'duo_row', title: '', titleEn: '', dishIds: [], crops: {} }])}
               data-testid="emenu-admin-page-add"
             >
               加一页
@@ -631,6 +590,9 @@ function PageCard({
   onChange,
   onMove,
   onRemove,
+  onPreview,
+  onSaveCrop,
+  dirty,
 }: {
   index: number;
   count: number;
@@ -641,6 +603,10 @@ function PageCard({
   onChange: (patch: Partial<EmenuPageAdmin>) => void;
   onMove: (delta: -1 | 1) => void;
   onRemove: () => void;
+  onPreview: () => void;
+  onSaveCrop: (slot: string, crop: EmenuCrop | null) => Promise<boolean>;
+  /** 这个分类有没保存的改动 */
+  dirty: boolean;
 }) {
   const info = EMENU_LAYOUT_INFO[page.layout];
   const slots = Array.from({ length: info.slots }, (_, i) => page.dishIds[i] ?? null);
@@ -648,8 +614,20 @@ function PageCard({
     const next = [...slots];
     next[i] = dishId;
     while (next.length && next.at(-1) === null) next.pop();
-    onChange({ dishIds: next });
+    // 换了这个位置的菜：原来那道菜的图片的裁切不要了（店主 2026-12-11）
+    onChange({ dishIds: next, crops: cropsWithoutDish(page.layout, page.crops, i) });
   };
+  // 点图片裁切（店主 2026-12-11）：正在裁哪个位置、裁成什么样（还没保存；预览跟着变）
+  const [crop, setCrop] = useState<{ slot: string; value: EmenuCrop } | null>(null);
+  const setCropValue = useCallback((value: EmenuCrop) => setCrop((c) => (c ? { ...c, value } : c)), []);
+  // 换了版面或这一页挪走了：不再裁
+  const cropFor = useRef(page.layout);
+  if (cropFor.current !== page.layout) {
+    cropFor.current = page.layout;
+    if (crop) setCrop(null);
+  }
+  const shown = crop ? { ...page, crops: { ...page.crops, [crop.slot]: crop.value } } : page;
+  const pageNo = index;
   const usable = data.dishes.filter((d) => d.active);
   const dishOf = new Map(data.dishes.map((d) => [d.id, d]));
   return (
@@ -666,7 +644,8 @@ function PageCard({
             const n = EMENU_LAYOUT_INFO[layout].slots;
             const kept = page.dishIds.slice(0, n);
             while (kept.length && kept.at(-1) === null) kept.pop();
-            onChange({ layout, dishIds: kept, ...(EMENU_LAYOUT_INFO[layout].titled ? {} : { title: '', titleEn: '' }) });
+            // 换了版面：图片位置不一样了，这一页的裁切都不要了
+            onChange({ layout, dishIds: kept, crops: {}, ...(EMENU_LAYOUT_INFO[layout].titled ? {} : { title: '', titleEn: '' }) });
           }}
           data-testid={`emenu-admin-page-layout-${index}`}
         >
@@ -680,47 +659,85 @@ function PageCard({
         <div className="flex gap-1">
           <Button size="sm" variant="ghost" icon={<ArrowUp className="size-3.5" />} disabled={index === 0} onClick={() => onMove(-1)} aria-label={`第 ${index + 1} 页往前挪`} />
           <Button size="sm" variant="ghost" icon={<ArrowDown className="size-3.5" />} disabled={index === count - 1} onClick={() => onMove(1)} aria-label={`第 ${index + 1} 页往后挪`} />
+          <Button size="sm" variant="ghost" icon={<Eye className="size-3.5" />} onClick={onPreview} title="照平板点餐页的样子看这一页，能放大缩小" data-testid={`emenu-admin-page-preview-${index}`}>
+            预览
+          </Button>
           <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={onRemove} aria-label={`删掉第 ${index + 1} 页`} data-testid={`emenu-admin-page-remove-${index}`} />
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-4">
-        <PagePreview page={page} category={category} data={data} scale={0.4} />
-        <div className="min-w-[240px] flex-1 space-y-2.5">
-          {info.titled && (
-            <div className="grid grid-cols-2 gap-2">
-              <Field label="竖排小标题" hint="最多 8 个字，如「精品推荐」">
-                <Input value={page.title} maxLength={8} onChange={(e) => onChange({ title: e.target.value })} data-testid={`emenu-admin-page-title-${index}`} />
-              </Field>
-              <Field label="小标题的英文" hint="如 BEST SELLERS">
-                <Input value={page.titleEn} maxLength={24} onChange={(e) => onChange({ titleEn: e.target.value })} data-testid={`emenu-admin-page-title-en-${index}`} />
-              </Field>
-            </div>
-          )}
-          {slots.map((dishId, i) => {
-            const picked = dishId !== null ? dishOf.get(dishId) : undefined;
-            return (
-              <div key={i} className="flex items-center gap-2">
-                <span className="w-[52px] shrink-0 text-[12.5px] font-semibold text-ink-3">位置 {i + 1}</span>
-                <Select aria-label={`第 ${index + 1} 页位置 ${i + 1}`} value={dishId ?? ''} onChange={(e) => setSlot(i, Number(e.target.value) || null)} data-testid={`emenu-admin-slot-${index}-${i}`}>
-                  <option value="">（空着）</option>
-                  {picked && !picked.active && <option value={picked.id}>{picked.name}（已停用）</option>}
-                  {usable.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                      {d.specs.length ? ` · ${d.specs.map((s) => formatYuan(s.price)).join(' / ')}` : ''}
-                      {d.specs.some((s) => s.orderable) ? '' : '（现在点不了）'}
-                    </option>
-                  ))}
-                </Select>
+        <PagePreview
+          page={shown}
+          pageNo={pageNo}
+          category={category}
+          data={data}
+          scale={0.4}
+          index={index}
+          activeSlot={crop?.slot ?? null}
+          onPhoto={(slot) => setCrop({ slot, value: startCrop(page, pageNo, category, data, slot) })}
+        />
+        {crop ? (
+          <PageCropPanel
+            index={index}
+            page={page}
+            pageNo={pageNo}
+            category={category}
+            data={data}
+            slot={crop.slot}
+            value={crop.value}
+            onChange={setCropValue}
+            onCancel={() => setCrop(null)}
+            onSave={async (value) => {
+              const ok = await onSaveCrop(crop.slot, value);
+              if (ok) setCrop(null);
+              return ok;
+            }}
+            othersDirty={dirty}
+          />
+        ) : (
+          <div className="min-w-[240px] flex-1 space-y-2.5">
+            {info.titled && (
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="竖排小标题" hint="最多 8 个字，如「精品推荐」">
+                  <Input value={page.title} maxLength={8} onChange={(e) => onChange({ title: e.target.value })} data-testid={`emenu-admin-page-title-${index}`} />
+                </Field>
+                <Field label="小标题的英文" hint="如 BEST SELLERS">
+                  <Input value={page.titleEn} maxLength={24} onChange={(e) => onChange({ titleEn: e.target.value })} data-testid={`emenu-admin-page-title-en-${index}`} />
+                </Field>
               </div>
-            );
-          })}
-          {problem && (
-            <p className="text-[12.5px] font-semibold text-clay" data-testid={`emenu-admin-page-problem-${index}`}>
-              {problem}
-            </p>
-          )}
-        </div>
+            )}
+            {slots.map((dishId, i) => {
+              const picked = dishId !== null ? dishOf.get(dishId) : undefined;
+              return (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="w-[52px] shrink-0 text-[12.5px] font-semibold text-ink-3">位置 {i + 1}</span>
+                  <Select
+                    aria-label={`第 ${index + 1} 页位置 ${i + 1}`}
+                    value={dishId ?? ''}
+                    onChange={(e) => setSlot(i, Number(e.target.value) || null)}
+                    data-testid={`emenu-admin-slot-${index}-${i}`}
+                  >
+                    <option value="">（空着）</option>
+                    {picked && !picked.active && <option value={picked.id}>{picked.name}（已停用）</option>}
+                    {usable.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                        {d.specs.length ? ` · ${d.specs.map((s) => formatYuan(s.price)).join(' / ')}` : ''}
+                        {d.specs.some((s) => s.orderable) ? '' : '（现在点不了）'}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              );
+            })}
+            {problem && (
+              <p className="text-[12.5px] font-semibold text-clay" data-testid={`emenu-admin-page-problem-${index}`}>
+                {problem}
+              </p>
+            )}
+            <p className="text-[12px] text-ink-3">点左边预览里的图片可以裁切（拖动、放大、定焦点）。</p>
+          </div>
+        )}
       </div>
     </Card>
   );
@@ -932,6 +949,8 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const [filter, setFilter] = useState<DishFilter>('all');
   const [drafting, setDrafting] = useState(false);
   const [replacing, setReplacing] = useState(false);
+  // 删菜（店主 2026-12-11）：要删的那道
+  const [removing, setRemoving] = useState<EmenuDishAdmin | null>(null);
   // 「英文还缺」里点了去补（8.1.6）：打开这道菜，光标放到英文名或英文介绍
   useEnFocus(['dishName', 'dishIntro'], (g) => {
     const d = data.dishes.find((x) => x.id === g.dishId);
@@ -1050,45 +1069,54 @@ function DishesTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           const url = emenuImageUrl(d.imageId);
           const orderable = d.specs.some((s) => s.orderable);
           return (
-            <button
-              key={d.id}
-              type="button"
-              className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-paper-2/60"
-              onClick={() => setEditing(d)}
-              data-testid={`emenu-admin-dish-${d.name}`}
-            >
-              <span className="flex h-[54px] w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-md border border-line bg-paper-2 text-[12px] text-ink-4">
-                {url ? <img src={url} alt="" loading="lazy" className="size-full object-cover" /> : '无图'}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-1.5 text-[14.5px] font-bold">
-                  {d.name}
-                  {d.tagline && <span className="text-[12.5px] font-semibold text-ink-3">{d.tagline}</span>}
-                  {!d.active && <Badge tone="clay">已停用</Badge>}
-                  {d.active && !orderable && <Badge tone="ember">现在点不了</Badge>}
-                  {d.active && d.usedIn.length === 0 && <Badge tone="yuzu">还没排进菜单</Badge>}
-                  {data.rules.langSwitch && missingEn(d) && <Badge tone="lake">缺英文</Badge>}
+            <div key={d.id} className="flex items-center gap-2 py-3 pr-3 pl-4 hover:bg-paper-2/60">
+              <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setEditing(d)} data-testid={`emenu-admin-dish-${d.name}`}>
+                <span className="flex h-[54px] w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-md border border-line bg-paper-2 text-[12px] text-ink-4">
+                  {url ? <img src={url} alt="" loading="lazy" className="size-full object-cover" /> : '无图'}
                 </span>
-                <span className="block truncate text-[12.5px] text-ink-3">
-                  {d.nameEn || '（没有英文名）'}
-                  {d.usedIn.length > 0 && ` · 在：${d.usedIn.join('、')}`}
-                </span>
-              </span>
-              <span className="num shrink-0 text-right text-[13.5px] font-semibold text-ink-2">
-                {d.specs.map((s) => (
-                  <span key={s.itemId} className={cn('block', !s.orderable && 'text-ink-4 line-through')}>
-                    {s.label ? `${s.label} ` : ''}
-                    {formatYuan(s.price)}
-                    <span className="text-[12px] font-normal text-ink-3">/{d.unit}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5 text-[14.5px] font-bold">
+                    {d.name}
+                    {d.tagline && <span className="text-[12.5px] font-semibold text-ink-3">{d.tagline}</span>}
+                    {!d.active && <Badge tone="clay">已停用</Badge>}
+                    {d.active && !orderable && <Badge tone="ember">现在点不了</Badge>}
+                    {d.active && d.usedIn.length === 0 && <Badge tone="yuzu">还没排进菜单</Badge>}
+                    {data.rules.langSwitch && missingEn(d) && <Badge tone="lake">缺英文</Badge>}
                   </span>
-                ))}
-              </span>
-            </button>
+                  <span className="block truncate text-[12.5px] text-ink-3">
+                    {d.nameEn || '（没有英文名）'}
+                    {d.usedIn.length > 0 && ` · 在：${d.usedIn.join('、')}`}
+                  </span>
+                </span>
+                <span className="num shrink-0 text-right text-[13.5px] font-semibold text-ink-2">
+                  {d.specs.map((s) => (
+                    <span key={s.itemId} className={cn('block', !s.orderable && 'text-ink-4 line-through')}>
+                      {s.label ? `${s.label} ` : ''}
+                      {formatYuan(s.price)}
+                      <span className="text-[12px] font-normal text-ink-3">/{d.unit}</span>
+                    </span>
+                  ))}
+                </span>
+              </button>
+              {/* 价格后面的「删除」（店主 2026-12-11）；只是不想让客人点到，用菜品弹窗里的「停用」 */}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="shrink-0 text-ink-3 hover:text-clay"
+                icon={<Trash2 className="size-3.5" />}
+                onClick={() => setRemoving(d)}
+                aria-label={`删除菜品 ${d.name}`}
+                data-testid={`emenu-admin-dish-delete-${d.name}`}
+              >
+                删除
+              </Button>
+            </div>
           );
         })}
       </Card>
 
       <DishDialog target={editing} data={data} onClose={() => setEditing(null)} apply={apply} />
+      <DishDeleteDialog target={removing} data={data} onClose={() => setRemoving(null)} apply={apply} />
       <EnglishSheetDialog open={sheet} data={data} onClose={() => setSheet(false)} apply={apply} />
 
       <Dialog

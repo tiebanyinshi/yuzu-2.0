@@ -175,6 +175,13 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R28', 'e2e/frontline-frontdesk.spec.ts', "    await page.keyboard.press('Enter');", false],
     ['R28', 'e2e/card-reader.ts', '    await page.keyboard.type(uid, { delay: 8 });', false],
     ['R27', 'e2e/dining.spec.ts', '    await page.waitForTimeout(500);', true],
+    // 按「今天」查：取营业日、拿 today 当起止的才算；只用来显示的 today 不算，src 里的不算
+    ['R40', 'tests/room-desk.test.ts', "  const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;", true],
+    ['R40', 'tests/dining-ledger.test.ts', "    const r = await api(ctx.app, ctx.owner, 'GET', `/api/dining/ledger?from=${today}&to=${today}`);", true],
+    ['R40', 'tests/room-desk.test.ts', '  const q = new URLSearchParams({ kind, from: today, to: today });', true],
+    ['R40', 'e2e/room-center.spec.ts', "  await page.goto('/api/business-day');", true],
+    ['R40', 'tests/room-desk.test.ts', '  expect(row.day).toBe(today);', false],
+    ['R40', 'src/server/auth/routes.ts', "  app.get('/api/business-day', { preHandler: sessionOnly }, async () => {", false],
     // 还没定的经营规则：不认「结果待确认」
     ['R32', 'src/shared/tunables.ts', '  // 待店主确认：超时费按 30 分钟一档', true],
     ['R32', 'src/client/lib/api.ts', '  /** 本机的待确认记录可以删，表单留着 */', false],
