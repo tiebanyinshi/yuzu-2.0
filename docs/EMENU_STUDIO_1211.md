@@ -84,4 +84,4 @@
 7. 点预览里的一张图，右边换成裁切：拖动、滚轮、焦点九宫格都动；「保存」以后右边回到原来的样子，平板上这一页的这张图照裁的画，别的页不变；「取消」不改。
 8. 迁移：在演示库上跑 `672`、`673`，`npm run check:migrations` 不报风险；回滚两份能执行。
 
-用例：`tests/emenu-studio-1211.test.ts`（对齐、上一版、裁切的纯函数）；服务端删菜与裁切的存取在 `tests/emenu.test.ts`。
+用例：`tests/emenu-studio-1211.test.ts`（对齐、上一版、裁切的纯函数）；服务端删菜与裁切的存取在 `tests/emenu.test.ts`；浏览器验收 `e2e/emenu-studio-1211.spec.ts`（验收 1、3、4、5、6、7，门店电脑）。
