@@ -187,28 +187,34 @@ function fixture() {
   return { seed, work, run, commit };
 }
 
-const offlineFree = (r: { checks: { key: string; status: string }[] }, key: string) => r.checks.find((c) => c.key === key);
+interface Check {
+  key: string;
+  status: string;
+  detail: string;
+}
+/** 结果里某一项（没有这一项返回 undefined） */
+const item = (r: { checks: Check[] }, key: string): Check | undefined => r.checks.find((c) => c.key === key);
 
 describe('代码新鲜、规则新鲜（真的 git）', () => {
   it('最新的分支 ✓；main 又往前走了，fetch 以后报「本机记录过期」、代码新鲜与规则新鲜都 ✗', () => {
     const { seed, work, commit } = fixture();
     const deps = { ...p.defaultDeps(work), gh: () => ({}), ghAll: () => [] };
     const fresh = p.runPreflight({ mode: 'sense', beforePush: true }, deps);
-    expect(offlineFree(fresh, 'code')).toMatchObject({ status: 'ok' });
-    expect(offlineFree(fresh, 'rules')).toMatchObject({ status: 'warn' }); // EVOLUTION.md 与 skill 在这个仓里没有
+    expect(item(fresh, 'code')).toMatchObject({ status: 'ok' });
+    expect(item(fresh, 'rules')).toMatchObject({ status: 'warn' }); // EVOLUTION.md 与 skill 在这个仓里没有
     expect(fresh.exitCode).toBe(0);
 
     commit(seed, { 'guide/RULE.md': '规则 2\n' }, '改规则');
     execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
     const stale = p.runPreflight({ mode: 'sense', beforePush: true }, deps);
     expect(stale.mainBefore).not.toBe(stale.mainAfter);
-    const code = offlineFree(stale, 'code') as { status: string; detail: string };
-    expect(code.status).toBe('fail');
-    expect(code.detail).toMatch(/本机记录过期/);
-    expect(code.detail).toMatch(/git switch -C claude\/x origin\/main/);
-    const rules = offlineFree(stale, 'rules') as { status: string; detail: string };
-    expect(rules.status).toBe('fail');
-    expect(rules.detail).toMatch(/guide\/RULE\.md/);
+    const code = item(stale, 'code');
+    expect(code?.status).toBe('fail');
+    expect(code?.detail).toMatch(/本机记录过期/);
+    expect(code?.detail).toMatch(/git switch -C claude\/x origin\/main/);
+    const rules = item(stale, 'rules');
+    expect(rules?.status).toBe('fail');
+    expect(rules?.detail).toMatch(/guide\/RULE\.md/);
     expect(stale.exitCode).toBe(1);
     expect(fresh.fingerprint).not.toBe(stale.fingerprint);
   });
@@ -218,13 +224,13 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
     const deps = { ...p.defaultDeps(work), gh: () => ({}), ghAll: () => [] };
     commit(work, { 'guide/RULE.md': '规则 1（本分支改）\n' }, '本分支改规则');
     const mine = p.runPreflight({ mode: 'sense', beforePush: true }, deps);
-    expect(offlineFree(mine, 'rules')).toMatchObject({ status: 'warn' });
-    expect((offlineFree(mine, 'rules') as { detail: string }).detail).toMatch(/本分支改动：guide\/RULE\.md/);
+    expect(item(mine, 'rules')).toMatchObject({ status: 'warn' });
+    expect(item(mine, 'rules')?.detail).toMatch(/本分支改动：guide\/RULE\.md/);
 
     commit(seed, { 'other.txt': '1\n' }, 'main 往前');
     execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
     const behind = p.runPreflight({ mode: 'sense', beforePush: true }, deps);
-    expect((offlineFree(behind, 'code') as { detail: string }).detail).toMatch(/git merge origin\/main/);
+    expect(item(behind, 'code')?.detail).toMatch(/git merge origin\/main/);
   });
 
   it('超过 1 MB 的规则文件照样读得出来，不当成「main 上没有」（PENDING_DECISIONS.md 有几百 KB，写脚本时踩过）', () => {
@@ -233,9 +239,9 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
     execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
     execFileSync('git', ['pull', '--quiet', '--ff-only', 'origin', 'main'], { cwd: work });
     const r = p.runPreflight({ mode: 'sense', beforePush: true }, { ...p.defaultDeps(work), gh: () => ({}), ghAll: () => [] });
-    const rules = offlineFree(r, 'rules') as { status: string; detail: string };
-    expect(rules.status).toBe('warn');
-    expect(rules.detail).not.toMatch(/RULE\.md/);
+    const rules = item(r, 'rules');
+    expect(rules?.status).toBe('warn');
+    expect(rules?.detail).not.toMatch(/RULE\.md/);
   });
 
   it('--before-push 只跑三项；--offline 不 fetch，没 ✗ 也不算通过', () => {
@@ -246,8 +252,8 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
     // 依赖项用一对空的 lock 文件（临时仓里没装依赖），只看「未查」怎么算
     const read = (rel: string) => (rel.endsWith('package-lock.json') ? '{"packages":{}}' : deps.read(rel));
     const off = p.runPreflight({ mode: 'sense', offline: true }, { ...deps, read });
-    expect(offlineFree(off, 'deps')).toMatchObject({ status: 'ok' });
-    expect(offlineFree(off, 'code')).toMatchObject({ status: 'skip' });
+    expect(item(off, 'deps')).toMatchObject({ status: 'ok' });
+    expect(item(off, 'code')).toMatchObject({ status: 'skip' });
     expect(off.exitCode).toBe(2);
   });
 
@@ -256,9 +262,9 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
     commit(work, { 'src/server/migrations/999_x.sql': 'select 1;\n' }, '加迁移');
     const base = p.defaultDeps(work);
     const none = p.runPreflight({ mode: 'sense', beforePush: true }, { ...base, ghAll: () => [{ body: '占 `998`' }] });
-    expect(offlineFree(none, 'migrations')).toMatchObject({ status: 'fail' });
+    expect(item(none, 'migrations')).toMatchObject({ status: 'fail' });
     const ok = p.runPreflight({ mode: 'sense', beforePush: true }, { ...base, ghAll: () => [{ body: '占 `998`–`999`｜主线' }] });
-    expect(offlineFree(ok, 'migrations')).toMatchObject({ status: 'ok' });
+    expect(item(ok, 'migrations')).toMatchObject({ status: 'ok' });
   });
 
   it('开发会话：没额度读数 ✗；别人开着的进化线 PR 到了档位 ✗；台账暂停 ✗；main 红 ✗', () => {
@@ -272,22 +278,22 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
           ? { check_runs: [{ name: 'CI 结论（全量）', status: 'completed', conclusion, started_at: '2026-12-11T00:00:00Z' }] }
           : { labels: labels.map((name) => ({ name })) };
     const noQuota = p.runPreflight({ mode: 'dev' }, { ...base, gh: gh([]), ghAll: () => [] });
-    expect(offlineFree(noQuota, 'quota')).toMatchObject({ status: 'fail' });
+    expect(item(noQuota, 'quota')).toMatchObject({ status: 'fail' });
 
     const full = p.runPreflight({ mode: 'dev', quota7d: 0.6, quota5h: 0.1 }, { ...base, gh: gh([]), ghAll: () => [pr(1, 'claude/other')] });
-    expect(offlineFree(full, 'openPrs')).toMatchObject({ status: 'fail' });
+    expect(item(full, 'openPrs')).toMatchObject({ status: 'fail' });
     const ownOnly = p.runPreflight({ mode: 'dev', quota7d: 0.6, quota5h: 0.1 }, { ...base, gh: gh([]), ghAll: () => [pr(2, 'claude/x')] });
-    expect(offlineFree(ownOnly, 'openPrs')).toMatchObject({ status: 'ok' });
-    expect(offlineFree(ownOnly, 'quota')).toMatchObject({ status: 'ok' });
+    expect(item(ownOnly, 'openPrs')).toMatchObject({ status: 'ok' });
+    expect(item(ownOnly, 'quota')).toMatchObject({ status: 'ok' });
 
     const busy = p.runPreflight({ mode: 'dev', quota7d: 0.78, quota5h: 0.1 }, { ...base, gh: gh([]), ghAll: () => [] });
-    expect(offlineFree(busy, 'quota')).toMatchObject({ status: 'fail' });
+    expect(item(busy, 'quota')).toMatchObject({ status: 'fail' });
     const sense = p.runPreflight({ mode: 'sense', quota7d: 0.78, quota5h: 0.1 }, { ...base, gh: gh([]), ghAll: () => [] });
-    expect(offlineFree(sense, 'quota')).toMatchObject({ status: 'ok' });
+    expect(item(sense, 'quota')).toMatchObject({ status: 'ok' });
 
     const paused = p.runPreflight({ mode: 'sense' }, { ...base, gh: gh(['进化暂停']), ghAll: () => [] });
-    expect(offlineFree(paused, 'pause')).toMatchObject({ status: 'fail' });
+    expect(item(paused, 'pause')).toMatchObject({ status: 'fail' });
     const red = p.runPreflight({ mode: 'sense' }, { ...base, gh: gh([], 'failure'), ghAll: () => [] });
-    expect(offlineFree(red, 'mainCi')).toMatchObject({ status: 'fail' });
+    expect(item(red, 'mainCi')).toMatchObject({ status: 'fail' });
   });
 });
