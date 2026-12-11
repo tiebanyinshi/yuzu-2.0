@@ -17,6 +17,7 @@ interface SetRow {
   activatedByName: string | null;
   retiredAt: string | null;
   replaceDishes: boolean;
+  replaceRooms: boolean;
 }
 
 export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
@@ -68,7 +69,7 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
 
 async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'active' | 'retired' }): Promise<SetRow[]> {
   return db<SetRow[]>`
-    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at, s.replace_dishes
+    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at, s.replace_dishes, s.replace_rooms
     FROM price_catalog_sets s JOIN staff c ON c.id = s.created_by LEFT JOIN staff a ON a.id = s.activated_by
     WHERE s.store_id = ${currentStoreId()}
       ${where.id !== undefined ? db`AND s.id = ${where.id}` : db``}
@@ -105,6 +106,7 @@ async function summaryOf(db: Db | Tx, s: SetRow): Promise<PriceCatalogSetSummary
     total,
     notes: s.notes ?? {},
     replaceDishes: Boolean(s.replaceDishes),
+    replaceRooms: Boolean(s.replaceRooms),
   };
 }
 

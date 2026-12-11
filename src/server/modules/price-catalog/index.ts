@@ -34,7 +34,7 @@ import { emenuImage, saveEmenuImage } from '../emenu';
 // 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
 export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
 export { activePriceCatalog, backfillPriceItemCodes, backfillStoreLinkedCodes };
-export { floorHintsOf } from './parse';
+export { floorHintsOf, roomLabelsOf } from './parse';
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;
@@ -218,13 +218,16 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       });
     }
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
+    // 以新表为准导进了「房间价格」（整份或只导这一张）：切换生效时表里写到的房型大类里、表里没有的房间停用（迁移 984，店主 2026-12-11）
+    const replaceRooms = !append && (!f.sheet || f.sheet === 'room');
     const stem = baseTitle.replace(/（(导入|追加)[^）]*）$/, '') || '价目表';
     const title = (
       f.title || (append ? `${stem}（追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}）` : f.sheet ? `${stem}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)
     ).slice(0, 60);
     const [set] = await tx<{ id: number }[]>`
-      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes)
-      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json(append ? { ...p.notes, ...keptNotes } : { ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
+      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes, replace_rooms)
+      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json(append ? { ...p.notes, ...keptNotes } : { ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes},
+              ${replaceRooms}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
     // 只用来对图的路径不进库。项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
@@ -254,6 +257,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
         replacedDraft: old ? Number(old.id) : null,
         newItemCodes: coded.created.length,
         ...(f.replaceDishes ? { replaceDishes: true } : {}),
+        ...(replaceRooms ? { replaceRooms: true } : {}),
         images: p.entries.filter((e) => e.imageId).length,
       },
       ip: ctx.ip,

@@ -584,7 +584,6 @@ export function elapsedText(sinceIso: string, nowMs: number): string {
   return h > 0 ? `${h} 小时${m ? ` ${m} 分` : ''}` : `${m} 分`;
 }
 
-/** 休息大厅一类（重做第五批，PC24）：不能同房加人、不能并房。按业态认：带「大厅」「大堂」「休息区」「休息厅」的 */
 /**
  * 康美部的账户（福田店 FT-13）：岗位是康美部的、或带「康美部」职责的（店主、店总除外）。房态中心对他们只给房态与客人的手牌号，
  * 项目、技师、金额、客人姓名、预约、房间历史都不给
@@ -592,7 +591,12 @@ export function elapsedText(sinceIso: string, nowMs: number): string {
 export const isRoomStatusOnly = (a: { role: string; position?: string | null; duties: readonly string[] }): boolean =>
   a.role !== 'owner' && a.role !== 'store_manager' && (!!a.position?.startsWith('kangmei.') || a.duties.includes('kangmei'));
 
-export const isLobbyBusinessType = (businessType: string): boolean => /大厅|大堂|休息区|休息厅/.test(businessType);
+const NOT_LOBBY = /电竞|网吧|网咖|游戏|机位|台球|桌球|斯诺克|乒乓|KTV|棋牌|麻将/i;
+/**
+ * 休息大厅一类（重做第五批，PC24）：不能同房加人、不能并房。按业态认：带「大厅」「大堂」「休息区」「休息厅」的；
+ * 名字里带电竞、游戏、台球这类娱乐字眼的不算（店主 2026-12-11：「大厅电竞」是放在大厅里的电竞机位、按台计时，不是休息床位）
+ */
+export const isLobbyBusinessType = (businessType: string): boolean => /大厅|大堂|休息区|休息厅/.test(businessType) && !NOT_LOBBY.test(businessType);
 
 /** 登记时问「客人是否过夜」的房间（重做第五批，PC25）：技师服务的房间里按摩、足浴、SPA 这几类（休息大厅不问） */
 export const asksOvernight = (kind: RoomSource, businessType: string): boolean => kind === 'service' && !isLobbyBusinessType(businessType);

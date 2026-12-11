@@ -113,6 +113,8 @@ interface Category {
   area: string;
   crmModule: string;
   otherNote: string;
+  /** 大类（迁移 981）：空 = 自己就是一个大类 */
+  groupName: string;
 }
 interface Room {
   id: number;
@@ -125,9 +127,9 @@ interface Room {
   roomKind: string;
 }
 
-async function loadState(db: Db) {
+export async function loadState(db: Db) {
   const all = await db<Category[]>`
-    SELECT id, name, source, business_types, sort_order, active, fee_ref, fee_note, area, crm_module, other_note
+    SELECT id, name, source, business_types, sort_order, active, fee_ref, fee_note, area, crm_module, other_note, group_name
     FROM room_categories WHERE store_id = ${currentStoreId()} ORDER BY sort_order, id`;
   const categories = all.filter((c) => c.active);
   const rooms = await db<Room[]>`
@@ -170,8 +172,10 @@ export interface PlanOpts {
   floorOf?: (row: RoomTypeRow, code: string, state: State) => string | null;
   /** 新房间的业态（默认 SL9） */
   businessTypeOf?: (row: RoomTypeRow, state: State) => string;
-  /** 只管房间归哪个房型：房型上的收费参考等五样、房间的几人房与容量都不比、不改 */
+  /** 只管房间归哪个房型：房型上的收费参考等五样不比、不改；房间的几人房与容量只在这一组写了几人房时比、改 */
   keepFields?: boolean;
+  /** 房型的大类（价目表来的：SPA 房这一类里的头疗房）：新建的照它写，已有的不一样时改（「大类」）；不给的不管大类 */
+  groupOf?: (row: RoomTypeRow) => string;
 }
 
 /** 新房间按房号推楼层（SL2）：字母后第一位数字，那一层要在 */
@@ -203,6 +207,7 @@ export async function planRows(db: Db, parsed: { rows: RoomTypeRow[]; issues: Ro
       const want = catFields(row);
       for (const k of Object.keys(want) as (keyof typeof want)[]) if (active[k] !== want[k]) changes.push(FIELD_LABELS[k]);
     }
+    if (active && opts.groupOf && active.groupName !== opts.groupOf(row)) changes.push('大类');
     const previewRooms: RoomTypePreviewRoom[] = row.groups.flatMap((g) =>
       g.rooms.map((code) => {
         const had = byCode.get(code);
@@ -213,8 +218,10 @@ export async function planRows(db: Db, parsed: { rows: RoomTypeRow[]; issues: Ro
           if (!had.active) roomChanges.push('启用');
           // 已经按业态归在这个房型里的不用改；换房型、停用过的、新房型的都直接指定
           if (!active || !current || current.id !== active.id) roomChanges.push('归房型');
-          if (!opts.keepFields && had.roomKind !== g.label) roomChanges.push('几人房');
-          if (!opts.keepFields && g.capacity !== null && had.capacity !== g.capacity) roomChanges.push('容量');
+          // 价目表来的（keepFields）只在写了几人房的那几间比
+          const kinds = !opts.keepFields || g.label !== '';
+          if (kinds && had.roomKind !== g.label) roomChanges.push('几人房');
+          if (kinds && g.capacity !== null && had.capacity !== g.capacity) roomChanges.push('容量');
         }
         return {
           code,
@@ -263,7 +270,7 @@ function replaceTargets(p: Plan, confirmed: (name: string) => boolean) {
 }
 
 /** 要停用的房间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟），按现在的房型分组 */
-async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State): Promise<{ type: string; rooms: string[] }[]> {
+export async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State): Promise<{ type: string; rooms: string[] }[]> {
   if (rooms.length === 0) return [];
   const ids = rooms.map((r) => Number(r.id));
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -436,9 +443,9 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
 
 /**
  * 写房型与房间（「覆盖房型」那一段；房型台账导入与价目表切换生效共用）。调用方已按 docs/LOCKING.md 第 5 节锁好台账、房型与要改的空间。
- * keepFields（价目表来的）：已有房型只在停用着时重新启用、不改收费参考等五样；已有房间只改归哪个房型、重新启用，几人房与容量不动
+ * keepFields（价目表来的）：已有房型只重新启用、照 groupOf 改大类，不改收费参考等五样；已有房间改归哪个房型、重新启用，写了几人房的才改几人房与容量
  */
-export async function writeRoomTypeRows(tx: Db, p: Plan, rows: Plan['rows'], actor: Actor, opts: { note: string; keepFields?: boolean }) {
+export async function writeRoomTypeRows(tx: Db, p: Plan, rows: Plan['rows'], actor: Actor, opts: { note: string; keepFields?: boolean; groupOf?: (row: RoomTypeRow) => string }) {
   const usageTypes = (await loadUsageRules(tx)).businessTypes;
   const byCode = new Map(p.state.rooms.map((x) => [x.code, x]));
   const counts = { createdTypes: 0, updatedTypes: 0, unchangedTypes: 0, createdRooms: 0, updatedRooms: 0 };
@@ -450,8 +457,10 @@ export async function writeRoomTypeRows(tx: Db, p: Plan, rows: Plan['rows'], act
     let catId: number;
     if (row.category) {
       catId = Number(row.category.id);
-      if (opts.keepFields && row.isNew) {
-        await tx`UPDATE room_categories SET active = true, version = version + 1, updated_by = ${actor.id}, updated_at = now() WHERE id = ${catId}`;
+      if (opts.keepFields && (row.isNew || row.changes.length)) {
+        // 价目表来的：停用着的重新启用、大类照价目表（不改收费参考等五样）
+        const group = opts.groupOf ? opts.groupOf(row) : row.category.groupName;
+        await tx`UPDATE room_categories SET active = true, group_name = ${group}, version = version + 1, updated_by = ${actor.id}, updated_at = now() WHERE id = ${catId}`;
       } else if (!opts.keepFields && (row.isNew || row.changes.length)) {
         await tx`
           UPDATE room_categories SET fee_ref = ${fields.feeRef}, fee_note = ${fields.feeNote}, area = ${fields.area}, crm_module = ${fields.crmModule},
@@ -461,9 +470,9 @@ export async function writeRoomTypeRows(tx: Db, p: Plan, rows: Plan['rows'], act
     } else {
       sort = Math.min(9999, sort + 10);
       const [c] = await tx<{ id: number }[]>`
-        INSERT INTO room_categories (name, source, business_types, sort_order, fee_ref, fee_note, area, crm_module, other_note, created_by, created_at, updated_by, updated_at)
+        INSERT INTO room_categories (name, source, business_types, sort_order, fee_ref, fee_note, area, crm_module, other_note, group_name, created_by, created_at, updated_by, updated_at)
         VALUES (${row.name}, ${roomKindOf(row.businessType, usageTypes)}, ${[]}::text[], ${sort}, ${fields.feeRef}, ${fields.feeNote}, ${fields.area}, ${fields.crmModule},
-                ${fields.otherNote}, ${actor.id}, now(), ${actor.id}, now())
+                ${fields.otherNote}, ${opts.groupOf?.(row) ?? ''}, ${actor.id}, now(), ${actor.id}, now())
         RETURNING id`;
       catId = Number(c!.id);
     }
@@ -482,7 +491,7 @@ export async function writeRoomTypeRows(tx: Db, p: Plan, rows: Plan['rows'], act
           counts.createdRooms++;
           created.push(code);
         } else if (planned.changes.length) {
-          if (opts.keepFields) {
+          if (opts.keepFields && !g.label) {
             await tx`UPDATE spaces SET room_category_id = ${catId}, active = true, version = version + 1, updated_at = now() WHERE id = ${had.id}`;
           } else {
             await tx`

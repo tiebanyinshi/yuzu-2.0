@@ -36,6 +36,12 @@ export function roomsText(list: readonly string[]): string {
     }
     const [, prefix, digits] = m as unknown as [string, string, string];
     const n = Number(digits);
+    // 尾号 4 的单独写（店主 2026-12-11：房间价格的区间里尾号 4 一律不算，压进区间再导回就丢了；设备号照样认得单写的）
+    if (n % 10 === 4) {
+      flush();
+      parts.push(no);
+      continue;
+    }
     if (run && run.prefix === prefix && run.width === digits.length && n === run.to + 1) run.to = n;
     else {
       flush();

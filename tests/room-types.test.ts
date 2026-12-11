@@ -290,7 +290,7 @@ describe('房型台账：切店重提与请求摘要（基线 #332）', () => {
 });
 
 describe('价目表「房间价格」切换生效按房号写房型与房间（店主 2026-12-11）', () => {
-  it('新房型与新房间按房号建（尾号 4 按总数不算、楼层按备注与房号推）；别的房型的房间改归过来；推不出楼层的那一行不写、写明原因；已有房型的收费参考与房间的几人房不动；再做一遍不写', async () => {
+  it('新房型与新房间按房号建（区间里尾号 4 不算、楼层按备注与房号推）；别的房型的房间改归过来；推不出楼层的那一行不写、写明原因；已有房型的收费参考与房间的几人房不动；再做一遍不写', async () => {
     // 房型台账先导好一个房型：收费参考、几人房是它管的，价目表那边不改
     expect((await write(TPL_CSV(['合成足疗房,1间,99/1H起开,,足浴,房态中心,"单人间：K201（1间）",']), { confirmNew: ['合成足疗房'] })).status).toBe(201);
     // 一间归在别的房型里的房（按业态 SPA 归）：价目表写进「合成spa房」，改归过来
@@ -304,6 +304,8 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       ['合成客房', '2间', '小房间 599/晚', '399/3小时', 'Y01-Y02', null],
       ['餐饮包房', '3间', '688元/位（只限餐饮）', null, '2楼：W999、W888 1楼：W777', null],
       ['合成茶室', '2间', '199/2H起开', '超时99/H', '', null],
+      // 备注写在 9 楼、系统里没有 9 楼：原因照实写「还没有这一层」，不说推不出
+      ['合成包间', '1间', '199/2H起开', '超时99/H', '9楼：X901', null],
       // 默认房型叫「SPA 房」：价目表写「spa房」就是它（不分大小写、不管空格），不另建一个
       ['spa房', '1间', '399/2H起开', '超时199/H', 'K310', null],
     ]);
@@ -322,9 +324,11 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     expect(r.movedRooms).toEqual(['K306']);
     expect(r.types.sort()).toEqual(['合成spa房', '合成足疗房', '餐饮包房', 'SPA 房'].sort());
     expect(r.noRooms).toEqual(['合成茶室']);
-    expect(r.blocked).toHaveLength(1);
-    expect(r.blocked[0]).toMatchObject({ name: '合成客房', reason: expect.stringContaining('推不出楼层') });
-    expect(r.blocked[0]!.reason).toContain('3楼：R01-R08');
+    expect(r.blocked.map((b) => b.name).sort()).toEqual(['合成包间', '合成客房'].sort());
+    const blockedOf = (name: string) => r.blocked.find((b) => b.name === name)!.reason;
+    expect(blockedOf('合成客房')).toContain('推不出楼层');
+    expect(blockedOf('合成客房')).toContain('3楼：R01-R08');
+    expect(blockedOf('合成包间')).toBe('备注写在 9 楼的 X901，系统里还没有这一层（楼层编号 L9）：请先在「楼层与区域」里建好');
 
     const spaces = await ctx.sql<{ code: string; floor: string; businessType: string; category: string | null; roomKind: string }[]>`
       SELECT s.code, f.code AS floor, s.business_type, c.name AS category, s.room_kind
@@ -344,7 +348,7 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     expect(await roomsOf('合成spa房')).toEqual(['K301', 'K302', 'K303', 'K305', 'K306']);
     const [rec] = await ctx.sql<{ fileName: string; createdRooms: number; updatedRooms: number; skippedTypes: string[] }[]>`
       SELECT file_name, created_rooms, updated_rooms, skipped_types FROM room_type_imports ORDER BY id DESC LIMIT 1`;
-    expect(rec).toMatchObject({ createdRooms: 9, updatedRooms: 1, skippedTypes: ['合成客房'] });
+    expect(rec).toMatchObject({ createdRooms: 9, updatedRooms: 1, skippedTypes: ['合成客房', '合成包间'] });
     expect((await ctx.sql`SELECT count(*)::int AS n FROM room_categories WHERE lower(name) = 'spa房'`)[0]!.n).toBe(0);
     expect(rec!.fileName).toContain('切换生效');
 
@@ -355,7 +359,100 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       { actor: { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner', duties: [], mustChangePassword: false } },
     );
     expect(again).toMatchObject({ createdTypes: [], createdRooms: [], movedRooms: [] });
-    expect(again.blocked.map((b) => b.name)).toEqual(['合成客房']);
+    expect(again.blocked.map((b) => b.name)).toEqual(['合成客房', '合成包间']);
     expect((await ctx.sql`SELECT count(*)::int AS n FROM room_type_imports`)[0]!.n).toBe(n);
+  });
+
+  it('一行是一类：已分好的房型不拆（按摩房 = 中式 + 泰式）；备注「头疗:…」分出头疗房、「单人间：…」与「4人位」记几人间；名字含大类的建在大类下；以新表为准的停用表里没有的', async () => {
+    // 店主 2026-12-11：「按摩房是指按摩中式房和按摩泰式房两种之和」「spa房板块是包括spa房和头疗房的」「如果是覆盖需要把这些没有的去掉」
+    const [l3] = await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE code = 'L3'`;
+    const cat = async (name: string, group: string) =>
+      Number(
+        (
+          await ctx.sql<{ id: number }[]>`
+            INSERT INTO room_categories (name, source, business_types, sort_order, group_name, created_by, updated_by)
+            VALUES (${name}, 'service', ${[]}::text[], 900, ${group}, ${ctx.ownerId}, ${ctx.ownerId}) RETURNING id`
+        )[0]!.id,
+      );
+    const room = (code: string, type: string, catId: number | null) =>
+      ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, created_by) VALUES (${code}, ${l3!.id}, ${type}, ${code}, ${catId}, ${ctx.ownerId})`;
+    const cn = await cat('合成按摩中式房', '合成按摩房');
+    const th = await cat('合成按摩泰式房', '合成按摩房');
+    const spa = await cat('合成水疗房', '');
+    const foot = await cat('合成足浴房', '');
+    for (const [code, id] of [
+      ['N301', cn],
+      ['N302', cn],
+      ['N303', th],
+      ['N307', th],
+    ] as const)
+      await room(code, '合成按摩', id);
+    await room('N305', '合成按摩', null);
+    for (const code of ['P301', 'P302', 'P303', 'P305', 'P306', 'P309']) await room(code, '合成水疗', spa);
+    for (const code of ['G301', 'G302', 'G303']) await room(code, '合成足浴', foot);
+
+    const sheet = priceSheet('房间价格', [
+      ['房型', '总数', '收费参考', null, '备注', null],
+      ['合成水疗房', '5间', '399/2H起开', '超时199/H', 'P301-P306，共计5间房\n合成水疗房:P301-P306\n合成头疗:P302—P303（2间）\n单人间：P301', null],
+      ['合成按摩房', '5间', '299/2H起开', '超时199/H', 'N301-N306', null],
+      ['合成足浴情侣房', '2间', '299/2H起开', '超时199/H', 'G301-G302', null],
+      ['合成轰趴房', '2间', '6小时：999\n12小时 ：1599', null, '70平（J201-J202) 4人位', null],
+    ]);
+    const body = { fileName: 'rooms2.xlsx', xlsxBase64: buildWorkbook([sheet]).toString('base64'), sheet: 'room' };
+    const p = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', body)).body;
+    expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
+    const imp = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, previewDigest: p.digest, opKey: randomUUID() });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+    // 默认「以新表为准」导进了房间价格：记下来，切换生效时停用表里没有的
+    expect(imp.body.replaceRooms).toBe(true);
+    const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：大类' });
+    expect(act.status, JSON.stringify(act.body)).toBe(200);
+    const r = act.body.rooms!;
+    expect(r.createdTypes.sort()).toEqual(['合成头疗房', '合成按摩房', '合成足浴情侣房', '合成轰趴房'].sort());
+    expect(r.groupedTypes.sort()).toEqual(['合成头疗房 → 合成水疗房', '合成足浴情侣房 → 合成足浴房'].sort());
+    // 表里写到的几类里、表里没有的停用：SPA 的 P309、泰式的 N307、足浴的 G303（K、W 那些是别的类，不动）
+    expect(r.removedRooms.sort()).toEqual(['G303', 'N307', 'P309']);
+    expect(r.createdRooms.sort()).toEqual(['J201', 'J202', 'N306']);
+
+    const rows = await ctx.sql<{ code: string; active: boolean; category: string | null; group: string | null; roomKind: string; capacity: number | null }[]>`
+      SELECT s.code, s.active, c.name AS category, c.group_name AS group, s.room_kind, s.capacity
+      FROM spaces s LEFT JOIN room_categories c ON c.id = s.room_category_id
+      WHERE s.code IN ('P301', 'P302', 'P303', 'P305', 'P309', 'N301', 'N303', 'N305', 'N306', 'N307', 'G301', 'G303', 'J201') ORDER BY s.code`;
+    expect(Object.fromEntries(rows.map((x) => [x.code, [x.active, x.category, x.group, x.roomKind, x.capacity]]))).toEqual({
+      G301: [true, '合成足浴情侣房', '合成足浴房', '', null],
+      G303: [false, '合成足浴房', '', '', null],
+      J201: [true, '合成轰趴房', '', '四人间', 4],
+      // 已经分在中式、泰式里的不拆；没归的、新的归「合成按摩房」（这一类自己的房型，新建）
+      N301: [true, '合成按摩中式房', '合成按摩房', '', null],
+      N303: [true, '合成按摩泰式房', '合成按摩房', '', null],
+      N305: [true, '合成按摩房', '', '', null],
+      N306: [true, '合成按摩房', '', '', null],
+      N307: [false, '合成按摩泰式房', '合成按摩房', '', null],
+      P301: [true, '合成水疗房', '', '单人间', 1],
+      P302: [true, '合成头疗房', '合成水疗房', '', null],
+      P303: [true, '合成头疗房', '合成水疗房', '', null],
+      P305: [true, '合成水疗房', '', '', null],
+      P309: [false, '合成水疗房', '', '', null],
+    });
+    // 房态页上 SPA 那一类是一个页签，里面分合成水疗房、合成头疗房
+    const b = await board();
+    expect(
+      b.categories
+        .filter((c) => c.group === '合成水疗房')
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(['合成头疗房', '合成水疗房']);
+
+    // 不是以新表为准的（只追加）：表里没有的不停用
+    await ctx.sql`UPDATE price_catalog_sets SET replace_rooms = false WHERE status = 'active'`;
+    await room('P310', '合成水疗', spa);
+    const sync = () =>
+      syncRoomTypesFromCatalog({ sql: ctx.sql, config: ctx.config }, { actor: { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner', duties: [], mustChangePassword: false } });
+    expect((await sync()).removedRooms).toEqual([]);
+    expect((await ctx.sql`SELECT active FROM spaces WHERE code = 'P310'`)[0]!.active).toBe(true);
+    // 以新表为准、再做一遍：只停新冒出来的 P310，别的都已经一样
+    await ctx.sql`UPDATE price_catalog_sets SET replace_rooms = true WHERE status = 'active'`;
+    const again = await sync();
+    expect(again).toMatchObject({ createdTypes: [], createdRooms: [], movedRooms: [], removedRooms: ['P310'] });
   });
 });

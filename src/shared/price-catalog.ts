@@ -211,6 +211,8 @@ export interface PriceCatalogSetSummary {
   notes: Record<string, string>;
   /** 覆盖餐厅原有的菜（迁移 922）：这份切换生效时，餐厅里没对上这份零点菜品的菜一律下架（不删） */
   replaceDishes: boolean;
+  /** 以新表为准导进了「房间价格」（迁移 984）：这份切换生效时，表里写到的房型大类里、表里没有的房间停用（客房、大厅类与有人用着的不停） */
+  replaceRooms: boolean;
 }
 
 export interface PriceCatalogSet extends PriceCatalogSetSummary {

@@ -1,13 +1,16 @@
 // 房间价格模版的房号（店主 2026-12-11：备注里的房间号就是这个房型的房间，切换生效按它建；docs/CRM_ROOM_FLOW.md 第 27 节）。
-// 拦的缺陷：区间里尾号 4 的房号在门店不设时被当成房间建出来（SL3 按「总数」判断）；明写的尾号 4 被误删；
-// 「2楼：V999、V888」这类按楼层写的房号导入后楼层丢了（存进说明）、按模板导出再导回又丢了。
+// 拦的缺陷：区间里尾号 4 的房号被当成房间建出来（店主 2026-12-11：门店房号不含尾号 4，一律不算）；明写的尾号 4 被误删；
+// 「2楼：V999、V888」这类按楼层写的房号导入后楼层丢了（存进说明）、按模板导出再导回又丢了；
+// 备注里「头疗:S328—S336」「单人间：…」认不出来（SPA 房这一类里分头疗房、给房间记几人间）；「2楼：」里的「楼」被当成名字；
+// 「大厅电竞」被当成休息大厅的床位、不能设台位（v8.4.90 演示库店主导入娱乐价格，只有它没建出台位）。
 // 用合成的小表，不放门店的原表。不要数据库。
 
 import { describe, expect, it } from 'vitest';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { floorHintsOf, parsePriceCatalog, roomCodesOf } from '../src/server/modules/price-catalog/parse';
+import { floorHintsOf, parsePriceCatalog, roomCodesNoFour, roomCodesOf, roomLabelsOf } from '../src/server/modules/price-catalog/parse';
 import { priceSheet as exportSheet } from '../src/server/modules/price-catalog/sheet-io';
+import { isLobbyBusinessType } from '../src/shared/room-center';
 import { businessTypeOfName } from '../src/shared/room-types';
 import { priceSheet, type Row } from './price-workbook';
 
@@ -38,6 +41,35 @@ describe('房号的读法', () => {
     expect(Object.fromEntries(floorHintsOf('开瓶费另算；3层：R01-R02'))).toEqual({ R01: 3, R02: 3 });
   });
 
+  it('尾号 4：区间里的不算，明写的照算；设备号那种百位是 4 的照算', () => {
+    expect(roomCodesNoFour('M301-M315 Q304')).toEqual(['M301', 'M302', 'M303', 'M305', 'M306', 'M307', 'M308', 'M309', 'M310', 'M311', 'M312', 'M313', 'M315', 'Q304']);
+    expect(roomCodesNoFour('C401-C406')).toEqual(['C401', 'C402', 'C403', 'C405', 'C406']);
+  });
+
+  it('备注里「名字：房号」：分房型、记几人间；楼层不算名字', () => {
+    expect(roomLabelsOf('SPA房:S301-S339；头疗:S328—S336（8间）')).toEqual([
+      { label: 'SPA房', codes: roomCodesNoFour('S301-S339') },
+      { label: '头疗', codes: ['S328', 'S329', 'S330', 'S331', 'S332', 'S333', 'S335', 'S336'] },
+    ]);
+    expect(roomLabelsOf('按摩中式房：M301-M303\n按摩泰式房：M305、M306')).toEqual([
+      { label: '按摩中式房', codes: ['M301', 'M302', 'M303'] },
+      { label: '按摩泰式房', codes: ['M305', 'M306'] },
+    ]);
+    expect(roomLabelsOf('单人间：S301-S302 双人间：S303')).toEqual([
+      { label: '单人间', codes: ['S301', 'S302'] },
+      { label: '双人间', codes: ['S303'] },
+    ]);
+    // 楼层、没有房号的说明、一个字的都不算；名字后面接着楼层的到楼层为止
+    expect(roomLabelsOf('2楼：V999、V888 4楼：V777')).toEqual([]);
+    expect(roomLabelsOf('开瓶费：白酒800元/支(500ml)；房:S301')).toEqual([]);
+    expect(roomLabelsOf('头疗:S328-S329 2楼:V999')).toEqual([{ label: '头疗', codes: ['S328', 'S329'] }]);
+  });
+
+  it('「大厅电竞」这类放在大厅里的娱乐不是休息大厅的床位（能设台位）；休息大厅、大堂照旧是', () => {
+    expect(['大厅电竞', '大厅台球', '大堂网咖', '大厅棋牌'].filter(isLobbyBusinessType)).toEqual([]);
+    expect(['休息大厅', '大厅', '大堂休息区', '休息厅', '男宾大堂'].every(isLobbyBusinessType)).toBe(true);
+  });
+
   it('新房间的业态：房型名里含常用业态的用它，不含的用房型名', () => {
     expect(['spa房', '按摩房', '足浴情侣房', '客房', '棋牌房', '餐饮包房'].map(businessTypeOfName)).toEqual(['SPA', '按摩', '足浴', '客房', '棋牌房', '餐饮包房']);
   });
@@ -47,25 +79,25 @@ describe('房间价格模版', () => {
   const p = parse(ROWS, MERGES);
   const by = (n: string) => p.entries.find((e) => e.name === n)!;
 
-  it('总数与区间对不上、去掉区间里尾号 4 的正好对上：按不设尾号 4 算，写一条提示', () => {
+  it('区间里尾号 4 的一律不算（门店房号不含尾号 4）；去掉以后与总数对得上的不提示', () => {
     expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
     expect(by('spa房').roomNumbers).toHaveLength(35);
     expect(by('spa房').roomNumbers.filter((c) => c.endsWith('4'))).toEqual([]);
     expect(by('足浴情侣房').roomNumbers).toEqual(['F301', 'F302', 'F303', 'F305', 'F306', 'F307']);
     expect(by('客房').roomNumbers).toEqual(['R01', 'R02', 'R03', 'R05', 'R06', 'R07', 'R08']);
-    const spaTip = p.issues.find((i) => i.row === 2)!;
-    expect(spaTip).toMatchObject({ level: 'warning', field: '备注' });
-    expect(spaTip.message).toContain('S304、S314、S324、S334 不算');
-    // 轰趴房按整个房型的总数算：H203-209 里的 H204 不算，70平那一档 6 间
+    expect(p.issues.filter((i) => i.row !== null && [2, 4, 6, 7].includes(i.row))).toEqual([]);
+    // 轰趴房：H203-209 里的 H204 不算，70平那一档 6 间
     const party = by('轰趴房');
     expect(party.roomNumbers).toHaveLength(9);
     expect(party.roomNumbers).not.toContain('H204');
     expect(party.variants.find((v) => v.label === '70平 6小时')!.roomNumbers).toHaveLength(6);
   });
 
-  it('去掉尾号 4 也对不上的照原样、提醒核对；明写的尾号 4 照算', () => {
-    expect(by('按摩房').roomNumbers).toHaveLength(29);
-    expect(p.issues.find((i) => i.row === 3)!.message).toContain('总数写 30 间，房号清单算出来是 29 个');
+  it('去掉尾号 4 以后与总数对不上的照备注、提醒核对；明写的尾号 4 照算', () => {
+    // 按摩房（按摩中式房与按摩泰式房的合计）：M301-M329 去掉 M304、M314、M324 是 26 间，总数写 30
+    expect(by('按摩房').roomNumbers).toHaveLength(26);
+    expect(by('按摩房').roomNumbers).not.toContain('M314');
+    expect(p.issues.find((i) => i.row === 3)!.message).toContain('总数写 30 间，房号清单算出来是 26 个');
     expect(by('棋牌房').roomNumbers).toEqual(['Q301', 'Q302', 'Q303', 'Q304']);
     expect(p.issues.some((i) => i.row === 5)).toBe(false);
   });

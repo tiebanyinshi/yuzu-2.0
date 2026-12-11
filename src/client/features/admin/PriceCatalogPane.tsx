@@ -503,7 +503,10 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       onDone(which);
       if (r.leisure) setLeisure(r.leisure);
       if (r.rooms) setRooms(r.rooms);
-      if (r.leisure?.created.length || r.leisure?.types.length || r.rooms?.createdRooms.length || r.rooms?.movedRooms.length || r.rooms?.createdTypes.length || r.rooms?.reactivatedTypes.length) {
+      const roomsChanged = r.rooms
+        ? r.rooms.createdRooms.length + r.rooms.movedRooms.length + r.rooms.createdTypes.length + r.rooms.reactivatedTypes.length + r.rooms.groupedTypes.length + r.rooms.removedRooms.length > 0
+        : false;
+      if (r.leisure?.created.length || r.leisure?.types.length || roomsChanged) {
         // 台位、计费、房型与房间变了：房态、休闲娱乐、空间台账跟着刷新
         for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
       }
@@ -890,7 +893,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
       </div>
       <p className="mt-1 text-[12.5px] text-ink-3" data-testid="price-catalog-mode-hint">
         {mode === 'replace'
-          ? `${target === 'all' ? '整份' : '这张表'}换成新表：价格按新表改，新表里没有的项目切换生效以后就不在了。`
+          ? `${target === 'all' ? '整份' : '这张表'}换成新表：价格按新表改，新表里没有的项目切换生效以后就不在了。${target === 'all' || target === 'room' ? '「房间价格」写到的房型大类里，表里没有的房间切换生效以后停用（客房、休息大厅一类与有人用着的不停）。' : ''}`
           : `原来的项目都留着、价格不动，只加新表里原来没有的（同一张表、同一个分类里同名的算原来就有）。要改价选「以新表为准」。`}
       </p>
       <p className="mt-2 text-[12.5px] text-ink-3">
