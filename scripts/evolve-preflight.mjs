@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 进化线的开工检查（店主 2026-12-11，docs/EVOLUTION.md「七道闸」第一道、docs/PENDING_DECISIONS.md JX6）：
+// 进化线的开工检查（店主 2026-12-11，docs/EVOLUTION.md「七道闸」第一道、docs/PENDING_DECISIONS.md JH6）：
 // 「要保证后续执行绝对不能犯低级错误，比如代码和规则都不是最新的这类问题」。每个进化线会话开工先跑它，不过就停。
 // 来由：统筹会话 2026-12-12 实测，本机的 origin/main 记录停在 v8.4.88，fetch 以后才是 v8.4.108——不 fetch 就开工，读的规则和代码都是旧的。
 //
