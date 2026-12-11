@@ -9,9 +9,11 @@
 // CRM 房态第二份文档 P01（店主 2026-12-09）：需求 2 标题行写房间号（与详情同一个写法）；需求 4 手牌只写号、不标「休息」、不另写「技师待排钟」，
 // 技师写「S401 待上钟」→ 上钟后「S401 已上钟 N 分钟」；需求 8 在用的人数只写「N 位」。
 // 店主 2026-12-10（v8.4.63 试用截图：卡片上看不到房号）：房号放在「几人间」左边，加粗、字号大一点；房态标签挪到卡片右下角。
+// 店主 2026-12-11（v8.4.95 截图）：标题行以核定人数为准写「N 人间」，在用的也写；在用的右下角房态标签旁加人数小标识「1/2」；
+// 没填核定人数的写「未设人数」（休息大厅的床位不写）。docs/CRM_ROOM_FLOW.md 第 30 节。
 
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
-import { elapsedText, type RoomCard as Room } from '@shared/room-center';
+import { elapsedText, isLobbyBusinessType, type RoomCard as Room } from '@shared/room-center';
 import type { StaySummary } from '@shared/rooms';
 import { usageEstimate } from '@shared/usages';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
@@ -21,7 +23,7 @@ import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
 import { roomName } from './roomDeskModel';
-import { doneTechNos, occupancyText, seatsLeft, techStatusOf } from './roomDeskCrm';
+import { capacityText, doneTechNos, occupancyText, seatsLeft, techStatusOf } from './roomDeskCrm';
 
 /** 到某个时刻还有几分钟（超了为负） */
 const minutesLeft = (plannedEnd: string, now: number) => Math.ceil((new Date(plannedEnd).getTime() - now) / 60_000);
@@ -172,6 +174,27 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
   return null;
 }
 
+/** 在用的人数小标识（右下角、房态标签左边）：「1/2」；满了标红 */
+function OccupancyBadge({ room }: { room: Room }) {
+  const text = occupancyText(room);
+  if (!text) return null;
+  const full = seatsLeft(room) === 0;
+  return (
+    <span
+      className={cn(
+        'num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full border bg-card px-1.5 text-[13px] leading-none font-bold',
+        full ? 'border-clay/40 text-clay' : 'border-line text-ink-2',
+      )}
+      title={room.capacity ? `来了 ${room.guests.length} 位 / ${room.capacity} 人间` : `来了 ${room.guests.length} 位`}
+      data-testid="rc-occupancy"
+      data-full={full || undefined}
+    >
+      <Users className="size-3.5" aria-hidden />
+      {text}
+    </span>
+  );
+}
+
 /** 卡片最底下一行的左边（右边是房态标签）：在用的金额；空闲的「这一单排在这间」「留给排队客人」这类提示 */
 function CardFoot({ room, now, hint }: { room: Room; now: number; hint: string | null }) {
   if (room.status === 'in_use') {
@@ -265,11 +288,17 @@ export function RoomCard({
           <span className="num shrink-0 text-[16px] leading-6 font-bold text-ink" data-testid="rc-code">
             {room.code}
           </span>
-          {/* CRM 房态 P01 需求 3：当前 / 核定人数（在用的 N 位，空着的 4 人间） */}
-          {occupancyText(room) && (
-            <span className={cn('num shrink-0 text-[13px]', room.status === 'in_use' && seatsLeft(room) === 0 ? 'font-semibold text-clay' : 'text-ink-2')} data-testid="rc-occupancy">
-              {occupancyText(room)}
+          {/* 店主 2026-12-11：以核定人数为准，在用的也写「N 人间」（来了几位在右下角）；没填的写「未设人数」，休息大厅的床位不写 */}
+          {capacityText(room) ? (
+            <span className="num shrink-0 text-[13px] text-ink-2" data-testid="rc-capacity">
+              {capacityText(room)}
             </span>
+          ) : (
+            !isLobbyBusinessType(room.businessType) && (
+              <span className="shrink-0 text-[12px] text-ink-3" title="在「房态房型」里给这间填几人间" data-testid="rc-capacity" data-unset="true">
+                未设人数
+              </span>
+            )
           )}
         </span>
         {/* 需求 10：房型（与大厅分区）；没归房型的写房间名 */}
@@ -293,11 +322,19 @@ export function RoomCard({
             <span className="max-w-full min-w-0">
               <CardFoot room={room} now={now} hint={hint} />
             </span>
-            <StatusChip status={room.status} compact className="ml-auto" />
+            <span className="ml-auto flex items-center gap-1.5">
+              <OccupancyBadge room={room} />
+              <StatusChip status={room.status} compact />
+            </span>
           </span>
         )}
       </button>
-      {order && <StatusChip status={room.status} compact className="pointer-events-none absolute right-3 bottom-3.5" />}
+      {order && (
+        <span className="pointer-events-none absolute right-3 bottom-3.5 flex items-center gap-1.5">
+          <OccupancyBadge room={room} />
+          <StatusChip status={room.status} compact />
+        </span>
+      )}
       {order && (
         <button
           type="button"

@@ -7,7 +7,7 @@ import { categoryProblem, type RoomCard as Room, type RoomGuestLookup, type Room
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
 import { blankRow, filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, planArrange, roomByText, roomFacets, roomPicks, type ArrangeEnv } from '../src/client/features/frontline/roomArrangeModel';
-import { doneTechNos, occupancyText, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
+import { capacityText, doneTechNos, occupancyText, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
 import { ALL_TABS, filtersFromUrl, groupTabs, resolveTab, tabElsewhere, tabKeys } from '../src/client/features/frontline/roomDeskMerge';
 import { categoryDepartmentOf, DEFAULT_ROOM_CENTER_RULES, departmentOfModule, roomDepartmentOf } from '../src/shared/room-center-rules';
 
@@ -37,13 +37,15 @@ describe('需求 4 卡片上的技师状态', () => {
   });
 });
 
-describe('需求 8 人数只写几位', () => {
-  it('在用的写「N 位」（不写几人房），空着的写几人间，没填的不写', () => {
+describe('需求 8 人数（店主 2026-12-11 改：在用的右下角写「1/2」）', () => {
+  it('在用的写「几位/几人间」，没填核定人数的写「N 位」；空着的不写（标题行写几人间）', () => {
     const r = (status: Room['status'], capacity: number | null, n: number) => ({ status, capacity, guests: Array.from({ length: n }, () => ({})) }) as unknown as Room;
-    expect(occupancyText(r('in_use', 2, 1))).toBe('1 位');
+    expect(occupancyText(r('in_use', 2, 1))).toBe('1/2');
     expect(occupancyText(r('in_use', null, 3))).toBe('3 位');
-    expect(occupancyText(r('free', 2, 0))).toBe('2 人间');
-    expect(occupancyText(r('free', null, 0))).toBeNull();
+    expect(occupancyText(r('free', 2, 0))).toBeNull();
+    expect(capacityText(r('free', 2, 0))).toBe('2 人间');
+    expect(capacityText(r('in_use', 2, 1))).toBe('2 人间');
+    expect(capacityText(r('free', null, 0))).toBeNull();
   });
 });
 

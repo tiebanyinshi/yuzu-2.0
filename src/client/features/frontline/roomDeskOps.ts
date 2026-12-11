@@ -32,7 +32,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl, type useRoomAction } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { extendPrice, stateTargets } from './roomDeskMerge';
-import { bookingClash, fitsParty, leftMinutes, occupancyText } from './roomDeskCrm';
+import { bookingClash, capacityText, fitsParty, leftMinutes, occupancyText } from './roomDeskCrm';
 import {
   askNote,
   askTag,
@@ -822,7 +822,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     const v = await kit.askFor({
       title: `换房 · ${one ? `手牌 ${one.tagCode} · ` : ''}${roomName(r)}`,
       prompt: '换去哪间？钟和计时不变',
-      options: targets.slice(0, 9).map((x) => ({ label: roomName(x), sub: [occupancyText(x) ?? '', ROOM_STATUS_LABELS[x.status]].filter(Boolean).join(' · '), value: x.key })),
+      options: targets.slice(0, 9).map((x) => ({ label: roomName(x), sub: [capacityText(x) ?? '', occupancyText(x) ?? '', ROOM_STATUS_LABELS[x.status]].filter(Boolean).join(' · '), value: x.key })),
       placeholder: '房号',
     });
     if (!v) return;
