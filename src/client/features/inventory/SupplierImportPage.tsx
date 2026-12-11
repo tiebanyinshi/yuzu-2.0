@@ -291,6 +291,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
     },
   ];
   const whole = p.issues.some((i) => i.wholeFile);
+  const skip = importSkipOf(p.issues);
   return (
     <section className="space-y-3" data-testid="supplier-import-preview-result">
       <div className="flex flex-wrap items-center gap-2 text-[13px]">
@@ -300,7 +301,7 @@ function PreviewView({ p, choice, onChoice }: { p: SupplierProfileImportPreview;
         <Badge tone="pine">新建 {p.createCount}</Badge>
         {p.existingCount > 0 && <Badge tone="lake">档案里已有 {p.existingCount}</Badge>}
         {p.existing.length > 0 && <Badge tone="ember">资料不一样 {p.existing.length}</Badge>}
-        {p.issues.length > 0 && <Badge tone="clay">有问题 {p.issues.length}</Badge>}
+        {p.issues.length > 0 && <Badge tone="clay">{whole ? `有问题 ${p.issues.length} 处` : `有问题 ${skip.main.length + skip.settle.length} 行`}</Badge>}
       </div>
       {p.duplicateOf && (
         <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(p.duplicateOf.createdAt)} 由 ${p.duplicateOf.createdByName} 导入过`}>

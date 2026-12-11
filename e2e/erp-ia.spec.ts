@@ -299,18 +299,19 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     if (other) await expect(box.getByRole('cell', { name: other.code, exact: true })).toBeVisible();
   });
 
-  test('供应商档案只留一个视图（店主 2026-12-11，ES33）：搜索、按状态筛，卡片写在架报价，打开一家看得到它的报价与历史采购', async ({ page }) => {
+  test('供应商档案只留一个视图（店主 2026-12-11，ES33）：搜索、按状态筛，卡片写商城报价，打开一家看得到它的报价与历史采购', async ({ page }) => {
     await login(page, 'linlan');
+    // 演示数据不带报价（别的用例会建）：有带报价的挑它，没有就挑一家在用的，看「还没有」
     const rows = (await (await page.request.get('/api/erp/shop/suppliers')).json()) as { id: number; code: string; name: string; active: boolean; totalSkuCount: number }[];
-    const quoted = rows.find((r) => r.active && r.totalSkuCount > 0);
-    test.skip(!quoted, '演示库里没有带报价的供应商');
-    const q = quoted!;
+    const pick = rows.find((r) => r.active && r.totalSkuCount > 0) ?? rows.find((r) => r.active);
+    test.skip(!pick, '演示库里没有在用的供应商');
+    const q = pick!;
     const other = rows.find((r) => r.id !== q.id && !r.name.includes(q.name) && !q.name.includes(r.name));
     const named = (n: string) => new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     await page.goto('/erp/info/suppliers?view=shop');
     const box = page.getByTestId('info-suppliers');
     const list = box.getByTestId('supplier-list');
-    await expect(list.getByTestId(`supplier-quotes-${q.id}`)).toContainText(`共 ${q.totalSkuCount}`, { timeout: 20_000 });
+    await expect(list.getByTestId(`supplier-quotes-${q.id}`)).toContainText(q.totalSkuCount ? `共 ${q.totalSkuCount}` : '商城报价：还没有', { timeout: 20_000 });
     await box.getByTestId('supplier-search').fill(q.name);
     await expect(list.getByRole('button', { name: named(q.name) })).toBeVisible();
     if (other) await expect(list.getByRole('button', { name: named(other.name) })).toHaveCount(0);
