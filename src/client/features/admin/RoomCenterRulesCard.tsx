@@ -14,6 +14,7 @@ import { useCatalog } from '../../lib/queries';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { RoomCenterRulesExtra, fromExtraDraft, toExtraDraft, type ExtraDraft } from './RoomCenterRulesExtra';
 
 const KEY = ['admin', 'room-center-rules'] as const;
 
@@ -39,6 +40,8 @@ interface Draft {
   designatedIdleOnly: boolean;
   leisureCategoryIds: number[];
   leisureTypes: string;
+  /** 房态优化 2026-12-11（RoomCenterRulesExtra.tsx）：VIP 队列、不加入自动排房的房间、按导入的房间价格结房费 */
+  extra: ExtraDraft;
 }
 const splitList = (v: string) => [
   ...new Set(
@@ -49,7 +52,7 @@ const splitList = (v: string) => [
   ),
 ];
 
-const toDraft = (r: RoomCenterRules): Draft => ({
+const toDraft = (r: RoomCenterRules, spaces: RoomCategoriesAdmin['spaces'] = []): Draft => ({
   swapTechMinutes: String(r.swapTechMinutes),
   revokeMinutes: String(r.revokeMinutes),
   freeAfterClockOffMinutes: String(r.freeAfterClockOffMinutes),
@@ -65,6 +68,7 @@ const toDraft = (r: RoomCenterRules): Draft => ({
   designatedIdleOnly: r.designatedIdleOnly,
   leisureCategoryIds: r.leisure.categoryIds,
   leisureTypes: r.leisure.businessTypes.join('、'),
+  extra: toExtraDraft(r, spaces),
 });
 
 const LIMITS = [
@@ -83,9 +87,10 @@ export function RoomCenterRulesCard() {
   const [seen, setSeen] = useState<RoomCenterRules | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (q.data && q.data !== seen) {
+  // 等房型与房间也取回来再填（不加入自动排房存的是空间编号，页面上按房号写）
+  if (q.data && q.data !== seen && !cats.isPending) {
     setSeen(q.data);
-    setDraft(toDraft(q.data));
+    setDraft(toDraft(q.data, cats.data?.spaces));
   }
   if (q.isPending || !draft) return q.isError ? <LoadFailed title="房态中心规则没取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} /> : <Skeleton className="h-48" />;
   // 能按时间计费的：技师服务的房间那几类房型里的业态
@@ -129,6 +134,7 @@ export function RoomCenterRulesCard() {
         autoDirtyMinutes: minutes(draft.autoDirtyMinutes, '下钟后自动转待清'),
         designatedIdleOnly: draft.designatedIdleOnly,
         leisure: { categoryIds: draft.leisureCategoryIds, businessTypes: splitList(draft.leisureTypes), rev: 2 },
+        ...fromExtraDraft(draft.extra, cats.data?.spaces ?? [], minutes),
       };
     } catch (e) {
       return setError((e as Error).message);
@@ -222,6 +228,8 @@ export function RoomCenterRulesCard() {
         </div>
       </div>
 
+      <RoomCenterRulesExtra draft={draft.extra} spaces={cats.data?.spaces ?? []} onChange={(extra) => setDraft({ ...draft, extra })} />
+
       <div className="space-y-2 border-t border-line pt-4" data-testid="rc-rule-fees">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="flex-1 text-[14px] font-bold text-ink">房间按时间计费（FT-17）</h3>
@@ -245,7 +253,7 @@ export function RoomCenterRulesCard() {
           </Select>
         </div>
         <p className="text-[12.5px] text-ink-3">
-          计费从最后一位技师下钟、过了上面的免费时长开始，到退房为止；不足起步按起步，之后每个计费单位收一次（不足一个单位按一个单位）；价格是所选项目的每小时价。退房时记在先登记的那位客人的手牌上。没设的业态不收房费。
+          计费从最后一位技师下钟、过了上面的免费时长开始，到退房为止；不足起步按起步，之后每个计费单位收一次（不足一个单位按一个单位）；价格是所选项目的每小时价。退房时记在先登记的那位客人的手牌上。没设的业态不收房费。开着上面「按导入的房间价格结房费」时，价目表里有这类房间价格的按价目表结，这里的规则不用。
         </p>
         {draft.roomFees.length === 0 ? (
           <p className="rounded-lg border border-dashed border-line-strong px-3 py-3 text-center text-[13px] text-ink-3">还没有设房间计费（默认不收房费）</p>

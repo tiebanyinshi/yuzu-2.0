@@ -308,6 +308,19 @@ export function useRoomExtras(c: ExtrasCtx) {
     });
     if (slip === null) return;
     if (slip.trim() && !SLIP_NO_PATTERN.test(slip.trim())) return no('手工单号只能是字母、数字或短横线，最多 32 位', '没有纸质单就空着回车');
+    // 房态优化需求 3：提成人、扩钟人（选填，工号或技师号；跟着这一单存，之后在房态页输 tc 也能改，改的留痕）
+    const credit = await kit.askFor({
+      title: `补单 · 手牌 ${guest.tagCode} · 提成人 / 扩钟人`,
+      prompt: '记给谁拿提成：写「提成人工号」，有扩钟人的空格再写「扩钟人工号」（例如 A08 A12）；没有直接回车',
+      placeholder: '提成人 扩钟人（选填）',
+      fallback: '',
+    });
+    if (credit === null) return;
+    const [commissionNo = '', extendNo = ''] = credit
+      .trim()
+      .replace(/[#＃]/g, '')
+      .split(/[\s,，、]+/)
+      .filter(Boolean);
     // 选填的备注（照旧版补单框，R-8）
     const note = await askNote(kit, `补单 · 手牌 ${guest.tagCode} · ${item.name}`, '备注，例如漏开的原因');
     if (note === null) return;
@@ -329,9 +342,11 @@ export function useRoomExtras(c: ExtrasCtx) {
         startedAt: at.toISOString(),
         note,
         expectedTotal: p.unit!,
+        ...(commissionNo ? { commissionNo } : {}),
+        ...(extendNo ? { extendNo } : {}),
       },
       tagCodes: [guest.tagCode],
-      summary: `补单 ${roomName(r)}：${item.name}（${techLabel(tech)} · ${CALL_TYPE_LABELS[call]}，${at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 开始）`,
+      summary: `补单 ${roomName(r)}：${item.name}（${techLabel(tech)} · ${CALL_TYPE_LABELS[call]}，${at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 开始${commissionNo ? `，提成人 ${commissionNo}` : ''}${extendNo ? `，扩钟人 ${extendNo}` : ''}）`,
       amount: p.unit,
       visitIds: [guest.visitId],
     }));

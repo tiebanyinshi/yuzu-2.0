@@ -146,7 +146,7 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
       const p = plans[i]!;
       await atRow(i, () =>
         r.input.awaitTech
-          ? registerAwaiting(tx, { input: p.input, key: r.key, requestHash: r.requestHash, x: p.x, spaceId: p.spaceId, visitId: p.visitId, seller: p.seller, at, today, ctx })
+          ? registerAwaiting(tx, { input: p.input, key: r.key, requestHash: r.requestHash, x: p.x, spaceId: p.spaceId, visitId: p.visitId, seller: p.seller, at, today, ctx, rules: p.rules })
           : finishRegister(tx, deps, p, { key: r.key, requestHash: r.requestHash, at, today, ctx }),
       );
     }

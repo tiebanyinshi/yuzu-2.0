@@ -31,6 +31,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
 import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts } from './room-center-core';
+import { loadRoomCenterRules } from './room-center-fees';
 import { loadUsageRules } from './usages';
 
 export const WaitInput = z.object({
@@ -225,7 +226,9 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
     WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);
-  const [facts, usage, cats] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), activeCategories(db)]);
+  const [facts, usage, cats, rules] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), activeCategories(db), loadRoomCenterRules(db)]);
+  // 房态优化需求 10：后台设了「不加入自动排房」的房间不自动留给排队的客人（前台手动给照样能用）
+  const excluded = new Set(rules.autoExcluded);
   const categoryOf = categoryResolver(cats);
   const free = (spaceId: number) => {
     const f = facts.get(spaceId);
@@ -257,7 +260,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   // 空着的房间按排队先后留给等房的客人
   const hold = () => {
     const slots: RoomSlot[] = [...facts.values()]
-      .filter((f) => !kept.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes))
+      .filter((f) => !kept.has(Number(f.space.id)) && !excluded.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes))
       .map((f) => ({ spaceId: Number(f.space.id), categoryId: categoryOf(f.space) }));
     const plan = planHolds(
       waits.filter((w) => w.status === 'waiting').map((w) => ({ id: Number(w.id), rooms: roomsOf(w) })),

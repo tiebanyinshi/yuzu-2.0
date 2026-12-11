@@ -16,6 +16,7 @@ import type { UsageDetail } from './usages';
 import type { OrderSwitch, RoomOrderSummary } from './room-orders';
 import type { BookingKind, BookingSource, BookingStatus } from './bookings';
 import type { RoomDepartment } from './room-center-rules';
+import type { RoomCleanTaskView, RoomCreditView, RoomReminderView } from './room-center-1211';
 
 export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'maintenance', 'booked'] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
@@ -239,6 +240,11 @@ export interface RoomGuestView {
   pending: { itemId: number; itemName: string; tier: PriceTier | null; quantity: number } | null;
   /** 排队的钟（8.3.57 FL3，房2）：做完前一个接着做、还没派出去的，按排进去的先后 */
   queued: RoomQueuedClock[];
+  /** 房态优化需求 6：开单时加入了 VIP 队列（候排补排技师时排在普通单前面）；vipLevel 是当时的会员等级（散客 0） */
+  vip?: boolean;
+  vipLevel?: number;
+  /** 房态优化需求 3：这一单现在的提成人、扩钟人（只看房态的账号看不到，为空） */
+  credits?: RoomCreditView[];
 }
 
 /** 排队的钟的派法：同一位技师接着做 / 到时候交给钟房按当时的轮钟派 */
@@ -335,6 +341,9 @@ export interface RoomCard {
   department: RoomDepartment;
   /** 房态点单（回测整改 P07）：房里现在的客人从房态点了几单、多少钱（退掉的不算）；没点过为 null */
   orders: RoomOrderSummary | null;
+  /** 房态优化需求 7：待清的房间交给了谁打扫（在做的那一条）；没指排、不是待清的为 null */
+  /** 需求 7：待清的房间上谁在扫（没指派为 null） */
+  cleanTask?: RoomCleanTaskView | null;
   /** 这间房开放的点单（8.2.37 第六项：房型 / 单间的开关；账号还要有对应的下单权限） */
   orderOutlets: OrderSwitch[];
 }
@@ -373,6 +382,12 @@ export interface RoomCenterBoard {
   tagAlerts: RoomTagAlert[];
   /** 排队等房（1206-05）：还排着的、留了房的客人，按排队先后 */
   waits: RoomWaitView[];
+  /** 房态优化需求 2：还没结束的客人提醒（到点待处理的、还没到点的），按提醒时刻；只看房态的账号为空 */
+  reminders?: RoomReminderView[];
+  /** 房态优化需求 6：VIP 队列的规则（后台「房态中心规则」） */
+  vipQueue?: { enabled: boolean; byGrade: boolean; alertMinutes: number };
+  /** 房态优化需求 10：不加入自动排房的房间（空间编号） */
+  autoExcluded?: number[];
 }
 
 /** 技师到房核对手牌的一条异常（8.2.37 第五项：填的手牌号与钟单的客人对不上） */
@@ -436,6 +451,11 @@ export const ROOM_EVENT_KINDS = [
   // 8.3.57（迁移 830）：排队的钟（FL3，房2）、改已做完的安排（FL4，房5）
   'queue',
   'amend',
+  // 房态功能优化（店主 2026-12-11，迁移 985）：设提醒、提醒处理完 / 取消、提成人 / 扩钟人、指派清扫
+  'remind',
+  'remind_end',
+  'credit',
+  'clean_assign',
 ] as const;
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
@@ -461,6 +481,10 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   tag_check: '到房核对',
   queue: '排队的钟',
   amend: '改安排',
+  remind: '设提醒',
+  remind_end: '提醒处理',
+  credit: '提成人 / 扩钟人',
+  clean_assign: '指派清扫',
 };
 
 /** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.57 FL5 休息：休息大厅床位上休息、不带项目的客人） */
@@ -560,7 +584,22 @@ export interface RoomCheckoutPreview {
    * 房费（福田店 FT-10 / FT-17）：这间房按时间计费时，按现在退房要收多少（退房时按那一刻重算，记在先登记的那位客人的手牌上）；
    * 这个业态没设计费为 null
    */
-  roomFee: { amount: number; minutes: number; chargedMinutes: number; startsAt: string | null; freeMinutes: number; capped: boolean; tagCode: string } | null;
+  roomFee: {
+    amount: number;
+    minutes: number;
+    chargedMinutes: number;
+    startsAt: string | null;
+    freeMinutes: number;
+    capped: boolean;
+    tagCode: string;
+    /** 店主 2026-12-11 追加第 2、3 条：catalog 按导入的房间价格（从开房起算）/ rule 按规则里的房费设置 */
+    mode?: 'catalog' | 'rule';
+    /** 价怎么写（「¥399 / 2 小时起，超时 ¥199 / 1 小时」） */
+    priceText?: string;
+    /** 起步价含多少分钟、超出规定时间多少分钟（过了宽限；没超为 0） */
+    includedMinutes?: number | null;
+    overMinutes?: number;
+  } | null;
 }
 
 export const MAX_ROOM_NOTE = 100;
@@ -633,13 +672,50 @@ export function matchesRoomSearch(r: Pick<RoomCard, 'code' | 'name' | 'guests' |
 export type RoomOrder = 'asc' | 'desc';
 export const ROOM_ORDER_LABELS: Record<RoomOrder, string> = { asc: '房号从小到大', desc: '房号从大到小' };
 
+/**
+ * 房态优化需求 8（店主 2026-12-11《房态功能优化需求开发文档》）：房间卡片按哪一样排——房号、房型名称、房态。
+ * 只排页面上的卡片（作用于当前页签与筛选的结果），不改房间数据与房态口径。房号是原来的那一样（R-18）
+ */
+export const ROOM_SORT_KEYS = ['code', 'type', 'status'] as const;
+export type RoomSortKey = (typeof ROOM_SORT_KEYS)[number];
+export const ROOM_SORT_KEY_LABELS: Record<RoomSortKey, string> = { code: '房号', type: '房型', status: '房态' };
+/** 方向按钮上的字：房号、房型「从小到大 / 从大到小」照原来的写法；房态是看板上状态小块的先后（空闲在前）与反过来 */
+export function roomOrderLabel(key: RoomSortKey, order: RoomOrder): string {
+  if (key === 'code') return ROOM_ORDER_LABELS[order];
+  if (key === 'type') return order === 'asc' ? '房型 A→Z' : '房型 Z→A';
+  return order === 'asc' ? '房态：空闲在前' : '房态：维修在前';
+}
+
 /** 这间房里有过夜的客人 */
 export const isOvernightRoom = (r: { guests: readonly { overnight: boolean }[] }): boolean => r.guests.some((g) => g.overnight);
 
-export function arrangeRooms<T extends { code: string; guests: readonly { overnight: boolean }[] }>(rooms: readonly T[], opts: { order: RoomOrder; overnightOnly: boolean }): T[] {
+/** 按房态排的先后：能排房的在前（空闲、已预订），再是在用、待清、维修 */
+const STATUS_SORT: readonly RoomStatus[] = ['free', 'booked', 'in_use', 'dirty', 'maintenance'];
+const byCode = (a: { code: string }, b: { code: string }) => a.code.localeCompare(b.code, 'zh-Hans-CN', { numeric: true });
+
+/**
+ * 排房间卡片。key 不带是房号（8.1.40 原来的做法）：「从小到大」就是看板原来的顺序（楼层、房号），「从大到小」按房号倒排。
+ * 房型（需求 8）：按房型名称排（中文按拼音，带数字的按数值），同一房型里照房号从小到大；倒过来只倒房型的先后。
+ * 房态：按状态小块的先后（空闲、已预订、在用、待清、维修），同一状态里照房号从小到大；倒过来只倒状态的先后。
+ * typeName：这间房的房型名称（页面按看板的房型给，没归房型的写业态）
+ */
+export function arrangeRooms<T extends { code: string; status?: RoomStatus; guests: readonly { overnight: boolean }[] }>(
+  rooms: readonly T[],
+  opts: { order: RoomOrder; overnightOnly: boolean; key?: RoomSortKey; typeName?: (r: T) => string },
+): T[] {
   const list = opts.overnightOnly ? rooms.filter(isOvernightRoom) : [...rooms];
-  if (opts.order === 'desc') list.sort((a, b) => b.code.localeCompare(a.code, 'zh-Hans-CN', { numeric: true }));
-  return list;
+  const key = opts.key ?? 'code';
+  const sign = opts.order === 'desc' ? -1 : 1;
+  if (key === 'code') {
+    if (opts.order === 'desc') list.sort((a, b) => -byCode(a, b));
+    return list;
+  }
+  if (key === 'type') {
+    const name = opts.typeName ?? (() => '');
+    return list.sort((a, b) => sign * name(a).localeCompare(name(b), 'zh-Hans-CN', { numeric: true }) || byCode(a, b));
+  }
+  const rank = (r: T) => (r.status ? STATUS_SORT.indexOf(r.status) : STATUS_SORT.length);
+  return list.sort((a, b) => sign * (rank(a) - rank(b)) || byCode(a, b));
 }
 
 /** 后台的休息大厅分区与床位（福田店 FT-15） */

@@ -12,6 +12,7 @@ import type { BoardTechnician } from '@shared/clockroom';
 import type { ImageRef } from '@shared/requests';
 import { ROOM_STATUS_LABELS, asksOvernight, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomGuestView, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
+import { CLEAN_MODE_LABELS, CREDIT_KIND_LABELS, creditText, vipText } from '@shared/room-center-1211';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Kbd, Notice } from '../../components/ui';
@@ -193,6 +194,14 @@ export function RoomDetailBox({
             {room.dirtyOvernight ? ' · 上次的客人留宿' : ''}
           </li>
         )}
+        {/* 房态优化需求 7：待清房指派给了谁（输 qs 指派 / 改派，清洁完成自动结束） */}
+        {room.status === 'dirty' && room.cleanTask !== undefined && (
+          <li data-testid="room-detail-clean">
+            {room.cleanTask
+              ? `清扫：${room.cleanTask.assigneeName}（${CLEAN_MODE_LABELS[room.cleanTask.mode]}，${formatTime(room.cleanTask.assignedAt)} ${room.cleanTask.assignedByName} 派的）`
+              : '清扫：还没指派（输 qs 指派，或上面「一键分配」）'}
+          </li>
+        )}
         {room.maintenance && (
           <li className={cn(mOver && 'font-semibold text-clay')}>
             维修：{room.maintenance.reason} · 预计 {formatTime(room.maintenance.expectedAt)} 修好{mOver ? `（已经过了 ${mLate} 分钟）` : ''} · {room.maintenance.byName} 报的
@@ -227,6 +236,13 @@ export function RoomDetailBox({
                 {g.guest && g.guest !== `手牌 ${g.tagCode}` ? ` · ${g.guest}` : ''}
               </span>
               {g.memberGradeLabel && <Badge tone="yuzu">{g.memberGradeLabel}</Badge>}
+              {g.vip && (
+                <span data-testid={`room-detail-vip-${g.tagCode}`}>
+                  <Badge tone="ember" className="font-bold">
+                    {vipText({ vip: true, vipLevel: g.vipLevel ?? 0 })}
+                  </Badge>
+                </span>
+              )}
               {g.note && <span>备注：{g.note}</span>}
               {onOvernight && g.registrationId !== null && g.kind !== 'rest' && asksOvernight(room.kind, room.businessType) && (
                 <span className="ml-auto">
@@ -234,6 +250,12 @@ export function RoomDetailBox({
                 </span>
               )}
             </span>
+            {/* 房态优化需求 3：提成人、扩钟人（输 tc 填、改，改的留痕） */}
+            {!!g.credits?.length && (
+              <span className="mt-0.5 block text-[12.5px]" data-testid={`room-detail-credits-${g.tagCode}`}>
+                {g.credits.map((c) => `${CREDIT_KIND_LABELS[c.kind]} ${creditText(c)}${c.changes ? `（改过 ${c.changes} 次）` : ''}`).join(' · ')}
+              </span>
+            )}
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
             {g.overnight && g.registrationId !== null && (
               <NightSlipLine photos={g.overnightPhotos} onAdd={onNightSlip ? (photo) => onNightSlip(g, photo) : undefined} testId={`room-detail-slip-${g.tagCode}`} />
@@ -362,7 +384,18 @@ export function IdleBox() {
 }
 
 /** 技师牌（按轮钟顺序，各工种分队）：钟房调度、楼面主管看。memo：敲字重画页面时不跟着重画（props 稳定时），读卡器的字间隔不被拉长 */
-export const TechBox = memo(function TechBox({ techs, now, plannedEnd }: { techs: BoardTechnician[]; now: number; plannedEnd: (sessionId: number) => string | null }) {
+export const TechBox = memo(function TechBox({
+  techs,
+  now,
+  plannedEnd,
+  vipSessions,
+}: {
+  techs: BoardTechnician[];
+  now: number;
+  plannedEnd: (sessionId: number) => string | null;
+  /** 房态优化需求 6：在做 VIP 队列客人的钟（技师牌上标 VIP） */
+  vipSessions?: ReadonlySet<number>;
+}) {
   const on = techs.filter((t) => t.position !== null);
   const kinds = [...new Set(on.map((t) => t.kind.trim() || '未分工种'))];
   return (
@@ -382,7 +415,14 @@ export const TechBox = memo(function TechBox({ techs, now, plannedEnd }: { techs
                 return (
                   <li key={t.id} className="flex gap-2">
                     <span className="num w-5 text-ink-3">{t.position}</span>
-                    <span className="min-w-0 flex-1 truncate">{techLabel(t)}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {techLabel(t)}
+                      {t.busy && vipSessions?.has(t.busy.sessionId) && (
+                        <span className="ml-1 rounded bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`tech-vip-${t.techNo}`}>
+                          VIP
+                        </span>
+                      )}
+                    </span>
                     <span className={t.busy ? (left !== null && left < 0 ? 'text-clay' : 'text-yuzu-deep') : t.state === 'rest' ? 'text-ink-3' : 'text-pine'}>
                       {t.busy
                         ? t.busy.status === 'serving'
@@ -445,11 +485,12 @@ export function TagAlertsBar({ alerts, onOpen, onHandle, busyId }: { alerts: Roo
 }
 
 /** 候排超过提醒时间的房间（照旧版房态）：点房号选中那间 */
-export function AwaitLateBar({ rooms, minutes, onOpen }: { rooms: Room[]; minutes: number; onOpen: (key: string) => void }) {
+export function AwaitLateBar({ rooms, minutes, vipMinutes = 0, onOpen }: { rooms: Room[]; minutes: number; vipMinutes?: number; onOpen: (key: string) => void }) {
   if (!rooms.length) return null;
+  const vip = vipMinutes > 0 && rooms.some((r) => awaitingOf(r).some((g) => g.vip));
   return (
     <p className="shrink-0 border-b border-line bg-ember/10 px-4 py-1.5 text-[12.5px] font-semibold text-ember-deep" data-testid="room-await-late">
-      {rooms.length} 间房候排超过 {minutes} 分钟：
+      {rooms.length} 间房候排超过{vip ? `提醒时间（VIP ${vipMinutes} 分钟${minutes > 0 ? `，其余 ${minutes} 分钟` : ''}）` : ` ${minutes} 分钟`}：
       {rooms.map((r, i) => (
         <span key={r.key}>
           {i > 0 && '、'}

@@ -19,6 +19,7 @@ import { badRequest, forbidden, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { checkBackfillAt } from './backfill';
 import { moveLines, postCharges, voidLine, type PostInputData } from './bills';
+import { splitLine } from './line-split';
 import { discountLine, revokeLineDiscount } from './line-discounts';
 import { collectDeposit, collectSplitDeposits, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
@@ -347,6 +348,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）
   app.post('/api/frontdesk/lines/move', { preHandler: guard('frontdesk.operate') }, async (req) => moveLines(deps, req.body, ctxOf(req)));
+  // 拆项（房态功能优化需求 5）：一行拆成两行，拆出来的再单独退、转、打折；权限与转单一样
+  app.post('/api/frontdesk/lines/:id/split', { preHandler: guard('frontdesk.operate') }, async (req) => splitLine(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
 
   // ── 票种与门票 ──
   app.get('/api/frontdesk/ticket-types', { preHandler: guard('frontdesk.read') }, async (req) => {

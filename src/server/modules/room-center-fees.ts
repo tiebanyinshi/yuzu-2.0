@@ -1,13 +1,18 @@
 // 福田店整改（2026-11-26，docs/FUTIAN_1126.md）：房态中心规则的读取，与房费（FT-10 下钟后免费时长、FT-17 ④ 房间按时间计费）。
 // 退房（room-center-ops.ts）与看板、撤房等（room-center-futian.ts）共用；这个文件不引房态中心的写操作，免得互相引用。
+// 店主 2026-12-11 追加第 2、3 条（docs/CRM_ROOM_FLOW.md 第 36 节）：房间在价目表「房间价格」里有价的，按「从开房到结束用了多少时间」照导入的价算
+// （mode = catalog，room-price.ts）；没有的照旧按规则里的房费设置（mode = rule）。房间结束时（退房、立即转待清、下钟后自动转待清）就记进客人的消费，
+// 收银台结账时只收还没记过的。
 
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { DEFAULT_ROOM_CENTER_RULES, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY, roomFeeRuleOf, roomFeeStartsAt, roomTimeFee, type RoomCenterRules } from '@shared/room-center-rules';
+import { catalogPriceText, catalogRoomFee, type CatalogRoomPrice } from '@shared/room-center-1211';
 import type { Db, Tx } from '../db';
 import { conflict } from '../lib/errors';
 import { settingRow } from '../lib/store-settings';
 import { logRoomEvent, roomLabel, type RoomFacts } from './room-center-core';
 import { loadPricedItems } from './pricing';
+import { catalogRoomPrices } from './room-price';
 
 export async function loadRoomCenterRules(db: Db): Promise<RoomCenterRules> {
   const row = await settingRow<unknown>(db, ROOM_CENTER_RULES_KEY);
@@ -22,9 +27,14 @@ function lastClockOffOf(room: RoomFacts): string | null {
 }
 
 export interface RoomFeeQuote {
-  itemId: number;
-  tier: string;
+  /** catalog：按导入的房间价格（从开房起算）；rule：按规则里的房费设置（下钟后过了免费时长起算） */
+  mode: 'catalog' | 'rule';
+  /** 规则计费的项目；按导入价格的没有 */
+  itemId: number | null;
+  tier: string | null;
   itemName: string;
+  /** 价怎么写给人看（「¥399 / 2 小时起，超时 ¥199 / 1 小时」「¥60 / 小时」） */
+  priceText: string;
   hourPrice: number;
   stepMinutes: number;
   minutes: number;
@@ -33,17 +43,59 @@ export interface RoomFeeQuote {
   capped: boolean;
   startsAt: string | null;
   freeMinutes: number;
+  /** 按导入价格的：起步价含多少分钟（一口价为 null）、超出规定时间多少分钟（过了宽限）；规则计费的为 null / 0 */
+  includedMinutes: number | null;
+  overMinutes: number;
   /** 记在哪位客人（先登记的那位）的手牌上 */
   visitId: number;
   tagCode: string;
 }
 
-/** 这间房按现在（at）退房要收多少房费；这个业态没设计费、没有登记的客人为 null */
+/** 按导入的房间价格算一段（开房 → 结束） */
+function catalogQuote(price: CatalogRoomPrice, start: Date, end: Date, graceMinutes: number, guest: { visitId: number; tagCode: string }): RoomFeeQuote {
+  const fee = catalogRoomFee(price, end.getTime() - start.getTime(), graceMinutes);
+  return {
+    mode: 'catalog',
+    itemId: null,
+    tier: null,
+    itemName: price.name,
+    priceText: catalogPriceText(price),
+    hourPrice: 0,
+    stepMinutes: price.extraMinutes ?? price.durationMinutes ?? 60,
+    minutes: fee.usedMinutes,
+    chargedMinutes: fee.usedMinutes,
+    amount: fee.amount,
+    capped: fee.capped,
+    startsAt: start.toISOString(),
+    freeMinutes: 0,
+    includedMinutes: fee.includedMinutes,
+    overMinutes: fee.overMinutes,
+    visitId: guest.visitId,
+    tagCode: guest.tagCode,
+  };
+}
+
+/** 这间房按导入价格计费的价（开着「按导入的房间价格」、在价目表里对得上的）；没有为 null */
+export async function catalogPriceOfRoom(db: Db, spaceId: number, rules: RoomCenterRules): Promise<CatalogRoomPrice | null> {
+  if (!rules.roomPrice.enabled) return null;
+  return (await catalogRoomPrices(db, [spaceId])).get(spaceId) ?? null;
+}
+
+/** 这间房按现在（at）结束要收多少房费；没有计费、没有登记的客人为 null */
 export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: RoomCenterRules): Promise<RoomFeeQuote | null> {
   const r = rules ?? (await loadRoomCenterRules(db));
+  const registered = room.guests.filter((g) => g.registration);
+  const first = registered[0];
+  if (!first) return null;
+  const guest = { visitId: Number(first.visit.id), tagCode: first.visit.tagCode };
+  // 按导入的房间价格：从这间房这一段最早登记的那位开房起算（同房加人的不另算）
+  const catalog = await catalogPriceOfRoom(db, Number(room.space.id), r);
+  if (catalog) {
+    const start = registered.map((g) => new Date(g.registration!.openedAt)).reduce((a, b) => (b.getTime() < a.getTime() ? b : a));
+    return catalogQuote(catalog, start, at, r.roomPrice.graceMinutes, guest);
+  }
   const rule = roomFeeRuleOf(r, room.space.businessType);
-  const first = room.guests.find((g) => g.registration);
-  if (!rule || !first) return null;
+  if (!rule) return null;
   const items = await loadPricedItems(db, [rule.feeItemId!]);
   const item = items.get(rule.feeItemId!);
   const tier = item ? defaultTier(item.prices) : null;
@@ -52,16 +104,19 @@ export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: Ro
   const startsAt = roomFeeStartsAt(lastClockOffOf(room), r.freeAfterClockOffMinutes);
   const fee = roomTimeFee(startsAt, at, rule, price);
   return {
+    mode: 'rule',
     itemId: Number(item.id),
     tier,
     itemName: item.name,
+    priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
     hourPrice: price,
     stepMinutes: rule.stepMinutes,
     ...fee,
     startsAt: startsAt?.toISOString() ?? null,
     freeMinutes: r.freeAfterClockOffMinutes,
-    visitId: Number(first.visit.id),
-    tagCode: first.visit.tagCode,
+    includedMinutes: null,
+    overMinutes: 0,
+    ...guest,
   };
 }
 
@@ -76,10 +131,15 @@ export async function chargeRoomFeeTx(
 ): Promise<{ amount: number; lineId: number } | null> {
   if (q.amount <= 0) return null;
   const steps = Math.ceil(q.chargedMinutes / q.stepMinutes);
-  const perStep = !q.capped && steps <= 99;
+  // 按导入价格的合成一行（起步价 + 超时，或封顶）；规则计费的照旧按单位记
+  const perStep = q.mode === 'rule' && !q.capped && steps <= 99;
   const unitPrice = perStep ? Math.round(q.amount / steps) : q.amount;
   const quantity = perStep ? steps : 1;
-  const name = `${a.businessType} ${a.code} 房费${perStep ? `（每 ${q.stepMinutes} 分钟）` : q.capped ? '（封顶）' : ''}`.slice(0, 48);
+  const catalogNote = q.capped ? '（封顶）' : q.overMinutes > 0 ? `（用 ${q.minutes} 分钟，含超时）` : `（用 ${q.minutes} 分钟）`;
+  const name = (q.mode === 'catalog' ? `${q.itemName} ${a.code} 房费${catalogNote}` : `${a.businessType} ${a.code} 房费${perStep ? `（每 ${q.stepMinutes} 分钟）` : q.capped ? '（封顶）' : ''}`).slice(
+    0,
+    48,
+  );
   const [line] = await tx<{ id: number }[]>`
     INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
     VALUES (${a.billId}, 'room', ${q.itemId}, ${q.tier}, ${name}, ${unitPrice}, ${quantity}, ${unitPrice * quantity}, ${a.key}, ${a.today}, ${a.staffId}, ${a.at})
@@ -88,7 +148,17 @@ export async function chargeRoomFeeTx(
   await logRoomEvent(tx, {
     spaceId: a.spaceId,
     kind: 'room_fee',
-    detail: { room: a.label, tag: q.tagCode, minutes: q.minutes, chargedMinutes: q.chargedMinutes, amount: unitPrice * quantity, startsAt: q.startsAt, freeMinutes: q.freeMinutes, capped: q.capped },
+    detail: {
+      room: a.label,
+      tag: q.tagCode,
+      minutes: q.minutes,
+      chargedMinutes: q.chargedMinutes,
+      amount: unitPrice * quantity,
+      startsAt: q.startsAt,
+      freeMinutes: q.freeMinutes,
+      capped: q.capped,
+      ...(q.mode === 'catalog' ? { catalog: true, price: q.priceText, overMinutes: q.overMinutes } : {}),
+    },
     staffId: a.staffId,
     at: a.at,
   });
@@ -117,7 +187,7 @@ export interface CashierRoomFee {
 export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Promise<CashierRoomFee[]> {
   if (visitIds.length === 0) return [];
   const rules = await loadRoomCenterRules(db);
-  if (!rules.roomFees.some((f) => f.enabled && f.feeItemId)) return [];
+  if (!rules.roomFees.some((f) => f.enabled && f.feeItemId) && !rules.roomPrice.enabled) return [];
   const regs = await db<{ id: number; spaceId: number; visitId: number; openedAt: string; closedAt: string | null; code: string; displayName: string; businessType: string; tagCode: string }[]>`
     SELECT r.id, r.space_id, r.visit_id, r.opened_at, r.closed_at, sp.code, sp.display_name, sp.business_type, h.code AS tag_code
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN hand_tags h ON h.id = v.tag_id
@@ -129,10 +199,25 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
           AND o.opened_at < r.opened_at AND (o.closed_at IS NULL OR o.closed_at > r.opened_at))
     ORDER BY r.id`;
   const out: CashierRoomFee[] = [];
+  const catalog = rules.roomPrice.enabled
+    ? await catalogRoomPrices(
+        db,
+        regs.map((r) => Number(r.spaceId)),
+      )
+    : new Map<number, CatalogRoomPrice>();
   for (const r of regs) {
+    const end = r.closedAt ? new Date(r.closedAt) : at;
+    const label = roomLabel({ code: r.code, displayName: r.displayName });
+    // 按导入的房间价格（店主 2026-12-11 追加第 3 条）：从开房到退房（没退的到结账）；房间结束时没记上的（例如没退房直接来结账）这里补上
+    const listed = catalog.get(Number(r.spaceId));
+    if (listed) {
+      const quote = catalogQuote(listed, new Date(r.openedAt), end, rules.roomPrice.graceMinutes, { visitId: Number(r.visitId), tagCode: r.tagCode });
+      if (quote.amount > 0)
+        out.push({ visitId: Number(r.visitId), registrationId: Number(r.id), spaceId: Number(r.spaceId), label, businessType: r.businessType, code: r.code, endsAt: end.toISOString(), quote });
+      continue;
+    }
     const rule = roomFeeRuleOf(rules, r.businessType);
     if (!rule) continue;
-    const end = r.closedAt ? new Date(r.closedAt) : at;
     const sessions = await db<{ status: string; endedAt: string | null }[]>`
       SELECT status, ended_at FROM technician_sessions
       WHERE space_id = ${r.spaceId} AND NOT room_neutral AND created_at >= ${r.openedAt} AND created_at <= ${end} AND status IN ('waiting', 'serving', 'done')`;
@@ -151,19 +236,23 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
       visitId: Number(r.visitId),
       registrationId: Number(r.id),
       spaceId: Number(r.spaceId),
-      label: roomLabel({ code: r.code, displayName: r.displayName }),
+      label,
       businessType: r.businessType,
       code: r.code,
       endsAt: end.toISOString(),
       quote: {
+        mode: 'rule',
         itemId: Number(item.id),
         tier,
         itemName: item.name,
+        priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
         hourPrice: price,
         stepMinutes: rule.stepMinutes,
         ...fee,
         startsAt: startsAt?.toISOString() ?? null,
         freeMinutes: rules.freeAfterClockOffMinutes,
+        includedMinutes: null,
+        overMinutes: 0,
         visitId: Number(r.visitId),
         tagCode: r.tagCode,
       },
@@ -191,4 +280,21 @@ export async function chargeCashierRoomFeesTx(tx: Tx, fees: CashierRoomFee[], a:
       INSERT INTO room_fee_charges (registration_id, bill_line_id, amount, starts_at, ends_at, charged_minutes)
       VALUES (${f.registrationId}, ${r.lineId}, ${r.amount}, ${f.quote.startsAt}, ${f.endsAt}, ${f.quote.chargedMinutes})`;
   }
+}
+
+/**
+ * 房间结束时记房费（店主 2026-12-11 追加第 2、3 条：退房、立即转待清、下钟后自动转待清都调；事务里，房态行、来访、账单都已锁）：
+ * 记一行明细与一条房间事件，记下是哪张登记单收的（收银台结账时不再收）。金额为 0 的不记；返回记了多少
+ */
+export async function chargeRoomEndFeeTx(
+  tx: Tx,
+  q: RoomFeeQuote,
+  a: { registrationId: number; spaceId: number; label: string; businessType: string; code: string; billId: number; key: string; at: Date; today: string; staffId: number },
+): Promise<number> {
+  const r = await chargeRoomFeeTx(tx, q, a);
+  if (!r) return 0;
+  await tx`
+    INSERT INTO room_fee_charges (registration_id, bill_line_id, amount, starts_at, ends_at, charged_minutes)
+    VALUES (${a.registrationId}, ${r.lineId}, ${r.amount}, ${q.startsAt ?? a.at}, ${a.at}, ${Math.max(1, q.chargedMinutes)})`;
+  return r.amount;
 }
