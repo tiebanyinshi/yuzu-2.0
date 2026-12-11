@@ -12,9 +12,9 @@ import { attachment } from '../../lib/csv';
 import { idParam, parse } from '../../lib/validate';
 import { createCategory, fileProducts, setProductNote, updateCategory } from './ops';
 import { exportLibrary, listChanges, loadLibrary } from './read';
-import { syncProductLibrary } from './sync';
+import { syncProductLibrary, syncProductLibraryAtStartup } from './sync';
 
-export { syncProductLibrary };
+export { syncProductLibrary, syncProductLibraryAtStartup };
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const name = z.string('请填类目名称').trim().min(1, '请填类目名称').max(CATEGORY_NAME_MAX, `类目名称最多 ${CATEGORY_NAME_MAX} 个字`);

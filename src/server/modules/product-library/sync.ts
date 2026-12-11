@@ -375,3 +375,16 @@ export async function syncProductLibrary(sql: Sql, log: (msg: string) => void = 
   }
   return total;
 }
+
+/**
+ * 应用启动时用的那一次：出错只记一行、不往外抛。商品库是登记处，收银、开单都不靠它——
+ * 某一样档案让建档出错时，不该连应用都起不来；每分钟的任务接着重试，后台「商品库」页面点「同步」也会把错报出来
+ */
+export async function syncProductLibraryAtStartup(sql: Sql, log: (msg: string) => void = () => {}, logError: (msg: string, error: unknown) => void = () => {}): Promise<ProductSyncResult | null> {
+  try {
+    return await syncProductLibrary(sql, log);
+  } catch (error) {
+    logError('商品库同步建档失败：不拦启动，每分钟的任务会接着重试', error);
+    return null;
+  }
+}

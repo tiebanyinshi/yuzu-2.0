@@ -19,7 +19,7 @@ import {
 } from '../src/shared/product-library';
 import { readXlsx, type XlsxSheet } from '../src/server/lib/xlsx-read';
 import { runMinuteJobs } from '../src/server/jobs';
-import { syncProductLibrary } from '../src/server/modules/product-library';
+import { syncProductLibrary, syncProductLibraryAtStartup } from '../src/server/modules/product-library';
 import { priceWorkbook as workbook } from './price-workbook';
 import { api, setup, type TestContext } from './helpers';
 
@@ -323,6 +323,26 @@ describe('商品库：统一建档与 SKU 编码（店主 2026-12-11）', () => 
     expect((await file([lighter.id], c22.id, true)).body.error.code).toBe('CATEGORY_INACTIVE');
     // 同步不受影响（内置的还在、编码都不动）
     expect(await sync()).toMatchObject({ coded: 0, pending: 0, recoded: 0 });
+  });
+
+  it('应用启动时那一次：建档出错只记一行、不往外抛（不拦启动）；好了以后照常建档', async () => {
+    // 拦的缺陷：某一样档案让建档出错时，连应用都起不来（收银、开单并不靠商品库）
+    const errors: string[] = [];
+    await ctx.sql`ALTER TABLE product_sku_changes RENAME TO product_sku_changes_away`;
+    try {
+      await item({ name: '启动时出错的项目', category: '零售', price: 1200 });
+      await expect(syncProductLibrary(ctx.sql)).rejects.toThrow();
+      expect(await syncProductLibraryAtStartup(ctx.sql, undefined, (msg) => errors.push(msg))).toBeNull();
+      expect(errors).toEqual(['商品库同步建档失败：不拦启动，每分钟的任务会接着重试']);
+      // 整笔回滚：出错的那一次什么都没写进去
+      expect(await ctx.sql`SELECT 1 FROM product_skus WHERE name = '启动时出错的项目'`).toHaveLength(0);
+    } finally {
+      await ctx.sql`ALTER TABLE product_sku_changes_away RENAME TO product_sku_changes`;
+    }
+    const again = await syncProductLibraryAtStartup(ctx.sql, undefined, (msg) => errors.push(msg));
+    expect(again?.coded).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(product(await library(), '启动时出错的项目').skuCode).toMatch(/^SP\d{4}$/);
   });
 
   it('建档备注按版本号改；导出四张表（编码规则、类目、商品清单、分档明细）；没有「管理价目」权限的进不来', async () => {
