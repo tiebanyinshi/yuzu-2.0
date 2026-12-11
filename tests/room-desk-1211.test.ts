@@ -76,9 +76,12 @@ const rules = async (patch: Partial<RoomCenterRules>) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomCenterRules;
 };
+/** 记录按门店时区的自然日查。用例里的时刻在「现在」前后一小时内：深夜 23 点以后会跨过零点，零点到营业日切换（6 点）之间营业日还是昨天，
+ *  只查营业日当天的话这两段时间跑会少几条（合并列车 2026-12-11 23:07 撞上），所以按门店的自然日前后各查一天（每个用例文件是新库，查宽了不会多出别的） */
 const records = async (kind: string, extra: Record<string, string> = {}) => {
-  const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;
-  const q = new URLSearchParams({ kind, from: today, to: today, ...extra });
+  const day = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.calendarToday as string;
+  const near = (n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const q = new URLSearchParams({ kind, from: near(-1), to: near(1), ...extra });
   const r = await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records/list?${q}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomRecordsResult;
