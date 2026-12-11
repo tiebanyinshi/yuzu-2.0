@@ -27,6 +27,7 @@
 - 审查档位与名额、提交前验证、测试瘦身 → [`docs/REVIEW.md`](docs/REVIEW.md)
 - 找命令（演示数据、备份回滚、导入、硬件模拟、每个浏览器用例）→ [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
+- 商品、SKU 编码、类目，新加一种能卖的档案或商品导入 → [`docs/PRODUCT_LIBRARY.md`](docs/PRODUCT_LIBRARY.md)（商品库：编码只由它发，模块里不另编）
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
 - 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
 - 需求、里程碑、分工 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；迁移号先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号，再在第 7 节补一行；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)

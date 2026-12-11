@@ -6,17 +6,30 @@
 // 生效时带回预览的摘要（planHash）：预览以后菜品被别人改过、文件换过，算出来的不一样就拒绝，请重新预览。
 // 摘要里带着要改的那几道菜的版本（8.1.16）：改过去又改回来也算改过，晚到的生效请求不会把别人刚定下的又改一遍。
 //
-// 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 → 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）。
+// 门店的《菜品和奶茶导入模板》（店主 2026-12-11，下载模板就是这一份，表头里有「* 菜品名称」的按它认）：菜品名称、价格（标准价）、
+// 出品档口、售卖状态对到系统的列；「分类」是点单页的小类，出品口跟着小类走（新菜的价目分类也写它）；出品档口空着的新菜用小类的默认档口；
+// 「关联消费分区」写这道菜只在哪几个分区能点（dish-zones.ts）；规格等别的列系统里没有对应的设置，不导入，填了内容的在预览上列出来。
+// 原来的表（导出全部、旧模板）照旧认，也多认一列「关联消费分区」。
+//
+// 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 → 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）
+// → 写到分区限制的那几行再取门店的「分区」咨询锁（与单道保存同一个顺序）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_LABELS, outletDef, slotKey, slotLabel, type DiningOutlet, type DiningSlot } from '@shared/dining';
+import { DINING_OUTLET_LABELS, outletDef, slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import {
   DISH_IMPORT_MAX_ROWS,
   DISH_OUTLET_PERMISSIONS,
   DISH_SHEET_CLEAR,
+  DISH_STORE_COLUMN_MAP,
+  DISH_STORE_SLOT_COLUMN,
+  DISH_STORE_TEMPLATE_FILE,
+  DISH_STORE_TEMPLATE_HEADERS,
+  DISH_STORE_TEMPLATE_REQUIRED,
+  DISH_STORE_TEMPLATE_SHEET,
+  DISH_STORE_TEMPLATE_WIDTHS,
   DISH_TIER_COLUMNS,
   MAX_COMBO_ITEMS,
   MAX_DISH_ADDONS,
@@ -39,6 +52,9 @@ import {
   priceChangeText,
   priceDiff,
   pricesText,
+  isStoreDishSheet,
+  parseZonesCell,
+  sheetHeaderKey,
   splitSheetList,
   type DishImportChange,
   type DishImportIssue,
@@ -53,9 +69,13 @@ import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { attachment } from '../lib/csv';
 import { readSheet, type Sheet } from '../lib/sheet-read';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { buildWorkbook } from '../lib/xlsx';
+import { loadDiningRules } from './dining';
+import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
 
 const FileInput = z
@@ -73,6 +93,7 @@ const ApplyInput = FileInput.extend({
 });
 
 const norm = (s: string) => s.trim().toLowerCase();
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /** 一行想要的样子：undefined 的项不改 */
 interface RowPlan {
@@ -89,6 +110,8 @@ interface RowPlan {
   methods?: MethodSet;
   addonNames?: string[];
   comboParts?: { name: string; quantity: number }[];
+  /** 限定能点的分区（2026-12-11）：空数组去掉限制；undefined 不改 */
+  zoneIds?: number[];
   /** 这一行新建 / 修改以后是哪道菜 */
   itemId?: number;
   /** 加料、套餐内容按菜名找到的那几道（预览摘要里带上它们的版本） */
@@ -116,12 +139,46 @@ interface Kids {
   combo: { itemId: number; quantity: number }[];
 }
 
+/**
+ * 门店模板「分类」一格 → 出品口与小类：写小类（餐饮、手作饮料……），不分小类的出品口写它自己（果吧）；
+ * 两处有同名小类的写「餐厅·餐饮」。认不出返回问题
+ */
+function slotFromStoreCell(text: string, outlets: readonly DiningOutletDef[]): DiningSlot | string {
+  const all = outlets.flatMap((o) => (o.groups.length ? o.groups : [DINING_OUTLET_LABELS[o.key]]));
+  const known = `点单页的小类有 ${all.join('、')}`;
+  const pair = text.split(/\s*[·・/\s]\s*/).filter(Boolean);
+  const named = (t: string) => outlets.find((o) => o.key === t || DINING_OUTLET_LABELS[o.key] === t);
+  if (pair.length === 2 && named(pair[0]!)) {
+    const o = named(pair[0]!)!;
+    return o.groups.includes(pair[1]!) ? { outlet: o.key, group: pair[1]! } : `${DINING_OUTLET_LABELS[o.key]}没有「${pair[1]}」这个小类（${known}）`;
+  }
+  const outlet = named(text);
+  if (outlet) return outlet.groups.length ? `分类写${DINING_OUTLET_LABELS[outlet.key]}的小类（${outlet.groups.join('、')}），不写「${text}」` : { outlet: outlet.key, group: '' };
+  const hits = outlets.filter((o) => o.groups.includes(text));
+  if (hits.length === 1) return { outlet: hits[0]!.key, group: text };
+  if (hits.length > 1) return `「${text}」在${hits.map((o) => DINING_OUTLET_LABELS[o.key]).join('、')}都有，请写成「${DINING_OUTLET_LABELS[hits[0]!.key]}·${text}」`;
+  return `分类「${text}」不是点单页的小类（${known}；小类在「餐饮设置」里改）`;
+}
+
 async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): Promise<Omit<DishImportPreview, 'fileName'>> {
-  if (!sheet.header.includes('名称')) throw unprocessable('IMPORT_FILE_INVALID', '文件里没有「名称」这一列：请用「导出全部」的表，或照模板的列名写');
+  // 门店模板（表头里有「* 菜品名称」）按它的列名对；原来的表按系统的列名（去掉「*」与括号里的说明）
+  const store = isStoreDishSheet(sheet.header);
+  const keys = sheet.header.map(sheetHeaderKey);
+  const storeMap: Record<string, string> = DISH_STORE_COLUMN_MAP;
+  const colIndex = new Map<string, number>();
+  keys.forEach((k, i) => {
+    const name = store ? (k === DISH_STORE_SLOT_COLUMN ? '小类（门店模板）' : storeMap[k]) : k;
+    if (name && !colIndex.has(name)) colIndex.set(name, i);
+  });
+  if (!colIndex.has('名称')) throw unprocessable('IMPORT_FILE_INVALID', '文件里没有「名称」这一列（门店模板里是「菜品名称」）：请用「下载模板」的表，或「导出全部」的表');
   if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里没有菜品（只有表头）');
   if (sheet.rows.length > DISH_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一次最多导入 ${DISH_IMPORT_MAX_ROWS} 道，这份有 ${sheet.rows.length} 行，请分几份`);
-  const col = (name: string) => sheet.header.indexOf(name);
-  const cell = (r: Sheet['rows'][number], name: string) => (col(name) < 0 ? '' : (r.cells[col(name)] ?? '').trim());
+  const cell = (r: Sheet['rows'][number], name: string) => {
+    const i = colIndex.get(name);
+    return i === undefined ? '' : (r.cells[i] ?? '').trim();
+  };
+  // 门店模板里系统不认的列：填了内容的在预览上列出来（不导入）
+  const ignoredColumns = store ? keys.filter((k, i) => k && k !== DISH_STORE_SLOT_COLUMN && !storeMap[k] && sheet.rows.some((r) => (r.cells[i] ?? '').trim() !== '')) : [];
 
   // 全部价目项目按 id 升序锁住（与价目表导入同一个顺序；这一步以后的单道核对不会再等锁）
   const allIds = (await tx<{ id: number }[]>`SELECT id FROM service_items ORDER BY id FOR NO KEY UPDATE`).map((r) => r.id);
@@ -132,6 +189,13 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   const stations = await tx<{ id: number; name: string }[]>`SELECT id, name FROM kitchen_stations`;
   const stationByName = new Map(stations.map((s) => [norm(s.name), s]));
   const stationName = (id: number) => stations.find((s) => s.id === id)?.name ?? '';
+  // 小类的默认档口（门店模板的新菜没写出品档口时用）
+  const { groupStations } = await loadDiningRules(tx);
+  // 2026-12-11：这家店的分区与每道菜现在限定的分区（「关联消费分区」一列）
+  const zones = await storeZones(tx);
+  const zoneByName = new Map(zones.map((z) => [norm(z.name), z]));
+  const zoneLimits = await loadDishZoneLimits(tx, zones);
+  const zoneNames = (ids: readonly number[]) => ids.map((id) => zones.find((z) => z.id === id)?.name ?? '').join('、');
   // 现在的做法、加料、套餐内容（比较有没有变）
   const kids = new Map<number, Kids>();
   const kidsOf = (id: number) => {
@@ -203,11 +267,22 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     if (category.length > MAX_DISH_CATEGORY) bad(`分类超过 ${MAX_DISH_CATEGORY} 个字`);
     else if (category) p.category = category;
 
-    // 出品口与小类一起看
+    // 出品口与小类一起看（门店模板只写小类，出品口跟着小类走）
     const outletText = cell(r, '出品口');
     const groupText = cell(r, '小类');
+    const storeSlot = cell(r, '小类（门店模板）');
     const current = p.target ? slotOfState(p.target) : null;
-    if (outletText || groupText) {
+    if (store) {
+      if (storeSlot) {
+        const slot = slotFromStoreCell(storeSlot, outlets);
+        if (typeof slot === 'string') bad(slot);
+        else {
+          p.slot = slot;
+          // 新菜的价目分类也写它（已有的菜价目分类不改）
+          if (isNew && !p.category) p.category = storeSlot.slice(0, MAX_DISH_CATEGORY);
+        }
+      } else if (isNew) bad('新菜要写分类（点单页的小类，如餐饮、手作饮料；果吧写「果吧」）');
+    } else if (outletText || groupText) {
       const outlet = outletText ? parseSheetOutlet(outletText) : (current?.outlet ?? null);
       if (outletText && !outlet) bad(`出品口「${outletText}」不认识（写餐厅、水吧或果吧）`);
       else if (!outlet) bad('新菜只写了小类，没写出品口');
@@ -227,7 +302,12 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       const st = stationByName.get(norm(stationText));
       if (!st) bad(`档口「${stationText}」不存在（先在后台「餐饮 → 出品档口与菜品」里建）`);
       else p.stationId = st.id;
-    } else if (isNew) bad('新菜要写档口');
+    } else if (isNew && store && p.slot) {
+      // 门店模板：出品档口空着的新菜用这个小类的默认档口
+      const id = groupStations?.[slotKey(p.slot)];
+      if (id !== undefined && stations.some((s) => s.id === id)) p.stationId = id;
+      else bad(`出品档口没写，「${slotLabel(p.slot)}」也没设默认档口：写上出品档口，或先在「餐饮设置」里给这个小类设默认档口`);
+    } else if (isNew && !store) bad('新菜要写档口');
 
     // 价格：空着不改，「无」去掉这一档
     let prices: TierPrice[] = p.target ? [...p.target.prices] : [];
@@ -282,6 +362,15 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       else if (new Set(parts.map((x) => norm(x.part!.name))).size !== parts.length) bad('套餐内容里同一道菜写了两次');
       else p.comboParts = parts.map((x) => x.part!);
     }
+    // 2026-12-11：关联消费分区（空着不改；「所有分区」去掉限制）
+    const zonesCell = cell(r, '关联消费分区');
+    if (zonesCell) {
+      const parsed = parseZonesCell(zonesCell);
+      const unknown = parsed === 'all' ? [] : parsed.filter((n) => !zoneByName.has(norm(n)));
+      if (unknown.length) {
+        bad(`分区${unknown.map((n) => `「${n}」`).join('')}不存在（${zones.length ? `有 ${zones.map((z) => z.name).join('、')}` : '还没有分区'}；分区在「餐饮设置 → 分区」里加）`);
+      } else p.zoneIds = parsed === 'all' ? [] : zones.filter((z) => parsed.some((n) => norm(n) === norm(z.name))).map((z) => z.id);
+    }
     return p;
   });
 
@@ -329,12 +418,16 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
         combo: [],
       };
       const active = p.active ?? true;
+      const zoneIds = p.zoneIds ?? [];
       const ok = await attempt(p, async (sp) => {
-        p.itemId = await createDishTx(sp, ctx, { ...f, prices: p.prices!, active }, { reason: '导入新建', source: 'import' });
+        p.itemId = await createDishTx(sp, ctx, { ...f, zoneIds, prices: p.prices!, active }, { reason: '导入新建', source: 'import' });
       });
       if (!ok) continue;
       p.created = true;
-      p.fields.push(`${slotLabel(p.slot!)} · ${stationName(p.stationId!)} · ${pricesText(p.prices!)}${active ? '' : ' · 下架'}${f.methods.length ? ` · 做法 ${methodsTextOf(f)}` : ''}`);
+      p.fields.push(
+        `${slotLabel(p.slot!)} · ${stationName(p.stationId!)} · ${pricesText(p.prices!)}${active ? '' : ' · 下架'}${f.methods.length ? ` · 做法 ${methodsTextOf(f)}` : ''}` +
+          (zoneIds.length ? ` · 只在${zoneNames(zoneIds)}能点` : ''),
+      );
       fieldsNow.set(p.itemId!, f);
       indexAdd(p.name, p.itemId!);
       nameNow.set(p.itemId!, p.name);
@@ -351,14 +444,20 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       stationId: p.stationId ?? base.stationId,
       methods: p.methods?.options ?? base.methods,
       methodGroups: p.methods?.groups ?? base.methodGroups,
+      zoneIds: p.zoneIds,
     };
-    const basicChanged = next.name !== base.name || next.category !== base.category || next.slot !== base.slot || next.stationId !== base.stationId || methodsTextOf(next) !== methodsTextOf(base);
+    const zonesNow = zoneLimits.get(cur.id) ?? [];
+    const zonesChanged = p.zoneIds !== undefined && zoneNames(p.zoneIds) !== zoneNames(zonesNow);
+    const basicChanged =
+      next.name !== base.name || next.category !== base.category || next.slot !== base.slot || next.stationId !== base.stationId || methodsTextOf(next) !== methodsTextOf(base) || zonesChanged;
     const diff = p.prices ? priceDiff(cur.prices, p.prices) : [];
     const activeChanged = p.active !== undefined && p.active !== cur.active;
     if (!basicChanged && diff.length === 0 && !activeChanged) {
       fieldsNow.set(cur.id, base);
       continue;
     }
+    // 第 2 步再改加料、套餐内容时分区不用再带（这一步已经写了）
+    const after: DishFieldsData = { ...next, zoneIds: undefined };
     const fields: string[] = [];
     const ok = await attempt(p, async (sp) => {
       if (basicChanged) for (const c of await updateDishTx(sp, ctx, cur.id, next)) fields.push(`${c.label} ${c.before} → ${c.after}`);
@@ -371,7 +470,7 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     if (!ok) continue;
     p.fields.push(...fields);
     p.priceChanged = diff.length > 0;
-    fieldsNow.set(cur.id, next);
+    fieldsNow.set(cur.id, after);
     if (next.name !== base.name) {
       indexDrop(base.name, cur.id);
       indexAdd(next.name, cur.id);
@@ -438,6 +537,7 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     priceChangeCount: plans.filter((p) => p.problems.length === 0 && p.priceChanged).length,
     issues,
     changes,
+    ...(ignoredColumns.length ? { ignoredColumns } : {}),
     planHash: hashRequest({ changes, rowCount: plans.length, revs }),
   };
 }
@@ -503,10 +603,25 @@ export async function applyDishImport(deps: Deps, raw: unknown, ctx: OpContext):
   return { ...run.result, replayed: run.replayed };
 }
 
+/** 下载模板：门店的《菜品和奶茶导入模板》原样（一张「菜品」表，30 列；前 5 列必填、深红表头，后面选填、深灰表头） */
+export function dishStoreTemplate(): Buffer {
+  return buildWorkbook([
+    {
+      name: DISH_STORE_TEMPLATE_SHEET,
+      widths: [...DISH_STORE_TEMPLATE_WIDTHS],
+      rows: [{ height: 18.5, cells: DISH_STORE_TEMPLATE_HEADERS.map((v, i) => ({ v, style: i < DISH_STORE_TEMPLATE_REQUIRED ? ('banner' as const) : ('bannerGrey' as const) })) }],
+    },
+  ]);
+}
+
 export function registerDishImportRoutes(app: FastifyInstance, deps: Deps) {
   // 导入会新建、会改菜：要有三个出品口里任一项维护权限才进得来；每一行再按那道菜的出品口核对，改价、新建的还要「定价与改价」
   const manage = guardAny(...Object.values(DISH_OUTLET_PERMISSIONS));
   const bodyLimit = 8_000_000;
+  app.get('/api/dining/dishes/import/template', { preHandler: manage }, async (_req, reply) => {
+    attachment(reply, DISH_STORE_TEMPLATE_FILE, XLSX_TYPE);
+    return reply.send(dishStoreTemplate());
+  });
   app.post('/api/dining/dishes/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewDishImport(deps, req.body, ctxOf(req)));
   app.post('/api/dining/dishes/import', { preHandler: manage, bodyLimit }, async (req) => applyDishImport(deps, req.body, ctxOf(req)));
 }

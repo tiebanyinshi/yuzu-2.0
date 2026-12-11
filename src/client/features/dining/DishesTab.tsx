@@ -422,6 +422,7 @@ export function DishesTab() {
               <DishLine
                 key={d.id}
                 d={d}
+                zones={data.zones ?? []}
                 cost={costs.data ? { row: costOf.get(d.id), canSeeCost: costs.data.canSeeCost } : null}
                 editable={canEdit(d)}
                 priceable={canPrice && canEdit(d)}
@@ -544,6 +545,7 @@ function Thumb({ d }: { d: DishRow }) {
 
 function DishLine({
   d,
+  zones,
   cost,
   editable,
   priceable,
@@ -557,6 +559,8 @@ function DishLine({
   onRestore,
 }: {
   d: DishRow;
+  /** 2026-12-11：这家店的分区（写「只在哪几个分区能点」） */
+  zones: readonly { id: number; name: string }[];
   /** 8.1.41：成本卡（还没取到为空） */
   cost: { row: DishCostRow | undefined; canSeeCost: boolean } | null;
   editable: boolean;
@@ -626,6 +630,17 @@ function DishLine({
           </p>
         )}
         {extras && <p className="mt-0.5 text-[12.5px] text-ink-3">{extras}</p>}
+        {(d.zoneIds ?? []).length > 0 && (
+          <p className="mt-0.5 text-[12.5px] text-ink-2" data-testid={`dish-zones-${d.name}`}>
+            只在
+            {(d.zoneIds ?? [])
+              .map((id) => zones.find((z) => z.id === id)?.name)
+              .filter(Boolean)
+              .map((n) => `「${n}」`)
+              .join('')}
+            能点
+          </p>
+        )}
         {d.usedBy.length > 0 && <p className="mt-0.5 text-[12px] text-ink-3">用在：{d.usedBy.join('、')}</p>}
       </div>
       <span className="inline-flex flex-col items-end text-right xl:order-6" data-testid={`dish-price-text-${d.name}`}>

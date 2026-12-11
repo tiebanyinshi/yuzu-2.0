@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 573 张表、6860 列。
+共 576 张表、6899 列。
 
 ## 目录
 
@@ -19,6 +19,7 @@
 - **员工食堂（canteen_）**（13）：[canteen_checkins](#canteen_checkins) · [canteen_employees](#canteen_employees) · [canteen_face_fences](#canteen_face_fences) · [canteen_feedback](#canteen_feedback) · [canteen_feedback_reply_ops](#canteen_feedback_reply_ops) · [canteen_likes](#canteen_likes) · [canteen_menus](#canteen_menus) · [canteen_push_prefs](#canteen_push_prefs) · [canteen_push_subscriptions](#canteen_push_subscriptions) · [canteen_reminder_deliveries](#canteen_reminder_deliveries) · [canteen_reminder_runs](#canteen_reminder_runs) · [canteen_sessions](#canteen_sessions) · [canteen_terminals](#canteen_terminals)
 - **客户关系（concierge_）**（9）：[concierge_balance_evidence](#concierge_balance_evidence) · [concierge_members](#concierge_members) · [concierge_operations](#concierge_operations) · [concierge_praise](#concierge_praise) · [concierge_praise_evidence](#concierge_praise_evidence) · [concierge_records](#concierge_records) · [concierge_revisions](#concierge_revisions) · [concierge_sync](#concierge_sync) · [concierge_uploads](#concierge_uploads)
 - **价目表（price_catalog_）**（7）：[price_catalog_changes](#price_catalog_changes) · [price_catalog_entries](#price_catalog_entries) · [price_catalog_import_ops](#price_catalog_import_ops) · [price_catalog_link_ops](#price_catalog_link_ops) · [price_catalog_links](#price_catalog_links) · [price_catalog_set_ops](#price_catalog_set_ops) · [price_catalog_sets](#price_catalog_sets)
+- **商品库（product_）**（3）：[product_categories](#product_categories) · [product_sku_changes](#product_sku_changes) · [product_skus](#product_skus)
 - **员工培训（training_）**（8）：[training_blob_chunks](#training_blob_chunks) · [training_blobs](#training_blobs) · [training_file_versions](#training_file_versions) · [training_files](#training_files) · [training_folders](#training_folders) · [training_upload_chunks](#training_upload_chunks) · [training_uploads](#training_uploads) · [training_views](#training_views)
 - **采购商城（mall_）**（4）：[mall_request_quotes](#mall_request_quotes) · [mall_request_sourcing](#mall_request_sourcing) · [mall_sku_changes](#mall_sku_changes) · [mall_skus](#mall_skus)
 - **旧系统导入（legacy_）**（7）：[legacy_brand_requests](#legacy_brand_requests) · [legacy_images](#legacy_images) · [legacy_imports](#legacy_imports) · [legacy_ledger_lines](#legacy_ledger_lines) · [legacy_material_lines](#legacy_material_lines) · [legacy_ordered_lines](#legacy_ordered_lines) · [legacy_payment_days](#legacy_payment_days)
@@ -10457,6 +10458,68 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | retired_at | timestamp with time zone |  | 是 |  |  |  |
 | replace_dishes | boolean |  |  | false |  | 覆盖餐厅原有的菜：导入零点菜品时勾选；这份切换生效时，餐厅（不含酒水）里没对上这份零点菜品的菜一律下架，不删 |
 | replace_rooms | boolean |  |  | false |  | 以新表为准导入了「房间价格」（整份或只导房间价格、方式是覆盖）：这份切换生效时，表里写到的房型大类里、表里没有的房间停用（客房、大厅类与有人用着的不停用），不删 |
+
+## 商品库（product_）
+
+### product_categories
+
+商品库的类目（docs/PRODUCT_LIBRARY.md）：最多三级，全公司一套；一级的编码是 SKU 编码的前缀，内置的由程序按清单补齐
+
+| 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| id | bigint | PK |  | nextval('product_categories_id_seq'::regclass) |  |  |
+| code | text |  |  |  |  | 类目编码：一级两位大写字母（AM），下一级加「-」与两位序号（AM-01、AM-01-02）；建了不改 |
+| parent_id | bigint |  | 是 |  | product_categories |  |
+| level | smallint |  |  |  |  |  |
+| prefix | text |  |  |  |  | 所属一级类目的前缀（= 编码前两位） |
+| name | text |  |  |  |  |  |
+| note | text |  |  | ''::text |  |  |
+| sort_order | integer |  |  | 0 |  |  |
+| active | boolean |  |  | true |  |  |
+| builtin | boolean |  |  | false |  | 内置的类目（程序清单里的）：能改名、不能停用 |
+| counter_key | text |  | 是 |  |  | 只有一级有：SKU 取号用 price_item_code_counters 的哪一行（价目表原有的五个板块沿用原来那一行） |
+| last_child_no | integer |  |  | 0 |  | 下一级用到第几号（01–98 自动排，99 留给「其他」） |
+| version | integer |  |  | 1 |  |  |
+| created_by | bigint |  | 是 |  | staff |  |
+| updated_by | bigint |  | 是 |  | staff |  |
+| created_at | timestamp with time zone |  |  | now() |  |  |
+| updated_at | timestamp with time zone |  |  | now() |  |  |
+
+### product_sku_changes
+
+商品库的改动记录（只追加）：建档 register、归类 file、换码 recode、价目表条目对上消费项目 link、档案删了 gone / 恢复 back、改备注 note；detail 写改前改后
+
+| 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| id | bigint | PK |  | nextval('product_sku_changes_id_seq'::regclass) |  |  |
+| sku_id | bigint |  |  |  | product_skus |  |
+| action | text |  |  |  |  |  |
+| detail | jsonb |  |  | '{}'::jsonb |  |  |
+| staff_id | bigint |  | 是 |  | staff | 经办人；程序自动做的（建档、跟着价目表换码）为空 |
+| created_at | timestamp with time zone |  |  | now() |  |  |
+
+### product_skus
+
+商品库的商品档案（docs/PRODUCT_LIBRARY.md）：一样能卖、能记到账单上的东西一行，记它的 SKU 编码与类目；名称、价格、上下架仍在原来的档案里
+
+| 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| id | bigint | PK |  | nextval('product_skus_id_seq'::regclass) |  |  |
+| source_kind | text |  |  |  |  | 档案在哪：service_item 消费项目 / ticket_type 票种 / meal_period 餐段 / price_entry 价目表条目 / recharge_plan 充值套餐 / count_card_type 次卡 / coupon_template 券 / group_package 管家套餐 / builtin 系统收费 |
+| source_key | text |  |  |  |  | 来源里的编号：表的 id、餐段的英文名、价目表的项目编码、系统收费的键 |
+| sku_code | text |  | 是 |  |  | SKU 编码：一级类目前缀 + 顺序号（AM0012），发出去不变、不重用；还没归类的为空（待建档） |
+| code_origin | text |  | 是 |  |  | 编码是谁发的：price 价目表的项目编码（跟着价目表走）/ library 商品库取的号 |
+| category_id | bigint |  | 是 |  | product_categories |  |
+| category_locked | boolean |  |  | false |  | 人归过类：自动归类不再动它 |
+| name | text |  |  |  |  | 名称快照（搜索与来源删掉以后还认得出是什么；每次同步跟着来源更新） |
+| former_codes | text[] |  |  | '{}'::text[] |  | 换一级类目以前用过的编码：作废留档、不重用，搜得到 |
+| note | text |  |  | ''::text |  |  |
+| gone | boolean |  |  | false |  | 原来的档案已经删掉了：编码留着不重用 |
+| version | integer |  |  | 1 |  |  |
+| filed_by | bigint |  | 是 |  | staff | 最后归类的人；程序自动归的为空 |
+| registered_at | timestamp with time zone |  |  | now() |  |  |
+| coded_at | timestamp with time zone |  | 是 |  |  |  |
+| updated_at | timestamp with time zone |  |  | now() |  |  |
 
 ## 员工培训（training_）
 

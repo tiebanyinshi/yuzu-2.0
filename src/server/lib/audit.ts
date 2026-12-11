@@ -233,6 +233,8 @@ export type AuditAction =
   | 'items_slot_updated'
   | 'dish_limit_set'
   | 'dining_table_saved'
+  // 2026-12-11：桌台批量导入
+  | 'dining_tables_imported'
   // 菜单配置第 2 批：分区（增改、停用、自助开关、排序、删除）
   | 'dining_zone_saved'
   | 'dining_zone_deleted'
@@ -479,6 +481,8 @@ export type AuditAction =
   | 'mall_sku_import'
   // 价目表录入（docs/PRICE_CATALOG.md）：导入草稿、切换生效、回滚、改价、停用（detail.action 写是哪一样）
   | 'price_catalog'
+  // 商品库（docs/PRODUCT_LIBRARY.md）：建类目、改类目、归类（含换码）、改备注（detail.action 写是哪一样）；自动同步建档不记审计
+  | 'product_library'
   // 8.1.9 签赠：新建、修改签赠券类型（知识库），签赠发放；作废签赠券记 coupon_voided（与券一样）
   | 'gift_type'
   | 'gift_issue'

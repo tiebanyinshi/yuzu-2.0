@@ -1458,6 +1458,7 @@ const CHANGE_ACTIONS = [
   'item_saved',
   'price_list_imported',
   'price_catalog',
+  'product_library',
   'ticket_type_saved',
   'staff_created',
   'staff_updated',
@@ -1555,6 +1556,8 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return '导入了价目表';
     case 'price_catalog':
       return `价目表：${String((detail as { label?: unknown } | null)?.label ?? '改动')}`;
+    case 'product_library':
+      return String((detail as { label?: unknown } | null)?.label ?? '商品库有改动');
     case 'ticket_type_saved':
       return `保存了票种${name ? `「${name}」` : ''}`;
     case 'staff_created':

@@ -23,6 +23,7 @@ import { registerAdminRoutes } from './modules/admin';
 import { registerPositionCatalogRoutes } from './modules/position-catalog';
 import { registerRoomOrderRoutes } from './modules/room-orders';
 import { registerPriceCatalogRoutes } from './modules/price-catalog';
+import { registerProductLibraryRoutes } from './modules/product-library';
 import { registerTechBoardRoutes } from './modules/tech-board';
 import type { PingReply } from '@shared/resilience';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
@@ -171,6 +172,7 @@ import { registerTechnicianRankingRoutes } from './modules/technician-ranking';
 import { registerClockroomRoutes } from './modules/clockroom-routes';
 import { registerDiningRoutes } from './modules/dining';
 import { registerTableRoutes } from './modules/tables';
+import { registerTableImportRoutes } from './modules/tables-import';
 import { registerTableChargeRoutes } from './modules/table-charges';
 import { registerTablesV8224Routes } from './modules/tables-v8224';
 import { registerMealEntryRoutes } from './modules/dining-meals';
@@ -493,6 +495,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerPositionCatalogRoutes(app, deps);
   registerRoomOrderRoutes(app, deps);
   registerPriceCatalogRoutes(app, deps);
+  registerProductLibraryRoutes(app, deps);
   registerTechBoardRoutes(app, deps);
   registerMasterRoutes(app, deps);
   registerDocRoutes(app, deps);
@@ -582,6 +585,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerClockroomRoutes(app, deps);
   registerDiningRoutes(app, deps);
   registerTableRoutes(app, deps);
+  registerTableImportRoutes(app, deps);
   registerTableChargeRoutes(app, deps);
   // 8.2.4 餐饮：包房房型、返台（docs/V8224_DINING.md）
   registerTablesV8224Routes(app, deps);

@@ -8,7 +8,7 @@ import { MAX_SERVICE_FEE_BP, serviceFeeText } from '@shared/table-charges';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { FileUp, Plus } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import {
   DEFAULT_DINING_RULES,
@@ -50,6 +50,7 @@ import { useDiningZones, ZonesCard } from './ZonesCard';
 import { CategoryRulesCard } from './CategoryRulesCard';
 import { PrepItemsCard } from './PrepItemsCard';
 import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
+import { TableImportDialog } from './TableImportDialog';
 
 const adminKey = ['admin', 'dining'] as const;
 const useDiningAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<DiningAdmin>('/api/admin/dining') });
@@ -702,6 +703,8 @@ function TablesCard() {
   const can = useCan();
   const tables = useTablesAdmin();
   const [editing, setEditing] = useState<DiningTable | 'new' | null>(null);
+  /** 2026-12-11：批量导入（下载模板 → 选文件 → 预览 → 导入） */
+  const [importing, setImporting] = useState(false);
   if (!tables.data) return <Skeleton className="h-40" />;
   const editable = can('catalog.manage');
   const list = tables.data.tables;
@@ -710,9 +713,14 @@ function TablesCard() {
       <SectionTitle
         aside={
           editable && (
-            <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="dining-table-new">
-              新建桌台
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)} data-testid="dining-table-import">
+                批量导入
+              </Button>
+              <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="dining-table-new">
+                新建桌台
+              </Button>
+            </div>
           )
         }
       >
@@ -722,7 +730,9 @@ function TablesCard() {
         不洗浴的客人（只来吃饭）在桌台上开台、点单，单独结账；洗浴客人的菜照常挂在手牌上。可按区域分组（大厅、包间……）。正在用餐的桌不能停用；桌台不删除，历史结账单照常显示桌号。
       </p>
       {list.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">还没有桌台。{editable ? '点「新建桌台」，例如「A1」「包间 1」。' : ''}</p>
+        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">
+          还没有桌台。{editable ? '点「新建桌台」，例如「A1」「包间 1」；桌多的点「批量导入」，下载模板填好再导进来。' : ''}
+        </p>
       ) : (
         <ul className="mt-3 divide-y divide-line/70 rounded-lg border border-line">
           {list.map((t) => (
@@ -749,6 +759,7 @@ function TablesCard() {
         </ul>
       )}
       <TableDialog target={editing} roomTypes={tables.data.roomTypes} onClose={() => setEditing(null)} />
+      {editable && <TableImportDialog open={importing} roomTypes={tables.data.roomTypes} queryKey={tablesAdminKey} onClose={() => setImporting(false)} />}
     </Card>
   );
 }

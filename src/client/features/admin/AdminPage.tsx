@@ -13,6 +13,8 @@ const LibrarySection = lazyPage(() => import('../design/LibrarySection').then((m
 const AdminPage = lazyPage(() => import('./AdminShell').then((m) => m.AdminPage));
 const AuditTab = lazyPage(() => import('./AuditTab').then((m) => m.AuditTab));
 const CatalogTab = lazyPage(() => import('./CatalogTab').then((m) => m.CatalogTab));
+// 商品库（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）
+const ProductLibraryTab = lazyPage(() => import('./ProductLibraryTab').then((m) => m.ProductLibraryTab));
 const CouponsSection = lazyPage(() => import('./CouponsSection').then((m) => m.CouponsSection));
 // 签赠（8.1.9，docs/GIFTS_V819.md）
 const GiftsSection = lazyPage(() => import('../gifts/GiftsSection').then((m) => m.GiftsSection));
@@ -81,6 +83,7 @@ export const adminRoutes: RouteObject[] = [
   { path: 'vip-lockers', element: <Navigate to="/admin/membership/benefits?view=vip" replace /> },
   { path: 'coupons/:tab?', element: <CouponsSection /> },
   { path: 'gifts/:tab?', element: <GiftsSection /> },
+  { path: 'products/:tab?', element: <ProductLibraryTab /> },
   { path: 'catalog/:tab?', element: <CatalogTab /> },
   { path: 'tags/:tab?', element: <TagsTab /> },
   { path: 'technicians/:tab?', element: <TechniciansSection /> },

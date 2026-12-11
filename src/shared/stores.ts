@@ -38,6 +38,8 @@ export const STORE_SCOPED_SETTING_KEYS = [
   'room_center_rules',
   // 8.1.41：轮班周期（班次按店分，轮班跟着按店；docs/V8141_ROTA.md）
   'technician_rotas',
+  // 菜品按菜限制能点的分区（2026-12-11，dish-zones.ts）：存的是这家店的分区编号，只读本店自己的那一份、不回落到全公司的
+  'dish_zone_limits',
 ] as const;
 
 export const STORE_CODE_PATTERN = /^[A-Z0-9]{2,8}$/;

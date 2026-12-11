@@ -45,6 +45,7 @@ import { sweepQueuedClocks } from './modules/room-center-queue';
 import { sweepPrepOverdue } from './modules/clockroom-prep';
 import { sweepRoomWaits } from './modules/room-waits';
 import { sweepAutoDirty } from './modules/room-center-auto';
+import { syncProductLibrary } from './modules/product-library';
 import { sweepCleanTasks } from './modules/room-clean';
 import { sweepRoomReminders } from './modules/room-reminders';
 
@@ -375,5 +376,9 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('平台验券对账', '平台验券对账失败，下一分钟重试', async () => {
     const n = await runVoucherReconcile({ sql, config }, now);
     if (n > 0) log.info(`平台验券对账：对了 ${n} 个平台`);
+  });
+  // 商品库（docs/PRODUCT_LIBRARY.md）：各处新建、改名、删掉的商品对进商品库——新来的自动归类、发编码（没有要改的只读不写）
+  await step('商品库同步建档', '商品库同步建档失败，下一分钟重试', async () => {
+    await syncProductLibrary(sql, (msg) => log.info(msg));
   });
 }

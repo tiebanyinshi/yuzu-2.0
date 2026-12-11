@@ -129,6 +129,7 @@ import { migrate } from './migrate';
 import { dbReport, formatDbReport } from './ops/db-report';
 import { ensureMembershipLive, runMembershipDaily } from './modules/membership';
 import { backfillPriceItemCodes, backfillStoreLinkedCodes } from './modules/price-catalog';
+import { syncProductLibrary } from './modules/product-library';
 import { catalogImportPreview, importCatalog, runBenefitsDaily, runVisitChallenges } from './modules/benefits';
 import { seedDemo, DEMO_PASSWORD } from './seed';
 import { seedInventoryDemo } from './seed-inventory';
@@ -588,6 +589,8 @@ async function prepareDb(sql: Sql, config: AppConfig, log?: (msg: string) => voi
   // 价目表项目编码（2026-12-09 需求 11）：迁移后给还没编码的条目补一次，有编码的不动；与启动时那一次是同一个函数
   await backfillPriceItemCodes(sql, log ?? console.log);
   await backfillStoreLinkedCodes(sql, log ?? console.log);
+  // 商品库：内置类目补齐、还没建档的商品建档（与启动时那一次是同一个函数）
+  await syncProductLibrary(sql, log ?? console.log);
   return applied;
 }
 

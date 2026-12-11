@@ -21,9 +21,11 @@ import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUES
 import {
   buildCompareOffers,
   catalogCardSummary,
+  customPrefillOf,
   formatTaxRate,
   resolveCompareQtyMilli,
   SHOP_BLOCK_LABELS,
+  SHOP_CATALOG_PAGE,
   SHOP_COMPARE_BLOCK_LABELS,
   type ShopCart,
   type ShopCartLine,
@@ -50,7 +52,7 @@ import { ShopCartView } from './ShopCartView';
 import { ProductGallery, ProductImage } from './ProductImage';
 import { MallFixSection } from './ShopFix';
 import { useCustomDraft } from './ShopDraft';
-import { CustomItemFields, customItemBody, customItemProblem, CustomSpecView, lineDetailsText, ResubmitPanel, SourcingPanel } from './ShopPilot';
+import { CustomItemFields, customItemBody, customItemProblem, CustomSpecView, emptyCustomItem, lineDetailsText, ResubmitPanel, SourcingPanel } from './ShopPilot';
 import { ImageThumbs } from '../../components/Images';
 import { SkuAdmin } from './SkuAdmin';
 import { useInfoArchives } from './useInfoArchives';
@@ -273,6 +275,8 @@ interface CatalogSavedState {
   kw: string;
   scrollTop: number;
   winY: number;
+  /** 当时排出来几张卡（往下翻接着排的）：回来时排到这么多，滚动位置才对得上 */
+  shown?: number;
 }
 
 function readSavedCatalog(): CatalogSavedState | null {
@@ -294,8 +298,12 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
     const saved = readSavedCatalog();
     if (saved) restored.current = saved;
   }
-  const [cat, setCat] = useState<string | null>(() => restored.current?.cat ?? null);
-  const [kw, setKw] = useState(() => restored.current?.kw ?? '');
+  const [cat, setCatRaw] = useState<string | null>(() => restored.current?.cat ?? null);
+  const [kw, setKwRaw] = useState(() => restored.current?.kw ?? '');
+  // 物品资料都进商城以后（ES37）几千样：先排一页，往下翻到底再接着排；换分类、搜索从第一页排
+  const [shown, setShown] = useState(() => Math.max(SHOP_CATALOG_PAGE, restored.current?.shown ?? 0));
+  const setCat = (v: string | null) => (setCatRaw(v), setShown(SHOP_CATALOG_PAGE));
+  const setKw = (v: string) => (setKwRaw(v), setShown(SHOP_CATALOG_PAGE));
   const [previewItem, setPreviewItem] = useState<ShopItem | null>(null);
 
   // 返回商品列表时恢复进入比价页前的滚动位置（ERP 主内容区在 <main> 里滚动，同时兼容窗口滚动）
@@ -313,7 +321,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
   const rememberPosition = () => {
     try {
       const scroller = rootRef.current?.closest('main');
-      const payload: CatalogSavedState = { cat, kw, scrollTop: scroller?.scrollTop ?? 0, winY: window.scrollY };
+      const payload: CatalogSavedState = { cat, kw, scrollTop: scroller?.scrollTop ?? 0, winY: window.scrollY, shown };
       sessionStorage.setItem(CATALOG_RESTORE_KEY, JSON.stringify(payload));
     } catch {
       // 隐私模式无法写 sessionStorage 时静默降级
@@ -326,6 +334,18 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
       (i) => (!cat || (i.material.category || '未分类') === cat) && (!k || `${i.material.name} ${i.material.code} ${i.material.specification} ${i.material.category}`.toLowerCase().includes(k)),
     );
   }, [c.items, cat, kw]);
+  const visible = items.slice(0, shown);
+  const more = items.length - visible.length;
+  const moreRef = useRef<HTMLDivElement>(null);
+  // 底下那一条进了屏幕（提前 800 像素）就接着排；排完还在屏幕里的，换一个观察者马上再排一页
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!el || more <= 0 || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setShown((n) => n + SHOP_CATALOG_PAGE), { rootMargin: '800px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [shown, more]);
+  const orderable = useMemo(() => c.items.filter((i) => i.purchasable > 0).length, [c.items]);
 
   const previewCompare = useMemo(() => {
     if (!previewItem) return null;
@@ -390,7 +410,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
         <p className="text-[12px] font-semibold tracking-[0.18em] text-paper/60 uppercase">Yuzu Supply · 采购商城</p>
         <h2 className="mt-2 text-[26px] leading-tight font-bold tracking-tight sm:text-[32px]">挑好东西，比好价格。</h2>
         <p className="mt-1.5 text-[13.5px] text-paper/70" data-testid="shop-hero-stats">
-          {c.items.length} 样在架 · {new Set(c.items.flatMap((i) => i.offers.map((o) => o.supplier.id))).size} 家供应商同台比价 · 提交即生成采购需求单
+          {c.items.length} 样商品 · {orderable} 样可下单 · {new Set(c.items.flatMap((i) => i.offers.map((o) => o.supplier.id))).size} 家供应商同台比价 · 提交即生成采购需求单
         </p>
         <div className="mt-5 flex flex-wrap items-end gap-2.5">
           <div className="relative min-w-[220px] flex-1">
@@ -445,8 +465,10 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
         </Card>
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5" data-testid="shop-items">
-          {items.map((i) => {
+          {visible.map((i) => {
             const meta = catalogCardSummary(i);
+            // 还没有报价的（ES37）：照样列，写「暂无报价」，只能自主申请
+            const quoted = i.offers.length > 0;
             return (
               <li key={i.material.id}>
                 <div className="group flex h-full flex-col overflow-hidden rounded-[22px] bg-card shadow-[0_1px_2px_rgb(28_35_31/0.06),0_12px_32px_-18px_rgb(28_35_31/0.28)] ring-1 ring-line/60 transition duration-300 hover:-translate-y-1 hover:shadow-[0_2px_4px_rgb(28_35_31/0.06),0_28px_48px_-22px_rgb(28_35_31/0.38)]">
@@ -460,7 +482,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
                         className="size-full transition duration-500 ease-out group-hover:scale-[1.045]"
                       />
                       <span className="absolute top-2.5 left-2.5 rounded-full bg-white/70 px-2.5 py-1 text-[12px] font-semibold text-ink ring-1 ring-white/70 backdrop-blur-md">
-                        {i.purchasable} 家比价
+                        {quoted ? `${i.purchasable} 家比价` : '暂无报价'}
                       </span>
                       {meta.hasFreeShipping && <span className="absolute top-2.5 right-2.5 rounded-full bg-pine/85 px-2.5 py-1 text-[12px] font-semibold text-paper backdrop-blur-md">包邮</span>}
                     </div>
@@ -476,39 +498,66 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
                             <span className="text-[12px] text-ink-3">/ {i.material.unit} 起</span>
                           </>
                         ) : (
-                          <span className="text-[13px] font-semibold text-ink-3">暂无可采购价</span>
+                          <span className="text-[13px] font-semibold text-ink-3">{quoted ? '暂无可采购价' : '暂无报价'}</span>
                         )}
                       </div>
                       <div className="mt-1 flex min-h-[20px] flex-wrap items-center gap-1.5 text-[12px]" data-testid={`shop-card-meta-${i.material.id}`}>
-                        {meta.fastestLeadDays !== null ? <span className="text-ink-2">最快 {meta.fastestLeadDays} 天到</span> : <span className="text-ink-3">当前门店暂无可下单报价</span>}
+                        {meta.fastestLeadDays !== null ? (
+                          <span className="text-ink-2">最快 {meta.fastestLeadDays} 天到</span>
+                        ) : (
+                          <span className="text-ink-3">{quoted ? '当前门店暂无可下单报价' : '还没有供应商报价'}</span>
+                        )}
                       </div>
                     </div>
                   </Link>
-                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewItem(i)}
-                      className="tap relative inline-flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink"
-                      aria-label={`快捷预览 ${i.material.name} 报价`}
-                      data-testid={`shop-preview-btn-${i.material.id}`}
-                    >
-                      <Eye className="size-3.5" />
-                      快捷预览
-                    </button>
-                    <Link
-                      to={`${BASE}/compare/${i.material.id}?from=catalog&storeId=${c.storeId}`}
-                      onClick={rememberPosition}
-                      className="tap relative inline-flex items-center text-[12.5px] font-semibold text-pine hover:underline"
-                      data-testid={`shop-compare-link-${i.material.id}`}
-                    >
-                      {i.purchasable} 家可选 →
-                    </Link>
-                  </div>
+                  {quoted ? (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewItem(i)}
+                        className="tap relative inline-flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink"
+                        aria-label={`快捷预览 ${i.material.name} 报价`}
+                        data-testid={`shop-preview-btn-${i.material.id}`}
+                      >
+                        <Eye className="size-3.5" />
+                        快捷预览
+                      </button>
+                      <Link
+                        to={`${BASE}/compare/${i.material.id}?from=catalog&storeId=${c.storeId}`}
+                        onClick={rememberPosition}
+                        className="tap relative inline-flex items-center text-[12.5px] font-semibold text-pine hover:underline"
+                        data-testid={`shop-compare-link-${i.material.id}`}
+                      >
+                        {i.purchasable} 家可选 →
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
+                      {/* 手机上两列卡片很窄：只留「自主申请 →」，不挤成两行 */}
+                      <span className="hidden truncate text-[12px] text-ink-3 sm:inline">采购寻源报价</span>
+                      <Link
+                        to={`${BASE}/custom?material=${i.material.id}`}
+                        onClick={rememberPosition}
+                        className="tap relative ml-auto inline-flex shrink-0 items-center text-[12.5px] font-semibold whitespace-nowrap text-pine hover:underline"
+                        aria-label={`自主申请 ${i.material.name}`}
+                        data-testid={`shop-custom-link-${i.material.id}`}
+                      >
+                        自主申请 →
+                      </Link>
+                    </div>
+                  )}
                 </div>
               </li>
             );
           })}
         </ul>
+      )}
+      {more > 0 && (
+        <div ref={moreRef} className="flex justify-center" data-testid="shop-items-more">
+          <Button variant="secondary" onClick={() => setShown((n) => n + SHOP_CATALOG_PAGE)}>
+            再显示 {Math.min(more, SHOP_CATALOG_PAGE)} 样（还有 {more} 样）
+          </Button>
+        </div>
       )}
       <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
         <span className="text-[13px] text-ink-2">没有找到你要的？写清名称、规格、数量和理由，采购同事寻源报价。</span>
@@ -630,7 +679,18 @@ function ItemPage({ c, materialId, cart, setCart }: { c: ShopCatalog; materialId
   const toast = useToast();
   const item = c.items.find((i) => i.material.id === materialId);
   const [qty, setQty] = useState<Record<number, string>>({});
-  if (!item) return <Notice tone="info" title="这样物料现在没有报价" />;
+  const canInfo = useInfoArchives();
+  // 商城列着物品资料里在用的受管物品（ES37）：找不到就是停用了或不是受管物品
+  if (!item)
+    return (
+      <Notice tone="info" title="商城里没有这样物品" data-testid="shop-item-missing">
+        可能已经停用。要买的话
+        <Link to={`${BASE}/custom`} className="ml-1 font-semibold text-pine hover:underline">
+          发起自主申请 →
+        </Link>
+      </Notice>
+    );
+  const quoted = item.offers.length > 0;
   const add = (o: ShopOffer) => {
     const milli = parseQty(qty[o.skuId] ?? formatQty(o.moqMilli));
     if (milli === null || milli < o.moqMilli) {
@@ -652,9 +712,11 @@ function ItemPage({ c, materialId, cart, setCart }: { c: ShopCatalog; materialId
         <Link to={BASE} className="inline-flex items-center gap-1 text-[13px] font-semibold text-ink-2 hover:text-ink">
           <ArrowLeft className="size-4" /> 返回商品列表
         </Link>
-        <Link to={`${BASE}/compare/${item.material.id}?from=catalog&storeId=${c.storeId}`} className="text-[13px] font-semibold text-pine hover:underline">
-          横向比价表 →
-        </Link>
+        {quoted && (
+          <Link to={`${BASE}/compare/${item.material.id}?from=catalog&storeId=${c.storeId}`} className="text-[13px] font-semibold text-pine hover:underline">
+            横向比价表 →
+          </Link>
+        )}
       </div>
       {/* 商品页（8.1.50）：左边大图、右边名字与最低价，下面是各家报价 */}
       <section
@@ -680,64 +742,91 @@ function ItemPage({ c, materialId, cart, setCart }: { c: ShopCatalog; materialId
                   <span className="text-[13px] text-ink-3">/ {item.material.unit} 起</span>
                 </>
               ) : (
-                <span className="text-[15px] font-semibold text-ink-3">暂无可采购价</span>
+                <span className="text-[15px] font-semibold text-ink-3">{quoted ? '暂无可采购价' : '暂无报价'}</span>
               )}
             </div>
             <p className="mt-2 text-[12.5px] text-ink-2">
-              {item.offers.length} 条报价 · {item.purchasable} 家可选 · 门店 {c.stores.find((s) => s.id === c.storeId)?.name}
+              {quoted ? `${item.offers.length} 条报价 · ${item.purchasable} 家可选` : '还没有供应商报价'} · 门店 {c.stores.find((s) => s.id === c.storeId)?.name}
             </p>
           </div>
           <div className="mt-auto flex flex-wrap gap-2 pt-5">
-            <Link to={`${BASE}/compare/${item.material.id}?from=catalog&storeId=${c.storeId}`}>
-              <Button variant="primary">横向比价、选供应商</Button>
-            </Link>
-            <a href="#shop-offers">
-              <Button variant="secondary">看各家报价</Button>
-            </a>
+            {quoted ? (
+              <>
+                <Link to={`${BASE}/compare/${item.material.id}?from=catalog&storeId=${c.storeId}`}>
+                  <Button variant="primary">横向比价、选供应商</Button>
+                </Link>
+                <a href="#shop-offers">
+                  <Button variant="secondary">看各家报价</Button>
+                </a>
+              </>
+            ) : (
+              <>
+                <Link to={`${BASE}/custom?material=${item.material.id}`}>
+                  <Button variant="primary" icon={<PencilLine className="size-4" />} data-testid="shop-item-custom">
+                    自主申请这样物品
+                  </Button>
+                </Link>
+                {c.me.canManageSku && (
+                  <Link to={canInfo ? `${SKU_ADMIN_PATH}&material=${item.material.id}` : `${BASE}/skus`}>
+                    <Button variant="secondary" data-testid="shop-item-add-quote">
+                      去加报价
+                    </Button>
+                  </Link>
+                )}
+              </>
+            )}
           </div>
         </div>
       </section>
-      <p id="shop-offers" className="scroll-mt-20 text-[13px] font-bold text-ink-2">
-        供应商比选：{item.offers.length} 条报价，{item.purchasable} 条可选（门店：{c.stores.find((s) => s.id === c.storeId)?.name}）
-      </p>
-      <ul className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {item.offers.map((o) => (
-          <li key={o.skuId}>
-            <Card className={cn('flex h-full flex-col gap-3 rounded-[20px] p-4 ring-1 ring-line/60', o.block && 'opacity-70')} data-testid={`shop-offer-${o.skuId}`}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-[14.5px] font-bold text-ink">{o.supplier.name}</p>
-                  <p className="text-[12.5px] text-ink-3">
-                    {o.skuCode} · V{o.priceVersion}
+      {quoted ? (
+        <>
+          <p id="shop-offers" className="scroll-mt-20 text-[13px] font-bold text-ink-2">
+            供应商比选：{item.offers.length} 条报价，{item.purchasable} 条可选（门店：{c.stores.find((s) => s.id === c.storeId)?.name}）
+          </p>
+          <ul className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {item.offers.map((o) => (
+              <li key={o.skuId}>
+                <Card className={cn('flex h-full flex-col gap-3 rounded-[20px] p-4 ring-1 ring-line/60', o.block && 'opacity-70')} data-testid={`shop-offer-${o.skuId}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-[14.5px] font-bold text-ink">{o.supplier.name}</p>
+                      <p className="text-[12.5px] text-ink-3">
+                        {o.skuCode} · V{o.priceVersion}
+                      </p>
+                    </div>
+                    <Badge tone={o.block ? (o.block === 'store' ? 'neutral' : 'ember') : 'pine'}>{o.block ? SHOP_BLOCK_LABELS[o.block] : '可采购'}</Badge>
+                  </div>
+                  <p>
+                    <Price cents={o.grossCents} />
+                    <span className="text-[12.5px] font-normal text-ink-3"> / {item.material.unit}（含税）</span>
                   </p>
-                </div>
-                <Badge tone={o.block ? (o.block === 'store' ? 'neutral' : 'ember') : 'pine'}>{o.block ? SHOP_BLOCK_LABELS[o.block] : '可采购'}</Badge>
-              </div>
-              <p>
-                <Price cents={o.grossCents} />
-                <span className="text-[12.5px] font-normal text-ink-3"> / {item.material.unit}（含税）</span>
-              </p>
-              <OfferFacts o={o} unit={item.material.unit} />
-              <div className="mt-auto flex items-end gap-2">
-                <Field label={`数量（${item.material.unit}）`} htmlFor={`shop-qty-${o.skuId}`}>
-                  <Input
-                    id={`shop-qty-${o.skuId}`}
-                    inputMode="decimal"
-                    disabled={!!o.block}
-                    value={qty[o.skuId] ?? formatQty(o.moqMilli)}
-                    onChange={(e) => setQty({ ...qty, [o.skuId]: e.target.value })}
-                    className="w-28"
-                  />
-                </Field>
-                <Button variant="primary" disabled={!!o.block} onClick={() => add(o)} data-testid={`shop-add-${o.skuId}`}>
-                  加入清单
-                </Button>
-              </div>
-            </Card>
-          </li>
-        ))}
-      </ul>
-      <p className="text-[12.5px] text-ink-3">部门选的供应商是采购意向，最终由采购确认；只能选已上架、价格没过期、适用这家门店、没有改价在审核的报价。</p>
+                  <OfferFacts o={o} unit={item.material.unit} />
+                  <div className="mt-auto flex items-end gap-2">
+                    <Field label={`数量（${item.material.unit}）`} htmlFor={`shop-qty-${o.skuId}`}>
+                      <Input
+                        id={`shop-qty-${o.skuId}`}
+                        inputMode="decimal"
+                        disabled={!!o.block}
+                        value={qty[o.skuId] ?? formatQty(o.moqMilli)}
+                        onChange={(e) => setQty({ ...qty, [o.skuId]: e.target.value })}
+                        className="w-28"
+                      />
+                    </Field>
+                    <Button variant="primary" disabled={!!o.block} onClick={() => add(o)} data-testid={`shop-add-${o.skuId}`}>
+                      加入清单
+                    </Button>
+                  </div>
+                </Card>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[12.5px] text-ink-3">部门选的供应商是采购意向，最终由采购确认；只能选已上架、价格没过期、适用这家门店、没有改价在审核的报价。</p>
+        </>
+      ) : (
+        <Notice tone="info" title="这样物品还没有供应商报价，不能直接加进采购清单" data-testid="shop-item-no-quote">
+          点「自主申请这样物品」，名称、规格、单位已经带好，填数量和理由就能提交，采购同事寻源报价；报价审核上架以后这里就能比价下单。
+        </Notice>
+      )}
     </div>
   );
 }
@@ -822,6 +911,32 @@ function CustomForm({ c }: { c: ShopCatalog }) {
   }, [myDept]);
   // 8.1.51：先选非定制还是定制，两种要填的不一样（ShopPilot.tsx）
   const [item, setItem, clearDraft] = useCustomDraft(session.staff.id); // 8.2.6：草稿存本机，提交成功清掉
+  // 商城里还没有报价的物品点「自主申请」带着 ?material=<物品>（店主 2026-12-11 ES37）：名称、规格与 SKU 编码、单位、分类先填好。
+  // 草稿是空的直接填；草稿里写着别的东西先问一句，不悄悄盖掉
+  const [params, setParams] = useSearchParams();
+  const fromId = Number(params.get('material'));
+  const from = fromId > 0 ? (c.items.find((i) => i.material.id === fromId) ?? null) : null;
+  const dropFrom = () => {
+    const next = new URLSearchParams(params);
+    next.delete('material');
+    setParams(next, { replace: true });
+  };
+  const fillFrom = () => {
+    if (!from) return;
+    const p = customPrefillOf(from.material);
+    const blank = emptyCustomItem();
+    setItem({ ...blank, name: p.name, details: p.details, unit: p.unit ?? blank.unit, expectedCategory: p.expectedCategory });
+    dropFrom();
+  };
+  const draftEmpty = JSON.stringify(item) === JSON.stringify(emptyCustomItem());
+  const draftIsFrom = !!from && item.name.trim() === customPrefillOf(from.material).name;
+  useEffect(() => {
+    if (!from) return;
+    if (draftEmpty) fillFrom();
+    else if (draftIsFrom) dropFrom();
+    // 只在带进来的物品变了时看一次；填好、问过以后地址里就没有 material 了
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromId, !!from]);
   const [uploading, setUploading] = useState(false);
   const { send, busy, blocked } = useSubmit((r) => (clearDraft(), navigate(`${BASE}/mine/${r.id}`)));
   const problem = customItemProblem(item);
@@ -837,6 +952,25 @@ function CustomForm({ c }: { c: ShopCatalog }) {
   };
   return (
     <div className="space-y-4" data-testid="shop-custom">
+      {from && !draftEmpty && !draftIsFrom && (
+        <Notice
+          tone="warning"
+          title={`草稿里还有「${item.name.trim() || '没写完的申请'}」`}
+          data-testid="shop-custom-replace"
+          action={
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" size="sm" onClick={fillFrom} data-testid="shop-custom-replace-yes">
+                换成「{from.material.name}」
+              </Button>
+              <Button variant="ghost" size="sm" onClick={dropFrom}>
+                留着草稿
+              </Button>
+            </div>
+          }
+        >
+          换成「{from.material.name}」会清掉这份草稿，名称、规格、单位、分类按物品资料填好。
+        </Notice>
+      )}
       <Card className="p-4">
         <p className="mb-3 text-[14px] font-bold">① 要采购什么（填写内容自动存成本机草稿，提交后清掉）</p>
         <CustomItemFields s={item} set={setItem} categories={c.categories.map((x) => x.name)} onUploading={setUploading} />
