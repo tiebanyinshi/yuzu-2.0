@@ -59,7 +59,7 @@ import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
 import { activeBuffetAreas, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
 import { assertZoneCategories } from './menu-rules';
 import { assertZoneOpen, ensureZone, zoneOrder } from './dining-zones';
-import { lineSkuCodeSql } from './product-library';
+import { lineSkuCodeSql } from './product-sku-codes';
 
 // ───────────────────────── 后台：桌台 ─────────────────────────
 

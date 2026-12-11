@@ -103,7 +103,7 @@ import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindow
 import { lockZones } from './dining-zones';
 import { checkZoneIds, loadDishZoneLimits, storeZones, writeDishZoneLimits, zonesText } from './dish-zones';
 import { assertDraftComplete, clearDishDraft, effectiveDraft, groupStationsNow, loadDishDrafts } from './dish-drafts';
-import { skuCodesOf } from './product-library';
+import { skuCodesOf } from './product-sku-codes';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
 const dishImageUrl = (id: number | null | undefined) => (id ? `/api/dining/dishes/images/${id}` : null);

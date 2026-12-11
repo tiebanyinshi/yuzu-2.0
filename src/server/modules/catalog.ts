@@ -27,7 +27,7 @@ import { assertNotPriceLinked } from './price-catalog/linked';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { MAX_ITEM_ROOMS } from '@shared/room-waits';
-import { skuCodesOf } from './product-library';
+import { skuCodesOf } from './product-sku-codes';
 
 const PlanInput = z.object({
   name: z.string().trim().min(1, '请填写套餐名称').max(32, '名称最多 32 个字'),

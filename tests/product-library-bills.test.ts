@@ -11,7 +11,7 @@ import type { ProductLibrary } from '../src/shared/product-library';
 import type { CheckoutPrint } from '../src/shared/print';
 import { departmentItemTable, productRootTable, type ExecutiveReport } from '../src/shared/reports';
 import type { ServiceItem } from '../src/shared/types';
-import { lineSkuRefSql } from '../src/server/modules/product-library/codes';
+import { lineSkuRefSql } from '../src/server/modules/product-sku-codes';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;

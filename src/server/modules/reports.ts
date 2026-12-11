@@ -37,7 +37,7 @@ import { settledTechnicianLines, withCommission } from './commission';
 import { storeIn } from '../lib/store-context';
 import { withReportScope } from './stores';
 import { loadGuestRules } from './frontdesk';
-import { lineSkuRefSql } from './product-library';
+import { lineSkuRefSql } from './product-sku-codes';
 
 export interface Clock {
   tz: string;
@@ -119,7 +119,7 @@ async function itemLines(db: Db, from: string, to: string) {
 /**
  * 部门项目明细的每一行是商品库的哪几样（店主 2026-12-11，docs/PRODUCT_LIBRARY.md 第 12 节）。结账快照只记了部门与名称，
  * 这里把这段时间结的、反结账的、退款单退的那几张结账单的明细（结账那一刻有效的）重新归一遍——部门、名称的归法与快照函数
- * yuzu_snapshot_checkout_items 同一套（快照函数改了归法，这里跟着改），再按明细对到商品库（product-library/codes.ts）。
+ * yuzu_snapshot_checkout_items 同一套（快照函数改了归法，这里跟着改），再按明细对到商品库（product-sku-codes.ts）。
  * 结账以后改过项目分类的，现在归出来的部门与快照里的不一样，对不上就空着，不影响金额。只读
  */
 async function itemSkus(db: Db, from: string, to: string): Promise<Map<string, { code: string; prefix: string | null }[]>> {

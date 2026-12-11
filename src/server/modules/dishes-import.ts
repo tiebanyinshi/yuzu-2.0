@@ -110,7 +110,7 @@ import { loadDiningRules } from './dining';
 import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { lockZones } from './dining-zones';
 import { clearDishDraft, effectiveDraft, loadDishDrafts, writeDishDrafts } from './dish-drafts';
-import { sourcesBySkuCode, type SkuHit } from './product-library';
+import { sourcesBySkuCode, type SkuHit } from './product-sku-codes';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
 
 const FileInput = z

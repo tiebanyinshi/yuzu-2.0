@@ -28,7 +28,7 @@ import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
 import { computeSettlement } from './settlement';
 import { blindRestricted, blindView, getShift, shiftBlindError } from './shifts';
-import { lineSkuCodeSql } from './product-library';
+import { lineSkuCodeSql } from './product-sku-codes';
 import { technicianTextSql } from './technicians';
 import { currentStoreId } from '../lib/store-context';
 

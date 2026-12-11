@@ -1,6 +1,6 @@
 // 商品库（店主 2026-12-11，docs/PRODUCT_LIBRARY.md；迁移 670 / 671）：全部消费类目统一建档——类目树、SKU 编码、自动归类。
 //   · 规则与内置类目在 src/shared/product-library.ts；来源适配 sources.ts、同步建档 sync.ts、人做的操作 ops.ts、读与导出 read.ts、
-//     一张 Excel 建商品改商品 import.ts、别的模块按编码找档案 codes.ts。
+//     一张 Excel 建商品改商品 import.ts；别的模块按编码找档案、给明细带编码在 ../product-sku-codes.ts（不经这里，免得循环引用）。
 //   · 不替换原来的档案：开单、结账照旧从消费项目、票种、价目表取价；商品库在上面加一层「每样东西一个编码、一个类目」。
 // 权限沿用「管理充值套餐与消费项目」（catalog.manage）。加锁见 sync.ts 与 docs/LOCKING.md「商品库」。
 
@@ -17,8 +17,6 @@ import { exportLibrary, listChanges, loadLibrary } from './read';
 import { syncProductLibrary, syncProductLibraryAtStartup } from './sync';
 
 export { syncProductLibrary, syncProductLibraryAtStartup };
-// 别的模块按编码找档案、给明细带编码（codes.ts 只依赖共用的类型与数据库，引它不会带进商品库别的文件）
-export { lineSkuCodeSql, lineSkuRefSql, skuCodesOf, sourcesBySkuCode, type SkuHit } from './codes';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const name = z.string('请填类目名称').trim().min(1, '请填类目名称').max(CATEGORY_NAME_MAX, `类目名称最多 ${CATEGORY_NAME_MAX} 个字`);
