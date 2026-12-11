@@ -186,8 +186,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
     await assertNotFenced(tx, f.opKey, 'price_import', erpOpAbandoned);
     // 一家门店一份草稿：门店级咨询锁（与切换、回滚、放弃同一把）→ 原来的草稿行，删掉它与它的条目，再写新的
     await lockStoreCatalog(tx);
-    const [old] = await tx<{ id: number; title: string; notes: Record<string, string> | null }[]>`
-      SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft' FOR UPDATE`;
+    const [old] = await tx<{ id: number; title: string; notes: Record<string, string> | null; replaceRooms: boolean }[]>`
+      SELECT id, title, notes, replace_rooms FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft' FOR UPDATE`;
     // 只导一张表：别的表照现在的草稿（没有草稿就照生效中的那份）原样带过来，只换这一张。
     // 只追加（店主 2026-12-11）：那一份的项目全都带过来、不动，新表里只加原来没有的（排在同一张表的后面）
     const append = f.mode === 'append';
@@ -218,8 +218,9 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       });
     }
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
-    // 以新表为准导进了「房间价格」（整份或只导这一张）：切换生效时表里写到的房型大类里、表里没有的房间停用（迁移 984，店主 2026-12-11）
-    const replaceRooms = !append && (!f.sheet || f.sheet === 'room');
+    // 以新表为准导进了「房间价格」（整份或只导这一张）：切换生效时表里写到的房型大类里、表里没有的房间停用（迁移 984，店主 2026-12-11）。
+    // 「房间价格」照原来的草稿带过来的（接着导别的表、或只追加）：照那份草稿的记法，不因为后导了一张娱乐价格就丢了
+    const replaceRooms = (!append && (!f.sheet || f.sheet === 'room')) || (old?.replaceRooms ?? false);
     const stem = baseTitle.replace(/（(导入|追加)[^）]*）$/, '') || '价目表';
     const title = (
       f.title || (append ? `${stem}（追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}）` : f.sheet ? `${stem}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)
