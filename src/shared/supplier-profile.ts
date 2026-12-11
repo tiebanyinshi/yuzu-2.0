@@ -71,8 +71,16 @@ export const SUPPLIER_PROFILE_LIMITS = {
   settlementNote: 200,
 } as const;
 
-/** 信用代码：去掉空格、转大写 */
-export const normalizeCreditCode = (text: string) => text.replace(/\s+/g, '').toUpperCase();
+/**
+ * 看不见的字符：零宽空格、零宽连接符、BOM、软连字符、方向标记等。从网页（企查查、天眼查一类）、聊天记录复制来的文字常夹着，
+ * 屏幕上看不出来，长度却多一位（店主 2026-12-11 导入时「统一社会信用代码要 18 位（现在 19 位）」）
+ */
+const INVISIBLE = /[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+/** 去掉看不见的字符、全角转半角（NFKC：全角的字母、数字、＠、．都换成半角） */
+export const plainText = (text: string) => text.normalize('NFKC').replace(INVISIBLE, '');
+
+/** 信用代码：去掉看不见的字符与空格、全角转半角、转大写 */
+export const normalizeCreditCode = (text: string) => plainText(text).replace(/\s+/g, '').toUpperCase();
 
 const CREDIT_CHARS = '0123456789ABCDEFGHJKLMNPQRTUWXY';
 const CREDIT_WEIGHTS = [1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28];
@@ -99,6 +107,29 @@ export function joinList(text: string): string {
 
 export const isEmail = (text: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text);
 export const isHttpUrl = (text: string) => /^https?:\/\/\S+$/i.test(text);
+
+/** 「联系邮箱」写的「无」「暂无」「不详」之类当没填（只有标点的「-」「/」「—」也是） */
+const NO_EMAIL = /^(?:无|暂无|没有|无邮箱|暂无邮箱|没有邮箱|空|不详|未知|未提供|n\/?a|none|null|nil)$/i;
+const EMAIL_SEP = /[\s,，;；、/|]+/;
+
+/**
+ * 按模板导入时读「联系邮箱」（店主 2026-12-11：邮箱选填、不是必要项——格式不对的这一项不导入、预览里提醒，不拦整份）：
+ *   · 空着、只有标点、写「无」「暂无」之类的当没填（none）；
+ *   · 全角的＠．换成半角，去掉看不见的字符与 mailto:；
+ *   · 写了几个邮箱、或邮箱旁边夹着别的字的，记第一个邮箱（several）；
+ *   · 一个邮箱也认不出的不记（bad）。
+ */
+export function readImportEmail(raw: string): { email: string; note: 'none' | 'ok' | 'several' | 'bad' } {
+  const text = plainText(raw).trim();
+  if (/^[\p{P}\p{S}\s]*$/u.test(text) || NO_EMAIL.test(text)) return { email: '', note: 'none' };
+  const parts = text
+    .split(EMAIL_SEP)
+    .map((part) => part.replace(/^mailto:/i, ''))
+    .filter(Boolean);
+  const found = parts.find((part) => isEmail(part) && part.length <= SUPPLIER_PROFILE_LIMITS.email);
+  if (found === undefined) return { email: '', note: 'bad' };
+  return { email: found, note: parts.length > 1 ? 'several' : 'ok' };
+}
 
 // ───────────────────────── 按模版导入（信息管理 → 供应商档案 → 导入） ─────────────────────────
 

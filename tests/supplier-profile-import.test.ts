@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { creditCodeProblem, joinList } from '../src/shared/supplier-profile';
+import { creditCodeProblem, joinList, normalizeCreditCode, readImportEmail } from '../src/shared/supplier-profile';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -100,6 +100,17 @@ describe('信用代码与分隔（纯函数）', () => {
     expect(creditCodeProblem('9135010')).toMatch(/18 位/);
     expect(creditCodeProblem('91350100M00010OY43')).toMatch(/不用 I、O、Z、S、V/);
     expect(joinList('布草， 工服/布草;清洁剂')).toBe('布草、工服、清洁剂');
+  });
+
+  it('信用代码去掉看不见的字符、全角换半角；联系邮箱写「无」当没填，认不出的不记（店主 2026-12-11）', () => {
+    // 从网页复制来的夹着零宽空格、BOM：看着 18 位，原来读出来 19、20 位
+    expect(normalizeCreditCode(' 9135\u200b0100m000100y43\ufeff')).toBe('91350100M000100Y43');
+    expect(normalizeCreditCode('９１３５０１００Ｍ０００１００Ｙ４３')).toBe('91350100M000100Y43');
+    for (const t of ['', '无', ' 暂无 ', '没有', '/', '-', '—', 'N/A', 'none']) expect(readImportEmail(t), t).toEqual({ email: '', note: 'none' });
+    expect(readImportEmail('Li＠Example．cn')).toEqual({ email: 'Li@Example.cn', note: 'ok' });
+    expect(readImportEmail('mailto:a@x.cn')).toEqual({ email: 'a@x.cn', note: 'ok' });
+    expect(readImportEmail('a@x.cn；b@y.cn')).toEqual({ email: 'a@x.cn', note: 'several' });
+    expect(readImportEmail('abc#qq.com')).toEqual({ email: '', note: 'bad' });
   });
 });
 
@@ -512,5 +523,38 @@ describe('按模板导入', () => {
       { licenseNo: c2, validUntil: '2020-01-31' },
     ]);
     expect(await licenses('执照甲布草行')).toHaveLength(1);
+  });
+
+  it('联系邮箱选填（店主 2026-12-11）：写「无」「/」的当没填；认不出的这一项不导入、预览里提醒，不拦整份；信用代码夹着看不见的字符照样认', async () => {
+    const c1 = credit('91440300MA5000021');
+    const c2 = credit('91440300MA5000022');
+    const base = { 主体类型: '其他', 供货品类: '杂货', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' };
+    const b64 = book([
+      {
+        name: '供应商主档',
+        rows: [
+          MAIN_HEAD,
+          mainRow({ ...base, 供应商全称: '邮箱写无', 主体类型: '境内企业', 统一社会信用代码: c1, 联系邮箱: '无' }),
+          mainRow({ ...base, 供应商全称: '邮箱写斜杠', 联系邮箱: '/' }),
+          mainRow({ ...base, 供应商全称: '邮箱写错', 联系邮箱: 'abc#qq.com' }),
+          mainRow({ ...base, 供应商全称: '全角邮箱', 联系邮箱: 'Li＠Example．cn' }),
+          mainRow({ ...base, 供应商全称: '两个邮箱', 联系邮箱: 'a@x.cn；b@y.cn' }),
+          // 中间夹着零宽空格：原来报「要 18 位（现在 19 位）」
+          mainRow({ ...base, 供应商全称: '代码夹零宽字符', 主体类型: '境内企业', 统一社会信用代码: `${c2.slice(0, 9)}\u200b${c2.slice(9)}` }),
+        ],
+      },
+    ]);
+    const pv = await preview(buyer, file('邮箱选填.xlsx', b64));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.issues).toEqual([]);
+    const notices = pv.body.notices.join('；');
+    expect(notices).toContain('第 4 行「abc#qq.com」');
+    expect(notices).toContain('第 6 行的联系邮箱写了不止一个');
+    expect(notices).not.toMatch(/第 [23] 行「/);
+    const done = await apply(buyer, file('邮箱选填.xlsx', b64));
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    const emails = await Promise.all(['邮箱写无', '邮箱写斜杠', '邮箱写错', '全角邮箱', '两个邮箱'].map(async (n) => (await supplier(n))!.email));
+    expect(emails).toEqual(['', '', '', 'Li@Example.cn', 'a@x.cn']);
+    expect((await supplier('代码夹零宽字符'))!.creditCode).toBe(c2);
   });
 });

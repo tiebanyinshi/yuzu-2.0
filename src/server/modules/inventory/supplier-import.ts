@@ -19,13 +19,13 @@ import { can } from '@shared/permissions';
 import {
   CREDIT_CODE_REQUIRED,
   creditCodeProblem,
-  isEmail,
   isHttpUrl,
   joinList,
   normalizeCreditCode,
   PAY_TERMS_LABELS,
   PAY_TERMS_SETTLEMENT,
   PERSON_NO_CREDIT_CODE,
+  readImportEmail,
   SUPPLIER_AUTO_CODE_PREFIX,
   SUPPLIER_ENTITY_LABELS,
   SUPPLIER_IMPORT_MAX_ROWS,
@@ -192,6 +192,8 @@ function columns(sheet: Sheet, known: readonly string[], sheetName: string, noti
 const fromLabel = <T extends string>(labels: Record<T, string>, text: string): T | undefined => (Object.keys(labels) as T[]).find((k) => labels[k] === text);
 const CURRENCY_WORDS: Record<string, string> = { 人民币: 'CNY', RMB: 'CNY', 美元: 'USD', 港币: 'HKD', 港元: 'HKD', 澳门元: 'MOP', 欧元: 'EUR', 日元: 'JPY', 英镑: 'GBP', 新台币: 'TWD' };
 const tooLong = (label: string, max: number) => `${label}最多 ${max} 个字`;
+/** 提醒里引用表里写的字：太长的截一段 */
+const clip = (text: string, max = 30) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 // ───────────────────────── 算一遍（预览与写入共用；写入在锁里再算） ─────────────────────────
 
@@ -423,6 +425,8 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
   const lines: SupplierProfileImportLine[] = [];
   const startedPending: number[] = [];
   const expiredLicense: number[] = [];
+  const badEmail: string[] = [];
+  const severalEmail: number[] = [];
   let mainCount = 0;
   if (book.main) {
     const sheet = book.main;
@@ -452,7 +456,8 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       const creditCode = normalizeCreditCode(g('统一社会信用代码'));
       const creditProblem = creditCodeProblem(creditCode);
       if (entityType === 'person' && creditCode) problems.push(PERSON_NO_CREDIT_CODE);
-      else if (creditProblem) problems.push(creditProblem);
+      // 带上读到的代码：多一位、少一位的照着找（看不见的字符、全角已经去掉、换掉了）
+      else if (creditProblem) problems.push(`${creditProblem}：${creditCode}`);
       else if (entityType && CREDIT_CODE_REQUIRED.includes(entityType) && !creditCode) problems.push(`${SUPPLIER_ENTITY_LABELS[entityType]}要填统一社会信用代码`);
       const categories = joinList(g('供货品类'));
       if (!categories) problems.push('没写供货品类');
@@ -471,9 +476,11 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       if (supplyMode === undefined) problems.push(`供货方式「${modeText}」不在下拉里（现货、定制、现货及定制、服务、其他）`);
       const mainGoods = g('主供商品或服务');
       if (mainGoods.length > SUPPLIER_PROFILE_LIMITS.mainGoods) problems.push(tooLong('主供商品或服务', SUPPLIER_PROFILE_LIMITS.mainGoods));
-      const email = g('联系邮箱');
-      if (email && !isEmail(email)) problems.push('联系邮箱的格式不对');
-      else if (email.length > SUPPLIER_PROFILE_LIMITS.email) problems.push(tooLong('联系邮箱', SUPPLIER_PROFILE_LIMITS.email));
+      // 邮箱选填（店主 2026-12-11）：写「无」的当没填；认不出的这一项不导入、预览里提醒，不拦整份
+      const emailText = g('联系邮箱');
+      const { email, note: emailNote } = readImportEmail(emailText);
+      if (emailNote === 'bad') badEmail.push(`第 ${r.row} 行「${clip(emailText)}」`);
+      else if (emailNote === 'several') severalEmail.push(r.row);
       const address = g('所在地及地址');
       if (address.length > SUPPLIER_PROFILE_LIMITS.address) problems.push(tooLong('所在地及地址', SUPPLIER_PROFILE_LIMITS.address));
       const buyer = g('我方采购负责人');
@@ -603,6 +610,11 @@ async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<P
       });
     }
     if (startedPending.length) notices.push(`第 ${startedPending.join('、')} 行写了「启用」：新建的供应商先「待审核」，负责人看过营业执照再准入`);
+    if (badEmail.length)
+      notices.push(
+        `联系邮箱认不出、这一项没有导入（邮箱选填，不影响别的写入；要记的改好表再导，或写入后在档案里补）：${badEmail.slice(0, 5).join('、')}${badEmail.length > 5 ? ` 等 ${badEmail.length} 行` : ''}`,
+      );
+    if (severalEmail.length) notices.push(`第 ${severalEmail.join('、')} 行的联系邮箱写了不止一个、或夹着别的字：只记第一个邮箱`);
     if (expiredLicense.length) notices.push(`第 ${expiredLicense.join('、')} 行的营业执照已经过期：照样登记，但负责人准入不了，要先换新证`);
   }
 
@@ -1020,6 +1032,7 @@ export function supplierProfileTemplate(): Buffer {
       { sqref: `D2:D${last}`, promptTitle: '供货品类', prompt: '多个品类用顿号分隔' },
       { sqref: `G2:G${last}`, promptTitle: '适用门店', prompt: '如「宝安店」，多个门店用顿号分隔' },
       { sqref: `H2:H${last}`, list: Object.values(SUPPLY_MODE_LABELS), error: '请从下拉里选供货方式' },
+      { sqref: `J2:J${last}`, promptTitle: '联系邮箱', prompt: '选填；没有的空着或写「无」' },
       { sqref: `N2:N${last}`, list: [...SUPPLIER_TEMPLATE_STATUSES], promptTitle: '供应商状态', prompt: '导入后一律先「待审核」，负责人看过营业执照、准入后启用', error: '请从下拉里选状态' },
       { sqref: `O2:O${last}`, promptTitle: '供应商编码', prompt: '已有编码的沿用；新供应商空着，导入时按 S + 流水号编' },
       { sqref: `Q2:Q${last}`, promptTitle: '营业执照号码', prompt: '一般就是统一社会信用代码；填了导入时直接登记营业执照，负责人可以直接准入' },
@@ -1048,7 +1061,7 @@ export function supplierProfileTemplate(): Buffer {
     [MAIN, '适用门店', '必填', '如「宝安店」，多个门店用顿号分隔。'],
     [MAIN, '供货方式', '选填', '选下拉项。'],
     [MAIN, '主供商品或服务', '选填', '如「布草、定制工服」。'],
-    [MAIN, '联系邮箱', '选填', '业务邮箱。'],
+    [MAIN, '联系邮箱', '选填', '业务邮箱；没有的空着或写「无」。认不出的邮箱这一项不导入（预览里提醒），不影响别的写入；写了几个的只记第一个。'],
     [MAIN, '所在地及地址', '选填', '国家或地区、省市和地址。'],
     [MAIN, '我方采购负责人', '选填', '我方对接采购或供应链 BP。'],
     [MAIN, '资质附件链接', '选填', '以 http:// 或 https:// 开头的内部附件链接。'],
