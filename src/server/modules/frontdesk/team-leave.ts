@@ -51,7 +51,7 @@ import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { splitPassFromTicket } from '@shared/play-pass';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS } from '@shared/tag-deposit';
-import { leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
+import { cardPassAmounts, leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -155,8 +155,9 @@ async function splitLinesOf(tx: Tx, deps: Deps, team: Pick<TeamInfo, 'payMode' |
   if (v.ticket) {
     const net = v.ticket.amount - (v.ticket.discount?.discount ?? 0);
     // 并进门票的畅玩券（WQ8）拆成单独一笔、按畅玩券项目判谁付（店主 2026-12-11）：团队套餐清单每人配了畅玩卷的挂主手牌（WQ19），
-    // 没配的自付（WQ20），不再跟着门票挂主。每张票一笔（清单配 1 份的只管第一张）；门票打过折的按金额比例分摊，几笔加起来还是门票那一行
-    const passes = (v.ticket.pick?.cards ?? []).map((c) => c.pass?.amount ?? 0).filter((n) => n > 0);
+    // 没配的自付（WQ20），不再跟着门票挂主。每张一笔（清单配 1 份的只管第一张；一张票里分几次单独买、多出来照价收的每张各一笔）；
+    // 门票打过折的按金额比例分摊，几笔加起来还是门票那一行
+    const passes = (v.ticket.pick?.cards ?? []).flatMap((c) => cardPassAmounts(c));
     const leisureExtra = v.ticket.pick?.leisureAmount ?? 0;
     const pass = passes.length > 0 || leisureExtra > 0 ? await passItemOf(tx, rules) : null;
     const split = splitPassFromTicket(net, v.ticket.amount, pass ? passes : []);

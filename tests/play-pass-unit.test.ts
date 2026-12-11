@@ -3,7 +3,18 @@
 
 import { describe, expect, it } from 'vitest';
 import { ticketFace, ticketPriceText, ticketTiers } from '../src/shared/checkout';
-import { leisureExtraLineName, passCharged, pickTicket, ticketExtraLines, ticketExtraOf, ticketPassSuffix, type PickInput, type PickPlayPass, type PickTicketType } from '../src/shared/ticket-pick';
+import {
+  cardPassAmounts,
+  leisureExtraLineName,
+  passCharged,
+  pickTicket,
+  ticketExtraLines,
+  ticketExtraOf,
+  ticketPassSuffix,
+  type PickInput,
+  type PickPlayPass,
+  type PickTicketType,
+} from '../src/shared/ticket-pick';
 
 const sh = (s: string) => new Date(`${s}+08:00`);
 const t = (id: number, name: string, hours: 6 | 12 | 24, price: number, over: Partial<PickTicketType> = {}): PickTicketType => ({
@@ -211,6 +222,44 @@ describe('畅玩券跟着门票、一张票一张（WQ4–WQ6、WQ15）', () => 
     expect(long.cards[0]!.pass).toEqual({ source: 'team', amount: PASS });
     expect(long.cards[1]!.pass ?? null).toBeNull();
     expect(long.leisureAmount).toBe(3900);
+  });
+
+  // 验收 2026-12-11 P1 manual-pass-separate-postings-undercharge：分几次各挂一份，原来一张票只收一张，每多挂一次少收 99。
+  // 一张票最多配一张：多出来的每张照价收，与一次挂两份（照价挂了 198 的那一行，manualPaid）收的一样多
+  it('分几次单独买了两份、待 10 小时：一张票只配一张，多的那张照价收——门票 168 + 198，与一次挂两份一样（原来只收 168 + 99）', () => {
+    const at = { checkedInAt: sh('2026-12-10T08:00:00'), end: sh('2026-12-10T18:00:00') };
+    const twice = pick({ ...at, playPass: play({ manual: [{ at: sh('2026-12-10T08:10:00') }, { at: sh('2026-12-10T08:20:00') }] }) });
+    expect(twice).toMatchObject({ typeId: 1, amount: 16800 + 2 * PASS, ticketAmount: 16800 + 2 * PASS, leisureAmount: 0 });
+    expect(twice.cards[0]!.pass).toEqual({ source: 'manual', amount: 2 * PASS, extra: { count: 1, amount: PASS } });
+    expect(twice.reason).toContain('另外单独买的 1 张照价收 ¥99.00（一张票最多配一张）');
+    expect(cardPassAmounts(twice.cards[0]!)).toEqual([PASS, PASS]);
+    // 一次挂两份：那一行照价 198 挂上（不在门票里），门票只收 168；两种合计一样
+    const once = pick({ ...at, playPass: play({ manualPaid: [{ at: sh('2026-12-10T08:10:00') }] }) });
+    expect(once.amount + 2 * PASS).toBe(twice.amount);
+    // 照价挂过的那一行之后又单独买一份：那张票已经有券，后来的照价收
+    const after = pick({ ...at, playPass: play({ manualPaid: [{ at: sh('2026-12-10T08:10:00') }], manual: [{ at: sh('2026-12-10T09:00:00') }] }) });
+    expect(after.cards[0]!.pass).toEqual({ source: 'manual', amount: PASS, extra: { count: 1, amount: PASS } });
+    expect(cardPassAmounts(after.cards[0]!)).toEqual([PASS]);
+  });
+
+  it('分几次单独买：6 小时内走按套餐，套餐含一张、多的照价收；团队配了的同样只多收多出来的；不同的两张票各配一张、不多收', () => {
+    const two = [{ at: sh('2026-12-10T10:10:00') }, { at: sh('2026-12-10T10:20:00') }];
+    const short = pick({ checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T14:00:00'), playPass: play({ manual: two }) });
+    expect(short).toMatchObject({ typeId: 3, amount: 16800 + PASS });
+    expect(short.cards[0]!.pass).toEqual({ source: 'package', amount: PASS, manual: true, extra: { count: 1, amount: PASS } });
+    expect(short.reason).toContain('单独买的畅玩券含在套餐里、不另收，另外单独买的 1 张照价收 ¥99.00');
+    const team = pick({ checkedInAt: sh('2026-12-10T10:00:00'), end: sh('2026-12-10T20:00:00'), playPass: play({ team: [{ at: sh('2026-12-10T10:00:00') }], manual: two }) });
+    expect(team.cards[0]!.pass).toEqual({ source: 'team', amount: 2 * PASS, extra: { count: 1, amount: PASS } });
+    expect(cardPassAmounts(team.cards[0]!)).toEqual([PASS, PASS]);
+    // 在店 30 小时、两天各买一份：每张票一张，不算多
+    const days = pick({
+      booked: H24,
+      checkedInAt: sh('2026-12-10T10:00:00'),
+      end: sh('2026-12-11T16:00:00'),
+      playPass: play({ manual: [{ at: sh('2026-12-10T10:10:00') }, { at: sh('2026-12-11T12:00:00') }] }),
+    });
+    expect(days.cards.map((c) => c.pass?.extra ?? null)).toEqual([null, null]);
+    expect(days.cards[0]!.pass).toMatchObject({ source: 'manual', amount: PASS });
   });
 
   it('每张票分开算：第一张玩了 ¥120 收一张，第二张玩了 ¥39 照实收', () => {

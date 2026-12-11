@@ -489,7 +489,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   }
   // 畅玩券（店主 2026-12-10，WQ6）：新生乐园门票随门票结（记原价、折成 0；录了的那张票结账时一定收一张畅玩券）。只认后台设的那一项。
   // 单独买的畅玩卷（店主 2026-12-11，WQ15）同样随门票结、买单时核算：一份的那一行折成 0，结账时那张票收一张（按套餐收的不另收）；
-  // 一次挂好几份的照价收（一张票最多配一张，多的不替客人猜是给哪张票的）
+  // 一次挂好几份的照价收（一张票最多配一张，多的不替客人猜是给哪张票的）。分几次各挂一份的，每份都折成 0、结账时按份数算：
+  // 落在同一张票里的只配一张，多出来的照价收（ticket-pick.ts 的 passOf；转单转过来的同样，验收 2026-12-11 P1）
   {
     const passRules = await loadPlayPassRules(tx);
     const parkId = passRules.enabled ? passRules.parkItemId : null;
