@@ -837,11 +837,7 @@ test.describe('前端线 · 收银台（新版）', () => {
         response: res,
         json: {
           ...real,
-          lines: [
-            ...real.lines,
-            line({ id: 990_301, name: 'E2E 剁椒鱼头', unitPrice: 8800, amount: 8800 }),
-            line({ id: 990_302, name: 'E2E 加面', unitPrice: 500, amount: 500, addonOf: 990_301 }),
-          ],
+          lines: [...real.lines, line({ id: 990_301, name: 'E2E 剁椒鱼头', unitPrice: 8800, amount: 8800 }), line({ id: 990_302, name: 'E2E 加面', unitPrice: 500, amount: 500, addonOf: 990_301 })],
         },
       });
     });
