@@ -15,7 +15,7 @@
 //     结账后超过「撤销时限」（默认 48 小时）只有店主可以反结账；恢复在店的客人，门票按第一次结账的时刻计算
 //     （记在来访的 ticket_end_at，客人已离店、只是更正，不再随时间跳档）；
 //   · 结账单、反结账记下经办人的班次（交班表按班次汇总）；开始处理时所在的班次在入账前已交班则整笔拒绝（见 shifts.ts）。
-// 加锁顺序：经办人的班次（共享锁）→ 手牌（反结账）→ 同行组 → 来访 → 账单 → 会员（id 升序）→ 赠金批次；
+// 加锁顺序：经办人的班次（共享锁）→ 手牌（反结账）→ 团队预订（结账，团队套餐 2026-12-11）→ 同行组 → 来访 → 账单 → 会员（id 升序）→ 赠金批次；
 // 交班只锁班次一行（排他）、不锁业务行，不会与这里成环。
 // 拆分（收银台抢救 2026-12-05）：请求格式 checkout-input.ts、结账前核对 checkout-preview.ts、收款入账 checkout-payments.ts、
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
@@ -23,6 +23,7 @@
 import { processRefunds } from '../pay-terminal';
 import { isFreeTicket, type CheckoutDetail } from '@shared/checkout';
 import { leisureExtraLineName, mealExtraName, passCharged } from '@shared/ticket-pick';
+import { dealLineName, dealMinLineName } from '@shared/group-deal';
 import { PLAY_PASS_SUFFIX } from '@shared/play-pass';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
@@ -37,6 +38,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors'
 import { parse } from '../../lib/validate';
 import { expireMemberBonus } from '../bonus';
 import { settleSessionsAtCheckout } from '../clockroom';
+import { assertDealSettlable, dealAmountsOf, dealPlanOf, lockTeamBookings, passAmountsOf } from '../group-deal';
 import { locateGone, locateSessionEnd } from '../locations';
 import { settleMemberDiscount } from '../member-discounts';
 import { cashierRoomFees, chargeCashierRoomFeesTx } from '../room-center-fees';
@@ -56,6 +58,7 @@ import {
   assertRoundedSettled,
   checkoutRoundOffOf,
   checkoutServiceFeePlan,
+  insertGroupDealLine,
   insertLeisureExtraLine,
   insertMealExtraLine,
   insertServiceFeeLine,
@@ -65,6 +68,7 @@ import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
+import { insertAutoDiscount } from './line-discounts';
 import { prepayQuote } from './prepay';
 import { derivedKey, insertDeposit, settleDepositsAtCheckout } from './tag-deposits';
 import { assertPayByTogether } from './pay-by';
@@ -120,6 +124,37 @@ async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (numbe
 }
 
 /**
+ * 团队套餐挂账（结账事务里、门票那一行挂上以后，账单已锁）：这张牌挂「团队套餐 1 份」、主手牌再挂保底差额；套餐抵到的明细、门票、
+ * 随票娱乐费各记一条「团队套餐」自动折扣（那一行收 原价 − 抵掉的）。不是套餐团的什么都不做
+ */
+async function postGroupDeal(
+  tx: Tx,
+  plan: Awaited<ReturnType<typeof dealPlanOf>>,
+  a: { visitId: number; billId: number; ticketLine: number | null; ticketAmount: number; leisureLine: number | null; leisureAmount: number; key: string; date: string; staffId: number; at: Date },
+) {
+  const d = plan.visits.get(a.visitId);
+  if (!d) return;
+  const base = { billId: a.billId, key: a.key, date: a.date, staffId: a.staffId, at: a.at };
+  await insertGroupDealLine(tx, { ...base, kind: 'group_package', name: dealLineName(d.team.packageName), amount: d.deal });
+  const s = plan.shortfalls.get(a.visitId);
+  if (s) await insertGroupDealLine(tx, { ...base, kind: 'group_min', name: dealMinLineName(s.count), amount: s.amount });
+  const disc = { billId: a.billId, rule: 'group_package' as const, reason: '团队套餐', staffId: a.staffId, opKey: a.key, date: a.date, at: a.at };
+  const amounts = d.lineCovered.size
+    ? new Map(
+        (await tx<{ id: number; amount: number }[]>`SELECT id, amount FROM bill_lines WHERE id IN ${tx([...d.lineCovered.keys()])} AND status = 'active'`).map((l) => [Number(l.id), Number(l.amount)]),
+      )
+    : new Map<number, number>();
+  for (const [lineId, covered] of d.lineCovered) {
+    const amount = amounts.get(lineId);
+    // 核对时算的就是这几行（账单已锁）：对不上整笔回滚
+    if (amount === undefined || covered > amount) throw conflict('PRICE_CHANGED', '团队套餐没能记上，账单可能刚刚有变化，请刷新后重新核对');
+    await insertAutoDiscount(tx, { ...disc, lineId, amount, finalAmount: amount - covered });
+  }
+  if (d.ticketCovered > 0 && a.ticketLine !== null) await insertAutoDiscount(tx, { ...disc, lineId: a.ticketLine, amount: a.ticketAmount, finalAmount: a.ticketAmount - d.ticketCovered });
+  if (d.leisureCovered > 0 && a.leisureLine !== null) await insertAutoDiscount(tx, { ...disc, lineId: a.leisureLine, amount: a.leisureAmount, finalAmount: a.leisureAmount - d.leisureCovered });
+}
+
+/**
  * options.history：演示数据补的历史单（只由 seed 传，接口不传），和钱包充值的 history 一样，不受「扫码通道正常时不能手工登记微信 / 支付宝」（CX74）
  */
 export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext, options: { history?: boolean } = {}): Promise<CheckoutDetail> {
@@ -163,6 +198,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const allIds = [...ids, ...stayIds];
     const peek = await tx<{ id: number; groupId: number | null }[]>`SELECT id, group_id FROM visits WHERE id IN ${tx(allIds)}`;
     if (peek.length !== allIds.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
+    // 团队套餐（店主 2026-12-11）：先锁这几个团的预订（与按预订发牌同一个顺序），成交价、保底人数、发牌都排在这一笔后面
+    await lockTeamBookings(
+      tx,
+      peek.map((p) => p.groupId),
+    );
     await lockGroups(
       tx,
       peek.map((p) => p.groupId),
@@ -289,8 +329,35 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 再扣掉收款里的会员折扣、券、次卡、团购券、优惠（各自的金额在下面按自己的算法核对，对不上整笔拒绝），乘比例、按基数分到各人，
     // 算进各自的应收（checkout-charges.ts，与结账核对、页面同一个算法）
     const ticketDiscounts = await ticketDiscountsAtCheckout(tx, priced);
+    // 团队套餐（店主 2026-12-11 TD7–TD10，与核对同一个算法）：套餐团每张牌收 1 份成交价、套餐内的抵掉（下面挂门票以后记成「团队套餐」自动折扣），
+    // 主手牌收保底差额；主手牌不在这次里、套餐内的打过折或登了团购券的整笔拒绝
+    const dealPlan = await dealPlanOf(
+      tx,
+      priced.map((r) => ({
+        visitId: Number(r.id),
+        billId: Number(r.billId),
+        tagCode: r.tagCode,
+        ticket: {
+          typeId: r.pick.typeId,
+          name: r.pick.name,
+          amount: r.ticket.amount,
+          discounted: ticketDiscounts.has(Number(r.id)),
+          passes: passAmountsOf(r.pick.cards),
+          leisure: r.pick.leisureAmount,
+        },
+      })),
+    );
+    const dealViews = assertDealSettlable(dealPlan, ids);
+    let dealAddTotal = 0;
+    let dealCoveredTotal = 0;
+    for (const r of priced) {
+      const d = dealAmountsOf(dealPlan, Number(r.id));
+      r.amount += d.add;
+      dealAddTotal += d.add;
+      dealCoveredTotal += d.covered;
+    }
     const preFeeTotal = priced.reduce((s, r) => s + r.amount, 0);
-    const feePlan = await checkoutServiceFeePlan(tx, rules.serviceFeeBp, priced, ticketDiscounts, roomFees);
+    const feePlan = await checkoutServiceFeePlan(tx, rules.serviceFeeBp, priced, ticketDiscounts, roomFees, (id) => dealAmountsOf(dealPlan, id).covered);
     const fee = checkoutServiceFee(feePlan, input.payments);
     const serviceFees = fee.byVisit;
     for (const r of priced) r.amount += serviceFees.get(Number(r.id)) ?? 0;
@@ -304,12 +371,22 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
     const lineDiscount = await lineDiscountsOf(tx, billIds);
     // 8.3.32 门票打折：按结账这一刻的门票算（上面已算），与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）
-    const lineDiscountTotal = lineDiscount.total + [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0);
+    const lineDiscountTotal = lineDiscount.total + [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0) + dealCoveredTotal;
     if (input.expectedLineDiscount !== undefined && input.expectedLineDiscount !== lineDiscountTotal) {
       throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
     // 门店需求 1205-18 自动抹零：收款只要收 应收 − 单项打折 − 抹零（抹零在会员折扣、券都记好以后记成那一行的自动折扣）
-    const round = await checkoutRoundOffOf(tx, rules.roundOff, { visitIds: ids, billIds, priced, ticketDiscounts, serviceFees, due: total - lineDiscountTotal, payments: peeled.payments });
+    const dealTickets = new Set([...dealPlan.visits].filter(([, d]) => d.ticketCovered > 0).map(([id]) => id));
+    const round = await checkoutRoundOffOf(tx, rules.roundOff, {
+      visitIds: ids,
+      billIds,
+      priced,
+      ticketDiscounts,
+      dealTickets,
+      serviceFees,
+      due: total - lineDiscountTotal,
+      payments: peeled.payments,
+    });
     // CX52：多扫的部分从扫码那几笔里扣掉、结账时原路退回（页面带的多扫金额要对得上）
     const scan = absorbOverScan(peeled.payments, total - lineDiscountTotal - round.amount, input.scanRefund);
     const payments = scan.payments;
@@ -324,7 +401,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const groupBuys = applyGroupBuys(holds, {
       lineNet: holdLines,
       ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0)])),
-      due: preFeeTotal - lineDiscountTotal,
+      // 团队套餐的成交价、保底差额不用团购券（TD10）
+      due: preFeeTotal - lineDiscountTotal - dealAddTotal,
       // 会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）：按收款里的算；这几样各自的金额在下面按自己的算法核对，对不上整笔拒绝
       benefit: payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
     });
@@ -339,10 +417,14 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const adjustment = await takeAdjustment(tx, { visitIds: ids, adjustmentId: d0?.adjustmentId ?? null, amount: d0?.amount ?? null });
     // 8.3.34：整单打折的基数不能含团购券抵掉的（团购券抵过的不再打折）；登了券以后照旧按原来的基数打的，撤销重新打
     // CX03：整单打折的基数不含服务费（服务费按打完折的算）
-    if (adjustment && adjustment.rateBp !== null && groupBuys.total > 0 && adjustment.base > preFeeTotal - lineDiscountTotal - groupBuys.total) {
+    // 团队套餐（TD10）：成交价、保底差额也不再打折
+    const discountable = Math.max(0, preFeeTotal - lineDiscountTotal - groupBuys.total - dealAddTotal);
+    if (adjustment && adjustment.rateBp !== null && (groupBuys.total > 0 || dealAddTotal > 0) && adjustment.base > discountable) {
       throw conflict(
         'ADJUSTMENT_BASE',
-        `整单打折是按 ${formatYuan(adjustment.base)} 打的；团购券抵掉 ${formatYuan(groupBuys.total)} 以后能打折的只剩 ${formatYuan(Math.max(0, preFeeTotal - lineDiscountTotal - groupBuys.total))}（团购券抵过的不再打折）：请撤销整单打折，按现在的重新打`,
+        dealAddTotal > 0
+          ? `整单打折是按 ${formatYuan(adjustment.base)} 打的；团队套餐按成交价收的 ${formatYuan(dealAddTotal)}${groupBuys.total > 0 ? `、团购券抵掉的 ${formatYuan(groupBuys.total)}` : ''}不再打折，能打折的只剩 ${formatYuan(discountable)}：请撤销整单打折，按现在的重新打`
+          : `整单打折是按 ${formatYuan(adjustment.base)} 打的；团购券抵掉 ${formatYuan(groupBuys.total)} 以后能打折的只剩 ${formatYuan(discountable)}（团购券抵过的不再打折）：请撤销整单打折，按现在的重新打`,
       );
     }
     const discount = adjustment
@@ -386,9 +468,23 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       // 1206-07：随票餐费另记一行（餐饮；与服务费一样随结账挂、反结账作废，不打会员折扣、不用券，见 couponLines）
       if (r.pick.mealAmount > 0) await insertMealExtraLine(tx, { billId: r.billId, amount: r.pick.mealAmount, name: mealExtraName(r.pick.cards), key, date, staffId: ctx.actor.id, at });
       // 2026-12-10 WQ9：随票娱乐费另记一行（与随票餐费同一个规矩）
-      if (r.pick.leisureAmount > 0) {
-        await insertLeisureExtraLine(tx, { billId: r.billId, amount: r.pick.leisureAmount, name: leisureExtraLineName(r.pick.cards), key, date, staffId: ctx.actor.id, at });
-      }
+      const leisureLine =
+        r.pick.leisureAmount > 0
+          ? await insertLeisureExtraLine(tx, { billId: r.billId, amount: r.pick.leisureAmount, name: leisureExtraLineName(r.pick.cards), key, date, staffId: ctx.actor.id, at })
+          : null;
+      // 团队套餐（店主 2026-12-11 TD7）：挂「团队套餐 1 份」（主手牌再挂保底差额），套餐内的明细、门票、随票娱乐费记成「团队套餐」自动折扣
+      await postGroupDeal(tx, dealPlan, {
+        visitId: Number(r.id),
+        billId: r.billId,
+        ticketLine: ticketLineOf.get(Number(r.id)) ?? null,
+        ticketAmount: r.ticket.amount,
+        leisureLine,
+        leisureAmount: r.pick.leisureAmount,
+        key,
+        date,
+        staffId: ctx.actor.id,
+        at,
+      });
       // 门店需求 1205-00：服务费那一行与门票一起挂上（与本次结账共用操作编号）
       const fee = serviceFees.get(Number(r.id)) ?? 0;
       if (fee > 0) feeLineOf.set(Number(r.id), await insertServiceFeeLine(tx, { billId: r.billId, amount: fee, bp: rules.serviceFeeBp, key, date, staffId: ctx.actor.id, at }));
@@ -482,7 +578,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     if (lineDiscountTotal + round.amount > 0) {
       await tx`
         INSERT INTO checkout_payments (checkout_id, method, amount, ref)
-        VALUES (${checkoutId}, 'line_discount', ${lineDiscountTotal + round.amount}, ${lineDiscountRef(lineDiscount.lineIds.size, round.amount)})`;
+        VALUES (${checkoutId}, 'line_discount', ${lineDiscountTotal + round.amount}, ${lineDiscountRef(lineDiscount.lineIds.size, round.amount, dealCoveredTotal)})`;
     }
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」，只插入、不碰库存的锁；每分钟的任务再开耗用单
@@ -529,6 +625,15 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(lineDiscountTotal ? { lineDiscount: { amount: lineDiscountTotal, lineIds: [...lineDiscount.lineIds] } } : {}),
         ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, base: fee.base, lines: [...feeLineOf.values()], amount: fee.amount } } : {}),
         ...(round.amount ? { roundOff: { mode: rules.roundOff, amount: round.amount, lineId: roundLine } } : {}),
+        ...(dealViews.length
+          ? {
+              groupDeal: {
+                teams: dealViews.map((g) => ({ bookingNo: g.bookingNo, price: g.price, arrived: g.arrived, minCount: g.minCount, shortfall: g.shortfall })),
+                charged: dealAddTotal,
+                covered: dealCoveredTotal,
+              },
+            }
+          : {}),
         ...(deposits.length ? { depositsRefunded: deposits } : {}),
         ...(stayRecords.length ? { stays: stayRecords } : {}),
         ...(settled.returned.length ? { depositReturned: { items: settled.returned, ...(input.depositReturnNote ? { note: input.depositReturnNote } : {}) } } : {}),

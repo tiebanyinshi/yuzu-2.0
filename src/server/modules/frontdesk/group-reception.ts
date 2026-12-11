@@ -29,6 +29,7 @@ import {
   SIGNATURE_PATH_PATTERN,
   SIGNATURE_SIZE,
   signatureTerms,
+  storedQuota,
   type GroupBookingDetail,
   type GroupBookingStatus,
   type GroupBookingSummary,
@@ -234,24 +235,6 @@ async function quotaOf(db: Db, lines: readonly QuotaInput[], strict: boolean): P
   });
 }
 
-/** 存着的清单（jsonb）读出来：格式不对的行不认 */
-const storedQuota = (raw: unknown): QuotaInput[] | null =>
-  Array.isArray(raw)
-    ? raw.flatMap((x: Partial<GroupQuotaLine>) =>
-        (x?.kind === 'ticket' || x?.kind === 'item') && Number(x.refId) > 0 && Number(x.qty) > 0
-          ? [
-              {
-                kind: x.kind,
-                refId: Number(x.refId),
-                tier: (PRICE_TIERS as readonly string[]).includes(x.tier ?? '') ? x.tier! : null,
-                qty: Number(x.qty),
-                name: String(x.name ?? ''),
-                unitCents: Number(x.unitCents ?? 0),
-              },
-            ]
-          : [],
-      )
-    : null;
 
 interface PackageRow {
   id: number;

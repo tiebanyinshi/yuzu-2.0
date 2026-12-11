@@ -3,7 +3,7 @@
  * 服务端与页面共用的类型、文案与签名笔画的格式。
  */
 
-import type { PriceTier } from './catalog';
+import { PRICE_TIERS, type PriceTier } from './catalog';
 import { formatYuan } from './money';
 
 /** 团队怎么买单：全部挂主手牌 / 部分挂主、其余自付 */
@@ -74,6 +74,25 @@ export interface GroupQuotaLine {
   qty: number;
   unitCents: number;
 }
+
+/** 存着的清单（jsonb）读出来：格式不对的行不认；不是数组（旧套餐、没清单）为 null */
+export const storedQuota = (raw: unknown): GroupQuotaLine[] | null =>
+  Array.isArray(raw)
+    ? raw.flatMap((x: Partial<GroupQuotaLine>) =>
+        (x?.kind === 'ticket' || x?.kind === 'item') && Number(x.refId) > 0 && Number(x.qty) > 0
+          ? [
+              {
+                kind: x.kind,
+                refId: Number(x.refId),
+                tier: (PRICE_TIERS as readonly string[]).includes(x.tier ?? '') ? x.tier! : null,
+                qty: Number(x.qty),
+                name: String(x.name ?? ''),
+                unitCents: Number(x.unitCents ?? 0),
+              },
+            ]
+          : [],
+      )
+    : null;
 
 /** 清单的每人套餐价（分）= 各行 单价 × 数量 之和 */
 export const quotaTotal = (lines: readonly Pick<GroupQuotaLine, 'qty' | 'unitCents'>[]) => lines.reduce((n, l) => n + l.qty * l.unitCents, 0);

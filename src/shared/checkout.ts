@@ -404,8 +404,11 @@ export interface CheckoutPreview {
     groupId: number | null;
     /** 已挂明细合计（不含门票） */
     linesAmount: number;
-    /** discount：这一行单项打折 / 赠送折掉多少（分；amount 是原价，2026-12-04 收银需求 15 小票上标在这一行） */
-    lines: { id: number; name: string; quantity: number; amount: number; discount: number }[];
+    /**
+     * discount：这一行单项打折 / 赠送折掉多少（分；amount 是原价，2026-12-04 收银需求 15 小票上标在这一行）；
+     * dealCovered：团队套餐抵掉多少（店主 2026-12-11 TD7，算进 lineDiscount，不在 discount 里；不是套餐团没有这一项）
+     */
+    lines: { id: number; name: string; quantity: number; amount: number; discount: number; dealCovered?: number }[];
     ticket: {
       typeId: number;
       name: string;
@@ -433,13 +436,21 @@ export interface CheckoutPreview {
     needsTicket: boolean;
     /** 房费（福田店：房间按时间计费的，只在收银台结账时收；结账时按那一刻重算）：哪间房、计了多少分钟、多少钱；没有为空 */
     roomFees: { room: string; chargedMinutes: number; amount: number }[];
-    /** 这位客人账单上单项打折折掉的钱（8.2.1）；amount 照旧是原价算的 */
+    /** 这位客人账单上单项打折折掉的钱（8.2.1）；amount 照旧是原价算的。团队套餐抵掉的也算在这里（见 deal） */
     lineDiscount?: number;
+    /**
+     * 团队套餐（店主 2026-12-11 TD7，docs/GROUP_DEAL_PRICE.md 第 5 节）：这张牌按成交价收 1 份（price，已算进 amount）、套餐内的抵掉
+     * （covered，已算进 lineDiscount；ref 是 line:明细编号 / ticket / pass:第几张 / leisure）；主手牌的保底差额在 groupDeals。
+     * 不是套餐团为 null，升级前的服务端没有这一项
+     */
+    deal?: { price: number; covered: { ref: string; name: string; amount: number }[]; coveredTotal: number; shortfall: number } | null;
     /** 这位客人的应收（不含服务费：服务费按收款里的优惠算，见 serviceFee） */
     amount: number;
   }[];
   /** 应收合计（不含服务费）；页面收的是 totalAmount + 服务费 − 单项打折 − 抹零 */
   totalAmount: number;
+  /** 团队套餐（店主 2026-12-11 TD7–TD10）：这次里的套餐团——保底差额、结账前的提醒、不能结的原因（有就不能结）。升级前的服务端没有这一项 */
+  groupDeals?: import('./group-deal').GroupDealView[];
   /** 服务费的比例（万分之几，0 = 不收）；升级前的服务端没有这一项 */
   serviceFeeBp?: number;
   /**
@@ -469,7 +480,7 @@ export interface CheckoutPreview {
   groupBuys?: import('./group-buy').GroupBuyHoldView[];
   /** 登记的团购券一共抵多少 */
   groupBuyAmount?: number;
-  /** 整单打折、减免的基数：应收（不含服务费，CX03）− 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免） */
+  /** 整单打折、减免的基数：应收（不含服务费，CX03）− 单项打折 − 团购券抵掉的 − 团队套餐与保底差额（团购券抵过的、套餐的成交价不再打折、减免） */
   discountBase?: number;
   /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；

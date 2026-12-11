@@ -28,14 +28,18 @@ const LOST_TAG_LINE = '手牌丢失赔偿%';
  * 服务费的算法输入：每位客人的计费基数 = 已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费 + 随票餐费
  * （1206-07，结账时才挂）。收款里的优惠由 checkoutServiceFee 再扣（CX03）。比例为 0（默认）时不查库、visits 为空
  */
-export async function serviceFeePlanOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number; mealExtra?: number }[]): Promise<ServiceFeePlan> {
+export async function serviceFeePlanOf(
+  db: Db,
+  bp: number,
+  visits: { visitId: number; billId: number; ticketNet: number; roomFee: number; mealExtra?: number; dealCovered?: number }[],
+): Promise<ServiceFeePlan> {
   if (bp <= 0 || visits.length === 0) return { bp: Math.max(0, bp), visits: [] };
   const rows = await db<{ billId: number; net: number }[]>`
     SELECT l.bill_id, sum(l.amount - coalesce((SELECT d.list_amount - d.final_amount FROM bill_line_discounts d
                                                WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), 0))::bigint AS net
     FROM bill_lines l
     WHERE l.bill_id IN ${db(visits.map((v) => v.billId))} AND l.status = 'active'
-      AND l.charge_kind IS DISTINCT FROM 'service_fee'
+      AND l.charge_kind IS DISTINCT FROM 'service_fee' AND l.charge_kind IS DISTINCT FROM 'group_package' AND l.charge_kind IS DISTINCT FROM 'group_min'
       AND NOT (l.source = 'other' AND l.item_id IS NULL AND l.name LIKE ${LOST_TAG_LINE})
     GROUP BY l.bill_id`;
   const net = new Map(rows.map((r) => [Number(r.billId), Number(r.net)]));
@@ -43,7 +47,8 @@ export async function serviceFeePlanOf(db: Db, bp: number, visits: { visitId: nu
     bp,
     visits: visits.map((v) => ({
       visitId: Number(v.visitId),
-      base: visitFeeBase({ lineNet: net.get(Number(v.billId)) ?? 0, ticketNet: v.ticketNet, roomFee: v.roomFee, mealExtra: v.mealExtra ?? 0 }),
+      // 团队套餐（店主 2026-12-11）：成交价含服务费——套餐那一行不算（上面不查它），套餐抵掉的也不算
+      base: Math.max(0, visitFeeBase({ lineNet: net.get(Number(v.billId)) ?? 0, ticketNet: v.ticketNet, roomFee: v.roomFee, mealExtra: v.mealExtra ?? 0 }) - (v.dealCovered ?? 0)),
     })),
   };
 }
@@ -55,6 +60,7 @@ export async function checkoutServiceFeePlan(
   priced: { id: number; billId: number; ticket: { amount: number }; pick?: { mealAmount: number; leisureAmount?: number } }[],
   ticketDiscounts: Map<number, { discount: number }>,
   roomFees: { visitId: number; quote: { amount: number } }[],
+  dealCovered: (visitId: number) => number = () => 0,
 ): Promise<ServiceFeePlan> {
   return serviceFeePlanOf(
     db,
@@ -62,6 +68,7 @@ export async function checkoutServiceFeePlan(
     priced.map((r) => ({
       visitId: Number(r.id),
       billId: Number(r.billId),
+      dealCovered: dealCovered(Number(r.id)),
       mealExtra: (r.pick?.mealAmount ?? 0) + (r.pick?.leisureAmount ?? 0),
       ticketNet: r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0),
       roomFee: roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0),
@@ -93,6 +100,8 @@ export async function checkoutRoundOffOf(
     billIds: number[];
     priced: { id: number; ticket: { amount: number } }[];
     ticketDiscounts: Map<number, unknown>;
+    /** 团队套餐抵到门票的几位（门票那一行记了套餐抵扣，不再抹零） */
+    dealTickets?: ReadonlySet<number>;
     serviceFees: Map<number, number>;
     due: number;
     payments: readonly CheckoutPaymentInput[];
@@ -106,7 +115,7 @@ export async function checkoutRoundOffOf(
     a.billIds,
     a.priced.map((r) => {
       const id = Number(r.id);
-      const coverable = !a.ticketDiscounts.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
+      const coverable = !a.ticketDiscounts.has(id) && !a.dealTickets?.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
       return { visitId: id, ticket: coverable ? r.ticket.amount : 0 };
     }),
     a.serviceFees,
@@ -142,6 +151,21 @@ export async function insertLeisureExtraLine(tx: Tx, a: { billId: number; amount
   const [line] = await tx<{ id: number }[]>`
     INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, charge_kind)
     VALUES (${a.billId}, 'other', NULL, ${a.name}, ${a.amount}, 1, ${a.amount}, ${a.key}, ${a.date}, ${a.staffId}, ${a.at}, 'leisure_extra')
+    RETURNING id`;
+  await tx`UPDATE bills SET amount_cents = amount_cents + ${a.amount}, line_count = line_count + 1 WHERE id = ${a.billId}`;
+  return line!.id;
+}
+
+/** 团队套餐 1 份、保底差额那一行（店主 2026-12-11 TD7，charge_kind group_package / group_min，来源「其他」、没有项目，与本次结账共用操作编号）：返回明细编号 */
+export async function insertGroupDealLine(
+  tx: Tx,
+  a: { billId: number; kind: 'group_package' | 'group_min'; name: string; amount: number; key: string; date: string; staffId: number; at: Date },
+): Promise<number | null> {
+  // 成交价 0 元（全免的团）不挂；保底差额的人数写在名字里、记 1 份（明细的份数最多 99）
+  if (a.amount <= 0) return null;
+  const [line] = await tx<{ id: number }[]>`
+    INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, charge_kind)
+    VALUES (${a.billId}, 'other', NULL, ${a.name}, ${a.amount}, 1, ${a.amount}, ${a.key}, ${a.date}, ${a.staffId}, ${a.at}, ${a.kind})
     RETURNING id`;
   await tx`UPDATE bills SET amount_cents = amount_cents + ${a.amount}, line_count = line_count + 1 WHERE id = ${a.billId}`;
   return line!.id;
@@ -188,26 +212,30 @@ export async function applyAutoRoundOff(
   return lineId;
 }
 
-/** 结账单上「单项折扣」那一笔的备注（含自动抹零时写明抹了多少） */
-export function lineDiscountRef(lines: number, roundOff: number): string {
-  if (roundOff <= 0) return `单项打折 ${lines} 行`;
-  return lines > 0 ? `单项打折 ${lines} 行，含自动抹零 ${formatYuan(roundOff)}` : `自动抹零 ${formatYuan(roundOff)}`;
+/** 结账单上「单项折扣」那一笔的备注（含自动抹零、团队套餐抵扣时写明各多少） */
+export function lineDiscountRef(lines: number, roundOff: number, deal = 0): string {
+  const parts = [roundOff > 0 ? `自动抹零 ${formatYuan(roundOff)}` : '', deal > 0 ? `团队套餐抵 ${formatYuan(deal)}` : ''].filter(Boolean);
+  if (parts.length === 0) return `单项打折 ${lines} 行`;
+  return (lines > 0 ? `单项打折 ${lines} 行，含${parts.join('、')}` : parts.join('、')).slice(0, 64);
 }
 
 /**
- * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费、随票娱乐费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
+ * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费、随票娱乐费、团队套餐、保底差额那几行作废（下次结账按届时重算），
+ * 记的自动抹零、团队套餐抵扣撤下（那一行回到原价）
  */
 export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billIds: number[]; voidText: string; staffId: number; at: Date }): Promise<void> {
   const fees = await tx<{ id: number; billId: number; amount: number }[]>`
     SELECT id, bill_id, amount FROM bill_lines
     WHERE post_key = ${a.clientKey} AND status = 'active' AND bill_id IN ${tx(a.billIds)}
-      AND ((charge_kind = 'service_fee' AND source = 'other') OR (charge_kind = 'meal_extra' AND source = 'dining') OR (charge_kind = 'leisure_extra' AND source = 'other'))
+      AND ((charge_kind = 'service_fee' AND source = 'other') OR (charge_kind = 'meal_extra' AND source = 'dining')
+           OR (charge_kind IN ('leisure_extra', 'group_package', 'group_min') AND source = 'other'))
     ORDER BY id FOR UPDATE`;
   for (const l of fees) {
     await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${a.voidText}, voided_by = ${a.staffId}, voided_at = ${a.at} WHERE id = ${l.id}`;
     await tx`UPDATE bills SET amount_cents = amount_cents - ${l.amount}, line_count = line_count - 1 WHERE id = ${l.billId}`;
   }
   await tx`
-    UPDATE bill_line_discounts SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at}, revoke_reason = '反结账，自动抹零撤下'
-    WHERE bill_id IN ${tx(a.billIds)} AND status = 'active' AND tier = 'auto' AND rule = 'round_off'`;
+    UPDATE bill_line_discounts SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at},
+           revoke_reason = CASE rule WHEN 'round_off' THEN '反结账，自动抹零撤下' ELSE '反结账，团队套餐抵扣撤下' END
+    WHERE bill_id IN ${tx(a.billIds)} AND status = 'active' AND tier = 'auto' AND rule IN ('round_off', 'group_package')`;
 }

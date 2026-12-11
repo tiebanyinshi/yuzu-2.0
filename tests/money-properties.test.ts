@@ -10,6 +10,7 @@ import type { PriceTier } from '../src/shared/catalog';
 import { checkoutServiceFee, serviceFeeOf } from '../src/shared/frontdesk-billing';
 import { DEFAULT_COMMISSION_RULES, lineCommission, splitMinutes, TANGQI_MINUTE_BOARDS } from '../src/shared/clockroom';
 import { allocate } from '../src/shared/govflow-hr';
+import { dealCover, dealShortfall, dealVisitPlan, type DealCharge } from '../src/shared/group-deal';
 import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
 import { splitPassFromTicket } from '../src/shared/play-pass';
@@ -522,6 +523,52 @@ describe('团队套餐清单的分账（src/shared/group-reception.ts quotaCover
       expect(m).toBeLessThanOrEqual(unitCents * Math.min(qty, quantity));
       expect(m).toBeLessThanOrEqual(amount);
     });
+  });
+});
+
+describe('团队套餐按成交价收（src/shared/group-deal.ts，店主 2026-12-11 TD5、TD7）', () => {
+  const kind = fc.constantFrom<'ticket' | 'item'>('ticket', 'item');
+  const tier = fc.constantFrom<PriceTier>('standard', 'professional', 'premium');
+  const quotaLine = fc
+    .record({ kind, refId: fc.integer({ min: 1, max: 4 }), tier, qty: fc.integer({ min: 1, max: 3 }), unitCents: fc.integer({ min: 0, max: 100_000 }) })
+    .map((l): GroupQuotaLine => ({ ...l, tier: l.kind === 'ticket' ? null : l.tier, name: '清单' }));
+  const charge = fc
+    .record({ kind, refId: fc.option(fc.integer({ min: 1, max: 5 }), { nil: null }), tier, quantity: fc.integer({ min: 1, max: 4 }), amount: fc.integer({ min: 0, max: 1_000_000 }) })
+    .map((c): DealCharge => ({ ref: 'line', name: '一笔', quota: { ...c, tier: c.kind === 'ticket' ? null : c.tier } }));
+
+  it('抵掉的是整数分、不超过这一笔；门票一共抵的不超过清单里门票的合计（超时、换贵的票超出的照收）；清单外的不抵', () => {
+    forAll([fc.array(quotaLine, { maxLength: 6 }), fc.array(charge, { maxLength: 8 })], (quota, charges) => {
+      const out = dealCover(quota, charges);
+      const ticketCap = sum(quota.filter((q) => q.kind === 'ticket').map((q) => q.unitCents * q.qty));
+      expect(sum(out.filter((_, i) => charges[i]!.quota.kind === 'ticket'))).toBeLessThanOrEqual(ticketCap);
+      out.forEach((m, i) => {
+        const c = charges[i]!.quota;
+        expect(isCents(m)).toBe(true);
+        expect(m).toBeLessThanOrEqual(c.amount);
+        if (c.refId === null || !quota.some((q) => q.kind === c.kind && (c.kind === 'ticket' || q.refId === c.refId))) expect(m).toBe(0);
+      });
+      // 项目照分账同一个算法（quotaCover）：分账转给主手牌的和结账抵掉的是同一批
+      const items = charges.map((c) => c.quota).filter((c) => c.kind === 'item');
+      const itemOut = out.filter((_, i) => charges[i]!.quota.kind === 'item');
+      expect(itemOut).toEqual(quotaCover(quota, items));
+    });
+  });
+
+  it('一个团最后一起结：套餐合计 = 成交价 × max(实到, 保底)；每张牌应收 = 门市价合计 − 抵掉的 + 1 份成交价', () => {
+    forAll(
+      [fc.integer({ min: 0, max: 1_000_000 }), fc.array(fc.array(charge, { maxLength: 5 }), { minLength: 1, maxLength: 8 }), fc.option(fc.integer({ min: 1, max: 12 }), { nil: null }), fc.array(quotaLine, { maxLength: 4 })],
+      (deal, visits, minCount, quota) => {
+        const plans = visits.map((cs, i) => dealVisitPlan(`A${i}`, deal, quota, cs));
+        const short = dealShortfall(deal, visits.length, minCount);
+        expect(sum(plans.map((p) => p.deal)) + short.amount).toBe(deal * Math.max(visits.length, minCount ?? 0));
+        plans.forEach((p, i) => {
+          const list = sum(visits[i]!.map((c) => c.quota.amount));
+          expect(p.coveredTotal).toBe(sum(p.covered.map((c) => c.amount)));
+          expect(p.coveredTotal).toBeLessThanOrEqual(list);
+          expect(isCents(list - p.coveredTotal + p.deal)).toBe(true);
+        });
+      },
+    );
   });
 });
 
