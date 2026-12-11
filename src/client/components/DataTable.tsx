@@ -58,6 +58,7 @@ export function DataTable<T>({
   rowTestId,
   empty = '暂无记录',
   emptyDescription,
+  emptyAction,
   loading,
   failed,
   onRetry,
@@ -88,6 +89,8 @@ export function DataTable<T>({
   /** 没有数据时的一句话 */
   empty?: string;
   emptyDescription?: ReactNode;
+  /** 空态下面的操作（如筛选没结果时的「清除筛选」）；卡片里的小表（variant plain）不显示 */
+  emptyAction?: ReactNode;
   loading?: boolean;
   /** 取数出错：显示 LoadFailed，点「重试」只重发这一个请求 */
   failed?: boolean;
@@ -127,6 +130,7 @@ export function DataTable<T>({
       <EmptyState
         title={empty}
         description={emptyDescription}
+        action={emptyAction}
         art="calm"
         className={cn(onPage && 'rounded-lg border border-dashed border-line-strong', className)}
         testId={testId ? `${testId}-empty` : undefined}

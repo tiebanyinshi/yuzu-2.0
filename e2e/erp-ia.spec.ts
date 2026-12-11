@@ -268,4 +268,36 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page).toHaveURL(/\/erp\/info\?view=quotes$/);
     await expect(page.getByTestId('shop-skus')).toBeVisible({ timeout: 20_000 });
   });
+
+  test('物品资料按分类筛（店主 2026-12-11，ES30）：下拉选一个分类只剩这一种；筛不到给「清除筛选」，搜索与分类一起清', async ({ page }) => {
+    await login(page, 'linlan');
+    // 别的用例会同时建物品，不核总件数，只核留下的都是选的那一种、别的分类的不在了
+    const all = (await (await page.request.get('/api/inventory/materials?all=1')).json()) as { code: string; category: string }[];
+    const counts = new Map<string, number>();
+    for (const m of all) if (m.category.trim()) counts.set(m.category.trim(), (counts.get(m.category.trim()) ?? 0) + 1);
+    test.skip(counts.size === 0, '演示库里的物品都没填分类');
+    const cat = [...counts].sort((a, b) => b[1] - a[1])[0]![0];
+    const mine = all.find((m) => m.category.trim() === cat)!;
+    const other = all.find((m) => m.category.trim() !== cat);
+    await page.goto('/erp/info');
+    const box = page.getByTestId('info-materials');
+    await expect(box.getByRole('cell', { name: mine.code, exact: true })).toBeVisible({ timeout: 20_000 });
+    const filter = box.getByRole('combobox', { name: '按分类筛选' });
+    await expect(filter.locator('option').first()).toHaveText(/^全部分类（\d+）$/);
+    await filter.selectOption(`cat:${cat}`);
+    await expect(box.getByRole('cell', { name: mine.code, exact: true })).toBeVisible();
+    if (other) await expect(box.getByRole('cell', { name: other.code, exact: true })).toHaveCount(0);
+    const col = await box.locator('thead th').evaluateAll((ths) => ths.findIndex((th) => th.textContent?.trim() === '分类'));
+    expect(col).toBeGreaterThan(-1);
+    const cats = await box.locator(`tbody tr td:nth-child(${col + 1})`).allTextContents();
+    expect(cats.length).toBeGreaterThan(0);
+    expect(new Set(cats.map((x) => x.trim()))).toEqual(new Set([cat]));
+    // 分类里筛不到的关键词：写明没有符合条件的，「清除筛选」一起清
+    await box.getByLabel('搜索物品资料').fill('没有这样的物品-ES30');
+    await expect(box.getByText('没有符合条件的物品')).toBeVisible();
+    await box.getByTestId('material-filter-clear').click();
+    await expect(box.getByLabel('搜索物品资料')).toHaveValue('');
+    await expect(filter).toHaveValue('');
+    if (other) await expect(box.getByRole('cell', { name: other.code, exact: true })).toBeVisible();
+  });
 });

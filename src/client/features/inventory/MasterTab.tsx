@@ -1,6 +1,6 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
 import { LICENSE_KIND_LABELS } from '@shared/supply';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { FileText, Plus, Search, ShieldCheck, Upload } from 'lucide-react';
@@ -45,6 +45,7 @@ import { SupplierBankSection } from './SupplierBank';
 import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
+import { categoryGroups, inCategory, validPick, type CategoryPick } from './materialCategories';
 
 export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
 
@@ -89,8 +90,13 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
     setEditing('new');
     setParams({}, { replace: true });
   }, [params, editable, setParams]);
+  // 分类下拉（店主 2026-12-11，ES30）：与搜索一起筛；选的分类已经没有了（改了分类）回到全部
+  const [catPick, setCatPick] = useState<CategoryPick>('');
+  const groups = useMemo(() => categoryGroups(materials.data ?? []), [materials.data]);
+  const cat = validPick(groups, catPick);
+  const filtered = !!q.trim() || !!cat;
   const list = (materials.data ?? []).filter(
-    (m) => !q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()),
+    (m) => inCategory(m.category, cat) && (!q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())),
   );
   const custom = useCustomListValues(
     'material',
@@ -114,6 +120,32 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
           />
         </div>
+        <Select
+          value={cat}
+          onChange={(e) => setCatPick(e.target.value)}
+          fullWidth={false}
+          aria-label="按分类筛选"
+          className="h-9 w-44 text-[13px]"
+          disabled={!materials.data}
+          data-testid="material-category-filter"
+        >
+          <option value="">全部分类（{materials.data?.length ?? 0}）</option>
+          {groups.map((g) =>
+            g.major === null ? (
+              <option key={g.options[0]!.value} value={g.options[0]!.value}>
+                {g.options[0]!.label}（{g.options[0]!.count}）
+              </option>
+            ) : (
+              <optgroup key={g.major} label={g.major}>
+                {g.options.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}（{o.count}）
+                  </option>
+                ))}
+              </optgroup>
+            ),
+          )}
+        </Select>
         <span className="flex-1" />
         <MaterialShopToolbar picked={picked} onDone={() => setPicked([])} />
         {editable && (
@@ -143,8 +175,22 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
         rowKey={(m) => m.id}
         onRowClick={editable ? (m) => setEditing(m) : undefined}
         rowClassName={(m) => (!m.active ? 'opacity-55' : undefined)}
-        empty="还没有物品资料"
-        emptyDescription="先建立首批试点物料：明确名称、规格、库存单位与采购包装换算。"
+        empty={filtered ? '没有符合条件的物品' : '还没有物品资料'}
+        emptyDescription={filtered ? '换个分类或关键词再找。' : '先建立首批试点物料：明确名称、规格、库存单位与采购包装换算。'}
+        emptyAction={
+          filtered ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                setQ('');
+                setCatPick('');
+              }}
+              data-testid="material-filter-clear"
+            >
+              清除筛选
+            </Button>
+          ) : undefined
+        }
         columns={[
           ...(shopTools
             ? [
@@ -184,7 +230,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
               </>
             ),
           },
-          { key: 'category', header: '分类', headerClassName: 'w-[80px]', cellClassName: 'text-ink-2', cell: (m) => m.category || '—' },
+          { key: 'category', header: '分类', headerClassName: 'w-[112px]', cellClassName: 'text-ink-2', cell: (m) => m.category || '—' },
           {
             key: 'conversion',
             header: '包装换算',
