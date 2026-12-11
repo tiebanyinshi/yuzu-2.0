@@ -1199,6 +1199,8 @@ async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileNam
       partsText(d.combo),
       // 2026-12-11：限定能点的分区（没限的空着；导回来空着是不改）
       (d.zoneIds ?? []).map(zoneName).join(DISH_ZONES_SEPARATOR),
+      // 2026-12-11：售卖餐段（不按餐段卖的空着；导回来空着是不改）
+      d.salePeriods ? salePeriodsText(d.salePeriods) : '',
       remainingText(d.remaining),
       d.imageUrl ? '有' : '',
       d.emenuDish ?? '',
@@ -1215,6 +1217,7 @@ async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileNam
     加料: 26,
     套餐内容: 34,
     关联消费分区: 20,
+    售卖餐段: 16,
     今日沽清: 10,
     图片: 6,
     电子菜单: 18,

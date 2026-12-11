@@ -283,7 +283,8 @@ describe('按餐段卖', () => {
     const r = await wristOrder(v.id, [{ itemId: d.id, quantity: 1 }], 6800);
     expect(r.status).toBe(409);
     expect(code(r)).toBe('DISH_NOT_ON_SALE');
-    expect(r.body.error.message).toMatch(/^「红烧肉」只在晚餐卖（\d\d:\d\d–\d\d:\d\d），现在点不了，请换一道菜$/);
+    // 晚餐设在「现在起 2–3 小时」：本地 21 点到 22 点跑的时候跨过零点，起止写成「23:02–次日 00:02」（windowText 的写法）
+    expect(r.body.error.message).toMatch(/^「红烧肉」只在晚餐卖（\d\d:\d\d–(次日 )?\d\d:\d\d），现在点不了，请换一道菜$/);
     const s = await open(table.D2!);
     expect(code(await tableOrder(s, [{ itemId: d.id, quantity: 1 }], 6800))).toBe('DISH_NOT_ON_SALE');
 

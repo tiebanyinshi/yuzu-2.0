@@ -10,7 +10,7 @@
 import type { PriceMode } from './dish-price-mode';
 import { PRICE_TIER_LABELS, PRICE_TIERS, type PriceTier, type TierPrice } from './catalog';
 import type { DishStationWindow, DishWindow } from './dining-v8139';
-import type { SalePeriod } from './menu-rules';
+import { normalizeSalePeriods, SALE_PERIOD_KEYS, SALE_PERIOD_LABELS, type SalePeriod } from './menu-rules';
 import type { MealPeriodKey } from './dining-meals';
 import { DINING_OUTLET_LABELS, isDiningOutlet, MAX_DISH_NOTE, outletDef, type DiningOutlet } from './dining';
 import { formatYuan } from './money';
@@ -468,9 +468,10 @@ export type DishOpLookup = { found: true; type: DishOpType; itemId: number | nul
 
 /**
  * 导入认的列（按表头的名字找，先后、多出来的列都不要紧）；导出多三列只读的：今日沽清、图片、电子菜单。
- * 「关联消费分区」（2026-12-11）：这道菜只在这几个分区能点，几个用「//」隔开；空着不改，写「所有分区」去掉限制
+ * 「关联消费分区」（2026-12-11）：这道菜只在这几个分区能点，几个用「//」隔开；空着不改，写「所有分区」去掉限制。
+ * 「售卖餐段」（店主 2026-12-11）：全天，或早餐、午餐、晚餐、夜宵里的几个（顿号隔开），同菜品编辑的「按餐段卖」；空着不改，写「无」是不按餐段卖
  */
-export const DISH_SHEET_COLUMNS = ['编号', '名称', '分类', '出品口', '小类', '档口', '标准价', '专业价', '优选价', '状态', '做法', '加料', '套餐内容', '关联消费分区'] as const;
+export const DISH_SHEET_COLUMNS = ['编号', '名称', '分类', '出品口', '小类', '档口', '标准价', '专业价', '优选价', '状态', '做法', '加料', '套餐内容', '关联消费分区', '售卖餐段'] as const;
 export const DISH_EXPORT_EXTRA_COLUMNS = ['今日沽清', '图片', '电子菜单'] as const;
 export const DISH_TIER_COLUMNS: Record<PriceTier, (typeof DISH_SHEET_COLUMNS)[number]> = { standard: '标准价', professional: '专业价', premium: '优选价' };
 /** 「关联消费分区」一格：几个分区用「//」隔开（门店模板的写法；顿号、逗号也认）；写这几个词是去掉限制、哪个分区都能点 */
@@ -489,7 +490,30 @@ export function parseZonesCell(text: string): string[] | 'all' {
   return out;
 }
 
-// ── 门店的《菜品和奶茶导入模板》（店主 2026-12-11 交，下载模板就是这一份：一张「菜品」表、30 列，前 5 列必填） ──
+/**
+ * 「售卖餐段」一格（店主 2026-12-11）→ 按餐段卖：写「全天」或早餐、午餐、晚餐、夜宵里的几个（顿号、逗号、斜杠隔开）；
+ * 写「无」返回 null（不按餐段卖，照旧看售卖时段）；认不出的返回问题
+ */
+export function parseSalePeriodsCell(text: string): { periods: SalePeriod[] | null } | { error: string } {
+  const t = text.trim();
+  if (t === DISH_SHEET_CLEAR) return { periods: null };
+  const byLabel = new Map(SALE_PERIOD_KEYS.map((k) => [SALE_PERIOD_LABELS[k], k]));
+  const list: SalePeriod[] = [];
+  for (const part of splitSheetList(t)) {
+    const k = byLabel.get(part);
+    if (!k)
+      return {
+        error: `售卖餐段「${part}」不认识（写全天，或${SALE_PERIOD_KEYS.filter((x) => x !== 'all')
+          .map((x) => SALE_PERIOD_LABELS[x])
+          .join('、')}，几个用顿号隔开；写「无」是不按餐段卖）`,
+      };
+    list.push(k);
+  }
+  return { periods: normalizeSalePeriods(list) };
+}
+
+// ── 门店的《菜品和奶茶导入模板》（店主 2026-12-11 交，下载模板就是这一份：一张「菜品」表、门店的 30 列原样，前 5 列必填；
+//    同一天店主要「售卖餐段」也能导，接在最后一列） ──
 
 /** 模板的表头（照门店的表原样，带「*」与括号里的说明） */
 export const DISH_STORE_TEMPLATE_HEADERS = [
@@ -523,14 +547,15 @@ export const DISH_STORE_TEMPLATE_HEADERS = [
   '点餐标签',
   '辣度',
   '菜品描述',
+  '售卖餐段',
 ] as const;
 /** 前几列必填（深红表头），后面的选填（深灰表头） */
 export const DISH_STORE_TEMPLATE_REQUIRED = 5;
-/** 列宽（照门店的表） */
+/** 列宽（照门店的表；最后的「售卖餐段」是加的） */
 export const DISH_STORE_TEMPLATE_WIDTHS = [
   16.325, 13.5666666666667, 10.8166666666667, 13.575, 50.6333333333333, 10.7583333333333, 11.7583333333333, 14.5666666666667, 14.5083333333333, 6.575, 14.5083333333333, 13, 9.075, 14.5083333333333,
   11.7583333333333, 13, 13, 14.5083333333333, 11.7583333333333, 17.325, 13, 14.5083333333333, 16.0666666666667, 11.7583333333333, 22.8833333333333, 11.7583333333333, 13, 13, 10.6916666666667,
-  34.0083333333333,
+  34.0083333333333, 22,
 ] as const;
 export const DISH_STORE_TEMPLATE_SHEET = '菜品';
 export const DISH_STORE_TEMPLATE_FILE = '菜品和奶茶导入模板.xlsx';
@@ -543,10 +568,10 @@ export const sheetHeaderKey = (header: string): string =>
     .trim();
 
 /**
- * 门店模板的列在系统里对到哪一列：菜品名称 → 名称、价格 → 标准价、出品档口 → 档口、售卖状态 → 状态、关联消费分区照用；
+ * 门店模板的列在系统里对到哪一列：菜品名称 → 名称、价格 → 标准价、出品档口 → 档口、售卖状态 → 状态、关联消费分区与售卖餐段照用；
  * 「分类」是点单页的小类（餐饮、酒水、手作饮料……；果吧直接写「果吧」），出品口跟着小类走。别的列系统里没有对应的设置，不导入
  */
-export const DISH_STORE_COLUMN_MAP = { 菜品名称: '名称', 价格: '标准价', 出品档口: '档口', 售卖状态: '状态', 关联消费分区: '关联消费分区' } as const;
+export const DISH_STORE_COLUMN_MAP = { 菜品名称: '名称', 价格: '标准价', 出品档口: '档口', 售卖状态: '状态', 关联消费分区: '关联消费分区', 售卖餐段: '售卖餐段' } as const;
 export const DISH_STORE_SLOT_COLUMN = '分类';
 /** 认出是门店模板：表头里有「菜品名称」（去掉「*」以后） */
 export const isStoreDishSheet = (header: readonly string[]): boolean => header.some((h) => sheetHeaderKey(h) === '菜品名称');
@@ -554,13 +579,14 @@ export const isStoreDishSheet = (header: readonly string[]): boolean => header.s
 export const DISH_STORE_TEMPLATE_HINT =
   '菜品名称、分类、价格必填；分类写点单页的小类（餐饮、酒水、手作饮料、糖水、调酒；果吧写「果吧」），出品口跟着小类走；价格写元，是标准价。' +
   '关联消费分区写桌台的分区，几个用「//」隔开，菜只在这几个分区的桌上能点；空着是不限（已有的菜空着是不改），写「所有分区」去掉限制。' +
+  '售卖餐段写全天，或早餐、午餐、晚餐、夜宵（几个用顿号隔开），只在这几个餐段能点；空着不改（新菜不按餐段卖），写「无」是不按餐段卖。' +
   '出品档口空着的新菜用这个小类的默认档口；售卖状态写在售 / 停售。按菜品名称找菜，找不到就新建，同名的写两行算重复。规格和会员价、条形码等其余几列系统里没有对应的设置，不导入。';
 
 /** 做法、加料、套餐内容、某一档价格要清掉时写这个字（格子空着是不改） */
 export const DISH_SHEET_CLEAR = '无';
 export const DISH_SHEET_HINT =
   '名称必填；有「编号」的按编号找菜、没有的按名称找，找不到就新建。已有的菜格子空着是不改；做法、加料、套餐内容、某一档价格要清掉写「无」。' +
-  '出品口写餐厅 / 水吧 / 果吧，小类写这一处的小分类（果吧不用写）；价格写元；状态写上架 / 下架；做法、加料用顿号隔开；套餐内容写「菜名×份数」、用顿号隔开；关联消费分区写分区名、几个用「//」隔开（写「所有分区」去掉限制）。';
+  '出品口写餐厅 / 水吧 / 果吧，小类写这一处的小分类（果吧不用写）；价格写元；状态写上架 / 下架；做法、加料用顿号隔开；套餐内容写「菜名×份数」、用顿号隔开；关联消费分区写分区名、几个用「//」隔开（写「所有分区」去掉限制）；售卖餐段写全天，或早餐、午餐、晚餐、夜宵（顿号隔开，写「无」是不按餐段卖）。';
 
 export interface DishImportIssue {
   /** 文件里的第几行（表头是第 1 行） */
