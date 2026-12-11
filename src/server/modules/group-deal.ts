@@ -33,8 +33,21 @@ export interface DealTeam {
   quota: GroupQuotaLine[];
 }
 
-/** 这几张牌里是套餐团的（来访编号 → 团）；不是的不在里面 */
+/**
+ * 这几张牌里是套餐团的（来访编号 → 团）；不是的不在里面。先只看在不在同行组里：散客结账、核对不去连团队预订的表
+ * （也不碰升级时旧库里还没有的团队表，tests/upgrade-shift.test.ts 在 016 以前的库上用现版本结账）
+ */
 export async function dealTeamsOf(db: Db, visitIds: readonly number[]): Promise<Map<number, DealTeam>> {
+  if (visitIds.length === 0) return new Map();
+  const grouped = await db<{ id: number }[]>`SELECT id FROM visits WHERE id IN ${db(visitIds as number[])} AND group_id IS NOT NULL`;
+  return groupedDealTeams(
+    db,
+    grouped.map((g) => Number(g.id)),
+  );
+}
+
+/** dealTeamsOf 的后一半：这几张牌都在同行组里 */
+async function groupedDealTeams(db: Db, visitIds: readonly number[]): Promise<Map<number, DealTeam>> {
   if (visitIds.length === 0) return new Map();
   const rows = await db<
     {
@@ -126,18 +139,19 @@ async function billLineCharges(db: Db, billIds: readonly number[]): Promise<Map<
 }
 
 /**
- * 会员折扣、券、次卡、自动抹零挑明细时要排除的：套餐团账上被套餐抵到的明细（明细编号）。没有套餐团的账单只查一次就返回
+ * 会员折扣、券、次卡、自动抹零挑明细时要排除的：套餐团账上被套餐抵到的明细（明细编号）。没有同行组的账单只查一次就返回
  */
 export async function dealCoveredLineIds(db: Db, billIds: readonly number[]): Promise<Set<number>> {
   if (billIds.length === 0) return new Set();
-  const visits = await db<{ id: number; billId: number }[]>`
-    SELECT v.id, v.bill_id FROM visits v JOIN visit_groups g ON g.id = v.group_id JOIN group_bookings b ON b.id = g.group_booking_id
-    WHERE v.bill_id IN ${db(billIds as number[])} AND b.deal_price_cents IS NOT NULL`;
-  if (visits.length === 0) return new Set();
-  const teams = await dealTeamsOf(
+  const grouped = await db<{ id: number; billId: number }[]>`
+    SELECT id, bill_id FROM visits WHERE bill_id IN ${db(billIds as number[])} AND group_id IS NOT NULL`;
+  if (grouped.length === 0) return new Set();
+  const teams = await groupedDealTeams(
     db,
-    visits.map((v) => Number(v.id)),
+    grouped.map((v) => Number(v.id)),
   );
+  const visits = grouped.filter((v) => teams.has(Number(v.id)));
+  if (visits.length === 0) return new Set();
   const charges = await billLineCharges(
     db,
     visits.map((v) => Number(v.billId)),
