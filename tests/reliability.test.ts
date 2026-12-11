@@ -179,6 +179,8 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R40', 'tests/room-desk.test.ts', "  const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;", true],
     ['R40', 'tests/dining-ledger.test.ts', "    const r = await api(ctx.app, ctx.owner, 'GET', `/api/dining/ledger?from=${today}&to=${today}`);", true],
     ['R40', 'tests/room-desk.test.ts', '  const q = new URLSearchParams({ kind, from: today, to: today });', true],
+    ['R40', 'tests/cashier-cx73-74.test.ts', "    const r = await api(ctx.app, ctx.owner, 'GET', `/api/reports/manual-epay/export?date=${today}`);", true],
+    ['R40', 'tests/shift-report.test.ts', '    const r = await report({ date: today });', true],
     ['R40', 'e2e/room-center.spec.ts', "  await page.goto('/api/business-day');", true],
     ['R40', 'tests/room-desk.test.ts', '  expect(row.day).toBe(today);', false],
     ['R40', 'src/server/auth/routes.ts', "  app.get('/api/business-day', { preHandler: sessionOnly }, async () => {", false],
