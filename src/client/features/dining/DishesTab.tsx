@@ -35,6 +35,8 @@ import {
   DISH_OUTLET_PERMISSIONS,
   DISH_PRICE_PERMISSION,
   DISH_STATUS_LABELS,
+  dishDraftHowTo,
+  dishDraftText,
   filterDishes,
   plusYuan,
   pricesText,
@@ -517,7 +519,12 @@ export function DishesTab() {
           toast({
             tone: 'success',
             title: r.replayed ? '这份表之前已经导入过' : `已导入：新建 ${r.created} 道、修改 ${r.updated} 道`,
-            body: r.priceChanges ? `其中改价 ${r.priceChanges} 道，已记进改价记录。` : undefined,
+            body:
+              [
+                r.drafts ? `其中 ${r.drafts} 道是草稿（先下架，菜品表上标着缺什么，补齐了才能上架）。` : '',
+                r.skipped ? `跳过 ${r.skipped} 行（预览上列着原因，改好可以再导）。` : '',
+                r.priceChanges ? `改价 ${r.priceChanges} 道，已记进改价记录。` : '',
+              ].join('') || undefined,
           });
         }}
       />
@@ -611,6 +618,12 @@ function DishLine({
             </Badge>
           )}
           {!d.stationActive && <Badge tone="ember">档口已停用</Badge>}
+          {/* 2026-12-11：导入成的草稿还缺什么（补齐以前不能上架） */}
+          {d.draft && (
+            <span title={dishDraftHowTo(d.draft)} data-testid={`dish-draft-${d.name}`}>
+              <Badge tone="ember">{dishDraftText(d.draft)}</Badge>
+            </span>
+          )}
           {!editable && <Badge icon={<Lock className="size-3" />}>只读</Badge>}
         </p>
         {d.nameEn && (
@@ -644,7 +657,7 @@ function DishLine({
         {d.usedBy.length > 0 && <p className="mt-0.5 text-[12px] text-ink-3">用在：{d.usedBy.join('、')}</p>}
       </div>
       <span className="inline-flex flex-col items-end text-right xl:order-6" data-testid={`dish-price-text-${d.name}`}>
-        <Money cents={d.price} className="text-[16px] font-bold" />
+        {d.draft?.includes('价格') ? <span className="text-[16px] font-bold text-ember-deep">未定价</span> : <Money cents={d.price} className="text-[16px] font-bold" />}
         {d.unit && <span className="text-[12px] text-ink-3">/ {d.unit}</span>}
         {d.prices.length > 1 && <span className="text-[12px] text-ink-3">{d.prices.length} 档规格</span>}
         {cost && <DishCostText d={d} row={cost.row} canSeeCost={cost.canSeeCost} />}
@@ -762,8 +775,10 @@ function DishActions({
         className={cn(ROW_BUTTON, 'min-w-[76px]')}
         variant={waiting ? 'ghost' : d.active ? 'secondary' : 'primary'}
         icon={waiting ? <Hourglass className="size-4" /> : d.active ? <ArrowDownToLine className="size-4" /> : <ArrowUpFromLine className="size-4" />}
-        disabled={!editable || waiting}
-        title={waiting ? '上一笔上下架、删除或恢复结果待确认：先在菜品表上方处理' : why}
+        disabled={!editable || waiting || (!d.active && !!d.draft)}
+        title={
+          waiting ? '上一笔上下架、删除或恢复结果待确认：先在菜品表上方处理' : (why ?? (!d.active && d.draft ? `${dishDraftText(d.draft)}：${dishDraftHowTo(d.draft)}，补齐了才能上架` : undefined))
+        }
         loading={busy}
         onClick={onToggle}
         data-testid={`dish-toggle-${d.name}`}

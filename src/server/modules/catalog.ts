@@ -21,6 +21,7 @@ import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { pricesColumn } from './pricing';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { dishPriceState, recordPriceChanges, recordStorePriceChange } from './dish-prices';
+import { assertDraftComplete } from './dish-drafts';
 import { assertNotPriceLinked } from './price-catalog/linked';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
@@ -250,6 +251,8 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       // 菜品的改价进改价记录（8.1.15 菜品管理）：这道是菜品、价格有变化的，每一档记一条
       const before = await dishPriceState(tx, id);
       await writeItem(tx, id, i);
+      // 2026-12-11：导入的菜品草稿补齐以前不能上架（在这里改价、上架也一样）
+      if (i.active) await assertDraftComplete(tx, id);
       if (before) await recordPriceChanges(tx, { itemId: id, itemName: before.name, before: before.prices, after: i.tiers, reason: '在后台价目里修改', source: 'catalog', staffId: req.actor.id });
       await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: req.ip });
     });

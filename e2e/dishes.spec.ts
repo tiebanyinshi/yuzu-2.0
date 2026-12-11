@@ -201,6 +201,28 @@ test.describe('8.1.15 菜品管理', () => {
       await expect(page.getByText('已导入：新建 0 道、修改 1 道')).toBeVisible();
       await expect(row(page, TEA)).toContainText('做法 去冰、少冰');
 
+      // ⑨b 门店模板不用填完（店主 2026-12-11）：还没有的小类列在预览上、能选放餐厅还是水吧（这一份只预览，e2e 库里不留新小类）；
+      //     没写价格的新菜导成草稿：预览、菜品表上都标「草稿 · 缺价格」，价格显示「未定价」，上架按钮点不了
+      const DRAFT = `草稿茶 ${RUN}`;
+      const storeCsv = (slot: string) => Buffer.from(`* 菜品名称,* 分类,* 价格,出品档口\r\n${DRAFT},${slot},,\r\n`, 'utf8');
+      await page.getByTestId('dishes-import').click();
+      await page.getByTestId('dish-import-file').setInputFiles({ name: '菜品和奶茶.csv', mimeType: 'text/csv', buffer: storeCsv('新品试卖') });
+      await page.getByTestId('dish-import-preview').click();
+      const newGroup = page.getByTestId('dish-import-new-group-新品试卖');
+      await expect(newGroup.getByRole('radio', { name: '餐厅' })).toHaveAttribute('aria-checked', 'true');
+      await newGroup.getByRole('radio', { name: '水吧' }).click();
+      await expect(page.getByTestId('dish-import-changes')).toContainText('水吧 · 新品试卖');
+      await expectFits(page);
+      await page.getByTestId('dish-import-file').setInputFiles({ name: '菜品和奶茶.csv', mimeType: 'text/csv', buffer: storeCsv('手作饮料') });
+      await page.getByTestId('dish-import-preview').click();
+      await expect(page.getByTestId('dish-import-drafts')).toContainText('草稿 1 道');
+      await expect(page.getByTestId('dish-import-changes')).toContainText('草稿 · 缺价格');
+      await page.getByTestId('dish-import-apply').click();
+      await expect(page.getByText('已导入：新建 1 道、修改 0 道')).toBeVisible();
+      await expect(page.getByTestId(`dish-draft-${DRAFT}`)).toContainText('草稿 · 缺价格');
+      await expect(page.getByTestId(`dish-price-text-${DRAFT}`)).toContainText('未定价');
+      await expect(page.getByTestId(`dish-toggle-${DRAFT}`)).toBeDisabled();
+
       // ⑩ 点单（8.3.24 起点单是新版、旧版的选做法对话框随旧版删了，店主 2026-12-03 QM10；新版的做法、加料面板见 frontline-order.spec.ts）：
       //    新版菜单上牛肉面写着要选加料、套餐写着含哪几样；接待一位男宾，用接口下单——牛肉面微辣（备注多放葱）、加蛋 ×2 配牛肉面、套餐一份
       const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;

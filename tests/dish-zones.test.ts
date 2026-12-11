@@ -4,7 +4,9 @@
 //   · 有菜限在上面的分区不能删，去掉限制以后能删；
 //   · 下载模板：门店那份表原样（一张「菜品」表、30 列，前 5 列深红、后面深灰的表头，列宽照原表）；
 //   · 门店模板导入：分类对到点单页的小类（出品口跟着走）、价格是标准价、出品档口空着的新菜用小类的默认档口、
-//     关联消费分区用「//」隔开写成按菜限制（「所有分区」去掉）；规格等系统没有的列不导入、预览上列出来；逐行报问题；
+//     关联消费分区用「//」隔开写成按菜限制（「所有分区」去掉）；规格等系统没有的列不导入、预览上列出来；
+//   · 门店模板不用填完（同一天店主要的）：认不出的行跳过、别的照导，缺小类、价格、出品档口的新菜成草稿（先下架，补齐以前不能上架），
+//     没有的小类、分区导入时建（没写明哪一处的小类按名字猜、预览上能改）；
 //   · 「导出全部」多一列「关联消费分区」，导回来认得；
 //   · 「售卖餐段」（同一天店主要的，两种表都认，门店模板接在最后一列）：新菜按写的餐段卖、已有的改得了、「无」不按餐段卖、写错的逐行报。
 // 全部是合成数据。
@@ -206,30 +208,55 @@ describe('下载模板', () => {
 });
 
 describe('门店模板导入', () => {
-  it('逐行报问题：不认识的分类、分区，同名写两行，新菜没写分类，没写出品档口又没有默认档口；整份不写', async () => {
+  // 店主 2026-12-11「不用完全填完才能导入，识别到多少可以预览，然后成草稿直接导入」：原来这里是「逐行报问题、整份不写」，
+  // 门店模板改成有问题的行跳过、缺东西的新菜成草稿、没有的小类与分区导入时建（原来的表照旧整份不写，见 dishes-import.test.ts）
+  it('不用填完：认不出的行跳过，缺小类、价格、出品档口的新菜成草稿，没有的小类、分区列成要建的；预览什么都不写', async () => {
     const before = (await board()).dishes.length;
-    const p = await preview(
-      storeFile([
-        storeRow({ 菜品名称: '芒果冰沙', 分类: '甜品', 价格: 28 }),
-        storeRow({ 菜品名称: '椰子冻', 分类: '糖水', 价格: 18, 关联消费分区: '包房//天台', 出品档口: '水吧' }),
-        storeRow({ 菜品名称: '双皮奶', 分类: '糖水', 价格: 16, 出品档口: '水吧' }),
-        storeRow({ 菜品名称: '双皮奶', 分类: '糖水', 价格: 16, 出品档口: '水吧' }),
-        storeRow({ 菜品名称: '烧仙草', 价格: 16, 出品档口: '水吧' }),
-        storeRow({ 菜品名称: '鸳鸯奶茶', 分类: '手作饮料', 价格: 16 }),
-        storeRow({ 菜品名称: '鲜榨橙汁', 分类: '水吧', 价格: 22, 出品档口: '水吧' }),
-      ]),
-    );
-    const rows = p.issues.map((i) => `${i.row}:${i.message}`);
-    expect(rows.find((x) => x.startsWith('2:'))).toContain('分类「甜品」不是点单页的小类');
-    expect(rows.find((x) => x.startsWith('3:'))).toContain('分区「天台」不存在');
-    expect(rows.find((x) => x.startsWith('5:'))).toContain('与第 4 行重名');
-    expect(rows.find((x) => x.startsWith('6:'))).toContain('新菜要写分类');
-    expect(rows.find((x) => x.startsWith('7:'))).toContain('没设默认档口');
-    expect(rows.find((x) => x.startsWith('8:'))).toContain('分类写水吧的小类');
-    expect(rows.some((x) => x.startsWith('4:'))).toBe(false);
-    const a = await apply(storeFile([storeRow({ 菜品名称: '芒果冰沙', 分类: '甜品', 价格: 28 })]), p.planHash);
-    expect(a.status).toBe(422);
+    const file = storeFile([
+      storeRow({ 菜品名称: '芒果冰沙', 分类: '甜品', 价格: 28 }),
+      storeRow({ 菜品名称: '椰子冻', 分类: '糖水', 价格: 18, 关联消费分区: '包房//天台', 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '双皮奶', 分类: '糖水', 价格: 16, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '双皮奶', 分类: '糖水', 价格: 16, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '烧仙草', 价格: 16, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '鸳鸯奶茶', 分类: '手作饮料', 价格: 16 }),
+      storeRow({ 菜品名称: '鲜榨橙汁', 分类: '水吧', 价格: 22, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '柠檬茶', 分类: '鲜泡茶' }),
+      storeRow({ 菜品名称: '酸梅汤', 分类: '糖水', 价格: 'abc', 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '冻柠茶', 分类: '手作饮料', 价格: 15, 出品档口: '水吧', 售卖状态: '卖着' }),
+      storeRow({ 菜品名称: '小炒肉', 售卖餐段: '下午茶' }),
+      storeRow({ 菜品名称: '黑椒牛柳', 分类: '餐厅·招牌黑椒牛肉系列菜', 价格: 68, 出品档口: '中厨' }),
+    ]);
+    const p = await preview(file);
+    expect(p).toMatchObject({ lenient: true, rowCount: 12, createCount: 10, updateCount: 0, draftCount: 7, newZones: ['天台'] });
+    expect(p.issues.map((i) => `${i.row}:${i.message}`)).toEqual(['5:与第 4 行重名', expect.stringMatching(/^12:售卖餐段「下午茶」不认识/)]);
+    expect(p.newGroups).toEqual([
+      { name: '甜品', outlet: 'restaurant', fixed: false, rows: 1 },
+      { name: '鲜泡茶', outlet: 'water', fixed: false, rows: 1 },
+      { name: '招牌黑椒牛肉系列菜', outlet: 'restaurant', fixed: true, rows: 1, error: '小类最多 8 个字' },
+    ]);
+    const byName = Object.fromEntries(p.changes.map((c) => [c.name, { fields: c.fields.join('；'), draft: c.draft, notes: c.notes }]));
+    expect(byName['芒果冰沙']).toEqual({ fields: '餐厅 · 甜品 · 中厨 · ¥28.00 · 下架', draft: ['出品档口'], notes: ['出品档口没写，「餐厅 · 甜品」也没设默认档口'] });
+    expect(byName['椰子冻']).toEqual({ fields: '水吧 · 糖水 · 水吧 · ¥18.00 · 只在包房、天台能点', draft: undefined, notes: undefined });
+    expect(byName['双皮奶']!.draft).toBeUndefined();
+    expect(byName['烧仙草']).toEqual({ fields: '餐厅 · 餐饮 · 水吧 · ¥16.00 · 下架', draft: ['小类'], notes: ['分类没写'] });
+    expect(byName['鸳鸯奶茶']).toMatchObject({ fields: '水吧 · 手作饮料 · 中厨 · ¥16.00 · 下架', draft: ['出品档口'] });
+    expect(byName['鲜榨橙汁']).toEqual({ fields: '水吧 · 手作饮料 · 水吧 · ¥22.00 · 下架', draft: ['小类'], notes: ['分类写水吧的小类（手作饮料、糖水、调酒），不写「水吧」'] });
+    expect(byName['柠檬茶']).toMatchObject({ fields: '水吧 · 鲜泡茶 · 中厨 · 未定价 · 下架', draft: ['价格', '出品档口'] });
+    expect(byName['酸梅汤']).toEqual({ fields: '水吧 · 糖水 · 水吧 · 未定价 · 下架', draft: ['价格'], notes: ['价格「abc」不是有效的金额（写元，最多两位小数）'] });
+    expect(byName['冻柠茶']).toEqual({ fields: '水吧 · 手作饮料 · 水吧 · ¥15.00', draft: undefined, notes: ['售卖状态「卖着」不认识（写在售或停售），没用上'] });
+    expect(byName['黑椒牛柳']).toEqual({ fields: '餐厅 · 餐饮 · 中厨 · ¥68.00 · 下架', draft: ['小类'], notes: ['新小类「招牌黑椒牛肉系列菜」建不了：小类最多 8 个字'] });
+
+    // 预览上把「甜品」放到水吧：重新预览按选的算
+    const moved = await api<DishImportPreview>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/import/preview', { fileName: '菜品和奶茶.xlsx', xlsxBase64: file, groupOutlets: { 甜品: 'water' } });
+    expect(moved.body.newGroups![0]).toEqual({ name: '甜品', outlet: 'water', fixed: false, rows: 1 });
+    expect(moved.body.changes.find((c) => c.name === '芒果冰沙')!.fields[0]).toMatch(/^水吧 · 甜品 · /);
+    expect(moved.body.planHash).not.toBe(p.planHash);
+
+    // 预览什么都不写：菜、小类、分区都没变
     expect((await board()).dishes.length).toBe(before);
+    expect((await zones()).map((z) => z.name)).not.toContain('天台');
+    const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.rules;
+    expect(rules.outletGroups.restaurant).not.toContain('甜品');
   });
 
   it('新建与修改：小类定出品口、价格是标准价、默认档口、分区限制；规格等没导入的列列出来；导入两次第二次没有要改的', async () => {
@@ -325,6 +352,92 @@ describe('门店模板导入', () => {
     expect(c.changes.map((x) => x.fields.join('；'))).toEqual(['售卖餐段 全天 → 不按餐段（看售卖时段）']);
     expect((await apply(clear, c.planHash)).status).toBe(200);
     expect((await dishOf('小炒肉')).salePeriods).toBeNull();
+  });
+});
+
+describe('门店模板导入成草稿', () => {
+  const activate = (d: DishRow) => api(ctx.app, ctx.owner, 'POST', `/api/dining/dishes/${d.id}/active`, { clientKey: randomUUID(), active: true, rev: d.rev });
+
+  it('生效：建小类、分区，跳过的行不写，草稿先下架、标缺什么；草稿不能上架（单道、批量、后台价目）；补齐以后能上架', async () => {
+    const file = storeFile([
+      storeRow({ 菜品名称: '芒果冰沙', 分类: '甜品', 价格: 28 }),
+      storeRow({ 菜品名称: '椰子冻', 分类: '糖水', 价格: 18, 关联消费分区: '包房//天台', 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '柠檬茶', 分类: '鲜泡茶' }),
+      storeRow({ 菜品名称: '椰子冻', 分类: '糖水', 价格: 18 }),
+      storeRow({ 菜品名称: '冻柠茶', 分类: '手作饮料', 价格: 15 }),
+    ]);
+    const groupOutlets = { 甜品: 'water' };
+    const p = (await api<DishImportPreview>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/import/preview', { fileName: '菜品和奶茶.xlsx', xlsxBase64: file, groupOutlets })).body;
+    expect(p).toMatchObject({ createCount: 4, draftCount: 2, newZones: ['天台'] });
+    expect(p.issues.map((i) => i.row)).toEqual([5]);
+    // 生效时新小类放哪与预览时不一样：摘要对不上，请重新预览
+    const stale = await apply(file, p.planHash);
+    expect(stale.status).toBe(409);
+    expect(code(stale)).toBe('IMPORT_CHANGED');
+
+    const a = await apply(file, p.planHash, { groupOutlets });
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect(a.body).toMatchObject({ created: 4, updated: 0, drafts: 2, skipped: 1 });
+    expect(await dishOf('芒果冰沙')).toMatchObject({ outlet: 'water', group: '甜品', category: '甜品', stationId: station['中厨'], price: 2800, active: false, draft: ['出品档口'] });
+    expect(await dishOf('柠檬茶')).toMatchObject({ outlet: 'water', group: '鲜泡茶', price: 1, active: false, draft: ['价格', '出品档口'] });
+    expect(await dishOf('椰子冻')).toMatchObject({ active: true, zoneIds: [await zoneId('包房'), await zoneId('天台')] });
+    const lemon = await dishOf('冻柠茶');
+    expect(lemon).toMatchObject({ active: true, stationId: station['水吧'] });
+    expect(lemon.draft).toBeUndefined();
+    const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.rules;
+    expect(rules.outletGroups.water).toEqual(['手作饮料', '糖水', '调酒', '甜品', '鲜泡茶']);
+    expect(rules.groupStations).toEqual({ 'water:手作饮料': station['水吧'] });
+    const [audit] = await ctx.sql<{ detail: { summary: string } }[]>`SELECT detail FROM audit_logs WHERE action = 'dishes_imported' ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail.summary).toBe('导入菜品（菜品和奶茶.xlsx）：新建 4 道、修改 0 道；其中草稿 2 道（先下架）；跳过 1 行；新建小类 水吧·甜品、水吧·鲜泡茶；新加分区 天台');
+
+    // 草稿不能上架：单道、批量、后台价目
+    const one = await activate(await dishOf('芒果冰沙'));
+    expect(one.status).toBe(422);
+    expect(code(one)).toBe('DISH_DRAFT');
+    expect(message(one)).toBe('「芒果冰沙」是导入的草稿 · 缺出品档口，补齐以前不能上架：出品档口在「编辑」里补好、保存');
+    const both = [await dishOf('芒果冰沙'), await dishOf('柠檬茶')];
+    const bulk = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/active-bulk', { clientKey: randomUUID(), ids: both.map((d) => d.id), revs: both.map((d) => d.rev), active: true });
+    expect(code(bulk)).toBe('DISH_DRAFT');
+    const catalog = await api(ctx.app, ctx.owner, 'PUT', `/api/items/${both[1]!.id}`, { name: '柠檬茶', category: '鲜泡茶', price: 1200 });
+    expect(code(catalog)).toBe('DISH_DRAFT');
+    expect(message(catalog)).toContain('缺出品档口');
+    expect((await dishOf('柠檬茶')).price).toBe(1);
+
+    // 给「水吧 · 甜品」设了默认档口：芒果冰沙不再缺出品档口，能上架
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/group-stations', { groupStations: { 'water:手作饮料': station['水吧'], 'water:甜品': station['水吧'] } })).status).toBe(200);
+    expect((await dishOf('芒果冰沙')).draft).toBeUndefined();
+    expect((await activate(await dishOf('芒果冰沙'))).status).toBe(200);
+
+    // 柠檬茶在编辑里保存过：小类、出品档口算补齐，还缺价格
+    expect((await updateDish(await dishOf('柠檬茶'), { stationId: station['水吧'] })).status).toBe(200);
+    expect((await dishOf('柠檬茶')).draft).toEqual(['价格']);
+    expect(message(await activate(await dishOf('柠檬茶')))).toContain('价格在菜品表里点「改价」');
+
+    // 再导一次写上价格、在售：改了价、上了架，不再是草稿
+    const fill = storeFile([storeRow({ 菜品名称: '柠檬茶', 价格: 12, 售卖状态: '在售' })]);
+    const f = await preview(fill);
+    expect(f.changes.map((c) => c.fields.join('；'))).toEqual(['标准 ¥0.01 → ¥12.00；下架 → 上架']);
+    expect((await apply(fill, f.planHash, { reason: '定价' })).status).toBe(200);
+    const done = await dishOf('柠檬茶');
+    expect(done).toMatchObject({ price: 1200, active: true });
+    expect(done.draft).toBeUndefined();
+  });
+
+  it('还缺东西的草稿：导入写「在售」不上架、预览上写明；原来的表照旧整份被拒绝', async () => {
+    const file = storeFile([storeRow({ 菜品名称: '酸梅汤', 分类: '糖水', 出品档口: '水吧' })]);
+    const p = await preview(file);
+    expect((await apply(file, p.planHash)).status).toBe(200);
+    expect((await dishOf('酸梅汤')).draft).toEqual(['价格']);
+
+    const again = storeFile([storeRow({ 菜品名称: '酸梅汤', 出品档口: '中厨', 售卖状态: '在售' })]);
+    const q = await preview(again);
+    expect(q.issues).toEqual([]);
+    expect(q.changes).toEqual([{ row: 2, name: '酸梅汤', action: 'update', fields: ['档口 水吧 → 中厨'], notes: ['还是草稿（缺价格），先不上架'] }]);
+
+    const csv = ['名称,状态', '酸梅汤,上架'].join('\r\n');
+    const old = await api<DishImportPreview>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/import/preview', { fileName: '菜品.csv', csv });
+    expect(old.body.lenient).toBeUndefined();
+    expect(old.body.issues.map((i) => i.message)).toEqual([expect.stringContaining('是导入的草稿 · 缺价格')]);
   });
 });
 

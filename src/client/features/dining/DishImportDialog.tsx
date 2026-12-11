@@ -3,10 +3,22 @@
 // 生效带回预览的摘要（预览以后菜被别人改过就拒绝，请重新预览）与操作编号；有改价要写原因。
 // 8.1.16：生效没收到结果的进「结果待确认」（dishPendingStore.ts）：查回、按原内容重新提交或确认作废之前不能再导入。
 // 2026-12-11：「下载模板」换成门店的《菜品和奶茶导入模板》（服务端照原表生成）；「导出全部」的表照旧能导回来。
+// 同一天店主要「不用填完也能导」：门店模板有问题的行跳过、别的照导，缺东西的新菜标「草稿 · 缺…」（先下架）；
+// 还没有的小类、分区列在预览上（导入时建），没写明哪一处的小类在这里选放餐厅还是水吧，选了重新预览。
 
 import { useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, Download, FileSearch, FileUp, Tag } from 'lucide-react';
-import { DISH_SHEET_COLUMNS, DISH_SHEET_HINT, DISH_STORE_TEMPLATE_FILE, DISH_STORE_TEMPLATE_HINT, MAX_PRICE_REASON, type DishImportPreview, type DishImportResult } from '@shared/dishes';
+import { CircleAlert, CircleCheck, Download, FilePen, FileSearch, FileUp, Tag } from 'lucide-react';
+import { DINING_OUTLET_LABELS } from '@shared/dining';
+import {
+  DISH_SHEET_COLUMNS,
+  DISH_SHEET_HINT,
+  DISH_STORE_TEMPLATE_FILE,
+  DISH_STORE_TEMPLATE_HINT,
+  dishDraftText,
+  MAX_PRICE_REASON,
+  type DishImportPreview,
+  type DishImportResult,
+} from '@shared/dishes';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useReasons, useSession } from '../../lib/session';
@@ -14,19 +26,22 @@ import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ReasonChips } from '../../components/ReasonChips';
-import { Badge, Button, Field, Input, Notice } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Segmented } from '../../components/ui';
 import { StatusChip } from './DishChips';
 import { DishPendingNotice } from './DishPendingNotice';
 import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
 import { useRefreshDishes } from './dishQueries';
 
 const TEMPLATE_URL = '/api/dining/dishes/import/template';
+type GroupOutlet = 'restaurant' | 'water';
 
 export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (r: DishImportResult) => void }) {
   const reasons = useReasons('dishPriceReasons');
   const [file, setFile] = useState<LoadedTable | null>(null);
   const [preview, setPreview] = useState<DishImportPreview | null>(null);
   const [reason, setReason] = useState('');
+  // 门店模板：没写明哪一处的新小类放餐厅还是水吧（预览上选的，生效时一起带上）
+  const [groupOutlets, setGroupOutlets] = useState<Record<string, GroupOutlet>>({});
   const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
   const [error, setError] = useState<string | null>(null);
   // 每换一次文件就加一：晚回来的读取、预览对不上现在选的文件，丢掉
@@ -40,11 +55,12 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
     setFile(null);
     setPreview(null);
     setReason('');
+    setGroupOutlets({});
     setBusy(null);
     setError(null);
   };
   useResetOnOpen(open, reset);
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64 });
+  const body = (outlets = groupOutlets) => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, ...(Object.keys(outlets).length ? { groupOutlets: outlets } : {}) });
 
   const choose = async (f: File | undefined) => {
     reset();
@@ -61,13 +77,13 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
     }
   };
 
-  const runPreview = async () => {
+  const runPreview = async (outlets = groupOutlets) => {
     if (!file) return;
     const ticket = selection.current;
     setBusy('preview');
     setError(null);
     try {
-      const result = await api.post<DishImportPreview>('/api/dining/dishes/import/preview', body(), { timeoutMs: 60_000 });
+      const result = await api.post<DishImportPreview>('/api/dining/dishes/import/preview', body(outlets), { timeoutMs: 60_000 });
       if (selection.current === ticket) setPreview(result);
     } catch (e) {
       if (selection.current === ticket) setError(errorMessage(e));
@@ -76,19 +92,30 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
     }
   };
 
+  /** 换了新小类放哪：记下来、重新预览（生效带的摘要按选的算） */
+  const placeGroup = (name: string, outlet: GroupOutlet) => {
+    const next = { ...groupOutlets, [name]: outlet };
+    setGroupOutlets(next);
+    void runPreview(next);
+  };
+
   const needReason = (preview?.priceChangeCount ?? 0) > 0;
   const nothing = !!preview && preview.createCount + preview.updateCount === 0;
+  // 门店模板有问题的行跳过、别的照导；原来的表一行有问题整份不写
+  const lenient = !!preview?.lenient;
   const blocked = waiting
     ? '上一次导入的结果待确认'
     : !preview
       ? '先预览'
-      : preview.issues.length > 0
+      : preview.issues.length > 0 && !lenient
         ? '有问题的行要先改好'
         : nothing
           ? '没有要改的'
-          : needReason && reason.trim().length < 2
-            ? '有改价，请写原因'
-            : null;
+          : busy === 'preview'
+            ? '正在重新预览'
+            : needReason && reason.trim().length < 2
+              ? '有改价，请写原因'
+              : null;
 
   const apply = async () => {
     if (!file || !preview || blocked) return;
@@ -103,7 +130,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
         method: 'post',
         url: '/api/dining/dishes/import',
         body: { clientKey: key, ...body(), planHash: preview.planHash, reason: reason.trim() },
-        summary: `导入「${file.fileName}」（新建 ${preview.createCount} 道、修改 ${preview.updateCount} 道）`,
+        summary: `导入「${file.fileName}」（新建 ${preview.createCount} 道、修改 ${preview.updateCount} 道${preview.draftCount ? `，其中草稿 ${preview.draftCount} 道` : ''}）`,
         staffName: session.staff.displayName,
       });
       onDone(r);
@@ -120,7 +147,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
       open={open}
       onClose={onClose}
       title="导入菜品"
-      description="先预览、再生效。整份里有一行有问题就都不写，改好再导。"
+      description="先预览、再生效。门店模板不用填完：有问题的行跳过，缺东西的新菜导成草稿（先下架）；「导出全部」的表有一行有问题就都不写。"
       width="max-w-3xl"
       footer={
         <>
@@ -206,7 +233,17 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
                   改价 {preview.priceChangeCount} 道
                 </StatusChip>
               )}
-              {preview.issues.length > 0 ? (
+              {(preview.draftCount ?? 0) > 0 && (
+                <StatusChip tone="ember" icon={<FilePen />} testId="dish-import-drafts">
+                  草稿 {preview.draftCount} 道
+                </StatusChip>
+              )}
+              {preview.issues.length > 0 && lenient && (
+                <StatusChip tone="clay" icon={<CircleAlert />} testId="dish-import-skipped">
+                  跳过 {new Set(preview.issues.map((i) => i.row)).size} 行
+                </StatusChip>
+              )}
+              {preview.issues.length > 0 && !lenient ? (
                 <StatusChip tone="clay" icon={<CircleAlert />} testId="dish-import-state">
                   {preview.issues.length} 处要先改好
                 </StatusChip>
@@ -223,6 +260,33 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
             {preview.ignoredColumns && preview.ignoredColumns.length > 0 && (
               <Notice tone="info" title={`这几列有内容，但系统里没有对应的设置，没导入：${preview.ignoredColumns.join('、')}`} data-testid="dish-import-ignored" />
             )}
+            {(preview.newGroups ?? []).length > 0 && (
+              <section className="rounded-lg border border-line bg-card px-4 py-3 text-[13px]" data-testid="dish-import-new-groups">
+                <p className="font-bold">导入时新建这几个小类（点单页的分类）</p>
+                <p className="mt-0.5 text-[12.5px] text-ink-3">没写明「餐厅·」「水吧·」的按名字猜了放哪，不对的在这里改，改了会重新预览。</p>
+                <ul className="mt-2 space-y-2">
+                  {preview.newGroups!.map((g) => (
+                    <li key={`${g.outlet}:${g.name}`} className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid={`dish-import-new-group-${g.name}`}>
+                      <span className="min-w-0 font-semibold">{g.name}</span>
+                      <span className="text-ink-3">{g.rows} 道菜</span>
+                      {g.fixed ? (
+                        <Badge>{DINING_OUTLET_LABELS[g.outlet]}</Badge>
+                      ) : (
+                        <Segmented<GroupOutlet>
+                          ariaLabel={`「${g.name}」放在哪`}
+                          value={groupOutlets[g.name] ?? g.outlet}
+                          onChange={(v) => placeGroup(g.name, v)}
+                          options={(['restaurant', 'water'] as const).map((o) => ({ value: o, label: DINING_OUTLET_LABELS[o], disabled: busy !== null }))}
+                        />
+                      )}
+                      {g.error && <span className="text-clay">建不了：{g.error}（用到它的新菜成草稿）</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {(preview.newZones ?? []).length > 0 && <Notice tone="info" title={`导入时新加分区：${preview.newZones!.join('、')}`} data-testid="dish-import-new-zones" />}
+            {preview.issues.length > 0 && lenient && <p className="text-[13px] font-semibold text-clay">这几行跳过、不导入（改好以后可以再导一次）：</p>}
             {preview.issues.length > 0 && (
               <ul className="divide-y divide-line/70 rounded-lg border border-clay/40 bg-clay-soft/30 text-[13px]" data-testid="dish-import-issues">
                 {preview.issues.map((i, k) => (
@@ -241,13 +305,15 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
                       <span className="num text-ink-3">第 {c.row} 行</span>
                       <Badge tone={c.action === 'create' ? 'pine' : 'lake'}>{c.action === 'create' ? '新建' : '修改'}</Badge>
                       <span className="text-[14px] font-bold">{c.name}</span>
+                      {c.draft && <Badge tone="ember">{dishDraftText(c.draft)}</Badge>}
                     </p>
                     <p className="mt-0.5 text-[16px] text-ink-2">{c.fields.join('；')}</p>
+                    {c.notes && <p className="mt-0.5 text-[12.5px] text-ink-3">{c.notes.join('；')}</p>}
                   </li>
                 ))}
               </ul>
             )}
-            {needReason && preview.issues.length === 0 && (
+            {needReason && (lenient || preview.issues.length === 0) && (
               <Field label="改价原因（这份表里有改价，记进改价记录）" htmlFor="dish-import-reason">
                 <ReasonChips reasons={reasons} value={reason} onPick={setReason} disabled={busy !== null} />
                 <Input id="dish-import-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={MAX_PRICE_REASON} placeholder="例如 菜单调整" data-testid="dish-import-reason" />
