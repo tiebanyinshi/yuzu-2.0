@@ -628,7 +628,7 @@ export function CommissionCard() {
                 <Select value={pick} onChange={(e) => setPick(e.target.value)} fullWidth={false} className="h-9 w-auto text-[13px]" aria-label="选择项目">
                   <option value="">选择需要技师的项目…</option>
                   {techItems
-                    .filter((i) => !items.some((x) => x.itemId === i.id))
+                    .filter((i) => !i.deleted && !items.some((x) => x.itemId === i.id))
                     .map((i) => (
                       <option key={i.id} value={i.id}>
                         {i.name}

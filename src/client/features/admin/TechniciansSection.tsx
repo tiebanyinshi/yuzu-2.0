@@ -301,7 +301,8 @@ function ItemsCard() {
   const [draft, setDraft] = useState<Map<number, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const items = useMemo(() => catalog.data?.items ?? [], [catalog.data]);
+  // 消费项目里删除了的不列（店主 2026-12-11，CY2）
+  const items = useMemo(() => (catalog.data?.items ?? []).filter((i) => !i.deleted), [catalog.data]);
   const groups = useMemo(() => {
     const map = new Map<string, typeof items>();
     for (const i of items) map.set(i.category || '其他', [...(map.get(i.category || '其他') ?? []), i]);

@@ -169,6 +169,22 @@ test.describe('价目表录入 第三批：编辑与校验', () => {
     await expect(root.getByTestId('price-catalog-entry-notice')).toContainText('已新增「肩颈放松」');
     await expect(row('肩颈放松')).toContainText('¥199.00');
 
+    // 新增时的同名提醒（店主 2026-12-11，CY4）：助浴板块已有「茱莉蔻柑橘护理」，在康疗再加一个同名的先弹框列出来；
+    // 「不加了」不新增，「仍然新增」才加
+    await root.getByTestId('price-catalog-add').click();
+    await dialog.getByTestId('price-entry-sheet').selectOption('massage');
+    await dialog.getByTestId('price-entry-name').fill('茱莉蔻 柑橘护理');
+    await dialog.getByTestId('price-entry-price').fill('420');
+    await dialog.getByTestId('price-entry-save').click();
+    await expect(page.getByTestId('price-entry-same-list')).toContainText('按摩及助浴价格 · 助浴');
+    await page.getByTestId('price-entry-same-cancel').click();
+    await expect(page.getByTestId('price-entry-same-list')).toHaveCount(0);
+    await expect(row('柑橘护理')).toHaveCount(1);
+    await dialog.getByTestId('price-entry-save').click();
+    await page.getByTestId('price-entry-same-confirm').click();
+    await expect(root.getByTestId('price-catalog-entry-notice')).toContainText('已新增「茱莉蔻 柑橘护理」');
+    await expect(row('柑橘护理')).toHaveCount(2);
+
     // 停用：写原因；停用不删除，标「已停用」
     await row('肩颈放松').getByTestId('price-entry-toggle').click();
     await page.getByTestId('price-entry-off-reason').fill('暂不做');

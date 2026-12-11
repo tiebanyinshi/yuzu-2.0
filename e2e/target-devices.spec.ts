@@ -1264,10 +1264,12 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expectFits(page);
     await expectOnScreen(page, ['dish-sort-slot', 'dish-sort-save']);
     await page.keyboard.press('Escape');
+    // 12-11 起点顶栏「多选」才出勾选框（CY5）
+    await page.getByTestId('dishes-multi').click();
     await page.getByTestId(`dish-select-${SPICY.name}`).check();
     await expect(page.getByTestId('dishes-bulk')).toContainText('已选 1 道');
     await expectFits(page);
-    await expectOnScreen(page, ['dishes-bulk-on', 'dishes-bulk-off', 'dishes-bulk-clear']);
+    await expectOnScreen(page, ['dishes-bulk-all', 'dishes-bulk-on', 'dishes-bulk-off', 'dishes-bulk-clear']);
     await page.getByTestId('dishes-bulk-clear').click();
   },
   // 8.1.16 钟房（合成的技师）；8.3.23 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。

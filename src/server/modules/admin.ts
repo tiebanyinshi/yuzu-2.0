@@ -1456,6 +1456,8 @@ const CHANGE_ACTIONS = [
   'inventory_settings_updated',
   'plan_saved',
   'item_saved',
+  'item_deleted',
+  'item_restored',
   'price_list_imported',
   'price_catalog',
   'product_library',
@@ -1552,6 +1554,10 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return `保存了充值套餐${name ? `「${name}」` : ''}`;
     case 'item_saved':
       return `保存了项目${name ? `「${name}」` : ''}`;
+    case 'item_deleted':
+      return `删除了项目${name ? `「${name}」` : ''}（停用并隐藏）`;
+    case 'item_restored':
+      return `恢复了项目${name ? `「${name}」` : ''}（仍是停用）`;
     case 'price_list_imported':
       return '导入了价目表';
     case 'price_catalog':

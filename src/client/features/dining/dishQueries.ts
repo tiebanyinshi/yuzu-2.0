@@ -32,8 +32,6 @@ export const useDishPriceChanges = (itemId: number | null, enabled = true, store
 /** 菜品改了以后：菜品表、改价记录、点单页的菜单一起刷新（上下架、做法、加料、套餐马上到点单页） */
 export function useRefreshDishes() {
   const qc = useQueryClient();
-  return () => {
-    void qc.invalidateQueries({ queryKey: dishesKey });
-    void qc.invalidateQueries({ queryKey: menuKey });
-  };
+  // 取回来以后才结束（排序、导入以后要等新数据到了再按服务端的先后重排，stableOrder.ts）
+  return () => Promise.all([qc.invalidateQueries({ queryKey: dishesKey }), qc.invalidateQueries({ queryKey: menuKey })]).then(() => undefined);
 }

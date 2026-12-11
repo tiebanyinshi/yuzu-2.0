@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import {
   CLOCK_KIND_LABELS,
   CLOCK_KINDS,
@@ -20,7 +20,7 @@ import { tierLabelsOf } from '@shared/technicians';
 import { centsToInput, parseYuan } from '@shared/money';
 import { PRICE_MOVED_CATEGORY_CODES } from '@shared/price-catalog';
 import type { Catalog, RechargePlan, ServiceItem } from '@shared/types';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
@@ -59,9 +59,19 @@ const CATALOG_TABS = [
 /** 1206-03：以前按价目表的门票、夜间票、餐票建出来又停用了的收银项目不再列（门票只在「门票」页配） */
 const listed = (i: ServiceItem) => i.active || !PRICE_MOVED_CATEGORY_CODES.includes(i.catalogCategory?.code ?? '');
 
+/** 搜索比对：不分大小写、不管空格 */
+const searchKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+/** 消费项目的搜索（店主 2026-12-11《餐饮后台管理需求汇总》第 1 条，CY1）：名称、分类、编号、价目表分类、说明 */
+const itemMatches = (i: ServiceItem, key: string) => !key || [i.name, i.category, i.catalogCode ?? '', i.catalogCategory?.name ?? '', i.note].some((t) => searchKey(t).includes(key));
+
 export function CatalogTab() {
   const catalog = useCatalog(true);
-  const items = catalog.data?.items.filter(listed);
+  const [q, setQ] = useState('');
+  /** 删除了的（CY2）默认不列，勾上才列出来、点开能恢复 */
+  const [showDeleted, setShowDeleted] = useState(false);
+  const all = catalog.data?.items.filter(listed);
+  const deletedCount = all?.filter((i) => i.deleted).length ?? 0;
+  const items = all?.filter((i) => (showDeleted || !i.deleted) && itemMatches(i, searchKey(q)));
   const [editing, setEditing] = useState<Editing>(null);
   // 本店价（8.0.22）：只在第二家店里打开时有
   const session = useSession();
@@ -77,10 +87,26 @@ export function CatalogTab() {
       <SubPane tab="items">
         <Card className="p-5">
           <SectionTitle
+            className="flex-wrap"
             aside={
-              <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing({ kind: 'item', data: null })}>
-                新增项目
-              </Button>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                {/* 搜索（CY1）：边打边筛，点一行照旧打开编辑 */}
+                <div className="relative min-w-0 flex-1 basis-48 sm:max-w-64">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+                  <Input
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    placeholder="搜名称、分类、编号"
+                    maxLength={40}
+                    className="pl-9"
+                    aria-label="搜索消费项目"
+                    data-testid="catalog-items-search"
+                  />
+                </div>
+                <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing({ kind: 'item', data: null })}>
+                  新增项目
+                </Button>
+              </div>
             }
           >
             消费项目
@@ -88,11 +114,31 @@ export function CatalogTab() {
           <p className="mt-1 text-[12.5px] text-ink-3">
             价目表里有的项目（带分类编码）名称、价格以「全品类价目表」为准，这里只改属性；价目表管不到的收银项目（如房费、开台费）在这里新增和改价。改价后，正在登记的消费会提示重新核对。门票在「门票」页配，不在这里建。
           </p>
+          {deletedCount > 0 && (
+            <label className="mt-2 inline-flex min-h-11 items-center gap-2 text-[13px] font-semibold text-ink-2" data-testid="catalog-items-show-deleted">
+              <input type="checkbox" className="size-4" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
+              显示已删除（{deletedCount}）
+            </label>
+          )}
           <div className="mt-3 divide-y divide-line/70 rounded-lg border border-line" data-testid="catalog-items">
             {catalog.isPending ? (
               <Skeleton className="m-3 h-32" />
             ) : items?.length === 0 ? (
-              <EmptyState art="leaf" title="还没有消费项目" className="py-6" />
+              q.trim() ? (
+                <EmptyState
+                  art="search"
+                  title="没有符合的项目"
+                  description="换个词搜，或者清掉搜索看全部。"
+                  className="py-6"
+                  action={
+                    <Button size="sm" onClick={() => setQ('')}>
+                      清除搜索
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState art="leaf" title="还没有消费项目" className="py-6" />
+              )
             ) : (
               items?.map((i) => {
                 const tags = itemTags(i);
@@ -102,6 +148,7 @@ export function CatalogTab() {
                     type="button"
                     onClick={() => setEditing({ kind: 'item', data: i })}
                     className={cn('flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-paper/60', !i.active && 'opacity-50')}
+                    data-testid={`catalog-item-${i.name}`}
                   >
                     <span className="w-20 shrink-0 truncate text-[12px] font-semibold text-ink-3">{i.category || '其他'}</span>
                     <span className="min-w-0 flex-1">
@@ -117,7 +164,13 @@ export function CatalogTab() {
                         </span>
                       )}
                     </span>
-                    {!i.active && <Badge>已停用</Badge>}
+                    {i.deleted ? (
+                      <Badge tone="clay" icon={<Trash2 className="size-3" />}>
+                        已删除
+                      </Badge>
+                    ) : (
+                      !i.active && <Badge>已停用</Badge>
+                    )}
                     <span className="flex shrink-0 flex-col items-end">
                       {i.prices.length === 1 ? (
                         <Money cents={i.prices[0]!.price} className="text-[14px] font-bold" />
@@ -361,6 +414,10 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [last, setLast] = useState<Editing>(null);
+  /** 删除、恢复（CY2）：确认删除的小弹窗开着、请求在路上、删除没成的原因 */
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   /** 8.1.34：对接了「全品类价目表」的项目（带价目表分类）——名称、分类、价格、时长、适用宾客只在价目表里改 */
   // 价目表新建的项目：名称、分类、时长、性别限定随价目表同步，这里只读（门店原有、后来对接上的照常能改，Codex 审查）
   // 按「现在还对接着」判断（Codex 审查）：取消对接以后价目表留下的分类与来源还在，但已经不归价目表管，照常能改
@@ -393,6 +450,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     setActive(i?.active ?? true);
     setSort(String(i?.sortOrder ?? 0));
     setError(null);
+    setConfirmDelete(false);
+    setDeleteError(null);
   }
 
   const careDefault = technicianRequired === null && isCareItem(category.trim(), name.trim());
@@ -454,6 +513,37 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     }
   };
 
+  /**
+   * 删除 = 停用并从消费项目隐藏（CY2，与菜品管理的删除同一个标记），恢复 = 放回消费项目（仍是停用）。本来就是这个样子的服务端不动，
+   * 所以没收到结果时再点一次也不会多记；这里刷新列表，看得到到底删没删
+   */
+  const setDeleted = async (deleted: boolean) => {
+    const item = editing?.data;
+    if (!item) return;
+    setRemoving(true);
+    setDeleteError(null);
+    try {
+      const result: Catalog = await api.post(`/api/items/${item.id}/${deleted ? 'delete' : 'restore'}`, {});
+      qc.setQueryData(['catalog', true], result);
+      void qc.invalidateQueries({ queryKey: ['catalog', false] });
+      toast(
+        deleted
+          ? { tone: 'success', title: `「${item.name}」已删除`, body: '已停用并从消费项目隐藏；勾「显示已删除」能找回、恢复。' }
+          : { tone: 'success', title: `「${item.name}」已恢复`, body: '回到了消费项目，还是停用的；要卖改成「启用」再保存。' },
+      );
+      onClose();
+    } catch (err) {
+      if (err instanceof UncertainError) {
+        void qc.invalidateQueries({ queryKey: ['catalog'] });
+        toast({ tone: 'info', title: `「${item.name}」${deleted ? '删除' : '恢复'}的结果没收到`, body: '列表正在刷新，看一下它现在的样子；没成的再点一次（做过的不会重复记）。' });
+        onClose();
+      } else setDeleteError(errorMessage(err));
+    } finally {
+      setRemoving(false);
+    }
+  };
+  const deleted = !!editing?.data?.deleted;
+
   return (
     <Dialog
       open={!!editing}
@@ -462,6 +552,35 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
       title={`${editing?.data ? '编辑' : '新增'}消费项目`}
       footer={
         <>
+          {editing?.data &&
+            (deleted ? (
+              <Button
+                variant="secondary"
+                className="mr-auto"
+                icon={<RotateCcw className="size-4" />}
+                loading={removing}
+                disabled={saving}
+                onClick={() => void setDeleted(false)}
+                data-testid="item-restore"
+              >
+                恢复
+              </Button>
+            ) : (
+              <Button
+                variant="dangerOutline"
+                className="mr-auto"
+                icon={<Trash2 className="size-4" />}
+                disabled={linked || saving}
+                title={linked ? '对接了全品类价目表的项目在价目表里停用' : undefined}
+                onClick={() => {
+                  setDeleteError(null);
+                  setConfirmDelete(true);
+                }}
+                data-testid="item-delete"
+              >
+                删除
+              </Button>
+            ))}
           <Button variant="secondary" onClick={onClose}>
             取消
           </Button>
@@ -472,14 +591,19 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
       }
     >
       <div className="grid gap-4">
+        {deleted && (
+          <Notice tone="warning" title="这一项已删除" data-testid="item-deleted">
+            已停用并从消费项目隐藏，前台开单、点单页不再有它。点下面的「恢复」放回消费项目（还是停用的）。
+          </Notice>
+        )}
         {fromCatalog && (
           <Notice tone="info" title="这一项由「全品类价目表」管" data-testid="item-from-catalog">
-            名称、分类、价格、时长与适用宾客在 价目与套餐 → 全品类价目表 里改，改完切换生效就同步过来；这里只改力道、精油、说明、排序、停用这些。
+            名称、分类、价格、时长与适用宾客在 价目与套餐 → 全品类价目表 里改，改完切换生效就同步过来；这里只改力道、精油、说明、排序、停用这些。不要了在价目表里停用那一项，这里不能删。
           </Notice>
         )}
         {linked && !fromCatalog && (
           <Notice tone="info" title="价格由「全品类价目表」管" data-testid="item-price-linked">
-            这一项对接了价目表：价格在 价目与套餐 → 全品类价目表 里改，切换生效就同步过来；名称、分类、时长等照常在这里改。
+            这一项对接了价目表：价格在 价目与套餐 → 全品类价目表 里改，切换生效就同步过来；名称、分类、时长等照常在这里改。要删除先在价目表里停用那一项或取消对接。
           </Notice>
         )}
         <fieldset disabled={fromCatalog} className="grid min-w-0 gap-4 disabled:opacity-60">
@@ -613,6 +737,26 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
         <ActiveSortFields active={active} setActive={setActive} sort={sort} setSort={setSort} />
         {error && <Notice tone="error" title={error} />}
       </div>
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title={`删除「${editing?.data?.name ?? ''}」？`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+              不删了
+            </Button>
+            <Button variant="danger" icon={<Trash2 className="size-4" />} loading={removing} onClick={() => void setDeleted(true)} data-testid="item-delete-confirm">
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] leading-relaxed text-ink-2">
+          删除就是停用并从消费项目隐藏：前台开单、点单页、房态中心不再有它；以前的单据、报表照旧显示它的名称与价格。勾「显示已删除」能找回来、恢复。
+        </p>
+        {deleteError && <Notice tone="error" title={deleteError} className="mt-3" />}
+      </Dialog>
     </Dialog>
   );
 }

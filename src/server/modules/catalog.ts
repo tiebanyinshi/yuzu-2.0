@@ -1,10 +1,11 @@
 // 充值套餐与消费项目。停用而不删除，保证历史单据可追溯。
+// 消费项目的「删除」（店主 2026-12-11）也不真删：停用并打上删除标记、从消费项目隐藏，能恢复（setDeleted）。
 //
 // 消费项目（Batch 2.3，店主 2026-10-27 #8）：同一项目可设「标准 / 专业 / 优选」多档价格（service_item_prices），
 // 另有时长、仅限某一性别、力道、精油、热疗、「超人气」等属性，属性不影响计价。
 // service_items.price 始终等于默认档（标准 → 专业 → 优选中第一个提供的）的价格，保存项目时一并维护。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { CATEGORY_HOTKEYS, CLOCK_KINDS, defaultTier, isCareItem, PRICE_TIERS, sortTiers, STRENGTHS, tierPrice, type CategoryHotkeys, type PriceTier, type TierPrice } from '@shared/catalog';
 import { MAX_PREP_MINUTES } from '@shared/clockroom';
@@ -85,6 +86,7 @@ export type ItemData = z.output<typeof ItemInput>;
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
   i.technician_required, i.room_category_ids, i.room_space_ids, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
+  i.dish_deleted_at IS NOT NULL AS deleted,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
        ELSE json_build_object('code', i.catalog_category_code, 'name', i.catalog_category_name, 'group', coalesce(i.catalog_group, ''), 'sort', coalesce(i.catalog_sort, 0)) END AS catalog_category`;
@@ -255,6 +257,38 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
     });
     return loadCatalog(sql, true);
   });
+
+  // 删除、恢复（店主 2026-12-11《餐饮后台管理需求汇总》第 1 条，PENDING_DECISIONS CY2、CY3）：与菜品管理的删除同一个标记
+  // （迁移 196 的 dish_deleted_at：删了的一定是停用的，从哪里重新启用都自动清掉）。项目不真删，以前的单据、报表照旧；
+  // 恢复后仍是停用。对接了全品类价目表的不在这里删（PRICE_LINKED，在价目表里停用）。本来就是这个样子的不动（再点一次不会多记一条）。
+  // 锁：这个项目一行（FOR UPDATE，与上面的保存同一个顺序）→ 查对接 → 改这一行、写审计
+  const setDeleted = async (req: FastifyRequest, deleted: boolean) => {
+    const { id } = parse(idParam, req.params);
+    await sql.begin(async (tx) => {
+      const [cur] = await tx<{ name: string; active: boolean; deleted: boolean }[]>`
+        SELECT name, active, dish_deleted_at IS NOT NULL AS deleted FROM service_items WHERE id = ${id} FOR UPDATE`;
+      if (!cur) throw notFound('项目不存在');
+      if (cur.deleted === deleted) return;
+      if (deleted) {
+        await assertNotPriceLinked(tx, [id], { what: '删除' });
+        await tx`
+          UPDATE service_items SET active = false, dish_deleted_at = clock_timestamp(), dish_deleted_by = ${req.actor.id}, updated_at = clock_timestamp() WHERE id = ${id}`;
+      } else {
+        await tx`UPDATE service_items SET dish_deleted_at = NULL, dish_deleted_by = NULL, updated_at = clock_timestamp() WHERE id = ${id}`;
+      }
+      await writeAudit(tx, {
+        staffId: req.actor.id,
+        action: deleted ? 'item_deleted' : 'item_restored',
+        targetType: 'item',
+        targetId: id,
+        detail: { name: cur.name, wasActive: cur.active },
+        ip: req.ip,
+      });
+    });
+    return loadCatalog(sql, true);
+  };
+  app.post('/api/items/:id/delete', { preHandler: guard('catalog.manage') }, (req) => setDeleted(req, true));
+  app.post('/api/items/:id/restore', { preHandler: guard('catalog.manage') }, (req) => setDeleted(req, false));
 
   // 本店价（8.0.22，价目按店覆盖）：第二家店里打开时，每个项目每一档的全公司价与本店价；本店不用
   app.get('/api/admin/catalog/store-prices', { preHandler: guard('catalog.manage') }, async () => {

@@ -22,6 +22,7 @@ import {
   Hourglass,
   ImageOff,
   Infinity as InfinityIcon,
+  ListChecks,
   Lock,
   PencilLine,
   Plus,
@@ -63,7 +64,9 @@ import { useDishCosts, useDishes, useRefreshDishes } from './dishQueries';
 import { DishCostText, needsRecipe } from './DishCost';
 import { DishSortDialog } from './DishSortDialog';
 import { OutletFilter, SlotBadge } from './slots';
+import { useStableOrder } from './stableOrder';
 
+const NO_DISHES: DishRow[] = [];
 const STATUS_OPTIONS = (['all', 'on', 'off', 'soldout'] as const).map((value) => ({ value, label: DISH_STATUS_LABELS[value] }));
 
 /** 行里的按钮：手指点得到（高 44 像素） */
@@ -87,6 +90,8 @@ export function DishesTab() {
   /** 8.1.17（BW10）：显示删除了的、勾选的几道（批量上下架）、排序弹窗 */
   const [showDeleted, setShowDeleted] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  /** 多选（店主 2026-12-11，CY5）：顶栏点「多选」才出勾选框与批量上下架；批量做完留在多选里 */
+  const [multi, setMulti] = useState(false);
   const [bulkBusy, setBulkBusy] = useState<'on' | 'off' | null>(null);
   const [sorting, setSorting] = useState(false);
   const [deleting, setDeleting] = useState<DishRow | null>(null);
@@ -100,7 +105,8 @@ export function DishesTab() {
   const mine = DINING_OUTLET_KEYS.filter((o) => can(DISH_OUTLET_PERMISSIONS[o]));
   const canPrice = can(DISH_PRICE_PERMISSION);
   const canEdit = (d: DishRow) => mine.includes(d.outlet);
-  const everything = useMemo(() => board.data?.dishes ?? [], [board.data]);
+  // 上下架以后这一道留在原处、页面不跳（CY6）：这一页开着时按第一次取到的先后排，排序、导入以后重排
+  const { rows: everything, rebase } = useStableOrder(board.data?.dishes ?? NO_DISHES, !!board.data);
   // 删除了的不算在表里（勾「显示已删除」才列出来）
   const all = useMemo(() => everything.filter((d) => !d.deleted), [everything]);
   const deletedCount = everything.length - all.length;
@@ -115,6 +121,13 @@ export function DishesTab() {
   for (const d of all) counts[d.outlet] = (counts[d.outlet] ?? 0) + 1;
   // 只勾得上能维护、没删除、还在表里的
   const picked = shown.filter((d) => selected.has(d.id) && canEdit(d) && !d.deleted);
+  // 全选 = 现在列着的（照搜索、筛选）里能维护、没删除的
+  const selectable = shown.filter((d) => canEdit(d) && !d.deleted);
+  const allPicked = selectable.length > 0 && picked.length === selectable.length;
+  const exitMulti = () => {
+    setMulti(false);
+    setSelected(new Set());
+  };
   const toggleSelect = (id: number, on: boolean) =>
     setSelected((cur) => {
       const next = new Set(cur);
@@ -308,6 +321,17 @@ export function DishesTab() {
                 排序
               </Button>
             )}
+            {mine.length > 0 && (
+              <Button
+                className={cn('min-h-11', multi && 'border-pine/40 bg-pine-tint text-pine')}
+                icon={<ListChecks className="size-4" />}
+                aria-pressed={multi}
+                onClick={() => (multi ? exitMulti() : setMulti(true))}
+                data-testid="dishes-multi"
+              >
+                多选
+              </Button>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -335,16 +359,26 @@ export function DishesTab() {
             </label>
           )}
         </div>
-        {picked.length > 0 && (
+        {multi && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-pine/30 bg-pine-tint px-3 py-2" data-testid="dishes-bulk">
             <span className="text-[14px] font-bold text-pine">已选 {picked.length} 道</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="min-h-11"
+              disabled={selectable.length === 0 || !!bulkBusy}
+              onClick={() => setSelected(allPicked ? new Set() : new Set(selectable.map((d) => d.id)))}
+              data-testid="dishes-bulk-all"
+            >
+              {allPicked ? '全不选' : `全选（${selectable.length}）`}
+            </Button>
             <Button
               size="sm"
               variant="primary"
               className="min-h-11"
               icon={<ArrowUpFromLine className="size-4" />}
               loading={bulkBusy === 'on'}
-              disabled={!!bulkBusy}
+              disabled={!!bulkBusy || picked.length === 0}
               onClick={() => void bulk(true)}
               data-testid="dishes-bulk-on"
             >
@@ -355,14 +389,15 @@ export function DishesTab() {
               className="min-h-11"
               icon={<ArrowDownToLine className="size-4" />}
               loading={bulkBusy === 'off'}
-              disabled={!!bulkBusy}
+              disabled={!!bulkBusy || picked.length === 0}
               onClick={() => void bulk(false)}
               data-testid="dishes-bulk-off"
             >
               批量下架
             </Button>
-            <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setSelected(new Set())} data-testid="dishes-bulk-clear">
-              不选了
+            {picked.length === 0 && <span className="text-[12.5px] text-ink-3">勾上下面的菜，或点「全选」，再批量上架、下架</span>}
+            <Button size="sm" variant="ghost" className="min-h-11 sm:ml-auto" disabled={!!bulkBusy} onClick={exitMulti} data-testid="dishes-bulk-clear">
+              退出多选
             </Button>
           </div>
         )}
@@ -427,6 +462,7 @@ export function DishesTab() {
                 editable={canEdit(d)}
                 priceable={canPrice && canEdit(d)}
                 busy={busy === d.id}
+                selectable={multi}
                 selected={selected.has(d.id)}
                 onSelect={(on) => toggleSelect(d.id, on)}
                 waiting={!!stateBlockerOf(pending, d.id)}
@@ -504,7 +540,7 @@ export function DishesTab() {
         onRejected={refresh}
         onSaved={(label) => {
           setSorting(false);
-          refresh();
+          void refresh().then(rebase);
           toast({ tone: 'success', title: `「${label}」已排好`, body: '点单页的菜单马上按这个先后。' });
         }}
       />
@@ -513,7 +549,7 @@ export function DishesTab() {
         onClose={() => setImportOpen(false)}
         onDone={(r) => {
           setImportOpen(false);
-          refresh();
+          void refresh().then(rebase);
           toast({
             tone: 'success',
             title: r.replayed ? '这份表之前已经导入过' : `已导入：新建 ${r.created} 道、修改 ${r.updated} 道`,
@@ -550,6 +586,7 @@ function DishLine({
   editable,
   priceable,
   busy,
+  selectable,
   selected,
   onSelect,
   waiting,
@@ -566,6 +603,8 @@ function DishLine({
   editable: boolean;
   priceable: boolean;
   busy: boolean;
+  /** 在多选里才出勾选框（CY5）；不在多选时留着位置不显示，进出多选这一排不挪 */
+  selectable: boolean;
   selected: boolean;
   onSelect: (on: boolean) => void;
   /** 上一笔上下架结果待确认：处理好之前不能再上下架 */
@@ -587,13 +626,13 @@ function DishLine({
       data-deleted={d.deleted || undefined}
     >
       <span className="flex items-center gap-1 xl:order-1">
-        {/* 8.1.17：勾几道批量上下架（能维护、没删除的才勾得上） */}
-        <label className={cn('-ml-2 flex size-11 shrink-0 items-center justify-center', (!editable || d.deleted) && 'invisible')}>
+        {/* 8.1.17：勾几道批量上下架（能维护、没删除的才勾得上）；12-11 起点了顶栏「多选」才出来 */}
+        <label className={cn('-ml-2 flex size-11 shrink-0 items-center justify-center', (!selectable || !editable || d.deleted) && 'invisible')}>
           <input
             type="checkbox"
             className="size-4"
             checked={selected}
-            disabled={!editable || d.deleted}
+            disabled={!selectable || !editable || d.deleted}
             onChange={(e) => onSelect(e.target.checked)}
             aria-label={`选中 ${d.name}`}
             data-testid={`dish-select-${d.name}`}

@@ -107,7 +107,10 @@ export function UsageRulesCard() {
           const item = p ? items.find((i) => i.id === p.feeItemId) : undefined;
           const open = p?.openFeeItemId ? items.find((i) => i.id === p.openFeeItemId) : undefined;
           // 店主 2026-12-07：只列对应的项目（名称或分类里有这个业态），不出现餐饮、技师项目；要别的点「其他项目」；已选的总在
-          const [matched, others] = usageFeeItems(items, t);
+          const [matched, others] = usageFeeItems(
+            items.filter((i) => !i.deleted),
+            t,
+          );
           const all = showAll.has(t);
           const listed = [...matched, ...(all ? others : []), ...[item, open].filter((x): x is NonNullable<typeof x> => !!x && !matched.includes(x) && !(all && others.includes(x)))];
           const hourPrice = p?.hourPrice ?? item?.price ?? 0;
