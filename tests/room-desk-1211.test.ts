@@ -76,9 +76,11 @@ const rules = async (patch: Partial<RoomCenterRules>) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomCenterRules;
 };
+/** 记录按营业日前后各一天查：晚上 11 点以后「一小时以后」的提醒落在明天；零点到营业日切换（默认 6 点）之间营业日还是昨天，刚记的落在明天（可靠性清单 R40，#438 的 CI 在北京 23:44 红过） */
 const records = async (kind: string, extra: Record<string, string> = {}) => {
   const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;
-  const q = new URLSearchParams({ kind, from: today, to: today, ...extra });
+  const day = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const q = new URLSearchParams({ kind, from: day(-1), to: day(1), ...extra });
   const r = await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records/list?${q}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomRecordsResult;
@@ -266,10 +268,7 @@ describe('需求 2 客人提醒', () => {
     expect((await post('S502', `reminders/${rem.id}/done`, { note: '' })).body.error.code).toBe('REMIND_CLOSED');
     expect((await board()).reminders!.some((x) => x.id === rem.id)).toBe(false);
     // 记录：提醒记录里有两条，完成的写「已完成」
-    // 第二条在一小时以后：晚上 11 点以后跑（或营业日还没翻篇的凌晨）落在下一天，记录查到明天（2026-12-11 23:44 CI 上这条红过）
-    const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;
-    const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-    const list = await records('remind', { tag: g!.tagCode, to: tomorrow });
+    const list = await records('remind', { tag: g!.tagCode });
     expect(list.rows.map((x) => x.result).sort()).toEqual(['已完成', '未到点'].sort());
     // 退了房、客人还在店：提醒照旧（可能在大厅休息）；客人结账离店：没到点的由系统取消
     await tidy('S502');
