@@ -37,6 +37,7 @@ import {
   type PriceSheet,
 } from '@shared/price-catalog';
 import type { LeisureSyncResult } from '@shared/leisure';
+import type { RoomTypeSyncResult } from '@shared/room-types';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -56,6 +57,7 @@ import { PriceLinksCard } from './PriceLinksCard';
 import { StoreLinkedPrices } from './StoreLinkedPrices';
 import { PriceDishPreview, priceImageUrl, uploadSheetImages } from './PriceDishPreview';
 import { invalidatePriceCaches, PENDING_TYPES } from './priceOps';
+import { LeisureSyncNotice, RoomSyncNotice } from './PriceActivateNotices';
 
 /** 价目表的查询都在这个前缀下：改了任何一处整体刷新（概要、条目、改动记录） */
 const overviewKey = ['admin', 'price-catalog'] as const;
@@ -468,42 +470,6 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
 
 // ───────────────────────── 切换生效、回滚、放弃草稿（第三批） ─────────────────────────
 
-/** 切换生效以后「娱乐价格」自动设台位的结果（店主 2026-12-11）：建了哪几台、哪几种没建成与原因；什么都不用做的不显示 */
-function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClose: () => void }) {
-  const done = r.created.length > 0 || r.types.length > 0;
-  if (!done && !r.blocked.length && !r.skippedAll) return null;
-  const close = (
-    <Button variant="ghost" size="sm" onClick={onClose}>
-      知道了
-    </Button>
-  );
-  return (
-    <div className="mt-3 space-y-2" data-testid="price-catalog-leisure">
-      {r.skippedAll ? (
-        <Notice tone="warning" title={r.skippedAll} action={close} />
-      ) : (
-        <Notice
-          tone={r.blocked.length ? 'warning' : 'success'}
-          title={done ? `休闲娱乐的台位跟着「娱乐价格」设好了${r.created.length ? `：新建 ${r.created.length} 台` : ''}` : '「娱乐价格」里有几种没设成台位'}
-          action={close}
-        >
-          {r.types.length > 0 && <p>设成台位、计费跟着价目表：{r.types.join('、')}</p>}
-          {r.created.length > 0 && <p className="num">新建的台位：{r.created.join('、')}（房态「休闲娱乐 → 台位」里开台；楼层、显示名在空间台账「房态房型 → 台位」里改）</p>}
-          {r.blocked.length > 0 && (
-            <ul className="mt-1 space-y-0.5">
-              {r.blocked.map((b) => (
-                <li key={b.name}>
-                  {b.name}：{b.reason}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Notice>
-      )}
-    </div>
-  );
-}
-
 function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary; previous: PriceCatalogSetSummary | null; onDone: (which: Which) => void }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState<'activate' | 'rollback' | 'discard' | null>(null);
@@ -512,13 +478,15 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
   const setPending = useErpRecorded(PENDING_TYPES);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // 切换生效以后按「娱乐价格」自动设的台位（店主 2026-12-11）：写在按钮下面，关掉或下一次操作才消失
+  // 切换生效以后按「娱乐价格」自动设的台位、按「房间价格」房号写的房型与房间（店主 2026-12-11）：写在按钮下面，关掉或下一次操作才消失
   const [leisure, setLeisure] = useState<LeisureSyncResult | null>(null);
+  const [rooms, setRooms] = useState<RoomTypeSyncResult | null>(null);
   const mismatches = countMismatches(shown.counts);
   const run = async (path: string, body: unknown, which: Which) => {
     setBusy(true);
     setError(null);
     setLeisure(null);
+    setRooms(null);
     try {
       // 每次带新的操作编号：先把编号和原请求记在本机并读回核对，记不下就不发；结果不确定的在页面上方查回、重提或作废
       const key = uuid();
@@ -533,12 +501,11 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       });
       setOpen(null);
       onDone(which);
-      if (r.leisure) {
-        setLeisure(r.leisure);
-        if (r.leisure.created.length || r.leisure.types.length) {
-          // 台位与计费变了：房态、休闲娱乐、空间台账跟着刷新
-          for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
-        }
+      if (r.leisure) setLeisure(r.leisure);
+      if (r.rooms) setRooms(r.rooms);
+      if (r.leisure?.created.length || r.leisure?.types.length || r.rooms?.createdRooms.length || r.rooms?.movedRooms.length || r.rooms?.createdTypes.length || r.rooms?.reactivatedTypes.length) {
+        // 台位、计费、房型与房间变了：房态、休闲娱乐、空间台账跟着刷新
+        for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
       }
     } catch (e) {
       setError(e instanceof UncertainError ? '结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要再点一次' : errorMessage(e));
@@ -578,6 +545,7 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
       {leisure && <LeisureSyncNotice r={leisure} onClose={() => setLeisure(null)} />}
+      {rooms && <RoomSyncNotice r={rooms} onClose={() => setRooms(null)} />}
       {mismatches.length > 0 ? (
         <ReasonDialog
           open={open === 'activate'}

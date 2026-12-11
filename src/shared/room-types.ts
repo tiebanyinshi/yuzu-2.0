@@ -3,7 +3,7 @@
 // 「房间备注」一行一种几人房：「单人间：S310—S311（2间）」——房号区间展开成一间一间，数出来的要与「（N间）」一致，
 // 各行加起来要等于「总数」。页面预览与服务端共用这一份解析（服务端写入前在锁里再解析一遍）。
 
-import { SPACE_CODE_RE } from './spaces';
+import { MAX_BUSINESS_TYPE, SPACE_BUSINESS_TYPES, SPACE_CODE_RE } from './spaces';
 
 export const ROOM_TYPE_COLUMNS = ['房型', '总数', '收费参考', '费用备注', '区域', 'CRM模块', '房间备注', '其他备注'] as const;
 export type RoomTypeColumn = (typeof ROOM_TYPE_COLUMNS)[number];
@@ -386,6 +386,34 @@ export interface RoomTypeImportRecord {
   skippedTypes: string[];
   createdByName: string;
   createdAt: string;
+}
+
+/**
+ * 价目表切换生效以后按「房间价格」写房型与房间的结果（店主 2026-12-11：备注里的房间号就是这个房型的房间，docs/CRM_ROOM_FLOW.md 第 27 节）。
+ * 只加不减：表里没写的房型、房间不停用
+ */
+export interface RoomTypeSyncResult {
+  /** 写了房号、写成了的房型（含本来就一样的） */
+  types: string[];
+  /** 新建的房型 */
+  createdTypes: string[];
+  /** 停用着、重新启用的房型 */
+  reactivatedTypes: string[];
+  /** 新建的房间（房号） */
+  createdRooms: string[];
+  /** 改归这个房型或重新启用的房间 */
+  movedRooms: string[];
+  /** 没写成的房型与原因 */
+  blocked: { name: string; reason: string }[];
+  /** 备注里没写房号的房型：不建房间 */
+  noRooms: string[];
+}
+
+/** 价目表「房间价格」切换生效建的新房间的业态（店主 2026-12-11）：房型名里含常用业态的用它（spa房 → SPA、足浴情侣房 → 足浴，取最长的），都不含用房型名（棋牌房、餐饮包房） */
+export function businessTypeOfName(name: string): string {
+  const upper = name.toUpperCase();
+  const hit = [...SPACE_BUSINESS_TYPES].filter((t) => upper.includes(t.toUpperCase())).sort((a, b) => b.length - a.length)[0];
+  return hit ?? [...name].slice(0, MAX_BUSINESS_TYPE).join('');
 }
 
 /** 新房间按房号推楼层：字母后面第一位数字（S310 → 3 层，楼层编码 L3）；推不出为空 */
