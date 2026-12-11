@@ -2,15 +2,16 @@
 // 预览列出新建、修改、没变的各几道与每一道改什么，逐行写问题；有一行有问题整份不写。
 // 生效带回预览的摘要（预览以后菜被别人改过就拒绝，请重新预览）与操作编号；有改价要写原因。
 // 8.1.16：生效没收到结果的进「结果待确认」（dishPendingStore.ts）：查回、按原内容重新提交或确认作废之前不能再导入。
+// 2026-12-11：「下载模板」换成门店的《菜品和奶茶导入模板》（服务端照原表生成）；「导出全部」的表照旧能导回来。
 
 import { useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, Download, FileSearch, FileUp, Tag } from 'lucide-react';
-import { DISH_SHEET_COLUMNS, DISH_SHEET_HINT, MAX_PRICE_REASON, type DishImportPreview, type DishImportResult } from '@shared/dishes';
+import { DISH_SHEET_COLUMNS, DISH_SHEET_HINT, DISH_STORE_TEMPLATE_FILE, DISH_STORE_TEMPLATE_HINT, MAX_PRICE_REASON, type DishImportPreview, type DishImportResult } from '@shared/dishes';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useReasons, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { downloadCsvRows, uuid } from '../../lib/utils';
+import { uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ReasonChips } from '../../components/ReasonChips';
 import { Badge, Button, Field, Input, Notice } from '../../components/ui';
@@ -19,10 +20,7 @@ import { DishPendingNotice } from './DishPendingNotice';
 import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
 import { useRefreshDishes } from './dishQueries';
 
-const SAMPLE = [
-  ['', '示例牛肉面（请替换）', '餐饮', '餐厅', '餐饮', '热菜', '38', '', '58', '上架', '微辣、中辣、免葱', '', ''],
-  ['', '示例面茶套餐（请替换）', '套餐', '餐厅', '餐饮', '热菜', '48', '', '', '下架', '', '', '示例牛肉面（请替换）×1'],
-];
+const TEMPLATE_URL = '/api/dining/dishes/import/template';
 
 export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (r: DishImportResult) => void }) {
   const reasons = useReasons('dishPriceReasons');
@@ -158,9 +156,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
             onAbandoned={() => setPreview(null)}
           />
         )}
-        <p className="text-[12.5px] leading-relaxed text-ink-3">
-          列：{DISH_SHEET_COLUMNS.join('、')}。{DISH_SHEET_HINT}
-        </p>
+        <p className="text-[12.5px] leading-relaxed text-ink-3">{DISH_STORE_TEMPLATE_HINT}</p>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex min-h-11 min-w-0 flex-1 basis-64 cursor-pointer items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-2 text-[13.5px] hover:border-ink-3">
             <FileUp className="size-5 shrink-0 text-ink-3" />
@@ -175,11 +171,22 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
               data-testid="dish-import-file"
             />
           </label>
-          <Button variant="ghost" className="min-h-11" icon={<Download className="size-4" />} onClick={() => downloadCsvRows([DISH_SHEET_COLUMNS, ...SAMPLE], '菜品导入模板.csv')}>
+          <a
+            href={TEMPLATE_URL}
+            download={DISH_STORE_TEMPLATE_FILE}
+            className="tap relative flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
+            data-testid="dish-import-template"
+          >
+            <Download className="size-4" aria-hidden />
             下载模板
-          </Button>
+          </a>
         </div>
-        <p className="text-[12.5px] text-ink-3">最省事的做法：先点菜品表上的「导出全部」，在导出的表里改，再导回来（有「编号」的按编号对，可以改名）。</p>
+        <details className="text-[12.5px] leading-relaxed text-ink-3">
+          <summary className="cursor-pointer">改已有的菜：用「导出全部」的表</summary>
+          <p className="mt-1">
+            先点菜品表上的「导出全部」，在导出的表里改，再导回来（有「编号」的按编号对，可以改名）。列：{DISH_SHEET_COLUMNS.join('、')}。{DISH_SHEET_HINT}
+          </p>
+        </details>
 
         {error && <Notice tone="error" title={error} data-testid="dish-import-error" />}
 
@@ -213,6 +220,9 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
                 </StatusChip>
               )}
             </div>
+            {preview.ignoredColumns && preview.ignoredColumns.length > 0 && (
+              <Notice tone="info" title={`这几列有内容，但系统里没有对应的设置，没导入：${preview.ignoredColumns.join('、')}`} data-testid="dish-import-ignored" />
+            )}
             {preview.issues.length > 0 && (
               <ul className="divide-y divide-line/70 rounded-lg border border-clay/40 bg-clay-soft/30 text-[13px]" data-testid="dish-import-issues">
                 {preview.issues.map((i, k) => (

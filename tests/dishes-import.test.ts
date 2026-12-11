@@ -77,9 +77,9 @@ describe('导出', () => {
     const sheet = readSheet({ xlsxBase64: res.rawPayload.toString('base64') });
     expect(sheet.header).toEqual([...DISH_SHEET_COLUMNS, ...DISH_EXPORT_EXTRA_COLUMNS]);
     expect(sheet.rows.map((r) => r.cells.join('|'))).toEqual([
-      `${legacy['宫保鸡丁']}|宫保鸡丁|餐饮|餐厅|餐饮|热菜|48|||上架||||不限量||`,
-      `${legacy['柠檬茶']}|柠檬茶|饮品|水吧|手作饮料|水吧|15|||上架||||已沽清||`,
-      `${legacy['鲜切果盘']}|鲜切果盘|果吧|果吧||果吧档|38|||上架||||不限量||`,
+      `${legacy['宫保鸡丁']}|宫保鸡丁|餐饮|餐厅|餐饮|热菜|48|||上架|||||不限量||`,
+      `${legacy['柠檬茶']}|柠檬茶|饮品|水吧|手作饮料|水吧|15|||上架|||||已沽清||`,
+      `${legacy['鲜切果盘']}|鲜切果盘|果吧|果吧||果吧档|38|||上架|||||不限量||`,
     ]);
     expect((await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'export' AND target_type = 'dishes'`).length).toBe(1);
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/kitchen/limits/${legacy['柠檬茶']}`, { remaining: null })).status).toBe(200);
