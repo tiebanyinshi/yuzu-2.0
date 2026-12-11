@@ -53,6 +53,8 @@ export function MaterialImportPage() {
   const [columns, setColumns] = useState<MaterialCodeChoice | null>(null);
   // 一并建的报价建成待审核（ES28）；不勾建成草稿，到「供应商报价」里再提交
   const [submitQuotes, setSubmitQuotes] = useState(false);
+  // 同一个文件再按全部覆盖写一次（店主 2026-12-11，ES36）：多确认一次
+  const [repeatConfirmed, setRepeatConfirmed] = useState(false);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
@@ -75,11 +77,13 @@ export function MaterialImportPage() {
     setMode(m);
     setPreview(null);
     setConfirmed(false);
+    setRepeatConfirmed(false);
   };
 
   const choose = (f: File | undefined) => {
     setResult(null);
     setConfirmed(false);
+    setRepeatConfirmed(false);
     setColumns(null);
     return chooseFile(f);
   };
@@ -88,10 +92,12 @@ export function MaterialImportPage() {
     reset();
     setResult(null);
     setConfirmed(false);
+    setRepeatConfirmed(false);
     setColumns(null);
   };
   const runPreview = (overwriteOld = false, cols = columns) => {
     setConfirmed(false);
+    setRepeatConfirmed(false);
     return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld, cols)));
   };
   // 改了编码列的用途：照新的选择重新预览（追加时原编号覆盖的勾选跟着清掉，换了原编码列它就不算数了）
@@ -104,6 +110,9 @@ export function MaterialImportPage() {
   // 要写的行：新建的、按表更新的，加上物品已有、只建报价的
   const updatedRows = new Set(preview?.updates.map((u) => u.row));
   const workRows = preview ? preview.ready.length + preview.updates.length + preview.quotes.filter((q) => q.existingMaterial && !updatedRows.has(q.row)).length : 0;
+  // 写过的文件：全部覆盖多确认一次可以再写（ES36），追加照旧只写一次
+  const repeatable = replace && !!preview?.duplicateOf;
+  const blocked = preview ? blockedReason(preview, { workCount, confirmed, repeatConfirmed, pending: pending.length > 0 }) : null;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -117,8 +126,14 @@ export function MaterialImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/material-imports',
-        body: { ...body(preview.overwriteOld, preview.codeChoice), clientKey, confirmReplace: confirmed, submitQuotes: preview.quotes.length > 0 && submitQuotes },
-        summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行${preview.quotes.length ? ` · 报价 ${preview.quotes.length} 条` : ''}`,
+        body: {
+          ...body(preview.overwriteOld, preview.codeChoice),
+          clientKey,
+          confirmReplace: confirmed,
+          submitQuotes: preview.quotes.length > 0 && submitQuotes,
+          repeatOf: repeatable && repeatConfirmed ? preview.duplicateOf!.id : null,
+        },
+        summary: `物料${preview.mode === 'replace' ? `（全部覆盖${repeatable ? '，同一个文件再写一次' : ''}）` : ''} · ${file.fileName} · ${preview.rowCount} 行${preview.quotes.length ? ` · 报价 ${preview.quotes.length} 条` : ''}`,
         staffName: session.staff.displayName,
       });
       await invalidate();
@@ -148,7 +163,7 @@ export function MaterialImportPage() {
             SKU 物料信息导入
           </span>
         }
-        subtitle="一张表导入物品资料和供应商报价：先选方式再预览；有问题的行会提醒，可以只导入没问题的，或取消导入。同一个文件同一种方式只能写入一次"
+        subtitle="一张表导入物品资料和供应商报价：先选方式再预览；有问题的行会提醒，可以只导入没问题的，或取消导入。同一个文件追加只写一次，全部覆盖多确认一次可以再写"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="material-import">
@@ -208,13 +223,13 @@ export function MaterialImportPage() {
             {preview && !preview.needsCodeChoice && (
               <ImportProblems
                 title={`有 ${preview.failed.length} 行有问题，不会导入`}
-                items={preview.failed.map((f) => ({ key: `${f.row}`, label: f.code, where: `第 ${f.row} 行`, reasons: f.message.split('；') }))}
+                items={preview.failed.map((f) => ({ key: `${f.row}`, label: issueLabel(f), where: `第 ${f.row} 行`, reasons: f.message.split('；') }))}
                 testId="material-import-problems"
               >
                 {workCount > 0 ? `可以「只导入没问题的 ${workRows} 行」，有问题的这几行物品和报价都不写；也可以「取消导入」，改好表再导。` : '没问题的行里没有要写的：请「取消导入」，改好表再导。'}
               </ImportProblems>
             )}
-            {preview && preview.quotes.length > 0 && !preview.duplicateOf && (
+            {preview && preview.quotes.length > 0 && (!preview.duplicateOf || repeatable) && (
               <ConfirmCheck checked={submitQuotes} onChange={setSubmitQuotes}>
                 <span data-testid="material-import-submit-quotes">{preview.quotes.length} 条报价一并提交审核（不勾建成草稿，到「供应商报价」里再提交；审核上架以后商城里才看得到）</span>
               </ConfirmCheck>
@@ -232,7 +247,7 @@ export function MaterialImportPage() {
               </Button>
               <Button
                 variant="primary"
-                disabled={!preview || preview.needsCodeChoice || workCount === 0 || !!preview.duplicateOf || pending.length > 0 || (replace && !confirmed)}
+                disabled={!preview || blocked !== null}
                 loading={busy === 'apply'}
                 icon={<CircleCheck className="size-4" />}
                 onClick={apply}
@@ -246,7 +261,20 @@ export function MaterialImportPage() {
                 </Button>
               )}
             </div>
-            {replace && preview && workCount > 0 && !preview.duplicateOf && (
+            {blocked && !busy && (
+              <p className="text-[12.5px] font-semibold text-ink-2" data-testid="material-import-blocked">
+                现在还不能写入：{blocked}
+              </p>
+            )}
+            {repeatable && workCount > 0 && (
+              <ConfirmCheck tone="clay" checked={repeatConfirmed} onChange={setRepeatConfirmed}>
+                <span data-testid="material-import-confirm-repeat">
+                  这个文件在 {formatDateTime(preview!.duplicateOf!.createdAt)} 由 {preview!.duplicateOf!.createdByName} 全部覆盖导入过
+                  {preview!.duplicateOf!.repeatNo > 0 && `（已经重写过 ${preview!.duplicateOf!.repeatNo} 次）`}：我确认再按这份表覆盖一次
+                </span>
+              </ConfirmCheck>
+            )}
+            {replace && preview && workCount > 0 && (!preview.duplicateOf || repeatable) && (
               <ConfirmCheck tone="clay" checked={confirmed} onChange={setConfirmed}>
                 <span data-testid="material-import-confirm-replace">
                   我确认全部覆盖：表里没有的 {preview.deactivate.length} 样物料会停用
@@ -282,7 +310,7 @@ export function MaterialImportPage() {
               )}
               {preview.duplicateOf && (
                 <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(preview.duplicateOf.createdAt)} 由 ${preview.duplicateOf.createdByName} 这样导入过`}>
-                  同一个文件同一种方式只能写入一次。
+                  {replace ? '全部覆盖可以再写一次：在写入按钮下面多勾一次确认。' : '同一个文件追加只写一次；要再导，改好表另存一份，或选「全部覆盖」。'}
                 </Notice>
               )}
               {preview.failed.length > 0 && <IssueList title="有问题的行（物品和报价都不写，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
@@ -435,7 +463,7 @@ function IssueList({ title, tone, items, testId }: { title: string; tone: 'clay'
         {items.map((i) => (
           <li key={`${i.row}-${i.message}`} className="px-4 py-2">
             <span className="num font-bold">第 {i.row} 行</span>
-            {i.code && <span className="num ml-2 text-ink-3">{i.code}</span>}
+            {i.code ? <span className="num ml-2 text-ink-3">{i.code}</span> : i.name && <span className="ml-2 font-semibold">{i.name}</span>}
             <span className="ml-2">{i.message}</span>
           </li>
         ))}
@@ -507,7 +535,23 @@ function resultTitle(r: MaterialImportResult) {
   const quotes = r.quoteCount > 0 ? `，报价 ${r.quoteCount} 条` : '';
   if (r.mode !== 'replace') return (r.updatedCount > 0 ? `建了 ${r.createdCount} 样，覆盖原编号的 ${r.updatedCount} 样` : `建了 ${r.createdCount} 样`) + quotes;
   const renamed = r.renamedCount > 0 ? `（其中改编码 ${r.renamedCount}）` : '';
-  return `全部覆盖：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样${quotes}`;
+  const again = r.repeatNo > 0 ? `（同一个文件第 ${r.repeatNo + 1} 次写）` : '';
+  return `全部覆盖${again}：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样${quotes}`;
+}
+
+/** 有问题的行认哪一样：有编码写编码，编码空着（新编号还没定）的写表里的名称 */
+const issueLabel = (f: MaterialImportIssue) => f.code || f.name || '（编码、名称都空着）';
+
+/** 写入按钮为什么点不了（店主 2026-12-11 截图：按钮灰着、原因在页面下面看不到）：写在按钮下面 */
+function blockedReason(p: MaterialImportPreview, s: { workCount: number; confirmed: boolean; repeatConfirmed: boolean; pending: boolean }): string | null {
+  if (s.pending) return '上一次导入结果待确认，请先在页面上方查回、重新提交或作废';
+  if (p.needsCodeChoice) return '表里有几列像编码，先在下面选哪一列当 SKU 编码';
+  if (s.workCount === 0) return '没有要写的行（都已存在或都有问题），请看下面的明细；也可以「取消导入」';
+  const dup = p.duplicateOf;
+  if (dup && p.mode !== 'replace') return `这个文件在 ${formatDateTime(dup.createdAt)} 由 ${dup.createdByName} 追加导入过，同一个文件追加只写一次（改好表另存一份可以再导，或选「全部覆盖」）`;
+  if (dup && !s.repeatConfirmed) return `这个文件在 ${formatDateTime(dup.createdAt)} 由 ${dup.createdByName} 全部覆盖导入过：要再写一次，勾下面「再按这份表覆盖一次」`;
+  if (p.mode === 'replace' && !s.confirmed) return '全部覆盖会停用表里没有的物料：先勾下面的确认';
+  return null;
 }
 
 /** 写入按钮：有问题的行不写时写「只导入没问题的 N 行」（店主 2026-12-11），括号里是建、改几样与几条报价 */
