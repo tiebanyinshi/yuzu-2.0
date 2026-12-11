@@ -32,7 +32,7 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { TeamCard } from './TeamCard';
+import { DealTag, TeamSelfDue, TeamCard } from './TeamCard';
 import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
@@ -209,6 +209,10 @@ export function CashierDeskBill({
 }) {
   const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
   const mateStream = useMateStream(v, open, mates, stream, pickLine);
+  // 团队套餐按成交价收（店主 2026-12-11 TD7）：这张牌在结账核对里的套餐（套餐内抵了哪几行、1 份成交价、保底差额）
+  const dv = v ? p?.visits.find((x) => x.visitId === v.id) : undefined;
+  const dealOf = (lineId: number) => dv?.lines.find((x) => x.id === lineId)?.dealCovered ?? 0;
+  const dealTicket = dv?.deal?.covered.some((c) => c.ref === 'ticket' || c.ref.startsWith('pass:')) ?? false;
   if (cover) return cover;
   return (
     <section className="flex min-h-0 min-w-0 flex-1 basis-[420px] flex-col rounded-[14px] border border-line bg-card" data-testid="bill-main">
@@ -588,6 +592,7 @@ export function CashierDeskBill({
                   <span className="block truncate text-[14px] font-semibold">
                     门票 · {pickedTicketName(v.ticket)}
                     {ticketPassSuffix(v.ticket)}
+                    {open && dealTicket && <DealTag testId="bill-ticket-deal" />}
                     {v.ticket.discount && (
                       // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
                       <span
@@ -669,6 +674,7 @@ export function CashierDeskBill({
                             {net === 0 ? '赠送' : l.discount.rate !== null ? rateLabel(l.discount.rate) : '改价'}
                           </span>
                         )}
+                        {!voided && open && dealOf(l.id) > 0 && <DealTag partial={dealOf(l.id) < l.amount} testId={`line-${l.id}-deal`} />}
                       </span>
                       <span className="block truncate text-[12px] text-ink-3">
                         {BILL_SOURCE_LABELS[l.source]} · {formatYuan(l.unitPrice)} · {l.postedByName} {formatTime(l.postedAt)}
@@ -709,6 +715,28 @@ export function CashierDeskBill({
                 </div>
               );
             })}
+            {open && dv?.deal && (
+              // 团队套餐 1 份（主手牌另有保底差额）：结账时才挂上，这里先照结账核对列出来，套餐内的那几行折成 0
+              <div className="border-b border-line bg-lake/5 px-5 py-2.5" data-testid="bill-deal">
+                <div className="flex items-center gap-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-semibold">团队套餐（1 份，成交价含服务费）</span>
+                    <span className="block truncate text-[12px] text-ink-3">套餐内抵掉 {formatYuan(dv.deal.coveredTotal)} · 结账时挂上，由主手牌最后一起结</span>
+                  </span>
+                  <span className="flex w-[104px] shrink-0 flex-col items-end">
+                    <Money cents={dv.deal.price} className="text-[14px] font-semibold" />
+                  </span>
+                </div>
+                {dv.deal.shortfall > 0 && (
+                  <div className="mt-1.5 flex items-center gap-3" data-testid="bill-deal-shortfall">
+                    <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">团队套餐保底差额</span>
+                    <span className="flex w-[104px] shrink-0 flex-col items-end">
+                      <Money cents={dv.deal.shortfall} className="text-[14px] font-semibold" />
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
             {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
             {mateStream.after}
             {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
@@ -825,6 +853,8 @@ export function CashierDeskBill({
               </div>
             )}
           </div>
+          {/* 团员的账单最下面大字写本人应付（店主 2026-12-11）：转给主手牌的另列；主手牌、不是团队的不画 */}
+          {open && <TeamSelfDue visitId={v.id} stamp={`${v.bill.amountCents}:${v.bill.lineCount}:${v.ticket?.amount ?? 0}`} />}
           {/* 几张手牌一起结时每张的小计在区块头上，这一行不再重复（收银台抢救，店主 2026-12-05） */}
           {mates.length <= 1 && (
             <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">

@@ -42,14 +42,15 @@ function teamSplitText(s: TeamSplit): string {
     const noTicket = s.noTicketTags?.length ? `；手牌 ${s.noTicketTags.join('、')} 还没选票种，门票不在全团应收里（最后一起结账时补）` : '';
     const e = s.estimate;
     const est = e
-      ? `定金估 ${formatYuan(e.amount)}（全团此刻应收 ${formatYuan(e.teamDue)}${e.perPerson ? `，套餐 ${formatYuan(e.perPerson)} × ${e.headcount} 人` : ''}）`
+      ? `定金估 ${formatYuan(e.amount)}（全团此刻应收 ${formatYuan(e.teamDue)}${e.perPerson ? `，${s.dealPrice != null ? '成交价' : '套餐'} ${formatYuan(e.perPerson)} × ${e.headcount} 人` : ''}）`
       : `全团此刻应收 ${formatYuan(s.teamDue ?? 0)}`;
     const need = s.needPrepay > 0 ? `，至少再收定金 ${formatYuan(s.needPrepay)}（可以多收、不能少收）` : '';
     return `${head}。负责人（主手牌）先走：${est}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${need}${noTicket}；人走了不能回来、门票停在此刻，多退少补等最后一起结账${overText(s)}`;
   }
   const prepaid = s.prepaid > 0 ? `（已预付 ${formatYuan(s.prepaid)}）` : '';
   const need = s.needPrepay > 0 ? `，现在收 ${formatYuan(s.needPrepay)}` : '';
-  return `${head}。手牌 ${s.tagCode}：转给主手牌 ${s.masterTagCode ?? ''} ${formatYuan(s.masterAmount)}，自己付 ${formatYuan(s.selfAmount)}${prepaid}${need}${overText(s)}`;
+  const deal = s.dealPrice != null ? `（含团队套餐 1 份 ${formatYuan(s.dealPrice)}）` : '';
+  return `${head}。手牌 ${s.tagCode}：本人应付 ${formatYuan(s.selfAmount)}，转给主手牌 ${s.masterTagCode ?? ''} ${formatYuan(s.masterAmount)}${deal}${prepaid}${need}${overText(s)}`;
 }
 
 /** CX20 / CX21：团员离场那一项的字 */
@@ -184,12 +185,12 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
       if (r === 'leave') return finish(x, s, s.needPrepay === 0);
       return;
     }
-    // 团里有人先离场了：不给「本人全部自己结清」
-    const together = s.members.some((m) => m.left);
+    // 团里有人先离场了：不给「本人全部自己结清」；选了套餐按成交价收的也不给（TD8，套餐由主手牌最后一起结）
+    const together = s.members.some((m) => m.left) || s.dealPrice != null;
     if (solo) {
       const r = await o.askFor({
         title: TITLE,
-        prompt: together ? `${teamSplitText(s)}。团里已有人先离场，要走先办离场，或团队一起结账` : teamSplitText(s),
+        prompt: together ? `${teamSplitText(s)}。${s.dealPrice != null ? '这个团选了套餐，套餐由主手牌最后一起结' : '团里已有人先离场'}，要走先办离场，或团队一起结账` : teamSplitText(s),
         options: [
           { label: '本人先离场', sub: s.needPrepay > 0 ? `自己付 ${formatYuan(s.needPrepay)}，挂主的记在团里` : '挂主的记在团里，最后一起结账', value: 'leave' },
           ...(together ? [] : [{ label: '本人全部自己结清', sub: '照单独结账：这张手牌的账自己付', value: 'solo' }]),
@@ -274,8 +275,8 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
     if (s === undefined) return;
     if (!s || s.master || s.leftAt || !s.members.some((m) => !m.left && m.visitId !== x.id)) return c.pay();
     if (s.blockers.length) return toast({ tone: 'error', title: '现在不能离场', body: s.blockers[0] });
-    // 团里有人先离场了：只能整团一起结，不给「本人全部自己结清」（同 start，Codex 安全审查 0fc9eca）
-    const solo = !s.members.some((m) => m.left);
+    // 团里有人先离场了：只能整团一起结，不给「本人全部自己结清」（同 start，Codex 安全审查 0fc9eca）；选了套餐的也不给（TD8）
+    const solo = !s.members.some((m) => m.left) && s.dealPrice == null;
     const r = await o.askFor({
       title: '结账（团员离场）',
       prompt: `${teamSplitText(s)}。回车「${leaveLabel(s)}」：挂主的记在团里，由主手牌最后一起结；门票停在此刻，手牌收回、可以再发给别的客人`,

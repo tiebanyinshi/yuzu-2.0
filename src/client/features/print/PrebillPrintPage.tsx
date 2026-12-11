@@ -37,6 +37,8 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
   // 单项打折、会自动带上的优惠、折后的服务费与自动抹零（门店需求 1205-18）：与收银台没另选券、次卡时的应收同一个算法
   const pay = previewPayable(d);
   const noTicket = d.visits.some((v) => v.needsTicket);
+  // 团队套餐按成交价收（店主 2026-12-11 TD7）：套餐内抵掉的单列，不算进「单项打折」
+  const dealCovered = d.visits.reduce((s, v) => s + (v.deal?.coveredTotal ?? 0), 0);
   return (
     <div data-testid="print-prebill">
       <SlipHeader title="预结单" />
@@ -52,7 +54,7 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
           <p>入场 {stamp(v.checkedInAt, tz)}</p>
           <div className="mt-1 space-y-0.5">
             {v.lines.map((l) => (
-              <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
+              <Row key={l.id} left={`${l.name} × ${l.quantity}${l.dealCovered ? (l.dealCovered < l.amount ? '（部分套餐内）' : '（套餐内）') : ''}`} right={yuan(l.amount)} />
             ))}
             {v.ticket ? (
               <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）${ticketPassSuffix(v.ticket)}`} right={yuan(v.ticket.amount)} />
@@ -62,13 +64,16 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
             {ticketExtraLines(v.ticket).map((e) => (
               <Row key={e.kind} left={e.name} right={yuan(e.amount)} />
             ))}
+            {v.deal && <Row left="团队套餐（1 份，含服务费）" right={yuan(v.deal.price)} />}
+            {v.deal && v.deal.shortfall > 0 && <Row left="团队套餐保底差额" right={yuan(v.deal.shortfall)} />}
           </div>
           <Row left="小计" right={yuan(v.amount)} strong />
         </section>
       ))}
       <Rule double />
       <Row left="消费合计" right={yuan(d.totalAmount)} big />
-      {pay.lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(pay.lineDiscount)}`} />}
+      {dealCovered > 0 && <Row left="团队套餐内抵扣" right={`−${yuan(dealCovered)}`} />}
+      {pay.lineDiscount - dealCovered > 0 && <Row left="单项打折" right={`−${yuan(pay.lineDiscount - dealCovered)}`} />}
       {pay.groupBuy > 0 && <Row left="团购券" right={`−${yuan(pay.groupBuy)}`} />}
       {pay.adjustment > 0 && <Row left="整单调整" right={`−${yuan(pay.adjustment)}`} />}
       {pay.memberDiscount > 0 && <Row left="会员折扣" right={`−${yuan(pay.memberDiscount)}`} />}

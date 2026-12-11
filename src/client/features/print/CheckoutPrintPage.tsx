@@ -76,6 +76,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
                   left={
                     <>
                       {l.name}
+                      {l.lineDiscount?.rule === 'group_package' && (l.lineDiscount.finalAmount === 0 ? '（套餐内）' : '（部分套餐内）')}
                       {l.perks.length > 0 && (
                         <span className="ml-1 font-bold" data-testid="print-line-perk">
                           [{l.perks.map((k) => PERK_MARKS[k]).join('')}]
