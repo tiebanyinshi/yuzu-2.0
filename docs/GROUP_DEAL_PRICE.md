@@ -83,7 +83,7 @@
 
 ## 6. 测试
 
-- `tests/group-deal-price-1211-unit.test.ts`：折扣写法、预计总价、确认单写什么。
-- `tests/group-deal-price-1211.test.ts`：套餐优惠价核对、预订照套餐抄与改价、权限、保底、调人数、导入、团队卡片。
+- `tests/group-deal-price-unit.test.ts`：折扣写法、预计总价、确认单写什么。
+- `tests/group-deal-price.test.ts`：套餐优惠价核对、预订照套餐抄与改价、权限、保底、调人数、导入、团队卡片。
 - `tests/group-ops-client.test.ts`：「结果待确认」本机记录认新字段。
-- `e2e/group-deal-price-1211.spec.ts`：套餐填优惠价 → 预订改成交价、填保底与附加优惠、看预计总价 → 确认单图片与「保存图片」。
+- `e2e/group-deal-price.spec.ts`：套餐填优惠价 → 预订改成交价、填保底与附加优惠、看预计总价 → 确认单图片与「保存图片」。
