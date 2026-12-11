@@ -35,6 +35,7 @@ import {
   batchCode,
   type SpaceBatchPlan,
   type SpaceBatchResult,
+  type SpaceBulkCapacityResult,
   SPACE_IMPORT_COLUMN_ALIASES,
   SPACE_IMPORT_COLUMNS,
   SPACE_IMPORT_KINDS,
@@ -680,34 +681,48 @@ async function retireAlias(deps: Deps, spaceId: number, aliasId: number, ctx: Op
   });
 }
 
+/** 选中的空间与页面上读到的版本号（批量设区域、批量设人数） */
+const bulkSpaces = z
+  .array(z.object({ id: z.number().int().positive(), version: versionField }), '请选择空间')
+  .min(1, '请选择空间')
+  .max(500, '一次最多 500 个空间');
 const BulkZoneInput = z.object({
-  /** 选中的空间与页面上读到的版本号 */
-  spaces: z
-    .array(z.object({ id: z.number().int().positive(), version: versionField }), '请选择空间')
-    .min(1, '请选择空间')
-    .max(500, '一次最多 500 个空间'),
+  spaces: bulkSpaces,
   zoneId: z.number('区域不正确').int().positive('区域不正确').nullable(),
 });
+
+/** 批量改的那几个空间：台账咨询锁之后按 id 升序锁住，版本号对不上（页面上看到的已经过时）整批拒绝 */
+async function lockBulk(tx: Tx, spaces: { id: number; version: number }[]) {
+  const expected = new Map(spaces.map((s) => [s.id, s.version]));
+  const ids = [...expected.keys()].sort((x, y) => x - y);
+  const rows = await tx<{ id: number; code: string; floorId: number; capacity: number | null; version: number }[]>`
+    SELECT id, code, floor_id, capacity, version FROM spaces WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
+  if (rows.length !== ids.length) throw notFound('有空间不存在，请刷新后重试');
+  const changed = rows.filter((r) => r.version !== expected.get(r.id));
+  if (changed.length)
+    throw stale(
+      'SPACE_STALE',
+      `空间 ${changed
+        .map((r) => r.code)
+        .slice(0, 5)
+        .join('、')} `,
+    );
+  return { ids, rows };
+}
+
+/** 审计里列几个编码（多了写省略号） */
+const someCodes = (rows: { code: string }[]) =>
+  `${rows
+    .map((r) => r.code)
+    .slice(0, 6)
+    .join('、')}${rows.length > 6 ? '…' : ''}`;
 
 /** 批量设区域（空间清单没有「区域」列时导入后一次设好）：空间都要在区域那一层 */
 async function bulkSetZone(deps: Deps, raw: unknown, ctx: OpContext) {
   const b = parse(BulkZoneInput, raw);
-  const expected = new Map(b.spaces.map((s) => [s.id, s.version]));
-  const ids = [...expected.keys()].sort((x, y) => x - y);
   await deps.sql.begin(async (tx) => {
     await lockLedger(tx);
-    const rows = await tx<{ id: number; code: string; floorId: number; version: number }[]>`
-      SELECT id, code, floor_id, version FROM spaces WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
-    if (rows.length !== ids.length) throw notFound('有空间不存在，请刷新后重试');
-    const changed = rows.filter((r) => r.version !== expected.get(r.id));
-    if (changed.length)
-      throw stale(
-        'SPACE_STALE',
-        `空间 ${changed
-          .map((r) => r.code)
-          .slice(0, 5)
-          .join('、')} `,
-      );
+    const { ids, rows } = await lockBulk(tx, b.spaces);
     let zoneName = '（不分区域）';
     if (b.zoneId !== null) {
       const [zone] = await tx<{ floorId: number; name: string; active: boolean }[]>`SELECT floor_id, name, active FROM zones WHERE id = ${b.zoneId} AND store_id = ${currentStoreId()} FOR SHARE`;
@@ -729,15 +744,43 @@ async function bulkSetZone(deps: Deps, raw: unknown, ctx: OpContext) {
       staffId: ctx.actor.id,
       action: 'space_saved',
       targetType: 'space',
+      detail: { summary: `${rows.length} 个空间设为区域${zoneName}（${someCodes(rows)}）`, codes: rows.map((r) => r.code) },
+      ip: ctx.ip,
+    });
+  });
+}
+
+const BulkCapacityInput = z.object({
+  spaces: bulkSpaces,
+  /** 几人间（核定人数）；null = 清掉（卡片写「未设人数」） */
+  capacity: z.number('人数不正确').int('人数要是整数').min(1, '人数至少 1 人').max(MAX_CAPACITY, `人数最多 ${MAX_CAPACITY} 人`).nullable(),
+});
+
+/**
+ * 批量设几人间（店主 2026-12-11「卡片这里人数为什么设置不成功」，docs/CRM_ROOM_FLOW.md 第 31 节）：房态房型里勾几间一次填好容量，
+ * 房卡标题行照它写「N 人间」。与批量设区域同一个锁序（台账咨询锁 → 空间 id 升序），已经是这个人数的不改、不升版本
+ */
+async function bulkSetCapacity(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
+  const b = parse(BulkCapacityInput, raw);
+  return deps.sql.begin(async (tx) => {
+    await lockLedger(tx);
+    const { rows } = await lockBulk(tx, b.spaces);
+    const todo = rows.filter((r) => r.capacity !== b.capacity);
+    if (todo.length === 0) return 0;
+    await tx`UPDATE spaces SET capacity = ${b.capacity}, version = version + 1, updated_at = now() WHERE id IN ${tx(todo.map((r) => r.id))}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'space_saved',
+      targetType: 'space',
       detail: {
-        summary: `${rows.length} 个空间设为区域${zoneName}（${rows
-          .map((r) => r.code)
-          .slice(0, 6)
-          .join('、')}${rows.length > 6 ? '…' : ''}）`,
-        codes: rows.map((r) => r.code),
+        summary: `${todo.length} 个空间${b.capacity === null ? '清掉几人间' : `设为 ${b.capacity} 人间`}（${someCodes(todo)}）`,
+        codes: todo.map((r) => r.code),
+        capacity: b.capacity,
+        before: Object.fromEntries(todo.map((r) => [r.code, r.capacity])),
       },
       ip: ctx.ip,
     });
+    return todo.length;
   });
 }
 
@@ -1236,6 +1279,10 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/spaces/bulk-zone', { preHandler: admin }, async (req) => {
     await bulkSetZone(deps, req.body, ctxOf(req));
     return spaceLedger(sql);
+  });
+  app.post('/api/admin/spaces/bulk-capacity', { preHandler: admin }, async (req): Promise<SpaceBulkCapacityResult> => {
+    const changed = await bulkSetCapacity(deps, req.body, ctxOf(req));
+    return { changed, ledger: await spaceLedger(sql) };
   });
   app.post('/api/admin/spaces/floors', { preHandler: admin }, async (req) => {
     await createFloor(deps, req.body, ctxOf(req));
