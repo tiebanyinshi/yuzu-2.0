@@ -5,10 +5,11 @@
  * 8.3.23 第二批（docs/FRONTLINE_ROOMS.md 第 2.10 节）：预订一行带「去预约看板」，房间历史看全部、带日期，到房核对异常点房号选中那间，
  * 「结果待确认」的「去处理」那一笔（ResumeBox）；房间卡片那一片（RoomGrid）也从 RoomDeskPage 挪到这里。
  */
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
 import type { BoardTechnician } from '@shared/clockroom';
+import type { ImageRef } from '@shared/requests';
 import { ROOM_STATUS_LABELS, asksOvernight, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomGuestView, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
@@ -16,6 +17,7 @@ import { Money } from '../../components/Money';
 import { Badge, Kbd, Notice } from '../../components/ui';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { NightPick } from './NightPick';
+import { NightSlipLine } from './NightSlip';
 import { GUEST_LABEL } from './roomDeskGuest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
@@ -48,10 +50,13 @@ export function OrderBox({
   note,
   visitId,
   guest,
+  nightSlip,
   children,
 }: {
   /** act：这一行点一下就改；night：「过夜」一行的两个按钮（店主 2026-12-10）；head：客人信息，放在最上面那一块 */
   rows: OrderRow[];
+  /** 选了过夜时接在「过夜」一行下面的留夜确认单（店主 2026-12-11，选填） */
+  nightSlip?: ReactNode;
   need: string | null;
   /** 现在在哪一步（CRM 房态 P01 需求 7：Esc 退回到的那一步也高亮，填过的照样显示） */
   at?: string | null;
@@ -82,32 +87,34 @@ export function OrderBox({
         {rows
           .filter((r) => !r.head)
           .map((r) => (
-            <li
-              key={r.k}
-              className={cn('flex gap-3 rounded-md px-2 py-1', (!r.ok && need === r.k) || at === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')}
-              data-testid={`room-order-${r.k}`}
-              aria-current={at === r.k ? 'step' : undefined}
-            >
-              <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
-              {r.night ? (
-                <span className="-my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2">
-                  <NightPick value={r.night.on} onChange={r.night.set} label="这一单过夜" small testId="room-order-night" />
-                  <span className="shrink-0 text-[12px] text-ink-3">F5</span>
-                </span>
-              ) : r.act ? (
-                <button
-                  type="button"
-                  onClick={r.act}
-                  className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
-                  data-testid={`room-order-${r.k}-toggle`}
-                >
-                  <span className="min-w-0 truncate">{r.v}</span>
-                  <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
-                </button>
-              ) : (
-                <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
-              )}
-            </li>
+            <Fragment key={r.k}>
+              <li
+                className={cn('flex gap-3 rounded-md px-2 py-1', (!r.ok && need === r.k) || at === r.k ? 'bg-yuzu-soft/50 font-semibold' : '')}
+                data-testid={`room-order-${r.k}`}
+                aria-current={at === r.k ? 'step' : undefined}
+              >
+                <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
+                {r.night ? (
+                  <span className="-my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <NightPick value={r.night.on} onChange={r.night.set} label="这一单过夜" small testId="room-order-night" />
+                    <span className="shrink-0 text-[12px] text-ink-3">F5</span>
+                  </span>
+                ) : r.act ? (
+                  <button
+                    type="button"
+                    onClick={r.act}
+                    className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
+                    data-testid={`room-order-${r.k}-toggle`}
+                  >
+                    <span className="min-w-0 truncate">{r.v}</span>
+                    <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
+                  </button>
+                ) : (
+                  <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
+                )}
+              </li>
+              {r.night?.on && nightSlip && <li className="pr-2 pb-1 pl-15">{nightSlip}</li>}
+            </Fragment>
           ))}
       </ul>
       {note && <p className="mt-2 text-[12px] text-ink-3">{note}</p>}
@@ -142,6 +149,7 @@ export function RoomDetailBox({
   canBook,
   onOvernight,
   overnightBusy = false,
+  onNightSlip,
   orderActs,
   children,
 }: {
@@ -151,6 +159,8 @@ export function RoomDetailBox({
   /** 第二份文档需求 8：在详情里直接切换这位客人过夜 / 不过夜（登记了的、技师房的客人；没有权限的不给） */
   onOvernight?: (g: RoomGuestView) => void;
   overnightBusy?: boolean;
+  /** 店主 2026-12-11：过夜的客人补传留夜确认单（传好的那张挂到这位客人的登记单上）；没有权限的不给，只看 */
+  onNightSlip?: (g: RoomGuestView, photo: ImageRef) => Promise<void>;
   /**
    * 第二份文档需求 6（店主 2026-12-09）：每一单（还没做完的钟）下面直接有「换房、换技师、换项目」，不用先记 F7、F4、回车菜单；
    * 走的还是原来那三个动作（换房查重房与预约、换技师有时限、换项目重算价格与时长，都留操作记录）。没有派钟权限的不给
@@ -225,6 +235,9 @@ export function RoomDetailBox({
               )}
             </span>
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
+            {g.overnight && g.registrationId !== null && (
+              <NightSlipLine photos={g.overnightPhotos} onAdd={onNightSlip ? (photo) => onNightSlip(g, photo) : undefined} testId={`room-detail-slip-${g.tagCode}`} />
+            )}
           </li>
         ))}
         {awaitingOf(room).map((g) => (

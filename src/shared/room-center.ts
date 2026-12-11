@@ -224,8 +224,8 @@ export interface RoomGuestView {
   note: string;
   /** 客人过夜（重做第五批，PC25：按摩房、足浴房、SPA 房开单 / 续钟时选的） */
   overnight: boolean;
-  /** 过夜的留宿确认单照片（福田店 FT-03，选填、可以开房以后补传）；没有为空数组 */
-  overnightPhotos: { id: number; url: string; thumbUrl: string | null }[];
+  /** 过夜的留夜确认单照片（福田店 FT-03，选填、开单时拍或开房以后补传）；没有为空数组 */
+  overnightPhotos: RoomOvernightPhoto[];
   /** 登记的时刻（没有登记单的是钟单建的时刻） */
   since: string;
   /** 登记单的种类：普通、括单（技师自己约的客人）；钟房直接派进来的是普通 */
@@ -596,6 +596,23 @@ export const isLobbyBusinessType = (businessType: string): boolean => /大厅|�
 
 /** 登记时问「客人是否过夜」的房间（重做第五批，PC25）：技师服务的房间里按摩、足浴、SPA 这几类（休息大厅不问） */
 export const asksOvernight = (kind: RoomSource, businessType: string): boolean => kind === 'service' && !isLobbyBusinessType(businessType);
+
+/**
+ * 过夜客人的「留夜确认单」照片（福田店 FT-03 起叫留宿确认单，店主 2026-12-11 照门店的叫法改成留夜确认单）：
+ * 选填、不挡开单；开单时就能拍，也能开房以后在房间详情里补传。挂在登记单上，挂上的不删
+ */
+export const NIGHT_SLIP = '留夜确认单';
+/** 一位客人最多几张 */
+export const NIGHT_SLIP_MAX = 6;
+/** 开房以后多久以内能补传（小时；退了房也算） */
+export const NIGHT_SLIP_HOURS = 72;
+
+/** 一张留夜确认单照片（看板上每位客人的 overnightPhotos） */
+export interface RoomOvernightPhoto {
+  id: number;
+  url: string;
+  thumbUrl: string | null;
+}
 
 /** 房态中心搜索（重做第五批，PC26）：房号、房间名、客人手牌号、客人姓名，不分大小写、包含就算 */
 export function matchesRoomSearch(r: Pick<RoomCard, 'code' | 'name' | 'guests' | 'guestText' | 'hotel'>, q: string): boolean {

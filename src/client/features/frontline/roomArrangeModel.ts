@@ -7,6 +7,7 @@
  */
 import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
+import type { ImageRef } from '@shared/requests';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestLookup } from '@shared/room-center';
 import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -30,9 +31,23 @@ export interface ArrangeRow {
   roomKey: string | null;
   /** 第二份文档需求 8：过夜，默认不过夜 */
   overnight: boolean;
+  /** 留夜确认单（店主 2026-12-11，选填）：过夜时拍的，已传成附件、还没挂；出单成功以后挂到这一位的登记单上 */
+  photos: ImageRef[];
 }
 
-export const blankRow = (id: string): ArrangeRow => ({ id, tag: '', guest: null, lookupError: null, itemId: null, tier: null, techId: null, techText: '', roomKey: null, overnight: false });
+export const blankRow = (id: string): ArrangeRow => ({
+  id,
+  tag: '',
+  guest: null,
+  lookupError: null,
+  itemId: null,
+  tier: null,
+  techId: null,
+  techText: '',
+  roomKey: null,
+  overnight: false,
+  photos: [],
+});
 
 /** 核对通过以后的一行：提交给服务端的就是这些 */
 export interface PlannedRow {

@@ -42,6 +42,7 @@ import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomOrderHistory } from '../src/shared/room-orders';
 import type { RoomBoard, RoomRules, RoomsAdmin, StayDetail } from '../src/shared/rooms';
 import type { SpaceLedger } from '../src/shared/spaces';
+import { solidPng } from '../src/server/modules/legacy/samples';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -1497,6 +1498,66 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       expect(from.guests.map((g) => g.tagCode)).toEqual([a]);
       expect(to.guests.map((g) => g.tagCode)).toEqual([b]);
       expect(to.guests[0]!.sessions.map((x) => [x.id, x.techNo])).toEqual([[sb.id, TECH2.techNo]]);
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
+    }
+  });
+
+  test('留夜确认单（店主 2026-12-11）：这一单选了过夜拍照，派钟以后挂到这位客人；详情里补传；项目安排的一列选了过夜拍照，出单以后挂上', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、传照片，只在门店电脑尺寸跑一次');
+    const ids = await preparePair(page);
+    const [a, b] = [await checkin(page, 'E2E 留夜确认单 甲'), await checkin(page, 'E2E 留夜确认单 乙')];
+    const photo = (n: number) => ({ name: `留夜确认单${n}.png`, mimeType: 'image/png', buffer: solidPng(40 * n, 90, 160) });
+    const photosOf = async (spaceId: number, tag: string) => (await cardBySpace(page, spaceId)).guests.find((g) => g.tagCode === tag)?.overnightPhotos.length ?? -1;
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+      await typeEnter(page, PAIR[0]);
+      await typeEnter(page, a);
+      await typeEnter(page, '前端线房态');
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${PAIR[0]}`);
+      // 不过夜时没有留夜确认单；选了过夜才出来，选填
+      await expect(page.getByTestId('room-order-slip')).toHaveCount(0);
+      await page.getByTestId('room-order-night-yes').click();
+      await expect(page.getByTestId('room-order-slip')).toContainText('选填');
+      await page.getByTestId('room-order-slip-add-input').setInputFiles(photo(1));
+      await expect(page.getByTestId('room-order-slip').locator('img')).toHaveCount(1);
+      await expect(page.getByTestId('room-order-slip')).toContainText('已拍 1 张');
+      await page.getByTestId('room-input').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('留夜确认单 1 张');
+      await expect.poll(() => photosOf(ids[0]!, a)).toBe(1);
+      expect((await cardBySpace(page, ids[0]!)).guests.find((g) => g.tagCode === a)!.overnight).toBe(true);
+      // 详情里写已传几张，能补传（传好就挂上）
+      await expect(page.getByTestId(`room-detail-slip-${a}-state`)).toContainText('已传 1 张');
+      await page.getByTestId(`room-detail-slip-${a}-add-input`).setInputFiles(photo(2));
+      await expect(page.getByTestId(`room-detail-slip-${a}-state`)).toContainText('已传 2 张');
+      expect(await photosOf(ids[0]!, a)).toBe(2);
+
+      // 项目安排：第 1 位选了过夜才有留夜确认单，拍一张，出单以后挂到这一位的登记单上
+      await page.goto('/crm/room-arrange');
+      await expect(page.getByTestId('arrange-columns')).toBeVisible();
+      await page.getByTestId('arrange-tag-1').fill(b);
+      await page.getByTestId('arrange-tag-1').press('Enter');
+      await expect(page.getByTestId('arrange-guest-1')).toContainText('E2E 留夜确认单');
+      await page.getByTestId('arrange-item-1').click();
+      await page.getByTestId('arrange-item-search').fill(ITEM.name);
+      await page.getByTestId('arrange-item-search').press('Enter');
+      await page.getByTestId('arrange-room-1').click();
+      await page.getByTestId('arrange-room-search').fill(PAIR[1]);
+      await page.getByTestId('arrange-room-search').press('Enter');
+      await expect(page.getByTestId('arrange-slip-1')).toHaveCount(0);
+      await page.getByTestId('arrange-overnight-1-yes').click();
+      await page.getByTestId('arrange-slip-1-add-input').setInputFiles(photo(3));
+      await expect(page.getByTestId('arrange-slip-1').locator('img')).toHaveCount(1);
+      await page.getByTestId('arrange-submit').click();
+      await page.getByTestId('arrange-confirm').click();
+      await expect(page.getByTestId('arrange-done')).toContainText('1');
+      await expect.poll(() => photosOf(ids[1]!, b)).toBe(1);
+      await expect(page.getByTestId('arrange-slip-error')).toHaveCount(0);
     } finally {
       for (const id of ids) await clearRoom(page, id);
       await releaseGuest(page, a);

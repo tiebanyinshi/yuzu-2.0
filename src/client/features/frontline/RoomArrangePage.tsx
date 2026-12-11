@@ -6,13 +6,15 @@
  * 第二份文档 P03（店主 2026-12-09，第 15 节）：改成一列一位客人的看板（RoomArrangeColumn），选房、选项目用弹窗（roomArrangePickers），
  * 敲字或按分类都能选，用不了的房间置灰写原因；出单前核对不过的列描红并滚到眼前；Ctrl + Enter 出单、「复制」同项目同房间再加一位。
  * 店主 2026-12-10：技师默认轮排，没人空的不拦，先开房候排（钟房补排技师）；点钟在技师框里敲工号回车；过夜是「不过夜 / 过夜」两个按钮。
+ * 店主 2026-12-11：过夜的那一列可以拍「留夜确认单」（选填）：出单成功以后挂到那一位的登记单上，挂不上的在康美养生的房间详情里补传。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Plus } from 'lucide-react';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
-import { asksOvernight, ROOM_BATCH_MAX, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
+import { asksOvernight, NIGHT_SLIP, ROOM_BATCH_MAX, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
+import type { ImageRef } from '@shared/requests';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
@@ -24,6 +26,7 @@ import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ArrangeColumn } from './RoomArrangeColumn';
+import { bindNightSlips } from './NightSlip';
 import { blankRow, planArrange, roomPicks, type ArrangeRow, type PlannedRow, type RowProblem } from './roomArrangeModel';
 import { ItemPickerDialog, RoomPickerDialog } from './roomArrangePickers';
 import { OpErrorNotice } from './roomDeskConflicts';
@@ -52,8 +55,12 @@ export function RoomArrangePage() {
   const [done, setDone] = useState<string | null>(null);
   /** 正在给哪一位选房间 / 项目（弹窗） */
   const [picking, setPicking] = useState<{ id: string; what: 'room' | 'item' } | null>(null);
-  /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行 */
-  const sent = useRef<{ id: string; tag: string }[]>([]);
+  /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行；过夜拍了留夜确认单的，出单成功以后挂到那一位的登记单上 */
+  const sent = useRef<{ id: string; tag: string; visitId: number; spaceId: number | null; photos: ImageRef[] }[]>([]);
+  /** 留夜确认单还在上传的那几列（行的 id）：传完才出单 */
+  const [slipBusy, setSlipBusy] = useState<ReadonlySet<string>>(new Set());
+  /** 出单成功了、留夜确认单没挂上的（手牌与原因）：单照样出了，去房间详情里补传 */
+  const [slipErr, setSlipErr] = useState<string[]>([]);
   const allPending = useFrontdeskPending();
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: foundPosted });
   const tagCheck = board?.tagCheck ?? true;
@@ -98,6 +105,8 @@ export function RoomArrangePage() {
   });
   const review = () => {
     setDone(null);
+    const uploading = rows.flatMap((r, i) => (slipBusy.has(r.id) && r.overnight ? [{ row: i + 1, text: `${NIGHT_SLIP}还在上传，传完再出单（不拍也行：选填）` }] : []));
+    if (uploading.length) return setProblems(uploading);
     const { plan, problems: found } = planArrange(rows, env());
     setProblems(found);
     if (found.length === 0) setConfirm(plan);
@@ -106,7 +115,7 @@ export function RoomArrangePage() {
     // 候排的这次不挂账（补排技师时按技师定价挂）
     const total = plan.reduce((s, p) => s + (p.awaitTech ? 0 : p.unit), 0);
     const waiting = plan.filter((p) => p.awaitTech).length;
-    sent.current = plan.map((p) => ({ id: rows[p.row - 1]!.id, tag: p.tagCode }));
+    sent.current = plan.map((p) => ({ id: rows[p.row - 1]!.id, tag: p.tagCode, visitId: p.visitId, spaceId: p.room.spaceId, photos: p.overnight ? rows[p.row - 1]!.photos : [] }));
     const r = await op.submit((key) => ({
       url: BATCH_URL,
       body: {
@@ -130,14 +139,31 @@ export function RoomArrangePage() {
       visitIds: plan.map((p) => p.visitId),
     }));
     setConfirm(null);
-    if (r) finished(plan.length);
+    if (r) finished(plan.length, r === true ? null : r);
+  };
+  /** 出单成功以后挂留夜确认单（一位一位挂；挂不上的不影响已经出的单，列出来去房间详情里补传） */
+  const bindSlips = async (out: typeof sent.current, board: RoomCenterBoard | null) => {
+    const errs: string[] = [];
+    let last = board;
+    for (const o of out) {
+      if (!o.photos.length || o.spaceId === null) continue;
+      const got = await bindNightSlips(o.spaceId, o.visitId, o.photos, last);
+      if (got.board) {
+        last = got.board;
+        refresh(got.board);
+      }
+      if (got.error) errs.push(`手牌 ${o.tag}：${got.error}`);
+    }
+    setSlipErr(errs);
   };
   /** 出单成功只清这一批提交的行；「结果待确认」期间改了手牌（换了客人）的行、新加的行留着 */
-  const finished = (n: number | null) => {
-    refresh();
+  const finished = (n: number | null, board: RoomCenterBoard | null = null) => {
+    refresh(board);
     void clockQ.refetch();
     const out = sent.current;
     sent.current = [];
+    setSlipErr([]);
+    void bindSlips(out, board);
     setRows((list) => {
       const left = list.filter((r) => !out.some((o) => o.id === r.id && o.tag === r.tag.trim()));
       return left.length ? left : [nextRow(), nextRow()];
@@ -250,6 +276,16 @@ export function RoomArrangePage() {
             onTech={(techId) => patch(r.id, { techId, techText: '' })}
             onTechText={(techText) => patch(r.id, { techText })}
             onNight={(overnight) => patch(r.id, { overnight })}
+            onPhotos={(photos) => patch(r.id, { photos })}
+            onSlipBusy={(busy) =>
+              setSlipBusy((cur) => {
+                if (busy === cur.has(r.id)) return cur;
+                const next = new Set(cur);
+                if (busy) next.add(r.id);
+                else next.delete(r.id);
+                return next;
+              })
+            }
             onCopy={() =>
               setRows((list) =>
                 list.length >= ROOM_BATCH_MAX ? list : list.flatMap((x) => (x.id === r.id ? [x, { ...nextRow(), itemId: x.itemId, tier: x.tier, roomKey: x.roomKey, overnight: x.overnight }] : [x])),
@@ -291,6 +327,15 @@ export function RoomArrangePage() {
       <OpErrorNotice state={op.state} prefix="一单都没出 · " onRoom={() => navigate('/crm/room-center')} />
       <PendingPanel op={op} onResolved={() => finished(null)} />
       {done && <Notice tone="success" title={done} data-testid="arrange-done" />}
+      {slipErr.length > 0 && (
+        <Notice tone="error" title={`单已经出了，${slipErr.length} 位的${NIGHT_SLIP}没挂上：去康美养生选中那间房，在这位客人下面点「拍照补传」`} data-testid="arrange-slip-error">
+          <ul className="mt-1 space-y-0.5 text-[13px]">
+            {slipErr.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
 
       <Dialog
         open={confirm !== null}
