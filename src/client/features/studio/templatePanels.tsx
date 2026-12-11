@@ -43,7 +43,8 @@ import { round1, type Box } from './model';
 import { ratioSize } from './snapping';
 import { pagesWithLayout } from './templateModel';
 import { CATS_MIN_W, editHeaderGap, headerGaps } from './headerGaps';
-import { AlignPanel, HeaderQuick, ownOverride, PartPanel, ScopeBar, SlotExtras } from './elementPanel';
+import { HeaderQuick, ownOverride, PartPanel, ScopeBar, SlotExtras } from './elementPanel';
+import { AlignHint, AlignPanel } from './alignPanel';
 import type { TplEditor } from './tplEditor';
 
 const roundSize = (z: { w: number; h: number }) => ({ w: round1(z.w), h: round1(z.h) });
@@ -378,7 +379,7 @@ export function SlotPanel({
     return (
       <div className="space-y-4" data-testid="studio-slot-panel">
         {scopeBar}
-        <AlignPanel tpl={tpl} keys={[def.key, ...tpl.extra]} big={big} onChange={onChange} />
+        <AlignPanel tpl={tpl} doc={doc} big={big} onChange={onChange} />
       </div>
     );
   }
@@ -386,6 +387,7 @@ export function SlotPanel({
     return (
       <div className="space-y-4">
         {scopeBar}
+        <AlignHint />
         <PartPanel tpl={tpl} doc={doc} def={def} big={big} modeBar={modeBar} onChange={onChange} />
       </div>
     );
@@ -398,7 +400,7 @@ export function SlotPanel({
         <p>
           {isHead
             ? '点画布上的一块（字标、分类、中英切换、搜索、订单、手牌）选中：拖着挪位置，拉角等比改大小（分类那一块拉左右两边改宽）；拖着、选中时它与左右两块的间距实时标出来。方向键微调，Shift + 方向键挪 10。'
-            : '点画布上的一块（照片、菜名价格、小标题……）选中：拖着挪位置，拉边角改大小；选中以后再点里面的菜名、价格、加号……单独改。方向键微调，Shift + 方向键挪 10；Shift 点加选几块对齐、等距。'}
+            : '点画布上的一块（照片、菜名价格、小标题……）选中：拖着挪位置，拉边角改大小；选中以后再点里面的菜名、价格、加号……单独改。方向键微调，Shift + 方向键挪 10；按住 Ctrl（Mac 是 ⌘）点加选别的菜的元素或几块，按先选中的那个对齐、等距。'}
         </p>
         <p className="text-ink-3">
           两档各有一套位置：现在改的是 <b className="text-ink">「{modeName}」</b>一档（顶栏的「原样 / 放大」切换）。平板用哪一档在后台「电子菜单 → 设置 → 字与按钮的大小」里定。
@@ -442,6 +444,7 @@ export function SlotPanel({
         </p>
       </div>
       {scopeBar}
+      <AlignHint />
       {modeBar}
       <div className="space-y-2">
         <PanelTitle>位置与大小</PanelTitle>

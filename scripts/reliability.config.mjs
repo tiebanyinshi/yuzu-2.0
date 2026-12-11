@@ -411,6 +411,17 @@ export const RELIABILITY = [
     source: 'docs/TESTING.md 第 4、6.7 节；docs/REVIEW.md 第 8 节',
   },
   {
+    id: 'R40',
+    title: '用例按「今天」查、时刻又放在「现在」前后',
+    line: '主线',
+    paths: ['tests/**', 'e2e/**', 'e2e-canteen/**'],
+    except: ['tests/reliability.test.ts'],
+    added: [/\/api\/business-day\b/, /[?&](?:from|to)=\$\{today\}/, /\b(?:from|to):\s*today\b/],
+    check:
+      '拿「今天」（营业日或自然日）去查，同一条用例里又把时刻放在「现在」前后（`Date.now() ± …`、`now() - interval …`）：北京时间 23 点以后会跨过零点，零点到营业日切换（默认 6 点）之间营业日还是昨天，这两段时间跑会少几条、后面的用例跟着红。查的范围放宽到前后各一天，或者把时刻定在当天中午。本机用 `APP_TIMEZONE` 换个时区，让门店的「现在」落在 23 点多、2 点多各跑一次（时区 Etc/GMT-N 是 UTC+N），都过了再交。',
+    source: 'docs/VERIFICATION.md 第 6 节台账（2026-12-11 合并列车 23:07 撞上 `tests/room-desk-1211.test.ts`；同日 #436 列车撞上 `tests/menu-rules.test.ts` 跨零点）',
+  },
+  {
     id: 'R31',
     title: 'CI、测试计划与验证脚本本身',
     line: '主线',

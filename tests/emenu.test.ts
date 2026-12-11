@@ -1068,3 +1068,83 @@ describe('并发与自检', () => {
     expect(broken.ok).toBe(false);
   });
 });
+
+describe('删菜与每页的图片裁切（店主 2026-12-11，docs/EMENU_STUDIO_1211.md 第 4、6 节）', () => {
+  it('每页的裁切：只留这种版面的图片位置、出了范围拒绝；平板读得到；删菜从各页撤下、撤空的页删掉、裁切跟着丢；价目项目腾出来', async () => {
+    const stationId = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.stations[0].id;
+    const ids: Record<string, number> = {};
+    for (const name of ['删菜甲', '删菜乙']) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '删菜测试', price: 3600 });
+      ids[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    }
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/items', { items: Object.values(ids).map((id) => ({ id, stationId })) })).status).toBe(200);
+    const made: Record<string, number> = {};
+    for (const name of ['删菜甲', '删菜乙']) {
+      const r = await api<EmenuAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/dishes', { name, specs: [{ itemId: ids[name] }] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      made[name] = r.body.dishes.find((d) => d.name === name)!.id;
+    }
+    const c = await api<EmenuAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/categories', { name: '删菜测试', sortOrder: 9 });
+    const catId = c.body.categories.find((x) => x.name === '删菜测试')!.id;
+    const version = () => admin().then((a) => a.categories.find((x) => x.id === catId)!);
+    const save = async (pages: unknown[]) => api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/categories/${catId}/pages`, { version: (await version()).version, pages });
+    const A = made['删菜甲']!;
+    const B = made['删菜乙']!;
+
+    expect((await save([{ layout: 'duo_row', dishIds: [A, B], crops: { 'a.photo': { x: 50, y: 50, zoom: 5 } } }])).status).toBe(400);
+    const ok = await save([
+      { layout: 'duo_row', dishIds: [A, B], crops: { 'a.photo': { x: 20.04, y: 30, zoom: 1.55 }, 'b.photo': { x: 60, y: 40, zoom: 2 }, 'a.text': { x: 1, y: 1, zoom: 1 } } },
+      { layout: 'single_wide', dishIds: [A], crops: { photo: { x: 10, y: 90, zoom: 1 } } },
+      { layout: 'list_text', dishIds: [B] },
+    ]);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect((await version()).pages).toEqual([
+      { layout: 'duo_row', title: '', titleEn: '', dishIds: [A, B], crops: { 'a.photo': { x: 20, y: 30, zoom: 1.6 }, 'b.photo': { x: 60, y: 40, zoom: 2 } } },
+      { layout: 'single_wide', title: '', titleEn: '', dishIds: [A], crops: { photo: { x: 10, y: 90, zoom: 1 } } },
+      // 没裁过的页不带 crops（与以前一样）
+      { layout: 'list_text', title: '', titleEn: '', dishIds: [B] },
+    ]);
+    const onPad = (await menu()).categories.find((x) => x.id === catId);
+    expect(onPad?.pages.map((p) => p.crops)).toEqual([{ 'a.photo': { x: 20, y: 30, zoom: 1.6 }, 'b.photo': { x: 60, y: 40, zoom: 2 } }, { photo: { x: 10, y: 90, zoom: 1 } }, undefined]);
+
+    // 删菜：带版本号，对不上拒绝
+    const cur = (await admin()).dishes.find((d) => d.id === A)!;
+    const stale = await api(ctx.app, ctx.owner, 'POST', `/api/admin/emenu/dishes/${A}/delete`, { version: cur.version - 1 || 99 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('EMENU_CHANGED');
+    const before = await version();
+    const del = await api<EmenuAdmin & { deleted: { name: string; pages: number; emptiedPages: number } }>(ctx.app, ctx.owner, 'POST', `/api/admin/emenu/dishes/${A}/delete`, { version: cur.version });
+    expect(del.status, JSON.stringify(del.body)).toBe(200);
+    expect(del.body.deleted).toEqual({ name: '删菜甲', pages: 2, emptiedPages: 1 });
+    expect(del.body.dishes.map((d) => d.id)).not.toContain(A);
+    const after = del.body.categories.find((x) => x.id === catId)!;
+    expect(after.version).toBe(before.version + 1);
+    // 第 1 页甲的位置空着、甲的图的裁切丢掉；只放甲的第 2 页删掉
+    expect(after.pages).toEqual([
+      { layout: 'duo_row', title: '', titleEn: '', dishIds: [null, B], crops: { 'b.photo': { x: 60, y: 40, zoom: 2 } } },
+      { layout: 'list_text', title: '', titleEn: '', dishIds: [B] },
+    ]);
+    // 价目项目腾出来了
+    expect(del.body.items.find((i) => i.id === ids['删菜甲'])!.dishId).toBeNull();
+    const [row] = await ctx.sql<{ active: boolean; deletedBy: number | null; deleted: boolean; specs: number }[]>`
+      SELECT active, deleted_by, deleted_at IS NOT NULL AS deleted, (SELECT count(*)::int FROM emenu_dish_specs WHERE dish_id = ${A}) AS specs FROM emenu_dishes WHERE id = ${A}`;
+    expect(row).toEqual({ active: false, deletedBy: ctx.ownerId, deleted: true, specs: 0 });
+    // 菜品表照旧不许删行；删过的再删、再改、再放进页都拒绝
+    await expect(ctx.sql`DELETE FROM emenu_dishes WHERE id = ${A}`).rejects.toThrow();
+    const again = await api(ctx.app, ctx.owner, 'POST', `/api/admin/emenu/dishes/${A}/delete`, { version: cur.version + 1 });
+    expect(again.status).toBe(404);
+    expect(again.body.error.message).toContain('已经删掉了');
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/dishes/${A}`, { ...cur, version: cur.version + 1, specs: [{ itemId: ids['删菜甲'] }] })).status).toBe(404);
+    const back = await save([{ layout: 'duo_row', dishIds: [A, B] }]);
+    expect(back.status).toBe(422);
+    expect(back.body.error.code).toBe('DISH_DELETED');
+    // 平板账号删不了
+    expect((await api(ctx.app, pad, 'POST', `/api/admin/emenu/dishes/${B}/delete`, { version: 1 })).status).toBe(403);
+    // 生成初稿给腾出来的价目项目重新建一道菜
+    const draft = await api<EmenuAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/draft');
+    expect(draft.status, JSON.stringify(draft.body)).toBe(200);
+    const rebuilt = draft.body.dishes.find((d) => d.specs.some((s) => s.itemId === ids['删菜甲']));
+    expect(rebuilt?.id).toBeDefined();
+    expect(rebuilt!.id).not.toBe(A);
+  });
+});

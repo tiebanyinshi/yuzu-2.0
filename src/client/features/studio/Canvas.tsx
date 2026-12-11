@@ -176,7 +176,7 @@ export function StudioCanvas({
       onSelect([]);
       return;
     }
-    if (e.shiftKey) {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
       onSelect(selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id]);
       return;
     }

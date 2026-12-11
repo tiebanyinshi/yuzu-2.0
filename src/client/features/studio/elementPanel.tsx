@@ -13,7 +13,6 @@ import { EMENU_LAYOUT_INFO, type EmenuLayout } from '@shared/emenu';
 import {
   editSlot,
   effectiveOverride,
-  EMENU_ALL_TEMPLATES,
   EMENU_HEADER_LAYOUT,
   EMENU_SURFACE,
   findPartDef,
@@ -42,9 +41,9 @@ import {
 import { cn } from '../../lib/utils';
 import { Button, Select } from '../../components/ui';
 import { ColorField, NumberInput, PanelTitle, Row } from './panels';
-import { round1, type Box } from './model';
-import { alignMid, alignPlan, type AlignHow } from './snapping';
-import { moveSlotBy, type TplEditor } from './tplEditor';
+import { round1 } from './model';
+import { alignDoc } from './pickAlign';
+import type { TplEditor } from './tplEditor';
 import { CanvasImageFocus } from './focusField';
 
 type Change = (fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => void;
@@ -144,75 +143,9 @@ export function ScopeBar({ tpl, doc, onChange }: { tpl: TplEditor; doc: StudioDo
   );
 }
 
-// ───────────────────────── 对齐、等距 ─────────────────────────
+// ───────────────────────── 顶栏一键排齐 ─────────────────────────
 
-/**
- * 几块对齐 / 等距（需求六）：这一档按画布上量到的框；两档联动时另一档按它自己的框再算一遍（两档都对齐、都等距，
- * 不是照搬这一档挪的量）
- */
-export function alignDoc(d: StudioDoc, tpl: Pick<TplEditor, 'scope' | 'layout'>, boxes: ReadonlyMap<string, Box>, how: AlignHow, mode: 'design' | 'big', sync: boolean): StudioDoc {
-  const header = tpl.layout === EMENU_HEADER_LAYOUT;
-  const mid = alignMid(header);
-  let out = d;
-  for (const [k, mv] of alignPlan(boxes, how, mid)) out = moveSlotBy(out, tpl.scope, k, mode, mv.dx, mv.dy, false);
-  if (!sync) return out;
-  const other = mode === 'design' ? 'big' : 'design';
-  const ob = new Map<string, Box>();
-  for (const [k, b] of boxes) {
-    const def = EMENU_ALL_TEMPLATES[tpl.layout]?.slots.find((x) => x.key === k);
-    if (!def) continue;
-    const s = resolveSlot(def, effectiveOverride(d, tpl.scope, k));
-    const sc = slotSpot(s, mode);
-    const so = slotSpot(s, other);
-    const r = sc.w > 0 ? so.w / sc.w : 1;
-    const top = (p: typeof sc) => (p.bottom !== undefined ? p.bottom - p.h : p.y);
-    const w = b.w * r;
-    // 手牌：原样一档左边贴住、放大一档右边贴住（字长了往另一边长），按贴住的那一边换算
-    const x = def.kind === 'tag' && other === 'big' ? so.x + so.w - w : def.kind === 'tag' ? so.x : so.x + (b.x - sc.x) * r;
-    ob.set(k, { x, y: top(so) + (b.y - top(sc)) * r, w, h: b.h * r });
-  }
-  for (const [k, mv] of alignPlan(ob, how, mid)) out = moveSlotBy(out, tpl.scope, k, other, mv.dx, mv.dy, false);
-  return out;
-}
-
-const ALIGN_BUTTONS: [AlignHow, string, string][] = [
-  ['left', '左对齐', 'studio-align-left'],
-  ['right', '右对齐', 'studio-align-right'],
-  ['vcenter', '上下居中', 'studio-align-vcenter'],
-  ['hspace', '横向等距', 'studio-align-hspace'],
-  ['vspace', '竖向等距', 'studio-align-vspace'],
-];
-
-export function AlignPanel({ tpl, keys, big, onChange }: { tpl: TplEditor; keys: string[]; big: boolean; onChange: Change }) {
-  const mode = big ? 'big' : 'design';
-  const boxes = new Map(keys.flatMap((k) => (tpl.boxes?.get(k) ? [[k, tpl.boxes.get(k)!] as const] : [])));
-  const label = (k: string) => EMENU_ALL_TEMPLATES[tpl.layout]?.slots.find((x) => x.key === k)?.label ?? k;
-  return (
-    <div className="space-y-2" data-testid="studio-align">
-      <PanelTitle>选中了 {keys.length} 块</PanelTitle>
-      <p className="text-[12px] leading-snug text-ink-3">{keys.map(label).join('、')}</p>
-      <div className="grid grid-cols-3 gap-1.5">
-        {ALIGN_BUTTONS.map(([how, text, testId]) => (
-          <button
-            key={how}
-            type="button"
-            className="h-8 rounded border border-line text-[12px] text-ink-2 hover:border-pine hover:text-pine disabled:opacity-40"
-            disabled={(how === 'hspace' || how === 'vspace') && boxes.size < 3}
-            title={how === 'hspace' || how === 'vspace' ? '两头的不动，中间的挪到间距一样（至少三块）' : undefined}
-            onClick={() => onChange((d) => alignDoc(d, tpl, boxes, how, mode, tpl.sync))}
-            data-testid={testId}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
-      <p className="text-[12px] leading-snug text-ink-3">Shift 点画布上的块加选、去掉；{tpl.sync ? '两档联动开着：另一档也按它自己的位置对齐、等距。' : '只改这一档。'}</p>
-      <button type="button" className="text-[12px] text-pine underline" onClick={() => tpl.select(null)}>
-        取消选中
-      </button>
-    </div>
-  );
-}
+// 几块对齐、等距与按住 Ctrl 多选按参考对齐（2026-12-11）在 alignPanel.tsx、pickAlign.ts
 
 /** 顶栏一键（需求一、六）：右上角几样等距、都放在顶栏中线上 */
 export function HeaderQuick({ tpl, big, onChange }: { tpl: TplEditor; big: boolean; onChange: Change }) {

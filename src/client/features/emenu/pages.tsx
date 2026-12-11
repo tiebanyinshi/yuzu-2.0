@@ -3,7 +3,7 @@
 // 8.1.2（GZ13）：每一块在哪抽到 @shared/studio 的 EMENU_TEMPLATES（卡片模板），叠上工作台里设计师改过的（templates.tsx），
 // 没改过时数与以前一模一样。
 
-import type { CSSProperties, ReactNode } from 'react';
+import { createContext, useContext, type CSSProperties, type ReactNode } from 'react';
 import { dishBlock, emenuHasZh, type EmenuBlock, type EmenuDishView, type EmenuPageView, type EmenuSpecView } from '@shared/emenu';
 import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, namePair, useLang, useM } from './i18n';
 import { COVER_RING_PATH, COVER_RING_VIEWBOX } from './coverRing';
@@ -14,6 +14,10 @@ import { EMENU_PLUS_GAP, partOf, slotScale, type EmenuPlusKind, type ResolvedPar
 import { EmenuPageKey, inkCss, shadeCss, useDishState, useSlotPos, useSlots, type ResolvedSlot } from './templates';
 import { Part, textStyle } from './parts';
 import { imageCrop } from '../../studio-render/StudioNodes';
+import type { EmenuCrops } from '@shared/emenu-crops';
+
+/** 这一页各个图片位置的裁切（店主 2026-12-11，后台「分类与版面」点图片裁的）：有的照它画，比工作台里这个位置的裁切优先 */
+const PageCrops = createContext<EmenuCrops | undefined>(undefined);
 
 export interface PageCtx {
   /** 这一页所在的分类：封面用它的名字；不在供应时段时整页的菜都标「当前时段不可售」 */
@@ -538,6 +542,7 @@ const noteIfNoImage = (_dish: EmenuDishView, url: string | null) => !url;
 function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
   const pos = useSlotPos();
   const en = useLang() === 'en';
+  const crop = useContext(PageCrops)?.[s.def.key];
   if (s.hidden) return null;
   const p = pos(s);
   const url = s.def.source === 'detail' ? (dish?.detailUrl ?? null) : (dish?.imageUrl ?? null);
@@ -553,8 +558,8 @@ function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
       label={en ? (s.def.source === 'detail' ? 'Close-up' : 'Dish photo') : s.def.source === 'detail' ? '特写图' : '餐品展示'}
       tint={s.def.tint}
       slot={s.def.key}
-      focus={s.focus}
-      zoom={s.zoom}
+      focus={crop ? { x: crop.x, y: crop.y } : s.focus}
+      zoom={crop ? crop.zoom : s.zoom}
       zIndex={s.zIndex}
     />
   );
@@ -992,7 +997,9 @@ export function PageCanvas({ page, ctx, style }: { page: EmenuPageView; ctx: Pag
   return (
     <div style={{ position: 'relative', width: 1024, height: 768, flex: 'none', overflow: 'hidden', ...style }} data-layout={page.layout}>
       <EmenuPageKey value={ctx.pageKey}>
-        <Layout page={page} ctx={ctx} />
+        <PageCrops.Provider value={page.crops}>
+          <Layout page={page} ctx={ctx} />
+        </PageCrops.Provider>
       </EmenuPageKey>
     </div>
   );

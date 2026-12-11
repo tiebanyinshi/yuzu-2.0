@@ -16,6 +16,7 @@ import { idParam, parse } from '../../lib/validate';
 import {
   createEmenuCategory,
   createEmenuDish,
+  deleteEmenuDish,
   diningTabletAdmin,
   emenuAdmin,
   emenuEnglishCsv,
@@ -133,6 +134,8 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/admin/emenu/categories/:id/pages', { preHandler: manage }, async (req) => saveEmenuPages(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.post('/api/admin/emenu/dishes', { preHandler: manage }, async (req) => createEmenuDish(deps, req.body, ctxOf(req)));
   app.put('/api/admin/emenu/dishes/:id', { preHandler: manage }, async (req) => updateEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  // 删菜（店主 2026-12-11）：只打删除标记、停用，从各页撤下；带菜的版本号（admin.ts deleteEmenuDish）
+  app.post('/api/admin/emenu/dishes/:id/delete', { preHandler: manage }, async (req) => deleteEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 图片：压缩后的 Base64，单张不超过 1 MB
   app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => {
     const img = await saveEmenuImage(sql, deps.config, req.body, req.actor);

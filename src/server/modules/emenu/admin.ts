@@ -8,9 +8,12 @@
 //   · 新建分类、新建菜品不带操作编号：分类名、规格的唯一索引兜底，重复提交会被拒绝而不是建出两份；
 //   · 生成初稿先取电子菜单的咨询锁、全部串行；图片按内容去重、不加锁；
 //   · 导入英文对照表（8.0.13）：一个事务里按菜品编号升序锁菜品一行，只改有变化的、版本号加一；同样的内容再导一次什么都不改。
+//   · 删菜（店主 2026-12-11）：与「按价目表覆盖」同一个顺序——电子菜单的咨询锁 → 全部分类 id 升序 → 这道菜；带菜的版本号。
+//     删了的菜（deleted_at）不再列出、不能再改、不能再排进版面；保存各页在锁住分类以后核对一遍（删菜锁着全部分类，不会漏过）。
 
 import { z } from 'zod';
 import { readPublishedStudio } from '../studio/published';
+import { cleanCrops, CropSchema, cropsWithoutDish, hasCrops, type EmenuCrops } from '@shared/emenu-crops';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import {
   DEFAULT_EMENU_RULES,
@@ -83,8 +86,8 @@ const rulesRev = (rules: EmenuRules) =>
 async function loadCategories(db: Db): Promise<EmenuCategoryAdmin[]> {
   const cats = await db<{ id: number; name: string; nameEn: string; periods: string[]; startMinute: number | null; endMinute: number | null; sortOrder: number; active: boolean; version: number }[]>`
     SELECT id, name, name_en, periods, start_minute, end_minute, sort_order, active, version FROM emenu_categories ORDER BY active DESC, sort_order, id`;
-  const pages = await db<{ id: number; categoryId: number; layout: EmenuLayout; title: string; titleEn: string }[]>`
-    SELECT id, category_id, layout, title, title_en FROM emenu_pages ORDER BY category_id, sort_no`;
+  const pages = await db<{ id: number; categoryId: number; layout: EmenuLayout; title: string; titleEn: string; crops: EmenuCrops | null }[]>`
+    SELECT id, category_id, layout, title, title_en, crops FROM emenu_pages ORDER BY category_id, sort_no`;
   const slots = await db<{ pageId: number; slotNo: number; dishId: number }[]>`SELECT page_id, slot_no, dish_id FROM emenu_page_dishes ORDER BY page_id, slot_no`;
   return cats.map((c) => ({
     id: Number(c.id),
@@ -101,7 +104,9 @@ async function loadCategories(db: Db): Promise<EmenuCategoryAdmin[]> {
         const mine = slots.filter((s) => Number(s.pageId) === Number(p.id));
         const dishIds: (number | null)[] = Array.from({ length: mine.reduce((m, s) => Math.max(m, s.slotNo + 1), 0) }, () => null);
         for (const s of mine) dishIds[s.slotNo] = Number(s.dishId);
-        return { layout: p.layout, title: p.title, titleEn: p.titleEn, dishIds };
+        // 裁过的才带 crops（没裁过的页与以前一样）
+        const crops = p.crops ?? undefined;
+        return { layout: p.layout, title: p.title, titleEn: p.titleEn, dishIds, ...(hasCrops(crops) ? { crops } : {}) };
       }),
   }));
 }
@@ -109,7 +114,7 @@ async function loadCategories(db: Db): Promise<EmenuCategoryAdmin[]> {
 async function loadDishes(db: Db, categories: EmenuCategoryAdmin[]): Promise<EmenuDishAdmin[]> {
   const dishes = await db<Omit<EmenuDishAdmin, 'specs' | 'usedIn'>[]>`
     SELECT id, name, name_en, tagline, description, attrs, unit, tagline_en, description_en, attrs_en, unit_en, image_id, detail_image_id, active, version
-    FROM emenu_dishes ORDER BY active DESC, id`;
+    FROM emenu_dishes WHERE deleted_at IS NULL ORDER BY active DESC, id`;
   const specs = await db<{ dishId: number; itemId: number; label: string; labelEn: string; itemName: string; prices: TierPrice[]; orderable: boolean }[]>`
     SELECT sp.dish_id, sp.item_id, sp.label, sp.label_en, i.name AS item_name, ${pricesColumn(db)} AS prices,
            (i.active AND NOT i.technician_required AND st.id IS NOT NULL) AS orderable
@@ -362,6 +367,8 @@ const PagesInput = z.object({
         title: z.string().trim().max(8, '小标题最多 8 个字').default(''),
         titleEn: z.string().trim().max(24, '小标题的英文最多 24 个字').default(''),
         dishIds: z.array(z.number().int().positive().nullable()).max(10),
+        // 各个图片位置的裁切（店主 2026-12-11）；版面里没有的位置存之前去掉
+        crops: z.record(z.string().max(24), CropSchema).default({}),
       }),
       '请至少排一页',
     )
@@ -380,16 +387,20 @@ export async function saveEmenuPages(deps: Deps, id: number, raw: unknown, ctx: 
     if (dishIds.length > info.slots) throw unprocessable('PAGE_TOO_MANY', `第 ${i + 1} 页「${info.label}」最多放 ${info.slots} 道菜`);
     if (placed.length === 0) throw unprocessable('PAGE_EMPTY', `第 ${i + 1} 页还没放菜；不要这一页请删掉`);
     if (new Set(placed).size !== placed.length) throw unprocessable('PAGE_DUPLICATE_DISH', `第 ${i + 1} 页里同一道菜放了两次`);
-    return { ...p, title: info.titled ? p.title : '', titleEn: info.titled ? p.titleEn : '', dishIds };
+    return { ...p, title: info.titled ? p.title : '', titleEn: info.titled ? p.titleEn : '', dishIds, crops: cleanCrops(p.layout, p.crops) };
   });
+  const placedIds = [...new Set(pages.flatMap((p) => p.dishIds.filter((d): d is number => d !== null)))];
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       const cur = await lockCategory(tx, id, input.version);
+      // 删掉了的菜不能再排（删菜锁着全部分类，这里锁住分类以后读到的是删完的）
+      const [gone] = placedIds.length ? await tx<{ name: string }[]>`SELECT name FROM emenu_dishes WHERE id IN ${tx(placedIds)} AND deleted_at IS NOT NULL ORDER BY id LIMIT 1` : [];
+      if (gone) throw unprocessable('DISH_DELETED', `菜品「${gone.name}」已经删掉了，请重新载入后再排`);
       await tx`DELETE FROM emenu_pages WHERE category_id = ${id}`;
       for (const [i, p] of pages.entries()) {
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO emenu_pages (category_id, sort_no, layout, title, title_en) VALUES (${id}, ${i}, ${p.layout}, ${p.title}, ${p.titleEn}) RETURNING id`;
+          INSERT INTO emenu_pages (category_id, sort_no, layout, title, title_en, crops) VALUES (${id}, ${i}, ${p.layout}, ${p.title}, ${p.titleEn}, ${tx.json(p.crops as never)}) RETURNING id`;
         for (const [slot, dishId] of p.dishIds.entries()) {
           if (dishId !== null) await tx`INSERT INTO emenu_page_dishes (page_id, slot_no, dish_id) VALUES (${row!.id}, ${slot}, ${dishId})`;
         }
@@ -500,8 +511,8 @@ export async function updateEmenuDish(deps: Deps, id: number, raw: unknown, ctx:
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
-      const [cur] = await tx<{ name: string; version: number }[]>`SELECT name, version FROM emenu_dishes WHERE id = ${id} FOR UPDATE`;
-      if (!cur) throw notFound('菜品不存在');
+      const [cur] = await tx<{ name: string; version: number; deleted: boolean }[]>`SELECT name, version, deleted_at IS NOT NULL AS deleted FROM emenu_dishes WHERE id = ${id} FOR UPDATE`;
+      if (!cur || cur.deleted) throw notFound(cur ? `菜品「${cur.name}」已经删掉了，请重新载入` : '菜品不存在');
       if (cur.version !== d.version) throw changed(`菜品「${cur.name}」`);
       await tx`
         UPDATE emenu_dishes SET name = ${d.name}, name_en = ${d.nameEn}, tagline = ${d.tagline}, description = ${d.description}, attrs = ${d.attrs}, unit = ${d.unit},
@@ -524,6 +535,60 @@ export async function updateEmenuDish(deps: Deps, id: number, raw: unknown, ctx:
   return emenuAdmin(deps.sql);
 }
 
+const DishDelete = z.object({ version: z.number('缺少版本号，请重新载入').int().positive() });
+
+/**
+ * 删菜（店主 2026-12-11《品牌部电子菜单工作台需求汇总》第 3 条，docs/EMENU_STUDIO_1211.md 第 3 节）：菜品表禁删行，只打删除标记、同时停用；
+ * 规格去掉（价目项目空出来，能放进别的菜）；从所有分类的页上撤下——那个位置空着，撤空的页删掉，那道菜的图片位置的裁切丢掉；涉及的分类版本号加一。
+ * 账单、点单记的是价目项目与当时的菜名，不受影响。加锁：咨询锁 → 全部分类 id 升序 → 这道菜（与「按价目表覆盖」同一个顺序）。
+ */
+export async function deleteEmenuDish(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<EmenuAdmin & { deleted: { name: string; pages: number; emptiedPages: number } }> {
+  const { version } = parse(DishDelete, raw);
+  const deleted = await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await tx`SELECT pg_advisory_xact_lock(hashtext('emenu_draft'))`;
+    await tx`SELECT id FROM emenu_categories ORDER BY id FOR UPDATE`;
+    const [cur] = await tx<{ name: string; version: number; deleted: boolean }[]>`SELECT name, version, deleted_at IS NOT NULL AS deleted FROM emenu_dishes WHERE id = ${id} FOR UPDATE`;
+    if (!cur || cur.deleted) throw notFound(cur ? `菜品「${cur.name}」已经删掉了，请重新载入` : '菜品不存在');
+    if (cur.version !== version) throw changed(`菜品「${cur.name}」`);
+    const removed = await tx<{ pageId: number; categoryId: number; slotNo: number; layout: EmenuLayout; crops: EmenuCrops | null }[]>`
+      DELETE FROM emenu_page_dishes pd USING emenu_pages p WHERE p.id = pd.page_id AND pd.dish_id = ${id}
+      RETURNING p.id AS page_id, p.category_id, pd.slot_no, p.layout, p.crops`;
+    const pageIds = [...new Set(removed.map((r) => Number(r.pageId)))].sort((a, b) => a - b);
+    const emptied = pageIds.length
+      ? await tx<{ id: number }[]>`DELETE FROM emenu_pages p WHERE p.id IN ${tx(pageIds)} AND NOT EXISTS (SELECT 1 FROM emenu_page_dishes pd WHERE pd.page_id = p.id) RETURNING id`
+      : [];
+    const gone = new Set(emptied.map((r) => Number(r.id)));
+    for (const pageId of pageIds) {
+      if (gone.has(pageId)) continue;
+      const rows = removed.filter((r) => Number(r.pageId) === pageId);
+      let crops: EmenuCrops = rows[0]!.crops ?? {};
+      for (const r of rows) crops = cropsWithoutDish(r.layout, crops, r.slotNo);
+      if (Object.keys(crops).length !== Object.keys(rows[0]!.crops ?? {}).length) await tx`UPDATE emenu_pages SET crops = ${tx.json(crops as never)} WHERE id = ${pageId}`;
+    }
+    const touched = [...new Set(removed.map((r) => Number(r.categoryId)))].sort((a, b) => a - b);
+    if (touched.length) await tx`UPDATE emenu_categories SET version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now() WHERE id IN ${tx(touched)}`;
+    await tx`DELETE FROM emenu_dish_specs WHERE dish_id = ${id}`;
+    await tx`
+      UPDATE emenu_dishes SET active = false, deleted_at = now(), deleted_by = ${ctx.actor.id}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now()
+      WHERE id = ${id}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'emenu_saved',
+      targetType: 'emenu_dish',
+      targetId: id,
+      detail: {
+        summary: `删除电子菜单菜品「${cur.name}」${pageIds.length ? `，从 ${pageIds.length} 页上撤下${gone.size ? `（${gone.size} 页撤空了，删掉）` : ''}` : ''}`,
+        pages: pageIds.length,
+        emptiedPages: gone.size,
+      },
+      ip: ctx.ip,
+    });
+    return { name: cur.name, pages: pageIds.length, emptiedPages: gone.size };
+  });
+  return { ...(await emenuAdmin(deps.sql)), deleted };
+}
+
 // ───────────────────────── 英文对照表（8.0.13） ─────────────────────────
 
 /** 导出：每道菜一行，中文各列给翻译的人看、英文各列填好再导入（列名见 EMENU_ENGLISH_COLUMNS） */
@@ -531,7 +596,7 @@ export async function emenuEnglishCsv(db: Db): Promise<string> {
   const dishes = await db<
     { id: number; name: string; nameEn: string; tagline: string; taglineEn: string; description: string; descriptionEn: string; attrs: string[]; attrsEn: string[]; unit: string; unitEn: string }[]
   >`
-    SELECT id, name, name_en, tagline, tagline_en, description, description_en, attrs, attrs_en, unit, unit_en FROM emenu_dishes ORDER BY active DESC, id`;
+    SELECT id, name, name_en, tagline, tagline_en, description, description_en, attrs, attrs_en, unit, unit_en FROM emenu_dishes WHERE deleted_at IS NULL ORDER BY active DESC, id`;
   return toCsv([
     [...EMENU_ENGLISH_COLUMNS],
     // 文字各列过一遍 emenuSheetCellOut：防表格公式的单引号读回来时能原样去掉（见 @shared/emenu）
@@ -574,7 +639,7 @@ export async function importEmenuEnglish(deps: Deps, raw: unknown, ctx: OpContex
   const english = await deps.sql.begin(async (tx): Promise<EmenuEnglishResult> => {
     await setTxTimeouts(tx);
     const current = await tx<{ id: number; nameEn: string; taglineEn: string; descriptionEn: string; attrsEn: string[]; unitEn: string }[]>`
-      SELECT id, name_en, tagline_en, description_en, attrs_en, unit_en FROM emenu_dishes WHERE id IN ${tx(ids)} ORDER BY id FOR UPDATE`;
+      SELECT id, name_en, tagline_en, description_en, attrs_en, unit_en FROM emenu_dishes WHERE id IN ${tx(ids)} AND deleted_at IS NULL ORDER BY id FOR UPDATE`;
     const byId = new Map(current.map((c) => [Number(c.id), c]));
     let updated = 0;
     for (const r of [...rows].sort((a, b) => a.id - b.id)) {

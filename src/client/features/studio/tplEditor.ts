@@ -1,6 +1,8 @@
 // UI 工作台里改卡片模板的状态（8.1.2 起；8.4.x《工作台元素自由编辑需求》，docs/STUDIO_FREE_EDIT.md）：
 // 在看哪种版式（或顶栏）、哪一页、选中了哪一块（哪个元素、另外又加选了哪几块）、改到哪（只这一页 / 整种版式）、
 // 两档联动开没开，以及画布上量到的框。从 StudioPage 里拆出来（那个文件已经很长）。
+// 2026-12-11（《品牌部电子菜单工作台需求汇总》第 1 条）：按住 Ctrl / ⌘（或 Shift）加选的可以是整块，也可以是别的菜里的元素
+// （extra 里写成「块/元素」，pickAlign.ts）；先选中的那一个（slot、part）是对齐的参考。
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { EmenuLayout, EmenuMenu } from '@shared/emenu';
@@ -39,9 +41,22 @@ export interface PartInfo {
   color: string;
 }
 
+/** 选中的一项：「块」或「块/元素」（块的编号里没有 /） */
+export const pickId = (slot: string, part?: string | null): string => (part ? `${slot}/${part}` : slot);
+export function splitPick(id: string): { slot: string; part: string | null } {
+  const i = id.indexOf('/');
+  return i < 0 ? { slot: id, part: null } : { slot: id.slice(0, i), part: id.slice(i + 1) };
+}
+
+/** 画布上量到的一个元素（任意一块里的）：框（设计稿像素）与块里面的像素放大了几倍 */
+export interface PartBox {
+  box: Box;
+  k: number;
+}
+
 export interface TplSelectOpts {
   part?: string | null;
-  /** Shift 点：加选 / 去掉（对齐、等距均分用） */
+  /** Ctrl / ⌘ / Shift 点：加选 / 去掉（对齐、等距均分用）；给了 part 加选的是那个元素 */
   add?: boolean;
 }
 
@@ -65,6 +80,8 @@ export function useTplEditor(menu: EmenuMenu | null, big: boolean, change: Chang
   const [pageNo, setPageNo] = useState(0);
   const [boxes, setBoxes] = useState<ReadonlyMap<string, Box> | null>(null);
   const [parts, setParts] = useState<ReadonlyMap<string, PartInfo> | null>(null);
+  // 画布上每一块里每个元素量到的框（键是「块/元素」）：加选别的菜里的元素、按参考对齐用
+  const [allParts, setAllParts] = useState<ReadonlyMap<string, PartBox> | null>(null);
   // 改到哪（需求四）：默认只改这一页；勾了「整种版式」改用这种版式的每一页
   const [whole, setWhole] = useState(false);
   // 两档联动（需求五）：默认开
@@ -79,10 +96,12 @@ export function useTplEditor(menu: EmenuMenu | null, big: boolean, change: Chang
 
   const slotRef = useRef(slot);
   slotRef.current = slot;
+  const partRef = useRef(part);
+  partRef.current = part;
   const select = useCallback((key: string | null, opts: TplSelectOpts = {}) => {
     if (opts.add && key && slotRef.current) {
-      const cur = slotRef.current;
-      if (cur !== key) setExtra((xs) => (xs.includes(key) ? xs.filter((x) => x !== key) : [...xs, key]));
+      const id = pickId(key, opts.part);
+      if (id !== pickId(slotRef.current, partRef.current)) setExtra((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]));
       return;
     }
     setSlot(key);
@@ -99,23 +118,40 @@ export function useTplEditor(menu: EmenuMenu | null, big: boolean, change: Chang
 
   const latestParts = useRef(parts);
   latestParts.current = parts;
-  /** 方向键：选中了能单独挪的元素挪元素（块里面的像素换算好），不然挪选中的几块 */
+  const latestAll = useRef(allParts);
+  latestAll.current = allParts;
+  /**
+   * 方向键：选中的（连同加选的）一起挪——能单独挪的元素挪元素（块里面的像素换算好），整块挪整块；
+   * 只选了一个不能单独挪的元素时不挪（照原来）；加选里不能单独挪的元素挪它所在的整块
+   */
   const nudge = useCallback(
     (dx: number, dy: number) => {
       if (!slot) return;
-      const def = EMENU_ALL_TEMPLATES[layout]?.slots.find((x) => x.key === slot);
-      const pd = def && part ? findPartDef(def, part) : undefined;
-      if (pd) {
-        if (!pd.move) return;
-        const k = latestParts.current?.get(part!)?.k ?? 1;
-        change((d) => {
-          const s = resolveSlot(def!, effectiveOverride(d, scope, slot));
-          if (s.locked || s.parts?.[part!]?.locked) return d;
-          return editSlot(d, scope, slot, (o) => partMove(o, part!, mode, round1(dx / k), round1(dy / k), sync));
-        }, `nudge.part.${layout}.${slot}.${part}.${mode}`);
-        return;
-      }
-      change((d) => [slot, ...extra].reduce((acc, key) => moveSlotBy(acc, scope, key, mode, dx, dy, sync), d), `nudge.slot.${layout}.${[slot, ...extra].join(',')}.${mode}`);
+      const picks = [pickId(slot, part), ...extra];
+      const kOf = (id: string, s: string, p: string) => (s === slot && p === part ? latestParts.current?.get(p)?.k : undefined) ?? latestAll.current?.get(id)?.k ?? 1;
+      change(
+        (d) => {
+          const moved = new Set<string>();
+          let out = d;
+          for (const id of picks) {
+            const { slot: sk, part: pk } = splitPick(id);
+            const def = EMENU_ALL_TEMPLATES[layout]?.slots.find((x) => x.key === sk);
+            if (!def) continue;
+            const pd = pk ? findPartDef(def, pk) : undefined;
+            if (pd?.move) {
+              const s = resolveSlot(def, effectiveOverride(out, scope, sk));
+              if (s.hidden || s.locked || s.parts?.[pk!]?.locked) continue;
+              const k = kOf(id, sk, pk!);
+              out = editSlot(out, scope, sk, (o) => partMove(o, pk!, mode, round1(dx / k), round1(dy / k), sync));
+            } else if ((!pk || picks.length > 1) && !moved.has(sk)) {
+              moved.add(sk);
+              out = moveSlotBy(out, scope, sk, mode, dx, dy, sync);
+            }
+          }
+          return out;
+        },
+        `nudge.${layout}.${picks.join(',')}.${mode}`,
+      );
     },
     [slot, part, extra, layout, scope, mode, sync, change],
   );
@@ -163,6 +199,8 @@ export function useTplEditor(menu: EmenuMenu | null, big: boolean, change: Chang
     setBoxes,
     parts,
     setParts,
+    allParts,
+    setAllParts,
     nudge,
     goTo,
   };
