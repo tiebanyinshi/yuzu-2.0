@@ -8,7 +8,7 @@ import { errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, downloadUrl } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
-import { Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Button, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useChecks, useStockSummary, useWarehouses } from './queries';
 
 type Preset = 'today' | '7d' | 'month' | 'custom';
@@ -99,12 +99,13 @@ export function SummaryTab() {
           </span>
         )}
         {(warehouses.data?.length ?? 0) > 1 && (
-          <select
+          <Select
             value={String(warehouse)}
             onChange={(e) => setWarehouse(e.target.value === 'all' ? 'all' : Number(e.target.value))}
             aria-label="仓库"
             data-testid="summary-warehouse"
-            className="h-9 rounded-md border border-line-strong bg-card px-2.5 text-[13px] font-semibold outline-none focus:border-pine"
+            fullWidth={false}
+            className="h-9 w-auto max-w-[260px] text-[13px] font-semibold"
           >
             {warehouses.data!.map((w) => (
               <option key={w.id} value={w.id}>
@@ -112,7 +113,7 @@ export function SummaryTab() {
               </option>
             ))}
             <option value="all">全部合计（总仓 + 部门小仓）</option>
-          </select>
+          </Select>
         )}
         <span className="num text-[12.5px] text-ink-3">
           {range.from} 至 {range.to} · 按单据日期（自然日）统计

@@ -36,7 +36,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Skeleton, Textarea } from '../../components/ui';
+import { Button, Select, Skeleton, Textarea } from '../../components/ui';
 import { StudioCanvas } from './Canvas';
 import { emenuEditorBlocks, flatPages } from './emenuBlocks';
 import { dropPages, fixPageImages } from './menuSync';
@@ -669,8 +669,9 @@ export function StudioPage() {
           </div>
         )}
         {isEmenu && (tplMode || screen === 'menu') && menuQ.data && (
-          <select
-            className="ml-1 h-8 max-w-40 rounded-md border border-line bg-card px-1.5 text-[12px]"
+          <Select
+            fullWidth={false}
+            className="ml-1 h-8 w-auto max-w-40 text-[12px]"
             value={periodView}
             onChange={(e) => {
               setPeriodView(e.target.value as typeof periodView);
@@ -687,11 +688,12 @@ export function StudioPage() {
               </option>
             ))}
             <option value="all">全部分类</option>
-          </select>
+          </Select>
         )}
         {tplMode ? (
-          <select
-            className="ml-1 h-8 max-w-52 rounded-md border border-line bg-card px-1.5 text-[12px]"
+          <Select
+            fullWidth={false}
+            className="ml-1 h-8 w-auto max-w-52 text-[12px]"
             value={tpl.page.real ? tpl.pageNo : -1}
             onChange={(e) => tpl.setPageNo(Number(e.target.value))}
             title={tpl.page.filled && tpl.page.real ? `这一页空着的 ${tpl.page.filled} 个位置补上了示例菜（只在工作台里）` : '画布上用哪一页看；只改这一页时改动只落在这一页'}
@@ -703,12 +705,13 @@ export function StudioPage() {
               </option>
             ))}
             <option value={-1}>示例菜（整页）</option>
-          </select>
+          </Select>
         ) : (
           screen === 'menu' &&
           flat.length > 0 && (
-            <select
-              className="ml-1 h-8 max-w-44 rounded-md border border-line bg-card px-1.5 text-[12px]"
+            <Select
+              fullWidth={false}
+              className="ml-1 h-8 w-auto max-w-44 text-[12px]"
               value={pageIndex}
               onChange={(e) => setPageIndex(Number(e.target.value))}
               title="画布上显示哪一页菜单（只是预览）"
@@ -719,7 +722,7 @@ export function StudioPage() {
                   {f.category.name} · 第 {f.pageNo + 1} 页
                 </option>
               ))}
-            </select>
+            </Select>
           )
         )}
         <div className="mx-1 h-5 w-px bg-line" />

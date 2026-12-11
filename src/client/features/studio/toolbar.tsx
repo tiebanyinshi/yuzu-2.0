@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Ellipsis, Maximize2, Minus, Plus } from 'lucide-react';
 import { deviceLabel, deviceStage, EMENU_DEVICES, emenuDevice, type EmenuDevice } from '@shared/studio';
 import { cn } from '../../lib/utils';
+import { Select } from '../../components/ui';
 
 export function ToolButton({ title, onClick, disabled, children, active, testId }: { title: string; onClick: () => void; disabled?: boolean; children: ReactNode; active?: boolean; testId?: string }) {
   return (
@@ -126,8 +127,9 @@ export function ZoomControls({
   return (
     <>
       {device && (
-        <select
-          className="ml-0.5 h-8 max-w-36 rounded-md border border-line bg-card px-1.5 text-[12px]"
+        <Select
+          fullWidth={false}
+          className="ml-0.5 h-8 w-auto max-w-36 text-[12px]"
           value={device.key}
           onChange={(e) => onDevice(e.target.value)}
           title={`目标设备：画布按这台平板的整块屏幕画（${deviceLabel(device)}）。设计稿仍是 1024 × 768 的坐标，两边是这台平板多出来的部分；缩放只改看的大小，不改位置与实际像素`}
@@ -138,7 +140,7 @@ export function ZoomControls({
               {d.label} {d.px.w}×{d.px.h} · {d.ppi}ppi
             </option>
           ))}
-        </select>
+        </Select>
       )}
       <ToolButton title="缩小" onClick={() => onZoom(ZOOMS.filter((z) => z < scale - 0.01).at(-1) ?? 0.5)}>
         <Minus className="size-4" />

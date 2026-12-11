@@ -8,6 +8,7 @@ import {
   inlineTypeImports,
   keyHitsWithoutCompare,
   lightButtonWithoutFill,
+  nativeSelectWithBorder,
   runNode,
   staleTechGrades,
   tapWithoutPosition,
@@ -186,6 +187,20 @@ describe('浅色字、浅色描边的按钮写明底色（2026-12-09 饭堂终�
     ].join('\n');
     const found = lightButtonWithoutFill(code) as { line: number }[];
     expect(found.map((f) => f.line)).toEqual([1, 3]);
+  });
+});
+
+describe('自带边框的原生下拉（2026-12-11 店主截图库存页箭头错位）', () => {
+  it('className 里有 border、没有 appearance-none 的 <select> 报出来；没写样式的、自己画箭头的、Select 部件放过', () => {
+    const code = [
+      '<select value={a} onChange={(e) => set(e.target.value)} className="h-9 rounded-md border border-line-strong bg-card">',
+      '<select aria-label="凭证状态" value={v}>',
+      '<select className="h-9 appearance-none rounded-full border bg-transparent">',
+      '<Select className="h-9 w-36" value={b}>',
+      "<select className={cn('h-9 rounded-md border', open && 'border-pine')}>",
+    ].join('\n');
+    const found = nativeSelectWithBorder(code) as { line: number }[];
+    expect(found.map((f) => f.line)).toEqual([1, 5]);
   });
 });
 

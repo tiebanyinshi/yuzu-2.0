@@ -40,7 +40,7 @@ import {
   type StudioPartPatch,
 } from '@shared/studio';
 import { cn } from '../../lib/utils';
-import { Button } from '../../components/ui';
+import { Button, Select } from '../../components/ui';
 import { ColorField, NumberInput, PanelTitle, Row } from './panels';
 import { round1, type Box } from './model';
 import { alignMid, alignPlan, type AlignHow } from './snapping';
@@ -372,8 +372,8 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
               <NumberInput value={lh} min={0.5} max={4} step={0.05} digits={2} onChange={(v) => edit({ lh: v }, { lh }, 'lh')} testId="studio-part-lh" />
             </Row>
             <Row label="字重" narrow>
-              <select
-                className="h-8 w-full rounded-md border border-line bg-card px-1.5 text-[12.5px]"
+              <Select
+                className="h-8 text-[12.5px]"
                 value={weight}
                 onChange={(e) => edit({ weight: Number(e.target.value) as StudioPartPatch['weight'] }, { weight }, 'weight')}
                 data-testid="studio-part-weight"
@@ -383,7 +383,7 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
                     {w}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Row>
             <Row label="字距" narrow>
               <NumberInput value={ls} min={-0.2} max={1} step={0.01} digits={2} onChange={(v) => edit({ ls: v }, { ls }, 'ls')} testId="studio-part-ls" />

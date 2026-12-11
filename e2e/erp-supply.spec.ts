@@ -206,7 +206,9 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     expect((await page.request.put(`/api/inventory/suppliers/${sup.id}`, { data: { code, name, active: false } })).ok()).toBe(true);
   });
 
-  test('需求 10：按模板导入供应商 → 只有问题行没有可写的 → 跳过有问题的行、其余新建待审核 → 已有的选覆盖才更新 → 批量准入勾不了没执照的 → 档案里看得到入库资料', async ({ page }) => {
+  test('需求 10：按模板导入供应商 → 只有问题行没有可写的、可以取消导入 → 提醒有问题的供应商、只导入没问题的（新建待审核） → 已有的选覆盖才更新 → 批量准入勾不了没执照的 → 档案里看得到入库资料', async ({
+    page,
+  }) => {
     const tag = String(Date.now()).slice(-6);
     // 编码排在演示供应商（S001…）后面，不挤动别的用例按顺序选的供应商
     const code = `ZM${tag}`;
@@ -228,8 +230,12 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await page.getByTestId('supplier-import-preview').click();
     await expect(page.getByTestId('supplier-import-issues')).toContainText('校验位');
     await expect(apply).toBeDisabled();
+    // 店主 2026-12-11：可以取消导入——预览与文件都清掉
+    await page.getByTestId('supplier-import-cancel').click();
+    await expect(page.getByTestId('supplier-import-preview-result')).toHaveCount(0);
+    await expect(page.getByTestId('supplier-import-preview')).toBeDisabled();
 
-    // 店主 2026-12-11（ES32）：一份里有好有坏——有问题的那一行跳过，其余照写（新建一家、待审核）
+    // 店主 2026-12-11（ES32）：一份里有好有坏——提醒哪几家有问题、不会导入；「只导入没问题的」新建一家、待审核
     const badName = `E2E 模板跳过 ${tag}`;
     const mixed = [csv(credit), `${badName},境内企业,${wrong},布草,林,0755-1,宝安店,现货,`].join('\n');
     await fileInput.setInputFiles({ name: '主档.csv', mimeType: 'text/csv', buffer: Buffer.from(mixed, 'utf8') });
@@ -237,8 +243,11 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await expect(page.getByTestId('supplier-import-lines')).toContainText(name);
     await expect(page.getByTestId('supplier-import-outcome-2')).toContainText('新建 · 待审核');
     await expect(page.getByTestId('supplier-import-outcome-3')).toContainText('有问题 · 不写入');
-    await expect(page.getByTestId('supplier-import-skip-hint')).toContainText('有 1 行有问题');
-    await expect(apply).toHaveText(/跳过有问题的 1 行，新建 1 家/);
+    const warn = page.getByTestId('supplier-import-bad-suppliers');
+    await expect(warn).toContainText('有 1 家供应商有问题，不会导入');
+    await expect(warn).toContainText(badName);
+    await expect(warn).toContainText('校验位');
+    await expect(apply).toHaveText(/只导入没问题的 1 家（新建 1 家）/);
     await apply.click();
     await expect(page.getByTestId('supplier-import-result')).toContainText(`${code} ${name}`);
     await expect(page.getByTestId('supplier-import-rejected')).toContainText(badName);

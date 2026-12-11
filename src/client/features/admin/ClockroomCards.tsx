@@ -30,7 +30,7 @@ import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { fromMinuteDraft, PerMinuteEditor, toMinuteDraft, type PerMinuteDraft } from './PerMinuteEditor';
 
 const adminKey = ['admin', 'technicians'] as const;
@@ -573,7 +573,7 @@ export function CommissionCard() {
             ))}
             {editable && (
               <div className="flex flex-wrap items-center gap-2">
-                <select value={pickStar} onChange={(e) => setPickStar(e.target.value)} className="h-9 rounded-md border border-line-strong bg-card px-2 text-[13px]" aria-label="选择星级">
+                <Select value={pickStar} onChange={(e) => setPickStar(e.target.value)} fullWidth={false} className="h-9 w-auto text-[13px]" aria-label="选择星级">
                   <option value="">选择星级…</option>
                   {Array.from({ length: MAX_TECH_STAR }, (_, k) => k + 1)
                     .filter((n) => !stars.some((x) => x.star === n))
@@ -582,7 +582,7 @@ export function CommissionCard() {
                         {n} 星
                       </option>
                     ))}
-                </select>
+                </Select>
                 <Button
                   size="sm"
                   variant="secondary"
@@ -625,7 +625,7 @@ export function CommissionCard() {
             ))}
             {editable && (
               <div className="flex flex-wrap items-center gap-2">
-                <select value={pick} onChange={(e) => setPick(e.target.value)} className="h-9 rounded-md border border-line-strong bg-card px-2 text-[13px]" aria-label="选择项目">
+                <Select value={pick} onChange={(e) => setPick(e.target.value)} fullWidth={false} className="h-9 w-auto text-[13px]" aria-label="选择项目">
                   <option value="">选择需要技师的项目…</option>
                   {techItems
                     .filter((i) => !items.some((x) => x.itemId === i.id))
@@ -634,7 +634,7 @@ export function CommissionCard() {
                         {i.name}
                       </option>
                     ))}
-                </select>
+                </Select>
                 <Button
                   size="sm"
                   variant="secondary"

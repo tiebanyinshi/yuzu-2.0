@@ -778,6 +778,14 @@ export const MATERIAL_IMPORT_MODES = ['append', 'replace'] as const;
 export type MaterialImportMode = (typeof MATERIAL_IMPORT_MODES)[number];
 export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = { append: '追加', replace: '全部覆盖' };
 
+/**
+ * SKU 物料信息导入（店主 2026-12-11「从同一张表格导入商品和报价」，ES28，docs/ERP_SUPPLY_1209.md 第 17 节）：
+ * 物品资料的表里多带这几列（列名同商城 SKU 导入模板），同一行一并建这一家供应商的报价（草稿，或勾了「一并提交审核」建成待审核）。
+ * 表头有「未税单价（元）」才算带报价；一行写了供应商或单价的才建报价，没写的照旧只导物品资料。
+ * 报价编码自动编成「物品编码-供应商编码」；这家供应商已有这样物品的报价的不重复建（提醒，改价到「供应商报价」里改）。
+ */
+export const MATERIAL_QUOTE_COLUMNS = ['供应商编码', '供应商名称', '未税单价（元）', '税率（%）', '起订量', '交期（天）', '运费（元）', '价格有效期至', '适用门店'] as const;
+
 /** 下载的模板（8.3.60 改成 SCM 商品分类明细的样式，店主 2026-12-05「下载模版也改成第一个表格这种形式」）：标题、说明两行，第 3 行是表头 */
 export const MATERIAL_TEMPLATE_COLUMNS = [
   '新物品编号',
@@ -794,6 +802,7 @@ export const MATERIAL_TEMPLATE_COLUMNS = [
   '分类说明',
   '原表行号',
   '分类',
+  ...MATERIAL_QUOTE_COLUMNS,
 ] as const;
 
 export interface MaterialImportIssue {
@@ -850,6 +859,18 @@ export interface MaterialCodeChoice {
   barcode: number | null;
 }
 
+/** 一并建的一条报价：existingMaterial 为 true 的挂在物品资料里已有的那一样上（物品资料不改） */
+export interface MaterialImportQuote {
+  row: number;
+  code: string;
+  materialName: string;
+  supplierName: string;
+  skuCode: string;
+  priceCents: number;
+  taxRateBp: number;
+  existingMaterial: boolean;
+}
+
 export interface MaterialImportPreview {
   fileName: string;
   fileSha256: string;
@@ -874,6 +895,12 @@ export interface MaterialImportPreview {
   codeChoice: MaterialCodeChoice | null;
   /** 两列以上都像 SKU 编码、导入的人还没选：这时不逐行核对，选好再预览 */
   needsCodeChoice: boolean;
+  /** 表里带了报价几列（有「未税单价（元）」列，ES28） */
+  quoteMode: boolean;
+  /** 一并建的报价（有问题的行不建物品、也不建报价） */
+  quotes: MaterialImportQuote[];
+  /** 报价建成待审核（预览里勾「一并提交审核」）；false 建成草稿 */
+  submitQuotes: boolean;
   duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
 }
 
@@ -892,6 +919,11 @@ export interface MaterialImportResult {
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
+  /** 一并建的报价几条（ES28）；quoteSubmitted 建成待审核还是草稿 */
+  quoteCount: number;
+  quoteSubmitted: boolean;
+  /** 预览之后才没建成的报价（物品没建成、报价编码刚被别人用了） */
+  quoteLost: MaterialImportIssue[];
   createdByName: string;
   createdAt: string;
 }

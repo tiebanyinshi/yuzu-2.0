@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp, X } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import {
   MATERIAL_CODE_ROLE_LABELS,
@@ -13,6 +13,7 @@ import {
   type MaterialImportPreview,
   type MaterialImportResult,
 } from '@shared/inventory';
+import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
@@ -20,6 +21,7 @@ import { useTableImport } from '../../lib/useTableImport';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
+import { ImportProblems } from '../../components/ImportProblems';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice, Segmented, Select, Skeleton } from '../../components/ui';
@@ -30,6 +32,8 @@ import { useInvalidateInventory } from './queries';
 // 有问题的行不建、不改，其余照常；结果写明建了、更新了、停用了几样，跳过与失败的行号和原因（导入记录里留着）。
 // 店主 2026-12-10（SKU 维护与物料档案合一，docs/ERP_SUPPLY_1209.md 第 14 节）：表头像编码的列（SCM 编码、商品编码、货号……）都认；
 // 两列以上时预览里列出来，导入的人定哪一列当 SKU 编码、哪一列记原编码或条形码；两列以上都像 SKU 编码的必须先选。
+// 店主 2026-12-11（ES28「从同一张表格导入商品和报价，即SKU物料信息导入」）：表里带供应商报价几列的，同一行一并建报价（草稿或一并提交审核）；
+// 有问题的行在写入按钮上面提醒，可以「只导入没问题的」，也可以「取消导入」。
 
 const TEMPLATE_URL = '/api/inventory/material-imports/template';
 const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'material-imports'], queryFn: () => api.get<MaterialImportResult[]>('/api/inventory/material-imports'), enabled });
@@ -47,6 +51,8 @@ export function MaterialImportPage() {
   const [confirmed, setConfirmed] = useState(false);
   // 编码列的用途：null = 按表头猜（两列以上都像 SKU 编码时预览会要求选）；换了文件清掉
   const [columns, setColumns] = useState<MaterialCodeChoice | null>(null);
+  // 一并建的报价建成待审核（ES28）；不勾建成草稿，到「供应商报价」里再提交
+  const [submitQuotes, setSubmitQuotes] = useState(false);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
@@ -77,6 +83,13 @@ export function MaterialImportPage() {
     setColumns(null);
     return chooseFile(f);
   };
+  // 取消导入（店主 2026-12-11）：这份预览不要了，文件也清掉，什么都不写
+  const cancel = () => {
+    reset();
+    setResult(null);
+    setConfirmed(false);
+    setColumns(null);
+  };
   const runPreview = (overwriteOld = false, cols = columns) => {
     setConfirmed(false);
     return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld, cols)));
@@ -87,7 +100,10 @@ export function MaterialImportPage() {
     return runPreview(false, cols);
   };
   const replace = preview?.mode === 'replace';
-  const workCount = preview ? preview.ready.length + preview.updates.length : 0;
+  const workCount = preview ? preview.ready.length + preview.updates.length + preview.quotes.length : 0;
+  // 要写的行：新建的、按表更新的，加上物品已有、只建报价的
+  const updatedRows = new Set(preview?.updates.map((u) => u.row));
+  const workRows = preview ? preview.ready.length + preview.updates.length + preview.quotes.filter((q) => q.existingMaterial && !updatedRows.has(q.row)).length : 0;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -101,8 +117,8 @@ export function MaterialImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/material-imports',
-        body: { ...body(preview.overwriteOld, preview.codeChoice), clientKey, confirmReplace: confirmed },
-        summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行`,
+        body: { ...body(preview.overwriteOld, preview.codeChoice), clientKey, confirmReplace: confirmed, submitQuotes: preview.quotes.length > 0 && submitQuotes },
+        summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行${preview.quotes.length ? ` · 报价 ${preview.quotes.length} 条` : ''}`,
         staffName: session.staff.displayName,
       });
       await invalidate();
@@ -129,10 +145,10 @@ export function MaterialImportPage() {
             <Link to={MATERIAL_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回 SKU 维护">
               <ArrowLeft className="size-[18px]" />
             </Link>
-            批量导入物料
+            SKU 物料信息导入
           </span>
         }
-        subtitle="先选方式再预览；有问题的行不建、不改，其余照常。同一个文件同一种方式只能写入一次"
+        subtitle="一张表导入物品资料和供应商报价：先选方式再预览；有问题的行会提醒，可以只导入没问题的，或取消导入。同一个文件同一种方式只能写入一次"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="material-import">
@@ -141,18 +157,22 @@ export function MaterialImportPage() {
             <div className="flex flex-wrap items-center gap-3">
               <a
                 href={TEMPLATE_URL}
-                download="物料导入模板.xlsx"
+                download="SKU物料信息导入模板.xlsx"
                 className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
                 data-testid="material-import-template"
               >
                 <Download className="size-4" />
                 下载模板
               </a>
-              <span className="text-[12.5px] text-ink-3">SCM 商品分类明细的样式，带两行示例，导入前删掉</span>
+              <span className="text-[12.5px] text-ink-3">SCM 商品分类明细的样式，后面几列是供应商报价（选填）；带两行示例，导入前删掉</span>
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3">
               认得三种表：下载的模板（SCM 商品分类明细）、物资编码总表、SKU 编码清单，以及原来的模板（编码、名称、库存单位……）。表头在前 12 行里自动找，多张工作表用第一张认得出表头的。
               分类按「物资大类/物资子类」记，使用对象（B 员工用、C 顾客用）、采购状态、区域、用途记进备注；单位空着的暂按「个」建；年采购单价记成参考价。一份最多 {MATERIAL_IMPORT_MAX_ROWS} 行。
+            </p>
+            <p className="text-[12.5px] leading-relaxed text-ink-3" data-testid="material-import-quote-hint">
+              <b className="text-ink-2">供应商报价</b>
+              ：表里带「供应商编码（或供应商名称）、未税单价（元）、价格有效期至」几列的，写了供应商和单价的那一行一并建这一家的报价（税率、起订量、交期、运费、适用门店选填），报价编码编成「物品编码-供应商编码」。物品资料里已有的照样建报价、物品资料不改——已经导过物品的表加上报价几列再导一次就行；这家供应商已有这样物品的报价的不重复建。报价审核上架以后采购商城里才看得到。
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-[13px] font-bold text-ink-2">导入方式</span>
@@ -177,10 +197,28 @@ export function MaterialImportPage() {
                 className="sr-only"
                 aria-label="选择导入文件"
                 disabled={busy === 'preview' || busy === 'apply'}
+                onClick={(e) => {
+                  // 取消以后再选同一个文件也要读（不清的话浏览器不报「换了文件」）
+                  e.currentTarget.value = '';
+                }}
                 onChange={(e) => void choose(e.target.files?.[0])}
                 data-testid="material-import-file"
               />
             </label>
+            {preview && !preview.needsCodeChoice && (
+              <ImportProblems
+                title={`有 ${preview.failed.length} 行有问题，不会导入`}
+                items={preview.failed.map((f) => ({ key: `${f.row}`, label: f.code, where: `第 ${f.row} 行`, reasons: f.message.split('；') }))}
+                testId="material-import-problems"
+              >
+                {workCount > 0 ? `可以「只导入没问题的 ${workRows} 行」，有问题的这几行物品和报价都不写；也可以「取消导入」，改好表再导。` : '没问题的行里没有要写的：请「取消导入」，改好表再导。'}
+              </ImportProblems>
+            )}
+            {preview && preview.quotes.length > 0 && !preview.duplicateOf && (
+              <ConfirmCheck checked={submitQuotes} onChange={setSubmitQuotes}>
+                <span data-testid="material-import-submit-quotes">{preview.quotes.length} 条报价一并提交审核（不勾建成草稿，到「供应商报价」里再提交；审核上架以后商城里才看得到）</span>
+              </ConfirmCheck>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -200,14 +238,13 @@ export function MaterialImportPage() {
                 onClick={apply}
                 data-testid="material-import-apply"
               >
-                {!preview || workCount === 0
-                  ? '写入'
-                  : replace
-                    ? `全部覆盖（建 ${preview.ready.length}、更新 ${preview.updates.length}、停用 ${preview.deactivate.length}）`
-                    : preview.updates.length > 0
-                      ? `建 ${preview.ready.length} 样、覆盖原编号的 ${preview.updates.length} 样`
-                      : `建 ${preview.ready.length} 样物料`}
+                {applyLabel(preview, workCount, workRows)}
               </Button>
+              {preview && (
+                <Button variant="ghost" disabled={busy === 'apply'} icon={<X className="size-4" />} onClick={cancel} data-testid="material-import-cancel">
+                  取消导入
+                </Button>
+              )}
             </div>
             {replace && preview && workCount > 0 && !preview.duplicateOf && (
               <ConfirmCheck tone="clay" checked={confirmed} onChange={setConfirmed}>
@@ -238,6 +275,7 @@ export function MaterialImportPage() {
                 {preview.skipped.length > 0 && <Badge tone="lake">已存在、跳过 {preview.skipped.length}</Badge>}
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
                 {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
+                {preview.quoteMode && <Badge tone="ember">一并建报价 {preview.quotes.length}</Badge>}
               </div>
               {preview.codeColumns.length > 1 && (
                 <CodeColumns preview={preview} choice={busy === 'preview' && columns ? columns : preview.codeChoice} busy={busy !== null} onPick={(c) => void pickColumns(c)} />
@@ -247,7 +285,7 @@ export function MaterialImportPage() {
                   同一个文件同一种方式只能写入一次。
                 </Notice>
               )}
-              {preview.failed.length > 0 && <IssueList title="有问题的行（写入时不建，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
+              {preview.failed.length > 0 && <IssueList title="有问题的行（物品和报价都不写，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
               {!replace && preview.oldMatches.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-old-matches">
                   <p className="text-[13px] font-bold text-ink">有 {preview.oldMatches.length} 行的原物品编号在物品资料里已经有了，要不要覆盖？</p>
@@ -282,6 +320,7 @@ export function MaterialImportPage() {
                   testId="material-import-updates"
                 />
               )}
+              {preview.quotes.length > 0 && <QuoteList quotes={preview.quotes} />}
               {preview.ready.length > 0 && (
                 <p className="text-[12.5px] text-ink-3">
                   能建的：
@@ -414,6 +453,12 @@ function ResultCard({ r }: { r: MaterialImportResult }) {
         {r.failed.length > 0 && `，失败 ${r.failed.length} 行`}
       </p>
       {r.deactivated.length > 0 && <NameList title={`停用的物料（${r.deactivatedCount} 样）`} items={r.deactivated.map((d) => `${d.code} ${d.name}`)} testId="material-import-result-deactivated" />}
+      {r.quoteCount > 0 && (
+        <p className="text-[13px] text-ink-2" data-testid="material-import-result-quotes">
+          报价 {r.quoteCount} 条建成{r.quoteSubmitted ? '待审核：有「采购规则」权限的同事审核上架以后，采购商城里就看得到' : '草稿：到「SKU 维护 → 供应商报价」里提交审核，上架以后采购商城里才看得到'}
+        </p>
+      )}
+      {r.quoteLost.length > 0 && <IssueList title="没建成的报价" tone="clay" items={r.quoteLost} testId="material-import-result-quote-lost" />}
       {r.warnings.length > 0 && <IssueList title="提醒" tone="lake" items={r.warnings} testId="material-import-result-warnings" />}
       {r.failed.length > 0 && <IssueList title="失败的行" tone="clay" items={r.failed} testId="material-import-result-failed" />}
       {r.skipped.length > 0 && <IssueList title="跳过的行（已存在）" tone="lake" items={r.skipped} testId="material-import-result-skipped" />}
@@ -457,11 +502,49 @@ function HistoryRow({ h }: { h: MaterialImportResult }) {
   );
 }
 
-/** 一句话：建了、更新了、停用了几样 */
+/** 一句话：建了、更新了、停用了几样，一并建了几条报价 */
 function resultTitle(r: MaterialImportResult) {
-  if (r.mode !== 'replace') return r.updatedCount > 0 ? `建了 ${r.createdCount} 样，覆盖原编号的 ${r.updatedCount} 样` : `建了 ${r.createdCount} 样`;
+  const quotes = r.quoteCount > 0 ? `，报价 ${r.quoteCount} 条` : '';
+  if (r.mode !== 'replace') return (r.updatedCount > 0 ? `建了 ${r.createdCount} 样，覆盖原编号的 ${r.updatedCount} 样` : `建了 ${r.createdCount} 样`) + quotes;
   const renamed = r.renamedCount > 0 ? `（其中改编码 ${r.renamedCount}）` : '';
-  return `全部覆盖：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样`;
+  return `全部覆盖：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样${quotes}`;
+}
+
+/** 写入按钮：有问题的行不写时写「只导入没问题的 N 行」（店主 2026-12-11），括号里是建、改几样与几条报价 */
+function applyLabel(p: MaterialImportPreview | null, workCount: number, workRows: number) {
+  if (!p || workCount === 0) return '写入';
+  const quotes = p.quotes.length > 0 ? `报价 ${p.quotes.length} 条` : '';
+  let what: string;
+  if (p.mode === 'replace') what = `全部覆盖（建 ${p.ready.length}、更新 ${p.updates.length}、停用 ${p.deactivate.length}${quotes ? `、${quotes}` : ''}）`;
+  else {
+    const parts = [p.ready.length > 0 && `建 ${p.ready.length} 样物料`, p.updates.length > 0 && `覆盖原编号的 ${p.updates.length} 样`, quotes].filter(Boolean);
+    what = parts.join('、');
+  }
+  return p.failed.length > 0 ? `只导入没问题的 ${workRows} 行（${what.replace(/^全部覆盖（(.*)）$/, '全部覆盖：$1')}）` : what;
+}
+
+/** 一并建的报价（ES28）：哪一行、哪样物品、哪一家、未税单价与税率；物品已有的写明 */
+function QuoteList({ quotes }: { quotes: MaterialImportPreview['quotes'] }) {
+  return (
+    <div className="rounded-lg border border-line bg-card" data-testid="material-import-quotes">
+      <p className="border-b border-line/70 px-4 py-2 text-[12.5px] font-bold text-ink-2">一并建的报价（{quotes.length} 条，报价按物品的采购单位）</p>
+      <ul className="max-h-72 divide-y divide-line/70 overflow-y-auto text-[13px]">
+        {quotes.slice(0, 300).map((q) => (
+          <li key={q.skuCode} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4 py-2">
+            <span className="num font-bold">第 {q.row} 行</span>
+            <span className="num text-ink-3">{q.code}</span>
+            <span className="min-w-0 font-semibold">{q.materialName}</span>
+            {q.existingMaterial && <Badge tone="neutral">物品已有</Badge>}
+            <span className="text-ink-3">→ {q.supplierName}</span>
+            <span className="num">
+              {formatYuan(q.priceCents)}（未税，税率 {q.taxRateBp / 100}%）
+            </span>
+          </li>
+        ))}
+      </ul>
+      {quotes.length > 300 && <p className="px-4 py-2 text-[12.5px] text-ink-3">等 {quotes.length} 条</p>}
+    </div>
+  );
 }
 
 function NameList({ title, items, testId }: { title: string; items: string[]; testId: string }) {

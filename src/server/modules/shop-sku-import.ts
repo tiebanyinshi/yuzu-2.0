@@ -11,15 +11,11 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { parseYuan } from '@shared/money';
-import { parseQty } from '@shared/quantity';
 import {
-  grossCents,
   SHOP_SKU_IMPORT_COLUMNS,
   SHOP_SKU_IMPORT_MAX_ROWS,
   SHOP_SKU_IMPORT_REQUIRED,
   SHOP_SKU_STATUS_LABELS,
-  SHOP_TAX_RATES,
   type ShopSkuCore,
   type ShopSkuImportAction,
   type ShopSkuImportExisting,
@@ -43,6 +39,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { buildXlsx } from '../lib/xlsx';
 import { erpOpAbandoned } from './erp-ops';
+import { loadQuoteRefs, readQuote } from './shop-quote-row';
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
@@ -108,25 +105,6 @@ const readSkuSheet = (f: { csv?: string; xlsxBase64?: string }) =>
     },
   });
 
-/** 税率：13、13%、0.13 都认，只能是商城的几档 */
-function taxOf(text: string): number | null {
-  if (text === '') return 1300;
-  const t = text.replace(/[%％\s]/g, '');
-  if (!/^\d+(\.\d+)?$/.test(t)) return null;
-  const n = Number(t);
-  const bp = n < 1 && n > 0 ? Math.round(n * 10_000) : Math.round(n * 100);
-  return (SHOP_TAX_RATES as readonly number[]).includes(bp) ? bp : null;
-}
-
-/** 日期：2026-12-31、2026/12/31、2026.12.31 都认 */
-function dateOf(text: string): string | null {
-  const m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(text);
-  if (!m) return null;
-  const s = `${m[1]}-${m[2]!.padStart(2, '0')}-${m[3]!.padStart(2, '0')}`;
-  const d = new Date(`${s}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s ? null : s;
-}
-
 type Ready = ShopSkuImportReady & {
   materialId: number;
   supplierId: number;
@@ -177,8 +155,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
 
   const materials = await db<{ id: number; code: string; name: string; unit: string; active: boolean; tracked: boolean }[]>`
     SELECT id, code, name, purchase_unit AS unit, active, tracked FROM materials`;
-  const suppliers = await db<{ id: number; code: string; name: string; active: boolean; admission: string }[]>`SELECT id, code, name, active, admission FROM suppliers`;
-  const stores = await db<{ id: number; code: string; name: string }[]>`SELECT id, code, name FROM stores WHERE active`;
+  const refs = await loadQuoteRefs(db);
   const skus = new Map(
     (
       await db<ExistingSku[]>`
@@ -188,13 +165,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
     ).map((k) => [k.skuCode, k]),
   );
   const matByCode = new Map(materials.map((m) => [m.code, m]));
-  const supByCode = new Map(suppliers.map((s) => [s.code, s]));
   const byName = <T extends { name: string }>(list: T[], name: string) => list.filter((x) => x.name === name);
-  const storeOf = new Map<string, number>();
-  for (const s of stores) {
-    storeOf.set(s.code, Number(s.id));
-    storeOf.set(s.name, Number(s.id));
-  }
 
   const ready: Ready[] = [];
   const existing: ShopSkuImportExisting[] = [];
@@ -232,51 +203,17 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
     else if (!material) p.push(mCode ? `没有编码为 ${mCode} 的物料` : `没有叫「${mName}」的物料`);
     else if (!material.active || !material.tracked) p.push(`物料 ${material.code}「${material.name}」已停用或不是受管物料`);
 
-    const sCode = cell('供应商编码');
-    const sName = cell('供应商名称');
-    const sHits = sCode ? [supByCode.get(sCode)].filter((x) => !!x) : sName ? byName(suppliers, sName) : [];
-    const supplier = sHits.length === 1 ? sHits[0]! : null;
-    if (!sCode && !sName) p.push('供应商编码空着');
-    else if (sHits.length > 1) p.push(`叫「${sName}」的供应商有 ${sHits.length} 家，请写供应商编码`);
-    else if (!supplier) p.push(sCode ? `没有编码为 ${sCode} 的供应商` : `没有叫「${sName}」的供应商`);
-    else if (!supplier.active) p.push(`供应商 ${supplier.code}「${supplier.name}」已停用`);
-
-    const priceText = cell('未税单价（元）').replace(/[¥￥元]/g, '');
-    const price = parseYuan(priceText);
-    if (price === null || price <= 0) p.push(`未税单价「${priceText}」要大于 0（写元，最多 2 位小数）`);
-    const taxText = cell('税率（%）');
-    const tax = taxOf(taxText);
-    if (tax === null) p.push(`税率「${taxText}」只能是 ${SHOP_TAX_RATES.map((b) => `${b / 100}%`).join('、')}（空着按 13%）`);
-    if (price !== null && price > 0 && tax !== null && grossCents(price, tax) > 100_000_000) p.push('含税单价不能超过 100 万元');
-    const moqText = cell('起订量');
-    const moq = moqText === '' ? 1000 : parseQty(moqText, 3);
-    if (moq === null || moq <= 0 || moq > 1_000_000_000) p.push(`起订量「${moqText}」要大于 0`);
-    const leadText = cell('交期（天）');
-    const lead = leadText === '' ? 3 : /^\d+$/.test(leadText) ? Number(leadText) : NaN;
-    if (Number.isNaN(lead) || lead > 365) p.push(`交期「${leadText}」写 0–365 的整天数`);
-    const freightText = cell('运费（元）').replace(/[¥￥元]/g, '');
-    const freight = freightText === '' ? 0 : parseYuan(freightText);
-    if (freight === null || freight < 0 || freight > 100_000_000) p.push(`运费「${freightText}」不对（写元，空着按包邮）`);
-    const dateText = cell('价格有效期至');
-    const validUntil = dateOf(dateText);
-    if (!validUntil) p.push(dateText ? `价格有效期「${dateText}」写成 2026-12-31 这样的日期` : '价格有效期至空着');
-    const storeText = cell('适用门店');
-    const storeIds: number[] = [];
-    for (const part of storeText
-      .split(/[、,，;；]+/)
-      .map((x) => x.trim())
-      .filter(Boolean)) {
-      const id = storeOf.get(part);
-      if (id === undefined) p.push(`没有叫「${part}」的在用门店`);
-      else if (!storeIds.includes(id)) storeIds.push(id);
-    }
+    // 供应商与价格、税率、起订量、交期、运费、有效期、适用门店：与 SKU 物料信息导入同一套（shop-quote-row.ts）
+    const q = readQuote(cell, refs, today);
+    p.push(...q.problems);
     const note = cell('备注');
     if (note.length > 200) p.push('备注最多 200 个字');
 
-    if (p.length || !material || !supplier || price === null || tax === null || moq === null || freight === null || !validUntil) {
+    if (p.length || !material || !q.quote) {
       failed.push({ row: r.row, skuCode, message: p.join('；') });
       continue;
     }
+    const { supplier, priceCents: price, taxRateBp: tax, moqMilli: moq, leadDays: lead, freightCents: freight, validUntil, storeIds } = q.quote;
     // 覆盖已有的：按那条 SKU 的状态定怎么改（同在 SKU 维护里改；提交以后核心信息走改动审核）
     let action: ShopSkuImportAction | null = null;
     let before: ShopSkuCore | null = null;
@@ -309,8 +246,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
         continue;
       }
     }
-    if (validUntil < today) warnings.push({ row: r.row, skuCode, message: `价格有效期 ${validUntil} 已过，上架后也不能采购` });
-    if (supplier.admission !== 'approved') warnings.push({ row: r.row, skuCode, message: `供应商「${supplier.name}」还没准入，准入以前这条 SKU 不能采购` });
+    for (const message of q.warnings) warnings.push({ row: r.row, skuCode, message });
     const item: Ready = {
       row: r.row,
       skuCode,
