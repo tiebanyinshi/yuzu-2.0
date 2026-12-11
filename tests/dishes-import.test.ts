@@ -1,7 +1,7 @@
 // 8.1.15 菜品管理的导出与导入（docs/DISHES_V8115.md 第 6 节）：
 //   · 导出全部菜品（Excel）：列与导入认的一样，改完可以原样导回来；
 //   · 导入先预览再生效：预览什么都不写；逐行写问题，有一行有问题整份不写；
-//   · 已有的菜格子空着是不改，写「无」是清掉；有编号的按编号找（可以改名），没有的按名称找，找不到就新建；
+//   · 已有的菜格子空着是不改，写「无」是清掉；有 SKU 编码（商品库）或编号的按它找（可以改名），没有的按名称找，找不到就新建；
 //   · 加料、套餐内容按菜名找，这份表里新建的也能用；
 //   · 生效要带回预览的摘要：预览以后菜品被改过就拒绝；有改价要写原因；同一个操作编号重提返回第一次的结果；
 //   · 每一行照那道菜的出品口核对维护权限，改价、新建的还要「定价与改价」；
@@ -77,9 +77,10 @@ describe('导出', () => {
     const sheet = readSheet({ xlsxBase64: res.rawPayload.toString('base64') });
     expect(sheet.header).toEqual([...DISH_SHEET_COLUMNS, ...DISH_EXPORT_EXTRA_COLUMNS]);
     expect(sheet.rows.map((r) => r.cells.join('|'))).toEqual([
-      `${legacy['宫保鸡丁']}|宫保鸡丁|餐饮|餐厅|餐饮|热菜|48|||上架||||||不限量||`,
-      `${legacy['柠檬茶']}|柠檬茶|饮品|水吧|手作饮料|水吧|15|||上架||||||已沽清||`,
-      `${legacy['鲜切果盘']}|鲜切果盘|果吧|果吧||果吧档|38|||上架||||||不限量||`,
+      // 第一列是商品库的 SKU 编码：这几道刚建、商品库还没同步，空着
+      `|${legacy['宫保鸡丁']}|宫保鸡丁|餐饮|餐厅|餐饮|热菜|48|||上架||||||不限量||`,
+      `|${legacy['柠檬茶']}|柠檬茶|饮品|水吧|手作饮料|水吧|15|||上架||||||已沽清||`,
+      `|${legacy['鲜切果盘']}|鲜切果盘|果吧|果吧||果吧档|38|||上架||||||不限量||`,
     ]);
     expect((await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'export' AND target_type = 'dishes'`).length).toBe(1);
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/kitchen/limits/${legacy['柠檬茶']}`, { remaining: null })).status).toBe(200);
@@ -385,5 +386,60 @@ describe('图片', () => {
     expect(pic.statusCode).toBe(200);
     expect(pic.headers['content-type']).toBe('image/png');
     expect((await api(ctx.app, ctx.owner, 'GET', '/api/dining/dishes/images/999999')).status).toBe(404);
+  });
+});
+
+describe('按 SKU 编码对', () => {
+  it('有「SKU 编码」的按商品库的编码找（店主 2026-12-11）：改了名也对得上；以前的编码也认；与编号对不上、找不到、不是菜品的写在那一行上', async () => {
+    // 商品库建档（平时每分钟自动；这里直接点「同步」）
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/product-library/sync')).status).toBe(200);
+    const codeOf = async (id: number) => (await ctx.sql<{ skuCode: string }[]>`SELECT sku_code FROM product_skus WHERE source_kind = 'service_item' AND source_key = ${String(id)}`)[0]!.skuCode;
+    const fruit = (await dishOf('鲜切果盘'))!;
+    const noodle = (await dishOf('牛肉面'))!;
+    const fruitCode = await codeOf(fruit.id);
+    const ticketCode = await codeOf(legacy['汤泉门票']!);
+    expect(fruitCode).toMatch(/^CP\d{4}$/);
+    // 导出的表第一列带上编码
+    const res = await ctx.app.inject({ method: 'GET', url: '/api/dining/dishes/export.xlsx', headers: { cookie: ctx.owner } });
+    const exported = readSheet({ xlsxBase64: res.rawPayload.toString('base64') });
+    expect(exported.rows.find((r) => r.cells[2] === '鲜切果盘')!.cells.slice(0, 2)).toEqual([fruitCode, String(fruit.id)]);
+    // 换过一级类目的编码作废留档：用以前的编码也找得到这道菜
+    await ctx.sql`UPDATE product_skus SET former_codes = ARRAY['SP0999'] WHERE source_kind = 'service_item' AND source_key = ${String(noodle.id)}`;
+    const head = ['名称', 'SKU编码', '编号', '标准价'];
+    const csv = csvOf(
+      [
+        ['精选果盘', fruitCode.toLowerCase(), '', ''],
+        ['牛肉面', 'SP0999', '', '39'],
+        ['柠檬茶', fruitCode, String(legacy['柠檬茶']), ''],
+        ['新菜不该有编码', 'CP9999', '', '20'],
+        ['汤泉门票', ticketCode, '', ''],
+      ],
+      head,
+    );
+    const p = await preview(csv);
+    expect(p.issues.map((i) => `${i.row}:${i.message}`)).toEqual([
+      `4:SKU 编码 ${fruitCode} 是「鲜切果盘」，编号 ${legacy['柠檬茶']} 是「柠檬茶」，不是同一道菜`,
+      '5:SKU 编码 CP9999 在商品库里找不到（新菜的 SKU 编码请留空）',
+      `6:SKU 编码 ${ticketCode} 不是菜品（是「汤泉门票」）`,
+    ]);
+    // 有问题的行去掉再导：改名按编码对上原来那道，不新建
+    const ok = csvOf(
+      [
+        ['精选果盘', fruitCode, '', ''],
+        ['牛肉面', 'SP0999', '', '39'],
+      ],
+      head,
+    );
+    const q = await preview(ok);
+    expect(q.issues).toEqual([]);
+    expect(q).toMatchObject({ createCount: 0, updateCount: 2 });
+    expect(q.changes).toEqual([
+      { row: 2, name: '精选果盘', action: 'update', fields: ['名称 鲜切果盘 → 精选果盘'] },
+      { row: 3, name: '牛肉面', action: 'update', fields: ['标准 ¥38.00 → ¥39.00'], notes: [`SKU 编码 SP0999 是以前的编码，现在是 ${await codeOf(noodle.id)}`] },
+    ]);
+    const before = await counts();
+    expect((await apply(ok, q.planHash, { reason: '换菜名' })).status).toBe(200);
+    expect((await counts()).items).toBe(before.items);
+    expect(await dishOf('精选果盘')).toMatchObject({ id: fruit.id });
   });
 });
