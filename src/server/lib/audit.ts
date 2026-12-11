@@ -550,7 +550,7 @@ export type AuditAction =
   | 'room_center_add_item'
   // 1206-05：排队等房（排进去、取消）
   | 'room_wait'
-  // 房态功能优化（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 31–36 节）：客人提醒、待清指排、提成人 / 扩钟人、拆项
+  // 房态功能优化（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 32–37 节）：客人提醒、待清指排、提成人 / 扩钟人、拆项
   | 'room_reminder'
   | 'room_clean_assign'
   | 'room_credit'

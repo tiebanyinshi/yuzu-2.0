@@ -68,16 +68,16 @@ export interface RoomCenterRules {
   leisure: { categoryIds: number[]; businessTypes: string[]; rev: 2 };
   /**
    * 房态优化需求 6（店主 2026-12-11）：开单时「加入 VIP 队列」。enabled 关了开单不问、不收；byGrade：同是 VIP 的按会员等级从高到低、
-   * 同等级再按登记先后；alertMinutes：VIP 候排（还没排到技师）超过几分钟标红提醒前台（预留时长，0 不提醒）。默认开、按等级、10 分钟（待确认 RF37）
+   * 同等级再按登记先后；alertMinutes：VIP 候排（还没排到技师）超过几分钟标红提醒前台（预留时长，0 不提醒）。默认开、按等级、10 分钟（待确认 RF42）
    */
   vipQueue: { enabled: boolean; byGrade: boolean; alertMinutes: number };
-  /** 房态优化需求 10：不加入自动排房的房间（空间编号）；自动排房、排队等房自动留房都跳过它们，手动敲房号照样能选（待确认 RF41） */
+  /** 房态优化需求 10：不加入自动排房的房间（空间编号）；自动排房、排队等房自动留房都跳过它们，手动敲房号照样能选（待确认 RF43） */
   autoExcluded: number[];
   /**
    * 店主 2026-12-11 追加第 2、3 条：技师服务的房间在价目表「房间价格」里有价的（足浴房 399/2H起开、超时 199/H……），
    * 房间结束（退房、下钟后自动转待清、立即转待清、收银台结账）时按「从开房到结束用了多少时间」照这个价结房费、记进客人的消费；
    * 有房费的退房要经办人看过金额确认，不许直接退。graceMinutes：超出起步价含的时间几分钟以内不算超时。
-   * 关掉照旧按上面 roomFees 的规则（下钟后免费时长、按小时价）。默认开、宽限 10 分钟（待确认 RF44）
+   * 关掉照旧按上面 roomFees 的规则（下钟后免费时长、按小时价）。默认开、宽限 10 分钟（待确认 RF45）
    */
   roomPrice: { enabled: boolean; graceMinutes: number };
 }

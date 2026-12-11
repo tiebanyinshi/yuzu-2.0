@@ -767,6 +767,9 @@ export const MATERIAL_IMPORT_COLUMNS = [
 export const MATERIAL_IMPORT_REQUIRED = ['编码', '名称', '库存单位'] as const;
 /** 一份文件最多多少行（8.3.60 起 5000：SCM 商品分类明细一份 4300 行） */
 export const MATERIAL_IMPORT_MAX_ROWS = 5000;
+/** SCM 表「处理结果：待确认」、新编号还没定、先用原物品编号导入的物料，备注开头记这几个字（店主 2026-12-11，ES35）；物品资料按它筛 */
+export const PENDING_CODE_NOTE = '新编号待确认';
+export const hasPendingCode = (note: string | null | undefined) => (note ?? '').startsWith(PENDING_CODE_NOTE);
 
 /**
  * 导入方式（8.3.60，店主 2026-12-05）：
@@ -810,6 +813,8 @@ export interface MaterialImportIssue {
   row: number;
   code: string;
   message: string;
+  /** 表里这一行的名称（编码空着时页面用它认是哪一样；以前的记录没有） */
+  name?: string;
 }
 
 /** 全部覆盖时按表更新的一样：from 有值 = 原物品编号改成新编号 */
@@ -901,7 +906,8 @@ export interface MaterialImportPreview {
   quotes: MaterialImportQuote[];
   /** 报价建成待审核（预览里勾「一并提交审核」）；false 建成草稿 */
   submitQuotes: boolean;
-  duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
+  /** 同一个文件这种方式最近一次写入；全部覆盖可以多确认一次再写（店主 2026-12-11，ES36），repeatNo 是那一次是第几次重写（第一次是 0） */
+  duplicateOf: { id: number; createdAt: string; createdByName: string; repeatNo: number } | null;
 }
 
 export interface MaterialImportResult {
@@ -924,6 +930,8 @@ export interface MaterialImportResult {
   quoteSubmitted: boolean;
   /** 预览之后才没建成的报价（物品没建成、报价编码刚被别人用了） */
   quoteLost: MaterialImportIssue[];
+  /** 同一个文件第几次重写（第一次是 0；只有全部覆盖能重写，ES36） */
+  repeatNo: number;
   createdByName: string;
   createdAt: string;
 }

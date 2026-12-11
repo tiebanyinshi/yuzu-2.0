@@ -346,7 +346,7 @@ describe('FT-11 换房只能换同类型', () => {
 });
 
 // 店主 2026-12-11 追加第 2 条改了「房费只在收银台收」（2026-11-26）：房态中心退房时就按规则结房费、记进客人的消费，
-// 有房费的不带看过的金额（seenRoomFee）不许退；收银台不再另收（docs/CRM_ROOM_FLOW.md 第 36 节）
+// 有房费的不带看过的金额（seenRoomFee）不许退；收银台不再另收（docs/CRM_ROOM_FLOW.md 第 37 节）
 describe('FT-10 下钟后免房费 + FT-17 按时间计费（退房时结房费，店主 2026-12-11）', () => {
   const cashier = async (visitId: number) =>
     (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {

@@ -9,6 +9,8 @@
  * 页面里不再切；另一个部门的房间（敲房号、提醒点进来的）右边照样看详情，格子不动。
  * 店主 2026-12-10：同一个大类的房型合成一个页签（按摩房下有按摩中式房、按摩泰式房），选了大类下面一行再按房型分；
  * 一间房都没有的房型按它的板块放在那一页；不再有「其他」页签（没归到房型的房间只在「全部」里）。
+ * 店主 2026-12-11：休息大厅分区（第几排）只在休息大厅那个页签里出，只数休息大厅的床位；「全部」和别的页签（足浴房、轰趴房……）不出，
+ * 换页签清掉分区筛选（原来开单即占用的房间——棋牌房、轰趴房——也算进「床位」，那些页签里多出一行分区）。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { SetURLSearchParams } from 'react-router';
@@ -30,7 +32,7 @@ import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { ALL_TABS, filtersFromUrl, filtersToUrl, groupTabs, readRoomOrder, readRoomSortKey, resolveTab, saveRoomOrder, saveRoomSortKey, tabKeys, type RoomView } from './roomDeskMerge';
-import { overdueOf } from './roomDeskModel';
+import { isLobbyBed, overdueOf, zoneBedsOf } from './roomDeskModel';
 
 /** 房间消费的几档（照 demo）；输「500-1000」「>500」「<300」另加一档。金额是分 */
 type Spend = { label: string; min: number | null; max: number | null };
@@ -116,14 +118,18 @@ export function useRoomFilters(c: {
     setZone(f.zone);
     setReady(true);
   }, [ready, board, params, cats, c.leaving]);
-  useEffect(() => {
-    if (!ready || c.leaving) return;
-    const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone, view });
-    if (next.toString() !== params.toString()) setParams(next, { replace: true });
-  }, [ready, params, setParams, tab, status, extra, zone, view, c.leaving]);
 
   const keys = useMemo(() => tabKeys(tab, cats), [tab, cats]);
   const inTab = useMemo(() => rooms.filter((r) => keys === null || keys.includes(r.categoryKey)), [rooms, keys]);
+  /** 这个页签里的休息大厅床位：只有选了休息大厅那个页签（不是「全部」）才按分区筛（店主 2026-12-11） */
+  const lobbyBeds = useMemo(() => zoneBedsOf(inTab, keys === null), [inTab, keys]);
+  const zoneOn = lobbyBeds.length > 0 ? zone : null;
+  // 地址上写的是用上的分区：不在休息大厅页签时不写（旧链接只带了 ?zone= 的也不认）
+  useEffect(() => {
+    if (!ready || c.leaving) return;
+    const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone: zoneOn, view });
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+  }, [ready, params, setParams, tab, status, extra, zoneOn, view, c.leaving]);
   /** 选中的页签所在的大类（选了大类里的一个房型，大类照样亮着） */
   const group = groups.find((g) => g.key === tab || g.members.some((m) => m.key === tab)) ?? null;
   const { gridNow } = c;
@@ -141,16 +147,16 @@ export function useRoomFilters(c: {
             (extra !== 'overdue' || overdueOf(r, gridNow)) &&
             (extra !== 'overnight' || r.guests.some((g) => g.overnight)) &&
             (!spend || inSpend(r, spend)) &&
-            (zone === null || (r.kind === 'hall' && (zone === 'none' ? !r.hallZone : r.hallZone?.id === zone))),
+            (zoneOn === null || (isLobbyBed(r) && (zoneOn === 'none' ? !r.hallZone : r.hallZone?.id === zoneOn))),
         ),
         { order, overnightOnly: false, key: sortKey, typeName },
       ),
-    [inTab, status, extra, spend, zone, gridNow, order, sortKey, typeName],
+    [inTab, status, extra, spend, zoneOn, gridNow, order, sortKey, typeName],
   );
   const overdueN = inTab.filter((r) => overdueOf(r, c.now)).length;
   const nightN = inTab.filter((r) => r.guests.some((g) => g.overnight)).length;
   const countOf = (s: RoomStatus) => inTab.filter((r) => r.status === s).length;
-  const filtering = !!status || !!extra || !!spend || zone !== null;
+  const filtering = !!status || !!extra || !!spend || zoneOn !== null;
 
   return {
     view,
@@ -163,7 +169,9 @@ export function useRoomFilters(c: {
     status,
     extra,
     spend,
-    zone,
+    zone: zoneOn,
+    /** 分区那一行数的床位：只在休息大厅的页签里有 */
+    lobbyBeds,
     cats,
     groups,
     group,
@@ -177,6 +185,7 @@ export function useRoomFilters(c: {
     pickTab: (key: string) => {
       setTab(key);
       setStatus(null);
+      setZone(null);
     },
     setStatus,
     setExtra,
@@ -212,7 +221,10 @@ export function useRoomFilters(c: {
     reveal: (r: Room | null | undefined, anyStatus: boolean) => {
       // 另一个部门的房间（敲房号、提醒点进来的）不在这一页的格子里：右边照样是它的详情，格子不动
       if (r && r.department !== dept) return;
-      if (r && keys !== null && !keys.includes(r.categoryKey)) setTab(ALL_TABS);
+      if (r && keys !== null && !keys.includes(r.categoryKey)) {
+        setTab(ALL_TABS);
+        setZone(null);
+      }
       if (status && (anyStatus || r?.status !== status)) setStatus(null);
     },
     /** Tab / Shift+Tab 换房型（按大类那一行换） */
@@ -220,6 +232,7 @@ export function useRoomFilters(c: {
       const all = [ALL_TABS, ...groups.map((x) => x.key)];
       setTab(all[(all.indexOf(group?.key ?? ALL_TABS) + delta + all.length) % all.length]!);
       setStatus(null);
+      setZone(null);
     },
     /** F12 按状态轮着筛：全部、各状态、下钟超时、过夜（照 demo） */
     turnStatus: () => {
@@ -303,9 +316,8 @@ function ViewChips({ f }: { f: Filters }) {
 
 /** 房型页签、状态小块、房间消费、休息大厅分区（房间卡片上面那几行）；平面图只留一行 */
 export function RoomFilterBars({ f, board, showMoney }: { f: Filters; board: RoomCenterBoard | undefined; showMoney: boolean }) {
-  const { tab, status, extra, spend, zone, inTab } = f;
+  const { tab, status, extra, spend, zone, inTab, lobbyBeds: hallBeds } = f;
   const total = f.rooms.length;
-  const hallBeds = inTab.filter((r) => r.kind === 'hall');
   if (f.view === 'map')
     return (
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">

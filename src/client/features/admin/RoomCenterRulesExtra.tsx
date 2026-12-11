@@ -1,7 +1,7 @@
-// 后台「房态中心规则」里 2026-12-11 房态优化加的三块（docs/CRM_ROOM_FLOW.md 第 33、34、36 节）：
+// 后台「房态中心规则」里 2026-12-11 房态优化加的三块（docs/CRM_ROOM_FLOW.md 第 34、35、37 节）：
 //   VIP 队列（需求 6）——开不开、同是 VIP 按不按等级、候排多久标红；
 //   不加入自动排房的房间（需求 10）——敲房号，顿号分开；
-//   按导入的房间价格结房费（店主追加第 2、3 条）——开不开、超时宽限几分钟。默认值都是「待确认」（PENDING_DECISIONS RF37、RF41、RF44）。
+//   按导入的房间价格结房费（店主追加第 2、3 条）——开不开、超时宽限几分钟。默认值都是「待确认」（PENDING_DECISIONS RF42、RF43、RF45）。
 
 import type { RoomCategoriesAdmin } from '@shared/room-center';
 import type { RoomCenterRules } from '@shared/room-center-rules';

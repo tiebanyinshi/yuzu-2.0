@@ -1,4 +1,4 @@
-// 房态功能优化（店主 2026-12-11《房态功能优化需求开发文档》10 条 + 追加 3 条，docs/CRM_ROOM_FLOW.md 第 31–36 节）里不连数据库的计算：
+// 房态功能优化（店主 2026-12-11《房态功能优化需求开发文档》10 条 + 追加 3 条，docs/CRM_ROOM_FLOW.md 第 32–37 节）里不连数据库的计算：
 // 房间排序（需求 8）、提醒时间（需求 2）、VIP 先后（需求 6）、待清均分（需求 7）、记录筛选（需求 9）、按导入的房间价格算房费（追加第 3 条）、规则的默认值。
 import { describe, expect, it } from 'vitest';
 import { arrangeRooms, ROOM_SORT_KEYS } from '../src/shared/room-center';
@@ -149,7 +149,7 @@ describe('追加第 2、3 条：按导入的房间价格结房费', () => {
   });
 });
 
-describe('规则的默认值（待确认 RF37、RF41、RF44）与归一', () => {
+describe('规则的默认值（待确认 RF42、RF43、RF45）与归一', () => {
   it('旧规则里没有的三项补默认；乱填的纠正', () => {
     const r = normalizeRoomCenterRules({});
     expect(r.vipQueue).toEqual(DEFAULT_ROOM_CENTER_RULES.vipQueue);

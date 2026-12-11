@@ -9,6 +9,7 @@ import {
   RECONCILE_CYCLES,
   REPLENISH_MODE_LABELS,
   REPLENISH_MODES,
+  hasPendingCode,
   type Department,
   type Material,
   type ReconcileCycle,
@@ -96,9 +97,16 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [catPick, setCatPick] = useState<CategoryPick>('');
   const tree = useMemo(() => categoryTree(materials.data ?? []), [materials.data]);
   const cat = validPick(tree, catPick);
-  const filtered = !!q.trim() || !!cat;
+  // 新编号待确认（店主 2026-12-11，ES35）：先用原物品编号导入、备注开头记了这几个字的，单独筛出来看还有几样没定
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const pendingCount = (materials.data ?? []).filter((m) => hasPendingCode(m.note)).length;
+  const pendingOn = pendingOnly && pendingCount > 0;
+  const filtered = !!q.trim() || !!cat || pendingOn;
   const list = (materials.data ?? []).filter(
-    (m) => inCategory(m.category, cat) && (!q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())),
+    (m) =>
+      inCategory(m.category, cat) &&
+      (!pendingOn || hasPendingCode(m.note)) &&
+      (!q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())),
   );
   const custom = useCustomListValues(
     'material',
@@ -123,6 +131,20 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           />
         </div>
         <CategoryCascader tree={tree} total={materials.data?.length ?? 0} value={cat} onChange={setCatPick} disabled={!materials.data} className="w-48" testId="material-category-filter" />
+        {pendingCount > 0 && (
+          <button
+            type="button"
+            aria-pressed={pendingOn}
+            onClick={() => setPendingOnly((v) => !v)}
+            data-testid="material-pending-code-filter"
+            className={cn(
+              'tap relative h-9 rounded-md px-3 text-[13px] font-semibold whitespace-nowrap transition-colors',
+              pendingOn ? 'bg-ink text-paper' : 'border border-yuzu/60 bg-yuzu-soft/50 text-ink-2 hover:border-ink-3',
+            )}
+          >
+            新编号待确认 {pendingCount}
+          </button>
+        )}
         <span className="flex-1" />
         <MaterialShopToolbar picked={picked} onDone={() => setPicked([])} />
         {editable && (
@@ -161,6 +183,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
               onClick={() => {
                 setQ('');
                 setCatPick('');
+                setPendingOnly(false);
               }}
               data-testid="material-filter-clear"
             >
@@ -275,6 +298,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 {m.counterUse && <Badge tone="lake">台面日耗品</Badge>}
                 {m.weighed && <Badge tone="lake">称重</Badge>}
                 {m.isSynthetic && <Badge tone="ember">合成</Badge>}
+                {hasPendingCode(m.note) && <Badge tone="yuzu">新编号待确认</Badge>}
               </span>
             ),
           },

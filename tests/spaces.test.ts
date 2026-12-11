@@ -279,6 +279,40 @@ describe('逐条维护：新建、编辑、核对、别名、批量设区域', (
     expect(off.body.error.code).toBe('ZONE_IN_USE');
   });
 
+  it('批量设几人间（店主 2026-12-11）：带版本号；已经是这个人数的不改；房态卡片照它写；清掉写回空', async () => {
+    const before = [await space('M310'), await space('P201')];
+    const picked = before.map((s) => ({ id: s.id, version: s.version }));
+    const bulk = (spaces: { id: number; version: number }[], capacity: number | null, cookie = boss) => api(ctx.app, cookie, 'POST', '/api/admin/spaces/bulk-capacity', { spaces, capacity });
+    expect((await bulk(picked, 3, duty)).status).toBe(403);
+    expect((await bulk(picked, 0)).status).toBe(400);
+    const r = await bulk(picked, 3);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.changed).toBe(2);
+    expect(r.body.ledger.spaces.filter((s: { code: string }) => ['M310', 'P201'].includes(s.code)).map((s: { capacity: number | null }) => s.capacity)).toEqual([3, 3]);
+    // 同一批（版本号已经过时）再提交一次：拒绝，什么都没改
+    expect((await bulk(picked, 5)).body.error.code).toBe('SPACE_STALE');
+    expect([(await space('M310')).capacity, (await space('P201')).capacity]).toEqual([3, 3]);
+    // 房态卡片标题行的「N 人间」照台账的容量
+    const board = (await api(ctx.app, ctx.owner, 'GET', '/api/room-center')).body as { rooms: { code: string; capacity: number | null }[] };
+    expect(board.rooms.find((x) => x.code === 'M310')?.capacity).toBe(3);
+    // 已经是 3 人的：不改、不升版本；一间 3 人、一间不是的只改那一间
+    const now = [await space('M310'), await space('P201')];
+    const same = await bulk(
+      now.map((s) => ({ id: s.id, version: s.version })),
+      3,
+    );
+    expect(same.body.changed).toBe(0);
+    expect((await space('M310')).version).toBe(now[0]!.version);
+    // 清掉（卡片写「未设人数」），再改回原来的
+    const m = await space('M310');
+    expect((await bulk([{ id: m.id, version: m.version }], null)).body.changed).toBe(1);
+    expect((await space('M310')).capacity).toBeNull();
+    for (const [i, s] of [await space('M310'), await space('P201')].entries()) {
+      if (before[i]!.capacity !== s.capacity) expect((await bulk([{ id: s.id, version: s.version }], before[i]!.capacity)).status).toBe(200);
+    }
+    expect([(await space('M310')).capacity, (await space('P201')).capacity]).toEqual(before.map((s) => s.capacity));
+  });
+
   it('修改带版本号：迟到的旧请求、别人同时的修改都不会悄悄覆盖新的修改（v0.7.14 审查 P1）', async () => {
     // 第一次提交「没收到结果」，操作员改了别的值又提交；第一次的请求之后才到：按版本号拒绝，不覆盖后来的修改
     const s = await space('S303');

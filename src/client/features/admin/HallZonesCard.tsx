@@ -4,6 +4,8 @@
 // 8.2.37（店主 2026-11-30《房态中心改造》第二项 2.1）：删分区先弹确认，写明分区里还有几张床位；有床位时选「转为未分区」（默认）或「取消删除」。
 // 删掉的分区只是停用（hall_zones.active = false），床位挪出来不在任何分区；历史单据不记分区，删了不影响历史。
 // 8.2.37 第三项：床位自定义编号（床位号）——每张床位旁「改编号」，下面「加床位」可填编号（不填按原规则自动编号）；全店唯一，重复的当场拦下、写明是哪张床位。
+// 店主 2026-12-11：多选床位一次放进分区（第几排）——每张床位前面打勾（按住 Shift 点选一段），或「全选」「选未分区的」「L1 排」一次选一排，
+// 再选分区点「放进去」，走同一个批量保存（docs/CRM_ROOM_FLOW.md 第 31 节）；单张的下拉照旧。
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,11 +14,12 @@ import { BED_NO_RE, bedLabel, normalizeBedNo, type HallBedSaved, type HallZonesA
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
-import { uuid } from '../../lib/utils';
+import { cn, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Dialog } from '../../components/Overlay';
 import { Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { bedRows, toggleBeds } from './hallBedSelect';
 
 const KEY = ['admin', 'hall-zones'] as const;
 
@@ -32,6 +35,10 @@ export function HallZonesCard() {
   const [removing, setRemoving] = useState<HallZonesAdmin['zones'][number] | null>(null);
   /** 改编号的床位；'new' 为加床位 */
   const [bedEdit, setBedEdit] = useState<HallZonesAdmin['beds'][number] | 'new' | null>(null);
+  /** 多选的床位（店主 2026-12-11）、上次点的那张（Shift 点选一段从它算起）、要放进的分区（null = 第一个分区） */
+  const [picked, setPicked] = useState<Set<number>>(() => new Set());
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [target, setTarget] = useState<number | 'none' | null>(null);
   const run = async (fn: () => Promise<HallZonesAdmin>, ok: string) => {
     setBusy(true);
     setError(null);
@@ -52,6 +59,36 @@ export function HallZonesCard() {
   const d = q.data!;
   const zones = d.zones.filter((z) => z.active);
   const changed = Object.entries(edits).filter(([id, z]) => d.beds.find((b) => b.spaceId === Number(id))?.zoneId !== z);
+  // 刷新后没了的床位不算选中
+  const chosen = d.beds.filter((b) => picked.has(b.spaceId)).map((b) => b.spaceId);
+  const rows = bedRows(d.beds);
+  const unzoned = d.beds.filter((b) => b.zoneId === null || !zones.some((z) => z.id === b.zoneId)).map((b) => b.spaceId);
+  const into = target ?? zones[0]?.id ?? 'none';
+  const intoName = into === 'none' ? '不分区' : (zones.find((z) => z.id === into)?.name ?? '');
+  /** 一组床位：都选上了就去掉，否则都加上 */
+  const flip = (ids: number[]) =>
+    setPicked((m) => {
+      const all = ids.length > 0 && ids.every((id) => m.has(id));
+      const next = new Set(m);
+      for (const id of ids) {
+        if (all) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  const allOf = (ids: number[]) => ids.length > 0 && ids.every((id) => picked.has(id));
+  const moveChosen = async () => {
+    const zoneId = into === 'none' ? null : into;
+    const ok = await run(
+      () => api.put<HallZonesAdmin>('/api/admin/hall-zones/beds', { beds: chosen.map((spaceId) => ({ spaceId, zoneId })) }),
+      `已把 ${chosen.length} 张床位${zoneId === null ? '移出分区' : `放进「${intoName}」`}`,
+    );
+    if (!ok) return;
+    // 放好的那几张，单张下拉里没保存的改动作废（已经按这次的放好了）
+    setEdits((m) => Object.fromEntries(Object.entries(m).filter(([id]) => !chosen.includes(Number(id)))));
+    setPicked(new Set());
+    setAnchor(null);
+  };
   return (
     <Card className="space-y-4 p-5" data-testid="hall-zones">
       <SectionTitle>休息大厅分区与床位</SectionTitle>
@@ -89,12 +126,79 @@ export function HallZonesCard() {
           </Button>
         </span>
       </div>
+      {d.beds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-paper-2 px-3 py-2 text-[13px]" data-testid="hall-beds-bulk">
+          <span className="mr-1 font-semibold text-ink-2" data-testid="hall-beds-picked">
+            已选 <span className="num">{chosen.length}</span> 张
+          </span>
+          <Button
+            size="sm"
+            variant={allOf(d.beds.map((b) => b.spaceId)) ? 'secondary' : 'ghost'}
+            aria-pressed={allOf(d.beds.map((b) => b.spaceId))}
+            onClick={() => flip(d.beds.map((b) => b.spaceId))}
+            data-testid="hall-beds-pick-all"
+          >
+            全选
+          </Button>
+          {unzoned.length > 0 && (
+            <Button size="sm" variant={allOf(unzoned) ? 'secondary' : 'ghost'} aria-pressed={allOf(unzoned)} onClick={() => flip(unzoned)} data-testid="hall-beds-pick-unzoned">
+              未分区的（{unzoned.length}）
+            </Button>
+          )}
+          {rows.map((r) => (
+            <Button key={r.row} size="sm" variant={allOf(r.ids) ? 'secondary' : 'ghost'} aria-pressed={allOf(r.ids)} onClick={() => flip(r.ids)} data-testid={`hall-beds-pick-row-${r.row}`}>
+              {r.row} 排（{r.ids.length}）
+            </Button>
+          ))}
+          <Button size="sm" variant="ghost" disabled={chosen.length === 0} onClick={() => setPicked(new Set())} data-testid="hall-beds-pick-clear">
+            清空
+          </Button>
+          <span className="ml-auto flex items-center gap-1.5">
+            <Select
+              fullWidth={false}
+              className="w-32"
+              value={String(into)}
+              onChange={(e) => setTarget(e.target.value === 'none' ? 'none' : Number(e.target.value))}
+              aria-label="选中的床位放进哪个分区"
+              data-testid="hall-beds-target"
+            >
+              {zones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.name}
+                </option>
+              ))}
+              <option value="none">不分区</option>
+            </Select>
+            <Button size="sm" variant="primary" disabled={busy || chosen.length === 0} onClick={() => void moveChosen()} data-testid="hall-beds-move">
+              {into === 'none' ? '移出分区' : '放进去'}
+              {chosen.length ? `（${chosen.length}）` : ''}
+            </Button>
+          </span>
+          <span className="basis-full text-[12px] text-ink-3">在床位前面打勾，按住 Shift 再点一张能选中间那一段；「L1 排」按床位号选一整排。</span>
+        </div>
+      )}
       {d.beds.length === 0 ? (
         <p className="text-[13px] text-ink-3">空间台账里还没有休息大厅的床位</p>
       ) : (
         <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="hall-beds">
           {d.beds.map((b) => (
-            <li key={b.spaceId} className="flex items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-[13px]">
+            <li
+              key={b.spaceId}
+              className={cn('flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[13px]', picked.has(b.spaceId) ? 'border-pine bg-pine-soft' : 'border-line')}
+              data-picked={picked.has(b.spaceId) ? 'true' : undefined}
+            >
+              <input
+                type="checkbox"
+                className="size-4 shrink-0 accent-pine"
+                checked={picked.has(b.spaceId)}
+                onChange={(e) => {
+                  const shift = 'shiftKey' in e.nativeEvent && (e.nativeEvent as MouseEvent).shiftKey;
+                  setPicked((m) => toggleBeds(d.beds, m, b.spaceId, anchor, shift));
+                  setAnchor(b.spaceId);
+                }}
+                aria-label={`选中床位 ${bedLabel(b)}`}
+                data-testid={`hall-bed-pick-${b.code}`}
+              />
               <span className="num w-16 font-bold" data-testid={`hall-bed-no-${b.code}`}>
                 {bedLabel(b)}
               </span>
