@@ -13,6 +13,10 @@
 //   · 报价有问题的整行不导（物品也不建、不改），这家供应商已有这样物品的报价的不重复建（提醒）；
 //   · 表里有报价要有维护商城 SKU 的权限（purchase.manage）、ERP 开着采购商城，否则整份不导。
 //   报价在建完、改完物料以后一句 INSERT … ON CONFLICT DO NOTHING 建（不锁 SKU、供应商，同新建 SKU；docs/LOCKING.md）。
+// 店主 2026-12-11（「A+C，全部覆盖允许再写一次，多确认一次就行」，docs/ERP_SUPPLY_1209.md 第 18 节）：
+//   · ES35：SCM 表「处理结果：待确认」、新编号还没定的行，有原物品编号的先用原物品编号导入，备注开头记「新编号待确认」（物品资料按它筛）；
+//     新编号定了以后表里填上、原物品编号不变，再导入就按原物品编号改成新编号、备注那几个字去掉；原物品编号也空着的照旧不导入；
+//   · ES36：全部覆盖同一个文件可以再写一次：页面多确认一次、带上确认时看到的最近那次导入记录（repeatOf），记第几次重写（erp_imports.repeat_no，迁移 666）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -23,6 +27,8 @@ import {
   MATERIAL_IMPORT_MODES,
   MATERIAL_IMPORT_REQUIRED,
   MATERIAL_TEMPLATE_COLUMNS,
+  PENDING_CODE_NOTE,
+  hasPendingCode,
   type MaterialCodeChoice,
   type MaterialCodeColumn,
   type MaterialImportIssue,
@@ -93,6 +99,11 @@ const ApplyInput = FileFields.extend({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 全部覆盖要页面上再确认一次（会停用表里没有的物料） */
   confirmReplace: z.boolean().default(false),
+  /**
+   * 同一个文件再按全部覆盖写一次（店主 2026-12-11「全部覆盖允许再写一次，多确认一次就行」，ES36）：页面确认时看到的最近那次导入记录。
+   * 不给的照旧「同一个文件只写一次」，拿回原来那次；给了的要与锁里查到的最近一次一样，不一样（这期间别人又写过）请重新预览
+   */
+  repeatOf: z.number().int().positive().nullable().default(null),
 })
   .refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] })
   .refine((f) => f.mode !== 'replace' || f.confirmReplace, { message: '全部覆盖会停用表里没有的物料，请先在页面上确认', path: ['confirmReplace'] });
@@ -129,6 +140,8 @@ interface Line {
   warnings: string[];
   /** 这一行写了报价（供应商、单价等任一格）：按规范名取格子；没写的为 null（ES28） */
   quoteCell: ((name: string) => string) | null;
+  /** SCM 表「处理结果：待确认」、新编号还没定、先用原物品编号导入的行（店主 2026-12-11，ES35）：备注记「新编号待确认」 */
+  pendingCode: boolean;
 }
 /** 一并建的一条报价：materialId 为 null 的是这次新建的物料，写入时按编码找回 id */
 interface QuoteReady {
@@ -153,6 +166,7 @@ interface Existing {
   barcode: string | null;
   stockMilli: number;
   tracked: boolean;
+  note: string;
 }
 interface Plan {
   sheet: Sheet;
@@ -216,11 +230,18 @@ function readLine(r: Sheet['rows'][number], fmt: MaterialSheetFormat, supplierBy
     return i === undefined ? '' : (r.cells[i] ?? '').trim();
   };
   const scm = fmt.kind === 'scm';
-  const code = scm ? scmCode(cell('编码')) : cell('编码');
   const oldCode = scm ? scmCode(cell('原编码')) : cell('原编码');
   const p: string[] = [];
   const w: string[] = [];
-  if (scm && !code) p.push(cell('处理结果').includes('待确认') ? '新编号还没定（处理结果：待确认），定了编号再导入' : '编码空着');
+  let code = scm ? scmCode(cell('编码')) : cell('编码');
+  // 新编号待确认（店主 2026-12-11「A+C」，ES35）：有原物品编号的先用原物品编号导入、备注记「新编号待确认」，
+  // 新编号定了以后表里填上、原物品编号不变，再导入就按「原物品编号对上的改成新编号」改过去；原物品编号也空着的照旧不导入
+  const waiting = scm && !code && cell('处理结果').includes('待确认');
+  const pendingCode = waiting && oldCode !== '';
+  if (pendingCode) {
+    code = oldCode;
+    w.push(`新编号还没定（处理结果：待确认）：先用原物品编号 ${oldCode} 导入，备注记「${PENDING_CODE_NOTE}」；新编号定了以后表里填上、原物品编号不变，再导入就改成新编号`);
+  } else if (scm && !code) p.push(waiting ? '新编号还没定（处理结果：待确认），原物品编号也空着：定了编号再导入' : '编码空着');
   const decimalsText = cell('小数位');
   const decimals = decimalsText === '' ? null : /^[0-3]$/.test(decimalsText) ? Number(decimalsText) : NaN;
   if (Number.isNaN(decimals)) p.push(`小数位「${decimalsText}」只能是 0–3`);
@@ -245,8 +266,10 @@ function readLine(r: Sheet['rows'][number], fmt: MaterialSheetFormat, supplierBy
   const shelf = shelfText === '' ? null : /^\d+$/.test(shelfText) ? Number(shelfText) : NaN;
   if (Number.isNaN(shelf)) p.push(`保质期天数「${shelfText}」要是整数`);
   const category = scm ? scmCategory(cell('大类'), cell('子类')) : cell('分类');
-  const note = scm ? scmNote({ user: cell('使用对象'), status: cell('采购状态'), area: cell('区域'), purpose: cell('用途'), note: cell('备注') }) : cell('备注');
+  const tableNote = scm ? scmNote({ user: cell('使用对象'), status: cell('采购状态'), area: cell('区域'), purpose: cell('用途'), note: cell('备注') }) : cell('备注');
+  const note = pendingCode ? [PENDING_CODE_NOTE, tableNote].filter(Boolean).join('；') : tableNote;
   return {
+    pendingCode,
     quoteCell: MATERIAL_QUOTE_COLUMNS.some((c) => cell(c) !== '') ? cell : null,
     row: r.row,
     code,
@@ -308,10 +331,13 @@ function validate(l: Line, scm: boolean, target: Existing | null) {
   return checked.success ? checked.data : null;
 }
 
+/** 「新编号待确认；员工用；…」去掉开头那几个字 */
+const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).replace(/^[；;，,\s]+/, '');
+
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
-         m.barcode, m.stock_milli, m.tracked
+         m.barcode, m.stock_milli, m.tracked, m.note
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
@@ -464,6 +490,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
         l.warnings.push(`单价是按「${fileUnit}」算的，库存单位是「${unit}」，参考价不改`);
         l.patch.refPriceCents = null;
       }
+      // 先用原物品编号导入的（ES35）定了新编号、这一行不再待确认：备注里那几个字去掉（表里备注空着、原样保留的那种也去掉）
+      if (!l.pendingCode && l.patch.note === null && hasPendingCode(t.note)) l.patch.note = dropPendingNote(t.note);
     } else if (scm && !l.patch.inventoryUnit) l.warnings.push('单位空着，暂按「个」建，请到物料档案核对（还没有出入库前可以改单位）');
     const input = validate(l, scm, t);
     const qr = quoteRes.get(l);
@@ -477,7 +505,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
       const keep = (l.code && byCode.get(l.code)) || (l.oldCode && byCode.get(l.oldCode)) || null;
       if (keep && mode === 'replace') protectedIds.add(keep.id);
       const kept = keep && mode === 'replace' ? `（原物料 ${keep.code}「${keep.name}」保留不动）` : '';
-      failed.push({ row: l.row, code: l.code, message: l.problems.join('；') + kept });
+      failed.push({ row: l.row, code: l.code, name: l.name, message: l.problems.join('；') + kept });
       continue;
     }
     if (qr?.ready) quotes.push(qr.ready);
@@ -551,10 +579,11 @@ async function quoteChecker(db: Db, today: string) {
 }
 
 async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Promise<MaterialImportPreview['duplicateOf']> {
+  // 全部覆盖可以重写（ES36，迁移 666）：取最近的一次
   const [row] = await db<NonNullable<MaterialImportPreview['duplicateOf']>[]>`
-    SELECT i.id, i.created_at, s.display_name AS created_by_name FROM erp_imports i JOIN staff s ON s.id = i.created_by
-    WHERE i.kind = ${KIND[mode]} AND i.file_sha256 = ${sha256}`;
-  return row ?? null;
+    SELECT i.id, i.created_at, s.display_name AS created_by_name, i.repeat_no FROM erp_imports i JOIN staff s ON s.id = i.created_by
+    WHERE i.kind = ${KIND[mode]} AND i.file_sha256 = ${sha256} ORDER BY i.repeat_no DESC LIMIT 1`;
+  return row ? { ...row, id: Number(row.id) } : null;
 }
 
 /** 今天（报价有效期）与导入的人能不能一并建报价：要有维护商城 SKU 的权限、ERP 开着采购商城（ES28） */
@@ -618,8 +647,8 @@ interface StoredResult {
 }
 
 export async function getMaterialImport(db: Db, importId: number, deactivatedLimit = Infinity): Promise<MaterialImportResult> {
-  const [row] = await db<{ id: number; fileName: string; rowCount: number; result: StoredResult | null; createdByName: string; createdAt: string }[]>`
-    SELECT i.id, i.file_name, i.row_count, i.result, s.display_name AS created_by_name, i.created_at
+  const [row] = await db<{ id: number; fileName: string; rowCount: number; result: StoredResult | null; repeatNo: number; createdByName: string; createdAt: string }[]>`
+    SELECT i.id, i.file_name, i.row_count, i.result, i.repeat_no, s.display_name AS created_by_name, i.created_at
     FROM erp_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId} AND i.kind IN ('materials', 'materials_replace')`;
   if (!row) throw notFound('导入记录不存在');
   const r: StoredResult = row.result ?? { createdCount: 0, skipped: [], failed: [] };
@@ -640,6 +669,7 @@ export async function getMaterialImport(db: Db, importId: number, deactivatedLim
     quoteCount: r.quoteCount ?? 0,
     quoteSubmitted: r.quoteSubmitted ?? false,
     quoteLost: r.quoteLost ?? [],
+    repeatNo: row.repeatNo,
     createdByName: row.createdByName,
     createdAt: row.createdAt,
   };
@@ -788,7 +818,10 @@ async function updateRows(tx: Tx, rows: Upd[]) {
     WHERE m.id = x.id`;
 }
 
-/** 写入：整份在一个事务里；同一个文件同一种方式只写一次（重复提交得到原来那次的结果） */
+/**
+ * 写入：整份在一个事务里；同一个文件同一种方式只写一次（重复提交得到原来那次的结果）。
+ * 全部覆盖例外（ES36）：页面多确认一次、带上确认时看到的最近那次（repeatOf），同一个文件可以再写，记第几次重写
+ */
 export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: MaterialImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const mode = f.mode;
@@ -808,9 +841,14 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND[mode]}:${first.sha256}`}, 0))`;
     const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
     const dup = await duplicateOf(tx, first.sha256, mode);
-    if (dup) {
+    let repeatNo = 0;
+    if (dup && (mode !== 'replace' || f.repeatOf === null)) {
       await keep(dup.id);
       return { id: dup.id, replayed: true };
+    }
+    if (dup) {
+      if (dup.id !== f.repeatOf) throw conflict('IMPORT_STALE', '这个文件刚又被人全部覆盖导入过，请重新预览、核对以后再确认');
+      repeatNo = dup.repeatNo + 1;
     }
     // 全部覆盖要改、要停用已有的物料：按 id 升序锁住全部物料（与库存收发同一个顺序，docs/LOCKING.md），锁住以后再算一遍
     // 追加时勾了「覆盖原编号的物料」也要改已有的物料，同样先锁
@@ -861,8 +899,8 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     };
     if (!done.created && !p.updates.length && !quoted.ids.length) throw unprocessable('IMPORT_NOTHING', '没有能建的物料：要建的编码或条形码刚被别人用了，请重新预览', { ...result });
     await tx`
-      INSERT INTO erp_imports (id, kind, file_name, file_sha256, row_count, total_cents, created_by, result)
-      VALUES (${importId}, ${KIND[mode]}, ${f.fileName}, ${p.sheet.sha256}, ${p.sheet.rows.length}, 0, ${actor.id}, ${tx.json(result as never)})`;
+      INSERT INTO erp_imports (id, kind, file_name, file_sha256, row_count, total_cents, created_by, result, repeat_no)
+      VALUES (${importId}, ${KIND[mode]}, ${f.fileName}, ${p.sheet.sha256}, ${p.sheet.rows.length}, 0, ${actor.id}, ${tx.json(result as never)}, ${repeatNo})`;
     await keep(importId);
     await writeAudit(tx, {
       staffId: actor.id,
@@ -884,6 +922,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
         quoteSkuIds: quoted.ids,
         quoteSubmitted: f.submitQuotes,
         sha256: p.sheet.sha256,
+        repeatNo,
       },
       ip,
     });

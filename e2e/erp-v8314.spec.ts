@@ -72,8 +72,11 @@ test.describe('8.3.14 ERP 单价与导入', () => {
     await expect(page.getByTestId('material-import-deactivate')).toContainText('要停用的物料');
     const apply = page.getByTestId('material-import-apply');
     await expect(apply).toBeDisabled();
+    // 按钮灰着时原因写在按钮下面（店主 2026-12-11 截图：原因在页面下面看不到）
+    await expect(page.getByTestId('material-import-blocked')).toContainText('先勾下面的确认');
     await page.getByTestId('material-import-confirm-replace').click();
     await expect(apply).toBeEnabled();
+    await expect(page.getByTestId('material-import-blocked')).toHaveCount(0);
     await expect(apply).toContainText('全部覆盖（建 1、更新 1、停用');
     // 换回追加：预览作废，要重新预览
     await page.getByRole('radio', { name: '追加', exact: true }).click();

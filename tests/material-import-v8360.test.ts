@@ -5,6 +5,8 @@
 //     有问题的行对得上的原物料保留不动、已有流水的不改库存单位；要页面确认；同一个文件追加过还能再全部覆盖一次，全部覆盖同一个文件只写一次
 //   · 模板是 SCM 商品分类明细的样式，下载下来原样导入认得出
 //   · 店主 2026-12-10（docs/ERP_SUPPLY_1209.md 第 14 节，ES24）：表里两列以上像 SKU 编码的，预览里由导入的人选哪一列当 SKU 编码，其余记原编码、条形码或不导
+//   · 店主 2026-12-11（同上第 18 节）：「处理结果：待确认」、新编号没定的行有原物品编号的先用原物品编号导入、备注记「新编号待确认」，定了新编号再导就改过去（ES35）；
+//     全部覆盖同一个文件多确认一次可以再写（ES36）
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -135,12 +137,13 @@ describe('导入', () => {
     expect((await row('0401000022'))!.name).toBe('已有的档案袋');
   });
 
-  it('SCM 明细全部覆盖：按编码更新、按原编号改码、表里没有的停用、有问题的行原物料不动、有流水的不改单位', async () => {
+  it('SCM 明细全部覆盖：按编码更新、按原编号改码、表里没有的停用、有问题的行原物料不动、有流水的不改单位；新编号待确认的先用原编号（ES35）；同一个文件多确认一次可以再写（ES36）', async () => {
     const a = await material('0101009001', '旧名称 A', { active: false });
     const b = await material('0416009002', '旧编码 B');
     const c = await material('0101009003', '表里没有 C');
     const e = await material('0101009004', '待确认 E');
     const f = await material('0101009005', '有流水 F');
+    const g = await material('0101009008', '有问题 G');
     const opening = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
       clientKey: randomUUID(),
       docDate: today,
@@ -161,6 +164,8 @@ describe('导入', () => {
           [null, null, '收费饮品', '0101009004', '张裕香槟', '瓶', 87, 54, 4698, null, '待确认', '请确认归类口径', 1319, 'C'],
           ['0101009005', '食品类', '蔬菜', '0101009005', '有流水 F', '斤', 10, 2, 20, '0101', '原编号保留', '沿用', 20, 'C'],
           ['0101009006', '食品类', '蔬菜', null, '新来的', '包', 1, 1.005, 1, '0101', '重新编码', '新增', 21, 'C'],
+          [null, null, '收费饮品', null, '没有编号的酒', '瓶', 1, 10, 10, null, '待确认', '请确认归类口径', 1320, 'C'],
+          ['0101009009', '食品类', '蔬菜', '0101009008', 'G 改名', '包', 1, 'abc', 1, '0101', '重新编码', '换码', 22, 'C'],
         ],
       },
       { name: '分类汇总', rows: [['分类汇总与核对'], ['处理结果', '商品条数']] },
@@ -168,23 +173,31 @@ describe('导入', () => {
     const body = upload('SCM商品分类明细_新编.xlsx', book, 'replace');
     const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
     expect(pv.status, JSON.stringify(pv.body)).toBe(200);
-    expect(pv.body).toMatchObject({ mode: 'replace', format: 'scm', rowCount: 5 });
+    expect(pv.body).toMatchObject({ mode: 'replace', format: 'scm', rowCount: 7 });
     expect(pv.body.ready.map((r: { code: string }) => r.code)).toEqual(['0101009006']);
+    // 待确认、有原物品编号的那一行（第 6 行）先用原物品编号：对上 E，按表更新、编码不改（ES35）
     expect(pv.body.updates).toEqual([
       { row: 4, code: '0101009001', name: '清水笋 2.5KG*6包', from: null },
       { row: 5, code: '0411009002', name: '清洁车', from: '0416009002' },
+      { row: 6, code: '0101009004', name: '张裕香槟', from: null },
       { row: 7, code: '0101009005', name: '有流水 F', from: null },
     ]);
-    expect(pv.body.failed).toEqual([expect.objectContaining({ row: 6, message: expect.stringContaining('待确认 E') })]);
+    // 待确认、原物品编号也空着的照旧不导入（页面用名称认是哪一行）；有问题的行对得上的原物料 G 保留不动
+    expect(pv.body.failed).toEqual([
+      expect.objectContaining({ row: 9, code: '', name: '没有编号的酒', message: expect.stringContaining('原物品编号也空着') }),
+      expect.objectContaining({ row: 10, message: expect.stringContaining('原物料 0101009008「有问题 G」保留不动') }),
+    ]);
     expect(pv.body.warnings).toEqual([
+      expect.objectContaining({ row: 6, message: expect.stringContaining('先用原物品编号 0101009004 导入') }),
       expect.objectContaining({ row: 7, message: expect.stringContaining('库存单位保持「包」') }),
       expect.objectContaining({ row: 7, message: expect.stringContaining('参考价不改') }),
     ]);
-    // 表里没有的：C、前面用例建的几样；待确认那一行对上的 E 不停用
+    // 表里没有的：C、前面用例建的几样；待确认那一行对上的 E、有问题那一行对上的 G 不停用
     const off = pv.body.deactivate.map((d: { code: string }) => d.code);
     expect(off).toEqual(expect.arrayContaining(['0101009003', '0401000022', '0411000866', '0411000887', '0902000943']));
     expect(off).not.toContain('0101009004');
     expect(off).not.toContain('0101009005');
+    expect(off).not.toContain('0101009008');
 
     // 不确认不让覆盖
     const no = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID() });
@@ -194,13 +207,14 @@ describe('导入', () => {
     const key = randomUUID();
     const ap = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: key, confirmReplace: true });
     expect(ap.status, JSON.stringify(ap.body)).toBe(201);
-    expect(ap.body.import).toMatchObject({ mode: 'replace', createdCount: 1, updatedCount: 3, renamedCount: 1, deactivatedCount: off.length });
+    expect(ap.body.import).toMatchObject({ mode: 'replace', createdCount: 1, updatedCount: 4, renamedCount: 1, deactivatedCount: off.length, repeatNo: 0 });
 
     expect(await row('0101009001')).toMatchObject({ id: a.id, name: '清水笋 2.5KG*6包', category: '食品类/蔬菜', refPriceCents: 1347, note: '顾客用', active: true });
     expect(await row('0416009002')).toBeUndefined();
     expect(await row('0411009002')).toMatchObject({ id: b.id, name: '清洁车', inventoryUnit: '台', refPriceCents: 38000, active: true });
     expect(await row('0101009003')).toMatchObject({ id: c.id, active: false });
-    expect(await row('0101009004')).toMatchObject({ id: e.id, name: '待确认 E', active: true });
+    expect(await row('0101009004')).toMatchObject({ id: e.id, name: '张裕香槟', inventoryUnit: '瓶', note: '新编号待确认；顾客用', active: true });
+    expect(await row('0101009008')).toMatchObject({ id: g.id, name: '有问题 G', active: true });
     expect(await row('0101009005')).toMatchObject({ id: f.id, inventoryUnit: '包', refPriceCents: null, active: true });
     expect(await row('0101009006')).toMatchObject({ refPriceCents: 101, importId: ap.body.import.id });
     expect((await row('0401000022'))!.active).toBe(false);
@@ -210,13 +224,40 @@ describe('导入', () => {
     expect(again.status).toBe(200);
     expect(again.body.replayed).toBe(true);
     const pv2 = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
-    expect(pv2.body.duplicateOf).toMatchObject({ id: ap.body.import.id });
+    expect(pv2.body.duplicateOf).toMatchObject({ id: ap.body.import.id, repeatNo: 0 });
+    // 店主 2026-12-11（ES36）：全部覆盖多确认一次可以再写——带上确认时看到的最近那次；不带的照旧拿回原来那次；带的不是最近那次（期间别人又写过）请重新预览
+    const plain = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID(), confirmReplace: true });
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    expect(plain.body).toMatchObject({ replayed: true, import: { id: ap.body.import.id } });
+    const stale = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID(), confirmReplace: true, repeatOf: ap.body.import.id + 1000 });
+    expect(stale.status, JSON.stringify(stale.body)).toBe(409);
+    expect(stale.body.error.code).toBe('IMPORT_STALE');
+    const re = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID(), confirmReplace: true, repeatOf: ap.body.import.id });
+    expect(re.status, JSON.stringify(re.body)).toBe(201);
+    // 第二次：上次新建的那一样这回是按表更新；表里没有的上次已经停用了
+    expect(re.body).toMatchObject({ replayed: false, import: { mode: 'replace', repeatNo: 1, createdCount: 0, updatedCount: 5, deactivatedCount: 0 } });
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body)).body.duplicateOf).toMatchObject({ id: re.body.import.id, repeatNo: 1 });
     // 追加方式是另一种记录：这份文件还没有「追加」过
     const pv3 = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', { ...body, mode: 'append' });
     expect(pv3.body.duplicateOf).toBeNull();
 
     const list = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/material-imports');
-    expect(list.body[0]).toMatchObject({ id: ap.body.import.id, mode: 'replace', deactivatedCount: off.length });
+    expect(list.body[0]).toMatchObject({ id: re.body.import.id, mode: 'replace', repeatNo: 1 });
+    expect(list.body[1]).toMatchObject({ id: ap.body.import.id, mode: 'replace', deactivatedCount: off.length, repeatNo: 0 });
+
+    // 新编号定了（ES35）：表里填上新编号、原物品编号不变，追加时勾「覆盖原编号的物料」就把 E 改成新编号；表里备注空着的，备注里「新编号待确认」几个字去掉
+    const decided = upload(
+      '新编号定了.xlsx',
+      xlsx([
+        { name: '明细表', rows: [['SCM 商品分类明细'], [], SCM_HEAD, ['0105009010', '酒水类', '收费饮品', '0101009004', '张裕香槟', '瓶', 87, 54, 4698, '0105', '重新编码', '定了', 1319, null]] },
+      ]),
+      'append',
+    );
+    const ap2 = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...decided, overwriteOld: true, clientKey: randomUUID() });
+    expect(ap2.status, JSON.stringify(ap2.body)).toBe(201);
+    expect(ap2.body.import).toMatchObject({ updatedCount: 1, renamedCount: 1 });
+    expect(await row('0101009004')).toBeUndefined();
+    expect(await row('0105009010')).toMatchObject({ id: e.id, category: '酒水类/收费饮品', note: '顾客用' });
   });
 
   it('追加时原物品编号已有的：预览列出来问要不要覆盖，不勾跳过，勾了把原物料改成新编号并按表更新', async () => {
