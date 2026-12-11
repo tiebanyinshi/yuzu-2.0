@@ -2,18 +2,21 @@
 // 需求 3 当前/核定人数、放不放得下；需求 5 自动排房挑哪一间；需求 7 这一单的「上一步」。不要数据库。
 import { describe, expect, it } from 'vitest';
 import type { RoomCard as Room } from '../src/shared/room-center';
-import { fitsParty, nextStep, occupancyText, prevStep, rankReason, rankRooms, seatsLeft, stepNow } from '../src/client/features/frontline/roomDeskCrm';
+import { capacityText, fitsParty, nextStep, occupancyText, prevStep, rankReason, rankRooms, seatsLeft, stepNow } from '../src/client/features/frontline/roomDeskCrm';
 
 const room = (code: string, capacity: number | null, guests = 0, status: Room['status'] = 'free') =>
   ({ key: `k-${code}`, code, capacity, status, guests: Array.from({ length: guests }, (_, i) => ({ visitId: i + 1 })) }) as unknown as Room;
 
 describe('需求 3 当前人数 / 核定人数', () => {
-  // 第二份文档需求 8（店主 2026-12-09）起在用的只写实际几位（原来写「2/4 人」）
-  it('在用的写实际几位，空着的写「几人间」，没填核定人数的不写；还能进几位', () => {
-    expect(occupancyText(room('S1', 4, 2, 'in_use'))).toBe('2 位');
+  // 店主 2026-12-11：标题行以核定人数为准都写「N 人间」，在用的右下角另写「2/4」（第二份文档需求 8 在用只写「N 位」改掉）
+  it('标题行都写「几人间」（在用的也写），没填核定人数的为空；在用的小标识写「几位/几人间」，没填的写「N 位」；还能进几位', () => {
+    expect(capacityText(room('S1', 4, 2, 'in_use'))).toBe('4 人间');
+    expect(capacityText(room('S1', 4))).toBe('4 人间');
+    expect(capacityText(room('S1', null))).toBeNull();
+    expect(occupancyText(room('S1', 4, 2, 'in_use'))).toBe('2/4');
     expect(occupancyText(room('S1', null, 1, 'in_use'))).toBe('1 位');
-    expect(occupancyText(room('S1', 4))).toBe('4 人间');
-    expect(occupancyText(room('S1', null))).toBeNull();
+    expect(occupancyText(room('S1', 4))).toBeNull();
+    expect(occupancyText(room('S1', 4, 0, 'in_use'))).toBeNull();
     expect(seatsLeft(room('S1', 2, 2))).toBe(0);
     expect(seatsLeft(room('S1', 3, 1))).toBe(2);
     expect(seatsLeft(room('S1', null, 5))).toBeNull();

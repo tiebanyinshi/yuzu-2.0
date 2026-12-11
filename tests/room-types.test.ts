@@ -419,7 +419,8 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       FROM spaces s LEFT JOIN room_categories c ON c.id = s.room_category_id
       WHERE s.code IN ('P301', 'P302', 'P303', 'P305', 'P309', 'N301', 'N303', 'N305', 'N306', 'N307', 'G301', 'G303', 'J201') ORDER BY s.code`;
     expect(Object.fromEntries(rows.map((x) => [x.code, [x.active, x.category, x.group, x.roomKind, x.capacity]]))).toEqual({
-      G301: [true, '合成足浴情侣房', '合成足浴房', '', null],
+      // 情侣房没写几人间、这间也没填人数的按双人间记（店主 2026-12-11，RF36）
+      G301: [true, '合成足浴情侣房', '合成足浴房', '双人间', 2],
       G303: [false, '合成足浴房', '', '', null],
       J201: [true, '合成轰趴房', '', '四人间', 4],
       // 已经分在中式、泰式里的不拆；没归的、新的归「合成按摩房」（这一类自己的房型，新建）
@@ -466,6 +467,8 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       INSERT INTO room_categories (name, source, business_types, sort_order, created_by, updated_by)
       VALUES ('合成休息大厅', 'hall', ${['合成休息大厅']}::text[], 900, ${ctx.ownerId}, ${ctx.ownerId}) RETURNING id`;
     await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, created_by) VALUES ('U301', ${l3!.id}, '合成推拿', 'U301', ${cn!.id}, ${ctx.ownerId})`;
+    // 已经填了人数的情侣房：不按双人间改
+    await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, capacity, created_by) VALUES ('U309', ${l3!.id}, '合成推拿', 'U309', ${cn!.id}, 3, ${ctx.ownerId})`;
     // 改过床位号的床：表里写 Y101 就是它，不另建
     await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, bed_no, created_by) VALUES ('YB01', ${l3!.id}, '合成休息大厅', 'YB01', ${hall!.id}, 'Y101', ${ctx.ownerId})`;
 
@@ -473,6 +476,7 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       ['房型', '总数', '收费参考', '费用备注', '区域', 'CRM模块', '房间备注', '其他备注'],
       ['合成推拿中式房', '4间', '299/2H起开', '超时199/H', '合成推拿区', '房态中心', '单人间：U301-U303（3间）\n大房间：U306', '无'],
       ['合成推拿泰式房', '1间', '299/2H起开', '超时199/H', '合成推拿区', '休闲娱乐', '双人间：U303、305', '无'],
+      ['合成推拿情侣房', '2间', '299/2H起开', '超时199/H', '合成推拿区', '房态中心', 'U308-U309', '无'],
       ['合成休息大厅', '4间', '不收费', '不收费', '合成休息大厅', '房态中心', '共2排\nY101～Y103（2张）\nY201～Y202（2张）', '无'],
     ]);
     const body = { fileName: 'ledger.xlsx', xlsxBase64: buildWorkbook([sheet]).toString('base64'), sheet: 'room' };
@@ -483,9 +487,9 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：新模版' });
     expect(act.status, JSON.stringify(act.body)).toBe(200);
     const r = act.body.rooms!;
-    expect(r.createdTypes).toEqual(['合成推拿泰式房']);
-    expect(r.groupedTypes).toEqual(['合成推拿泰式房 → 合成推拿房']);
-    expect(r.createdRooms.sort()).toEqual(['U302', 'U303', 'U305', 'U306', 'Y102', 'Y103', 'Y201', 'Y202']);
+    expect(r.createdTypes.sort()).toEqual(['合成推拿情侣房', '合成推拿泰式房']);
+    expect(r.groupedTypes.sort()).toEqual(['合成推拿情侣房 → 合成推拿房', '合成推拿泰式房 → 合成推拿房']);
+    expect(r.createdRooms.sort()).toEqual(['U302', 'U303', 'U305', 'U306', 'U308', 'Y102', 'Y103', 'Y201', 'Y202']);
     // 一间房写在两行（U303）：归先写的那一行，写明原因
     expect(r.blocked).toContainEqual({ name: '合成推拿泰式房', reason: expect.stringContaining('房号 U303 在「合成推拿中式房」里也写了') });
 
@@ -499,6 +503,9 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       U303: ['L3', '合成推拿中式房', '单人间', 1],
       U305: ['L3', '合成推拿泰式房', '双人间', 2],
       U306: ['L3', '合成推拿中式房', '大房间', null],
+      // 情侣房没写几人间：新的按双人间记（店主 2026-12-11：房卡都要写几人间，RF36）；已经填了 3 人的不改
+      U308: ['L3', '合成推拿情侣房', '双人间', 2],
+      U309: ['L3', '合成推拿情侣房', '', 3],
       // 床位号 Y201 的 2 是第几排：照已有的床放在 L3，不按号放到 L2
       Y102: ['L3', '合成休息大厅', '', null],
       Y103: ['L3', '合成休息大厅', '', null],
@@ -510,6 +517,7 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       SELECT name, group_name, area, crm_module FROM room_categories WHERE name LIKE '合成推拿%' ORDER BY name`;
     expect(types.map((t) => [t.name, t.groupName, t.area, t.crmModule])).toEqual([
       ['合成推拿中式房', '合成推拿房', '合成推拿区', '房态中心'],
+      ['合成推拿情侣房', '合成推拿房', '合成推拿区', '房态中心'],
       ['合成推拿泰式房', '合成推拿房', '合成推拿区', '休闲娱乐'],
     ]);
   });

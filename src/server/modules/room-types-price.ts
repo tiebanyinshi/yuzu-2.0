@@ -145,7 +145,9 @@ async function catalogRows(db: Db) {
       }
       owner.set(code, e.name);
       listed.add(code);
-      const kind = kinds.get(code) ?? { label: '', capacity: null };
+      // 情侣房没写几人间、这间也还没填人数的，按双人间记（店主 2026-12-11：房卡都要写几人间，docs/CRM_ROOM_FLOW.md 第 30 节，RF36）
+      const couple = /情侣/.test(sub.get(code) ?? tName) && !state.roomOf(code)?.capacity;
+      const kind = kinds.get(code) ?? (couple ? { label: labelOfCapacity(2), capacity: 2 } : { label: '', capacity: null });
       const named = sub.get(code);
       if (named) {
         want(named, cls, i).rooms.set(code, kind);

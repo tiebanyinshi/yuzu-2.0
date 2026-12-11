@@ -9,11 +9,19 @@ import type { RoomCard as Room, RoomSessionView } from '@shared/room-center';
 export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity && r.capacity > 0 ? Math.max(0, r.capacity - r.guests.length) : null);
 
 /**
- * 卡片上的人数：在用的只写实际几位（「1 位」，第二份文档需求 8：不写「几人房里几位」）；空着的写核定人数「4 人间」，没填核定人数的不写。
+ * 卡片标题行的「4 人间」：以核定人数为准，在用的也写（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 30 节；原来第二份文档需求 8 在用的只写「N 位」）。
+ * 没填核定人数的为 null（卡片上写「未设人数」）
+ */
+export const capacityText = (r: Pick<Room, 'capacity'>) => (r.capacity && r.capacity > 0 ? `${r.capacity} 人间` : null);
+
+/**
+ * 在用的人数小标识（卡片右下角，店主 2026-12-11）：「1/2」= 来了 1 位、2 人间；没填核定人数的写「1 位」。不在用、没人的为 null。
  * 满了（几位 = 核定人数）卡片上标红，用 seatsLeft 判断
  */
-export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) =>
-  r.status === 'in_use' ? (r.guests.length > 0 ? `${r.guests.length} 位` : null) : r.capacity && r.capacity > 0 ? `${r.capacity} 人间` : null;
+export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) => {
+  if (r.status !== 'in_use' || r.guests.length === 0) return null;
+  return r.capacity && r.capacity > 0 ? `${r.guests.length}/${r.capacity}` : `${r.guests.length} 位`;
+};
 
 /** 卡片上一位技师的状态（第二份文档需求 4） */
 export interface TechStatus {

@@ -1359,8 +1359,14 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('room-recent')).toContainText(`已派钟：${TECH2.techNo} 号`);
       await expect(page.getByTestId('room-batch')).toHaveCount(0);
-      // 卡片：当前 / 核定人数；满了 F8 同房加人说「已达房间人数上限」
-      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('2 位');
+      // 卡片（店主 2026-12-11）：标题行照旧写「2 人间」，右下角房态标签旁写「2/2」（满了标红）；满了 F8 同房加人说「已达房间人数上限」
+      const pairCard = page.getByTestId(`room-${PAIR[0]}`);
+      await expect(pairCard.getByTestId('rc-capacity')).toHaveText('2 人间');
+      await expect(pairCard.getByTestId('rc-occupancy')).toHaveText('2/2');
+      await expect(pairCard.getByTestId('rc-occupancy')).toHaveAttribute('data-full', 'true');
+      const [badge, chip] = [(await pairCard.getByTestId('rc-occupancy').boundingBox())!, (await pairCard.getByTestId('rc-status').boundingBox())!];
+      expect(badge.x + badge.width).toBeLessThanOrEqual(chip.x);
+      expect(Math.abs(badge.y + badge.height / 2 - (chip.y + chip.height / 2))).toBeLessThan(4);
       await typeEnter(page, PAIR[0]);
       await page.keyboard.press('F8');
       await expect(page.getByText('已达房间人数上限').first()).toBeVisible();
@@ -1379,7 +1385,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       const [from, to] = [await cardBySpace(page, ids[0]!), await cardBySpace(page, ids[1]!)];
       expect(from.guests.map((g) => g.tagCode)).toEqual([a]);
       expect(to.guests.map((g) => g.tagCode)).toEqual([b]);
-      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('1 位');
+      await expect(page.getByTestId(`room-${PAIR[0]}`).getByTestId('rc-occupancy')).toHaveText('1/2');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       for (const id of ids) await clearRoom(page, id);
@@ -1615,7 +1621,7 @@ async function expectCodesVisible(page: Page) {
   const boxOf = async (id?: string) => (await (id ? card.getByTestId(id) : card).boundingBox())!;
   const box = await boxOf();
   const code = await boxOf('rc-code');
-  const occ = await boxOf('rc-occupancy');
+  const occ = await boxOf('rc-capacity');
   const chip = await boxOf('rc-status');
   expect(code.x + code.width).toBeLessThanOrEqual(occ.x);
   expect(Math.abs(code.y + code.height - (occ.y + occ.height))).toBeLessThan(8);
