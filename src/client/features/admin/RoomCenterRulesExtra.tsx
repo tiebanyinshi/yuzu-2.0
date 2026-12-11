@@ -97,6 +97,10 @@ export function RoomCenterRulesExtra({ draft, spaces, onChange }: { draft: Extra
           房间结束（退房、自动转待清）时按价目表「房间价格」里这类房的价结房费：从开房到结束算时间，起步价含的时间以内收起步价，超时按超时价一段一段加、有封顶的不超封顶；
           退房时先把房费给前台看、确认了才退，房费记进先登记的那位客人的消费里。价目表里没有这类房间价格的，照下面「房间按时间计费」的规则（默认开，待确认）
         </ConfirmCheck>
+        <p className="text-[12.5px] text-ink-3" data-testid="rc-rule-party-price">
+          开单即占用的轰趴房、派对房也看这一项：房号写在价目表「轰趴房」里的，结束使用时按那几档（6 小时、12 小时、包天）收一条房费——盖得住用的时间的几档里收最便宜的一档，包天算 24
+          小时，超出最长一档的一档一档收，宽限用下面这个分钟数（2026-12-11，待确认）
+        </p>
         <Field label="超时宽限（分钟）" htmlFor="rc-rule-price-grace" hint="超出起步价含的时间不到这么多分钟不加收；超了的从起步时间满了开始算（默认 10，待确认）" className="max-w-xs">
           <Input
             id="rc-rule-price-grace"

@@ -4,6 +4,7 @@
 // （不分大小写、不管空格：价目表的「足浴房」就是房型「足浴房」）。在用的价目表里没有、或那一行没有价的不按这个算（照旧按房态中心规则里的房费设置）。
 // 只读，不加锁：价目表切换生效与房型台账各有自己的锁，这里读到的是提交了的那一版。
 
+import { PARTY_ROOM_DAY_MINUTES, usableTiers, type PartyRoomTier } from '@shared/party-room-price';
 import type { CatalogRoomPrice } from '@shared/room-center-1211';
 import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
@@ -48,6 +49,49 @@ export async function catalogRoomPrices(db: Db, spaceIds: readonly number[]): Pr
       extraMinutes: e.extraMinutes,
       capCents: e.capCents === null ? null : Number(e.capCents),
     });
+  }
+  return out;
+}
+
+/** 轰趴房这间房对上的价目表那一行与它的几档 */
+export interface CatalogPartyRoomPrice {
+  entryId: number;
+  name: string;
+  tiers: PartyRoomTier[];
+}
+
+/**
+ * 开单即占用的房间按价目表「轰趴房」计房费（店主 2026-12-11，主线交接「附 3」；docs/CRM_ROOM_FLOW.md 第 38 节，PENDING_DECISIONS RF46 待确认）：
+ * 在用的价目表里「轰趴房」（party_room）那一行的档写了这间房的房号（「70平 6小时：2999」那一档的房号），这间房就按写到它的那几档算；
+ * 只认房号（轰趴房一行里几种面积各有各的房号与价，按房型名字对不出是哪一档）。包天按 24 小时算；没写时长、没价的档不算。
+ * 同一个房号写在两行里的，按价目表的顺序取先写到它的那一行。只读，不加锁。
+ */
+export async function catalogPartyRoomPrices(db: Db, spaceIds: readonly number[]): Promise<Map<number, CatalogPartyRoomPrice>> {
+  const out = new Map<number, CatalogPartyRoomPrice>();
+  const ids = [...new Set(spaceIds)];
+  if (!ids.length) return out;
+  const { activePriceCatalog } = await import('./price-catalog');
+  const { entries } = await activePriceCatalog(db);
+  const party = entries.filter((e) => e.sheet === 'room' && e.kind === 'party_room' && e.variants.length > 0);
+  if (!party.length) return out;
+  const spaces = await db<{ id: number; code: string }[]>`
+    SELECT id, coalesce(bed_no, code) AS code FROM spaces WHERE id IN ${db(ids)} AND store_id = ${currentStoreId()}`;
+  for (const s of spaces) {
+    const code = s.code.toUpperCase();
+    for (const e of party) {
+      const tiers = usableTiers(
+        e.variants
+          .filter((v) => (v.roomNumbers ?? []).some((c) => c.toUpperCase() === code))
+          .map((v) => ({
+            label: v.label,
+            minutes: v.minutes ?? (v.unit === '天' || /包天/.test(v.label) ? PARTY_ROOM_DAY_MINUTES : 0),
+            priceCents: v.priceCents === null ? 0 : Number(v.priceCents),
+          })),
+      );
+      if (!tiers.length) continue;
+      out.set(Number(s.id), { entryId: Number(e.id), name: e.name, tiers });
+      break;
+    }
   }
   return out;
 }
