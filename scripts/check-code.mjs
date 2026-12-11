@@ -40,7 +40,7 @@ export function unusedFindings(tscOutput) {
 // 编译器按文件内容的摘要认哪些改了，只重查改到的与受影响的，没改的照旧报上一次的诊断，结论与全量一样；
 // 记录对不上（编译器版本、选项变了）时自己全量重来。没有记录（第一次、删了 .cache/）就是全量。
 const TSC_ARGS = [
-  '--max-old-space-size=4096',
+  '--max-old-space-size=8192',
   'node_modules/typescript/bin/tsc',
   '-p',
   'tsconfig.json',
@@ -71,7 +71,7 @@ export function compilerIncomplete({ status, signal, code, output }) {
   const tail = (output ?? '').trim().split('\n').slice(-5).join('\n  ');
   const hint = tail ? `\n  ${tail}` : '';
   if (code === 'ENOBUFS') return `类型检查的输出太多、超出缓冲被截断，没有跑完${hint}`;
-  if (signal) return `类型检查被信号 ${signal} 终止，没有跑完（多半是内存不够：编译器的堆上限设的是 4 GB）${hint}`;
+  if (signal) return `类型检查被信号 ${signal} 终止，没有跑完（多半是内存不够：编译器的堆上限设的是 8 GB）${hint}`;
   if (status === 0) return null;
   if (status === null || status === undefined) return `类型检查没跑起来${code ? `（${code}）` : ''}${hint}`;
   if (!/error TS\d+/.test(output ?? '')) return `类型检查以退出码 ${status} 结束，却没有任何诊断，没有跑完${hint}`;

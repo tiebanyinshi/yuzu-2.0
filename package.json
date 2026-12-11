@@ -18,7 +18,7 @@
     "migrate": "tsx src/server/cli.ts migrate",
     "seed": "tsx src/server/cli.ts seed-demo",
     "cli": "tsx src/server/cli.ts",
-    "typecheck": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile .cache/tsc/typecheck.tsbuildinfo",
+    "typecheck": "node --max-old-space-size=8192 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile .cache/tsc/typecheck.tsbuildinfo",
     "lint": "oxlint src tests e2e e2e-canteen scripts",
     "check:code": "node scripts/check-code.mjs",
     "check:docs": "node scripts/check-docs.mjs",
