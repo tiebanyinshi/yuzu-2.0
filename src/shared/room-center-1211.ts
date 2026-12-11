@@ -273,14 +273,27 @@ export function catalogRoomFee(p: CatalogRoomPrice, usedMs: number, graceMinutes
   return { amount: capped ? p.capCents! : raw, usedMinutes, includedMinutes: p.durationMinutes, overMinutes: over, extraUnits, capped };
 }
 
-/** 退房框、详情里房费那一句：「房费 ¥598（¥399 / 2 小时起，超时 ¥199 / 1 小时；用了 185 分钟，已超过规定时间 55 分钟），记到手牌 A012」 */
-export function roomFeeText(f: { amount: number; minutes: number; chargedMinutes: number; tagCode: string; mode?: 'catalog' | 'rule'; priceText?: string; overMinutes?: number }): string {
+/**
+ * 退房框、详情里房费那一句：「房费 ¥598（¥399 / 2 小时起，超时 ¥199 / 1 小时；用了 185 分钟，已超过规定时间 55 分钟），记到手牌 A012」；
+ * 同房先结账的客人收过这一段的：「…；同房先结账的已收 ¥598，这次补差），记到手牌 A013」
+ */
+export function roomFeeText(f: {
+  amount: number;
+  minutes: number;
+  chargedMinutes: number;
+  tagCode: string;
+  mode?: 'catalog' | 'rule';
+  priceText?: string;
+  overMinutes?: number;
+  alreadyCharged?: number;
+}): string {
   const yuan = yuanText(f.amount);
+  const paid = f.alreadyCharged ? `；同房先结账的已收 ${yuanText(f.alreadyCharged)}，这次补差` : '';
   if (f.mode === 'catalog') {
     const over = f.overMinutes ? `，已超过规定时间 ${f.overMinutes} 分钟` : '';
-    return `房费 ${yuan}（${f.priceText ?? '按价目表'}；用了 ${f.minutes} 分钟${over}），记到手牌 ${f.tagCode}`;
+    return `房费 ${yuan}（${f.priceText ?? '按价目表'}；用了 ${f.minutes} 分钟${over}${paid}），记到手牌 ${f.tagCode}`;
   }
-  return `房费 ${yuan}（下钟后计 ${f.chargedMinutes} 分钟），记到手牌 ${f.tagCode}`;
+  return `房费 ${yuan}（下钟后计 ${f.chargedMinutes} 分钟${paid}），记到手牌 ${f.tagCode}`;
 }
 
 /**

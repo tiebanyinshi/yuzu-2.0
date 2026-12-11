@@ -599,6 +599,8 @@ export interface RoomCheckoutPreview {
     /** 起步价含多少分钟、超出规定时间多少分钟（过了宽限；没超为 0） */
     includedMinutes?: number | null;
     overMinutes?: number;
+    /** 这一段里先在收银台结了账的客人已经收过的房费（分）；amount 已经扣掉它，只补差 */
+    alreadyCharged?: number;
   } | null;
 }
 

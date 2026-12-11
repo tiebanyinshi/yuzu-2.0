@@ -1,6 +1,7 @@
 // 房态功能优化（店主 2026-12-11《房态功能优化需求开发文档》+ 追加三条，docs/CRM_ROOM_FLOW.md 第 32–37 节）的服务端用例：
 //   追加第 1 条：技师刚下钟也能马上转待清（走退房，不等自动转待清）；
 //   追加第 2、3 条：退房按导入的房间价格（足浴房）结房费，超时提示，不看过金额不许退，记进客人消费、收银台不再另收；
+//     同房加人先登记的那位先在收银台结了房费的，退房按整段算、只补差；
 //   需求 2 客人提醒（到点推送、完成、未处理的「待处理」）；需求 3 提成人 / 扩钟人（填、改要原因、留痕、补单带上）；
 //   需求 5 拆项；需求 6 VIP 队列；需求 7 待清房指派与一键均分；需求 9 记录查询与导出；需求 10 不加入自动排房的房间（规则）。
 // 全部是合成数据；时间用改库里的时刻模拟。
@@ -28,6 +29,7 @@ const SPACES_CSV = [
   'L3,S,S502,SPA,2,合成SPA 乙,,合成 S502,',
   'L3,S,S503,SPA,2,合成SPA 丙,,合成 S503,',
   'L3,F,F511,足浴,2,合成足浴甲,,合成 F511,',
+  'L3,F,F512,足浴,2,合成足浴乙,,合成 F512,',
 ].join('\r\n');
 
 const board = async (cookie = ctx.clerk) => (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
@@ -187,6 +189,49 @@ describe('追加第 2、3 条：按导入的房间价格结房费（足浴房）
     expect((await preview('F511')).roomFee?.amount ?? 0).toBe(0);
     await tidy('F511');
     await rules({ roomPrice: { enabled: true, graceMinutes: 10 } });
+    await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
+  });
+
+  it('同房加人：先登记的那位先在收银台结了房费，退房按整段算、只补还没收的（不重复收起步价）', async () => {
+    const [set] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表二', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
+    await ctx.sql`
+      INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+    const [a, b] = await enter(2);
+    expect((await register('F512', { tagCode: a!.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    const joined = await register('F512', { tagCode: b!.tagCode, technicianId: tech['03'], join: true });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    await finishAll('F512');
+    // 两位的登记（含先结账走了的那张）一起往前挪
+    const shift = (minutes: number) =>
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
+        await tx`
+          UPDATE room_registrations SET opened_at = opened_at - make_interval(mins => ${minutes}), closed_at = closed_at - make_interval(mins => ${minutes})
+          WHERE space_id = ${spaceId.F512!} AND visit_id IN ${tx([a!.visitId, b!.visitId])}`;
+        await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
+      });
+    await shift(185);
+    // A 先到收银台结账：这一段的房费（起步 + 一段超时）记在 A 身上
+    await pay(a!.visitId);
+    const roomLines = async (visitId: number) => (await visit(visitId)).lines.filter((l) => l.status === 'active' && l.name.includes('房费')).map((l) => l.amount);
+    expect(await roomLines(a!.visitId)).toEqual([59800]);
+    // B 还在房里：这一段已经收过，退房不再收
+    const p0 = await preview('F512');
+    expect(p0.guests.map((g) => g.tagCode)).toEqual([b!.tagCode]);
+    expect(p0.roomFee).toMatchObject({ amount: 0, alreadyCharged: 59800 });
+    // 又过了 1 小时：整段 ¥797（起步 + 两段超时），扣掉已收的 ¥598，只补 ¥199，记到 B
+    await shift(60);
+    const p1 = await preview('F512');
+    expect(p1.roomFee).toMatchObject({ mode: 'catalog', amount: 19900, alreadyCharged: 59800, tagCode: b!.tagCode });
+    expect((await checkout('F512')).status).toBe(200);
+    expect(await roomLines(b!.visitId)).toEqual([19900]);
+    expect((await visit(b!.visitId)).lines.find((l) => l.name.includes('房费'))!.name).toContain('补差');
+    // B 到收银台：不再另算
+    const cp = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${b!.visitId}`)).body as { visits: { roomFees: unknown[] }[] };
+    expect(cp.visits[0]!.roomFees).toEqual([]);
+    expect((await act('F512', 'cleaned')).status).toBe(200);
     await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
   });
 });

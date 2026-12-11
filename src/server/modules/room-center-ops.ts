@@ -847,6 +847,7 @@ export async function roomCheckoutPreview(deps: Deps, spaceId: number): Promise<
         priceText: q.priceText,
         includedMinutes: q.includedMinutes,
         overMinutes: q.overMinutes,
+        alreadyCharged: q.alreadyCharged,
       }
     : null;
   return { spaceId, code: room.space.code, version: room.state?.version ?? 0, guests, unpaidTotal: guests.reduce((n, g) => n + g.billAmount, 0), roomFee };

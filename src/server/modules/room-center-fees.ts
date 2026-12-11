@@ -2,7 +2,7 @@
 // 退房（room-center-ops.ts）与看板、撤房等（room-center-futian.ts）共用；这个文件不引房态中心的写操作，免得互相引用。
 // 店主 2026-12-11 追加第 2、3 条（docs/CRM_ROOM_FLOW.md 第 37 节）：房间在价目表「房间价格」里有价的，按「从开房到结束用了多少时间」照导入的价算
 // （mode = catalog，room-price.ts）；没有的照旧按规则里的房费设置（mode = rule）。房间结束时（退房、立即转待清、下钟后自动转待清）就记进客人的消费，
-// 收银台结账时只收还没记过的。
+// 收银台结账时只收还没记过的。同房加人里先登记的那位先在收银台结了账（收过这一段的房费）的，房间结束时按整段算、只补还没收的（不重复收起步价）。
 
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { DEFAULT_ROOM_CENTER_RULES, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY, roomFeeRuleOf, roomFeeStartsAt, roomTimeFee, type RoomCenterRules } from '@shared/room-center-rules';
@@ -46,6 +46,8 @@ export interface RoomFeeQuote {
   /** 按导入价格的：起步价含多少分钟（一口价为 null）、超出规定时间多少分钟（过了宽限）；规则计费的为 null / 0 */
   includedMinutes: number | null;
   overMinutes: number;
+  /** 这一段里先在收银台结了账的客人已经收过的房费（分）；amount 是整段应收减去它（不为负）。收银台那边算的为 0 */
+  alreadyCharged: number;
   /** 记在哪位客人（先登记的那位）的手牌上 */
   visitId: number;
   tagCode: string;
@@ -70,9 +72,37 @@ function catalogQuote(price: CatalogRoomPrice, start: Date, end: Date, graceMinu
     freeMinutes: 0,
     includedMinutes: fee.includedMinutes,
     overMinutes: fee.overMinutes,
+    alreadyCharged: 0,
     visitId: guest.visitId,
     tagCode: guest.tagCode,
   };
+}
+
+/**
+ * 这间房这一段：现在还开着的登记单，加上与它们时间上连着的（同房加人里先结账走了的、换出去的；撤销、取消、补录的不算），一直往前接；
+ * 返回这一段最早的开房时刻、这一段的登记单已经收过的房费（收银台先结了账的那位，那一行没被作废的）。
+ * 收银台 cashierRoomFees 只收这一段先登记的那一张，房间结束时用这里的「已收」扣掉，同一段不收两次。
+ */
+async function roomSegmentOf(db: Db, spaceId: number, openIds: number[]): Promise<{ start: Date; charged: number }> {
+  const [row] = await db<{ start: string; charged: number }[]>`
+    WITH RECURSIVE seg(id, opened_at, closed_at) AS (
+      SELECT id, opened_at, closed_at FROM room_registrations WHERE id IN ${db(openIds)}
+      UNION
+      SELECT o.id, o.opened_at, o.closed_at FROM seg s JOIN room_registrations o
+        ON o.space_id = ${spaceId} AND o.kind IN ('normal', 'bracket')
+       AND (o.close_kind IS NULL OR o.close_kind NOT IN ('revoked', 'visit_cancel', 'backfill'))
+       AND o.opened_at < coalesce(s.closed_at, 'infinity'::timestamptz) AND coalesce(o.closed_at, 'infinity'::timestamptz) > s.opened_at
+    )
+    SELECT min(opened_at) AS start,
+      (SELECT coalesce(sum(c.amount), 0) FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id
+        WHERE c.registration_id IN (SELECT id FROM seg) AND l.status = 'active')::int AS charged
+    FROM seg`;
+  return { start: new Date(row!.start), charged: Number(row!.charged) };
+}
+
+/** 整段应收扣掉这一段已经收过的（不为负） */
+function lessCharged(q: RoomFeeQuote, charged: number): RoomFeeQuote {
+  return charged > 0 ? { ...q, amount: Math.max(0, q.amount - charged), alreadyCharged: charged } : q;
 }
 
 /** 这间房按导入价格计费的价（开着「按导入的房间价格」、在价目表里对得上的）；没有为 null */
@@ -88,12 +118,14 @@ export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: Ro
   const first = registered[0];
   if (!first) return null;
   const guest = { visitId: Number(first.visit.id), tagCode: first.visit.tagCode };
-  // 按导入的房间价格：从这间房这一段最早登记的那位开房起算（同房加人的不另算）
+  const seg = await roomSegmentOf(
+    db,
+    Number(room.space.id),
+    registered.map((g) => Number(g.registration!.id)),
+  );
+  // 按导入的房间价格：从这间房这一段最早登记的那位开房起算（同房加人的不另算；先结账走了的也算在这一段里，收过的扣掉）
   const catalog = await catalogPriceOfRoom(db, Number(room.space.id), r);
-  if (catalog) {
-    const start = registered.map((g) => new Date(g.registration!.openedAt)).reduce((a, b) => (b.getTime() < a.getTime() ? b : a));
-    return catalogQuote(catalog, start, at, r.roomPrice.graceMinutes, guest);
-  }
+  if (catalog) return lessCharged(catalogQuote(catalog, seg.start, at, r.roomPrice.graceMinutes, guest), seg.charged);
   const rule = roomFeeRuleOf(r, room.space.businessType);
   if (!rule) return null;
   const items = await loadPricedItems(db, [rule.feeItemId!]);
@@ -103,21 +135,25 @@ export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: Ro
   if (!item || !item.active || !tier || price === null) throw conflict('ROOM_FEE_ITEM', `${roomLabel(room.space)} 的房费项目已停用或没有价格，请店主到后台「房态中心规则」改计费后再退房`);
   const startsAt = roomFeeStartsAt(lastClockOffOf(room), r.freeAfterClockOffMinutes);
   const fee = roomTimeFee(startsAt, at, rule, price);
-  return {
-    mode: 'rule',
-    itemId: Number(item.id),
-    tier,
-    itemName: item.name,
-    priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
-    hourPrice: price,
-    stepMinutes: rule.stepMinutes,
-    ...fee,
-    startsAt: startsAt?.toISOString() ?? null,
-    freeMinutes: r.freeAfterClockOffMinutes,
-    includedMinutes: null,
-    overMinutes: 0,
-    ...guest,
-  };
+  return lessCharged(
+    {
+      mode: 'rule',
+      itemId: Number(item.id),
+      tier,
+      itemName: item.name,
+      priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
+      hourPrice: price,
+      stepMinutes: rule.stepMinutes,
+      ...fee,
+      startsAt: startsAt?.toISOString() ?? null,
+      freeMinutes: r.freeAfterClockOffMinutes,
+      includedMinutes: null,
+      overMinutes: 0,
+      alreadyCharged: 0,
+      ...guest,
+    },
+    seg.charged,
+  );
 }
 
 /**
@@ -131,15 +167,14 @@ export async function chargeRoomFeeTx(
 ): Promise<{ amount: number; lineId: number } | null> {
   if (q.amount <= 0) return null;
   const steps = Math.ceil(q.chargedMinutes / q.stepMinutes);
-  // 按导入价格的合成一行（起步价 + 超时，或封顶）；规则计费的照旧按单位记
-  const perStep = q.mode === 'rule' && !q.capped && steps <= 99;
+  // 按导入价格的合成一行（起步价 + 超时，或封顶）；规则计费的照旧按单位记；补差（扣过已收的）的合成一行，金额不按单位摊
+  const perStep = q.mode === 'rule' && !q.capped && q.alreadyCharged === 0 && steps <= 99;
   const unitPrice = perStep ? Math.round(q.amount / steps) : q.amount;
   const quantity = perStep ? steps : 1;
-  const catalogNote = q.capped ? '（封顶）' : q.overMinutes > 0 ? `（用 ${q.minutes} 分钟，含超时）` : `（用 ${q.minutes} 分钟）`;
-  const name = (q.mode === 'catalog' ? `${q.itemName} ${a.code} 房费${catalogNote}` : `${a.businessType} ${a.code} 房费${perStep ? `（每 ${q.stepMinutes} 分钟）` : q.capped ? '（封顶）' : ''}`).slice(
-    0,
-    48,
-  );
+  const topUp = q.alreadyCharged > 0 ? '，补差' : '';
+  const catalogNote = q.capped ? `（封顶${topUp}）` : q.overMinutes > 0 ? `（用 ${q.minutes} 分钟，含超时${topUp}）` : `（用 ${q.minutes} 分钟${topUp}）`;
+  const ruleNote = perStep ? `（每 ${q.stepMinutes} 分钟）` : q.alreadyCharged > 0 ? '（补差）' : q.capped ? '（封顶）' : '';
+  const name = (q.mode === 'catalog' ? `${q.itemName} ${a.code} 房费${catalogNote}` : `${a.businessType} ${a.code} 房费${ruleNote}`).slice(0, 48);
   const [line] = await tx<{ id: number }[]>`
     INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
     VALUES (${a.billId}, 'room', ${q.itemId}, ${q.tier}, ${name}, ${unitPrice}, ${quantity}, ${unitPrice * quantity}, ${a.key}, ${a.today}, ${a.staffId}, ${a.at})
@@ -158,6 +193,7 @@ export async function chargeRoomFeeTx(
       freeMinutes: q.freeMinutes,
       capped: q.capped,
       ...(q.mode === 'catalog' ? { catalog: true, price: q.priceText, overMinutes: q.overMinutes } : {}),
+      ...(q.alreadyCharged > 0 ? { alreadyCharged: q.alreadyCharged } : {}),
     },
     staffId: a.staffId,
     at: a.at,
@@ -253,6 +289,7 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
         freeMinutes: rules.freeAfterClockOffMinutes,
         includedMinutes: null,
         overMinutes: 0,
+        alreadyCharged: 0,
         visitId: Number(r.visitId),
         tagCode: r.tagCode,
       },

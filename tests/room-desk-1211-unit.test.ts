@@ -146,6 +146,10 @@ describe('追加第 2、3 条：按导入的房间价格结房费', () => {
     const fee = { amount: 59800, minutes: 185, chargedMinutes: 185, tagCode: 'A012', mode: 'catalog' as const, priceText: catalogPriceText(foot), overMinutes: 55 };
     expect(roomFeeText(fee)).toBe('房费 ¥598（¥399 / 2 小时起，超时 ¥199 / 1 小时，封顶 ¥999；用了 185 分钟，已超过规定时间 55 分钟），记到手牌 A012');
     expect(roomFeeText({ ...fee, mode: 'rule', chargedMinutes: 60, amount: 6000 })).toBe('房费 ¥60（下钟后计 60 分钟），记到手牌 A012');
+    // 同房先结账的收过这一段：只补差
+    expect(roomFeeText({ ...fee, amount: 19900, overMinutes: 0, alreadyCharged: 59800 })).toBe(
+      '房费 ¥199（¥399 / 2 小时起，超时 ¥199 / 1 小时，封顶 ¥999；用了 185 分钟；同房先结账的已收 ¥598，这次补差），记到手牌 A012',
+    );
   });
 });
 
