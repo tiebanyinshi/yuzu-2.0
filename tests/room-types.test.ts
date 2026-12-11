@@ -456,6 +456,64 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     expect(again).toMatchObject({ createdTypes: [], createdRooms: [], movedRooms: [], removedRooms: ['P310'] });
   });
 
+  it('新模版（八列）：一行一个房型，区域就是大类（「合成推拿区」→ 合成推拿房）；房间备注的「单人间：」「大房间：」记几人间；区域、CRM模块写进房型；休息大厅的床位放在已有床位那一层、按床位号认已有的床', async () => {
+    // 店主 2026-12-11 的新模版（v8.4.93 演示库导入报「表头少了『备注』」）；docs/CRM_ROOM_FLOW.md 第 29 节
+    const [l3] = await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE code = 'L3'`;
+    const [cn] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_categories (name, source, business_types, sort_order, group_name, created_by, updated_by)
+      VALUES ('合成推拿中式房', 'service', ${[]}::text[], 900, '合成推拿房', ${ctx.ownerId}, ${ctx.ownerId}) RETURNING id`;
+    const [hall] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_categories (name, source, business_types, sort_order, created_by, updated_by)
+      VALUES ('合成休息大厅', 'hall', ${['合成休息大厅']}::text[], 900, ${ctx.ownerId}, ${ctx.ownerId}) RETURNING id`;
+    await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, created_by) VALUES ('U301', ${l3!.id}, '合成推拿', 'U301', ${cn!.id}, ${ctx.ownerId})`;
+    // 改过床位号的床：表里写 Y101 就是它，不另建
+    await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, room_category_id, bed_no, created_by) VALUES ('YB01', ${l3!.id}, '合成休息大厅', 'YB01', ${hall!.id}, 'Y101', ${ctx.ownerId})`;
+
+    const sheet = priceSheet('房间价格', [
+      ['房型', '总数', '收费参考', '费用备注', '区域', 'CRM模块', '房间备注', '其他备注'],
+      ['合成推拿中式房', '4间', '299/2H起开', '超时199/H', '合成推拿区', '房态中心', '单人间：U301-U303（3间）\n大房间：U306', '无'],
+      ['合成推拿泰式房', '1间', '299/2H起开', '超时199/H', '合成推拿区', '休闲娱乐', '双人间：U303、305', '无'],
+      ['合成休息大厅', '4间', '不收费', '不收费', '合成休息大厅', '房态中心', '共2排\nY101～Y103（2张）\nY201～Y202（2张）', '无'],
+    ]);
+    const body = { fileName: 'ledger.xlsx', xlsxBase64: buildWorkbook([sheet]).toString('base64'), sheet: 'room' };
+    const p = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', body)).body;
+    expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
+    const imp = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, previewDigest: p.digest, opKey: randomUUID() });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+    const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：新模版' });
+    expect(act.status, JSON.stringify(act.body)).toBe(200);
+    const r = act.body.rooms!;
+    expect(r.createdTypes).toEqual(['合成推拿泰式房']);
+    expect(r.groupedTypes).toEqual(['合成推拿泰式房 → 合成推拿房']);
+    expect(r.createdRooms.sort()).toEqual(['U302', 'U303', 'U305', 'U306', 'Y102', 'Y103', 'Y201', 'Y202']);
+    // 一间房写在两行（U303）：归先写的那一行，写明原因
+    expect(r.blocked).toContainEqual({ name: '合成推拿泰式房', reason: expect.stringContaining('房号 U303 在「合成推拿中式房」里也写了') });
+
+    const rooms = await ctx.sql<{ code: string; floor: string; category: string; roomKind: string; capacity: number | null }[]>`
+      SELECT s.code, f.code AS floor, c.name AS category, s.room_kind, s.capacity
+      FROM spaces s JOIN floors f ON f.id = s.floor_id JOIN room_categories c ON c.id = s.room_category_id
+      WHERE s.code LIKE 'U3%' OR s.code LIKE 'Y%' ORDER BY s.code`;
+    expect(Object.fromEntries(rooms.map((x) => [x.code, [x.floor, x.category, x.roomKind, x.capacity]]))).toEqual({
+      U301: ['L3', '合成推拿中式房', '单人间', 1],
+      U302: ['L3', '合成推拿中式房', '单人间', 1],
+      U303: ['L3', '合成推拿中式房', '单人间', 1],
+      U305: ['L3', '合成推拿泰式房', '双人间', 2],
+      U306: ['L3', '合成推拿中式房', '大房间', null],
+      // 床位号 Y201 的 2 是第几排：照已有的床放在 L3，不按号放到 L2
+      Y102: ['L3', '合成休息大厅', '', null],
+      Y103: ['L3', '合成休息大厅', '', null],
+      Y201: ['L3', '合成休息大厅', '', null],
+      Y202: ['L3', '合成休息大厅', '', null],
+      YB01: ['L3', '合成休息大厅', '', null],
+    });
+    const types = await ctx.sql<{ name: string; groupName: string; area: string; crmModule: string }[]>`
+      SELECT name, group_name, area, crm_module FROM room_categories WHERE name LIKE '合成推拿%' ORDER BY name`;
+    expect(types.map((t) => [t.name, t.groupName, t.area, t.crmModule])).toEqual([
+      ['合成推拿中式房', '合成推拿房', '合成推拿区', '房态中心'],
+      ['合成推拿泰式房', '合成推拿房', '合成推拿区', '休闲娱乐'],
+    ]);
+  });
+
   it('以新表为准导了房间价格以后，接着只导娱乐价格：草稿照旧记着以新表为准（切换生效照样停用表里没有的）；只追加的不记', async () => {
     const importSheet = async (sheet: 'room' | 'entertainment', rows: (string | number | null)[][], mode?: 'append') => {
       const body = { fileName: `${sheet}.xlsx`, xlsxBase64: buildWorkbook([priceSheet(sheet === 'room' ? '房间价格' : '娱乐价格', rows)]).toString('base64'), sheet, ...(mode ? { mode } : {}) };

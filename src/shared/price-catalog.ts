@@ -125,6 +125,13 @@ export interface PriceCatalogEntry {
   variants: PriceVariant[];
   orderable: boolean;
   active: boolean;
+  /**
+   * 房间价格新版式（店主 2026-12-11，与房型台账同一个版式；迁移 984）：这一行的「区域」「CRM模块」与「房间备注」原文。
+   * 切换生效按区域分大类、按房间备注记几人间（docs/CRM_ROOM_FLOW.md 第 29 节）；别的表、原来版式的为空
+   */
+  roomArea?: string;
+  roomModule?: string;
+  roomNote?: string;
   /** 表格里的行号 */
   sourceRow: number | null;
   sortOrder: number;
@@ -450,6 +457,9 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.nameEn ?? '', 80, '英文名');
   len(e.categoryEn ?? '', 32, '分类英文');
   len(e.note, 400, '备注');
+  len(e.roomArea ?? '', 8, '区域');
+  len(e.roomModule ?? '', 12, 'CRM模块');
+  len(e.roomNote ?? '', 800, '房间备注');
   len(e.audience, 400, '核心人群');
   len(e.content, 800, '服务操作内容');
   len(e.highlight, 400, '项目亮点');

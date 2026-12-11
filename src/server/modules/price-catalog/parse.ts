@@ -111,11 +111,22 @@ export function roomCodesOf(text: string): { codes: string[]; fromRange: Set<str
   const out = new Set<string>();
   const fromRange = new Set<string>();
   const t = half(text);
-  const re = /([A-Za-z]{1,2})(\d{2,4})(?:\s*[-—–~～]\s*([A-Za-z]{1,2})?(\d{2,4}))?/g;
+  // 第 5 组：纯数字。只在紧跟一个房号、中间只隔顿号或逗号、位数一样时算（店主 2026-12-11「F312、313」= F312、F313），别的纯数字（「共计35间」）不算
+  const re = /([A-Za-z]{1,2})(\d{2,4})(?:\s*[-—–~～]\s*([A-Za-z]{1,2})?(\d{2,4}))?|(\d{2,4})/g;
+  let last: { prefix: string; width: number; end: number } | null = null;
   for (const m of t.matchAll(re)) {
     if (out.size > PRICE_ROOM_NUMBERS_MAX) break;
+    if (m[5]) {
+      const bare = m[5];
+      if (last && bare.length === last.width && /^\s*[、,，]\s*$/.test(t.slice(last.end, m.index)) && !/[\d.]/.test(t[m.index + bare.length] ?? '')) {
+        out.add(last.prefix + bare);
+        last.end = m.index + bare.length;
+      } else last = null;
+      continue;
+    }
     const prefix = m[1]!.toUpperCase();
     const from = m[2]!;
+    last = { prefix, width: from.length, end: m.index + m[0].length };
     if (!m[4]) {
       out.add(prefix + from);
       continue;
@@ -451,14 +462,26 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
   };
   /** 区间里尾号 4 的不算（店主 2026-12-11：门店房号不含尾号 4，见 roomCodesNoFour）；去掉以后与总数对不上的照原样提醒核对（checkRooms） */
   const noFours = (rooms: { list: string[]; fromRange: Set<string> }) => rooms.list.filter((c) => !(rooms.fromRange.has(c) && c.endsWith('4')));
-  const head = headerRow(g, ctx, S, ['房型', '总数'], ['房型', '总数', '收费参考', '备注']);
+  // 店主 2026-12-11 新版式（「房间价格新模版按我这个来」，与空间台账的房型台账同一个版式）：房型、总数、收费参考、费用备注、区域、CRM模块、房间备注、其他备注；
+  // 表头有「房间备注」的按新版式读（docs/CRM_ROOM_FLOW.md 第 29 节），原来的版式（房型、总数、收费参考、超时那一列、备注、说明）照样认
+  const ledger = rowsOf(g)
+    .slice(0, 6)
+    .some((r) => [...g.get(r)!.values()].some((v) => oneLine(v) === '房间备注'));
+  const head = headerRow(g, ctx, S, ['房型', '总数'], ledger ? ['房型', '总数', '收费参考', '房间备注'] : ['房型', '总数', '收费参考', '备注']);
   if (!head) return [];
+  const colOf = (...names: string[]) => names.map((n) => head.cols.get(n)).find((c) => c !== undefined) ?? -1;
   const cType = head.cols.get('房型')!;
   const cCount = head.cols.get('总数')!;
   const cPrice = head.cols.get('收费参考') ?? cCount + 1;
-  const cRule = cPrice + 1;
-  const cNote = head.cols.get('备注') ?? cPrice + 2;
-  const cExtra = cNote + 1;
+  const cRule = ledger ? colOf('费用备注') : cPrice + 1;
+  const cNote = ledger ? colOf('房间备注') : (head.cols.get('备注') ?? cPrice + 2);
+  const cExtra = ledger ? colOf('其他备注') : cNote + 1;
+  const cArea = ledger ? colOf('区域') : -1;
+  const cModule = ledger ? colOf('CRM模块', 'CRM 模块', '板块') : -1;
+  /** 「其他备注」写「无」的当没写 */
+  const noneAsEmpty = (t: string) => (/^(无|没有|-|—|\/)$/.test(t) ? '' : t);
+  /** 「不收费」「免费」（休息大厅）：不报看不懂，存成无价格 */
+  const isFree = (t: string) => /^(不收费|免费)$/.test(oneLine(t));
   const rows = rowsOf(g).filter((r) => r > head.row);
   const out: PriceCatalogEntry[] = [];
   // 合并的房型（轰趴房占 4 行）按房型合成一项，每一行是一档
@@ -493,8 +516,27 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       checkDecimals(ctx, S, x, '收费参考', `${at(g, x, cPrice)}\n${at(g, x, cRule)}`);
     }
     const note = at(g, r, cNote);
-    const extraNote = oneLine(grp.rows.map((x) => at(g, x, cExtra)).find(Boolean) ?? '');
-    const base = { ...blank(S, 'room_type', grp.type, r, sort), unitsCount: units !== null && Number.isInteger(units) ? units : null };
+    const extraNote = noneAsEmpty(oneLine(grp.rows.map((x) => at(g, x, cExtra)).find(Boolean) ?? ''));
+    // 新版式：区域、CRM模块与房间备注原文跟着这一项存（切换生效按区域分大类、按房间备注记几人间；导出照原样写回）
+    const roomArea = ledger ? oneLine(at(g, r, cArea)) : '';
+    const roomModule = ledger ? oneLine(grp.rows.map((x) => at(g, x, cModule)).find(Boolean) ?? '') : '';
+    const noteText = note
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join('\n');
+    // 只写了房号的（「F301-307」「V999 V888」）不另存原文：导出按房号重写一样；写了几人间、楼层、说明的才存
+    const onlyCodes = noteText.replace(/[A-Za-z]{1,2}\d{2,4}(?:\s*[-—–~～]\s*[A-Za-z]{0,2}\d{2,4})?/g, '').replace(/[\s、,，;；]/g, '') === '';
+    const roomNote = ledger && !/轰趴/.test(grp.type) && !onlyCodes ? noteText : '';
+    if ([...roomArea].length > 8) ctx.error(S, r, '区域', `区域「${roomArea}」超过 8 个字`);
+    if ([...roomModule].length > 12) ctx.error(S, r, 'CRM模块', `CRM模块「${roomModule}」超过 12 个字`);
+    if ([...roomNote].length > 800) ctx.error(S, r, '房间备注', '房间备注超过 800 个字');
+    const base = {
+      ...blank(S, 'room_type', grp.type, r, sort),
+      unitsCount: units !== null && Number.isInteger(units) ? units : null,
+      ...(ledger ? { roomArea, roomModule, roomNote } : {}),
+    };
 
     if (/轰趴/.test(grp.type)) {
       // 一行一档：面积、房号、几人位、6 / 12 小时与包天的价
@@ -569,8 +611,8 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
         extraMinutes: over ? 60 : null,
         roomNumbers: rooms,
         variants,
-        // 开瓶费、超时费等原样留作备注；备注里按楼层写的房号（「2楼：V999、V888」）也留下，建房间时按它放楼层
-        note: withFloorLines(oneLine([rule, /次日[^，。,\n]*退房[^。\n]*/.exec(t)?.[0] ?? '', extraNote].filter(Boolean).join('；')), note),
+        // 开瓶费、超时费等原样留作备注；备注里按楼层写的房号（「2楼：V999、V888」）也留下，建房间时按它放楼层（新版式在房间备注里，不重复）
+        note: ((n: string) => (ledger ? n : withFloorLines(n, note)))(oneLine([rule, /次日[^，。,\n]*退房[^。\n]*/.exec(t)?.[0] ?? '', extraNote].filter(Boolean).join('；'))),
       });
       checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
       continue;
@@ -606,20 +648,22 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       ];
       const nights = night.map((n) => n.cents).filter((v): v is number => v !== null);
       const rooms = noFours(roomsAt(r, note));
-      out.push({ ...single(base, minOf(nights)), unit: '晚', roomNumbers: rooms, variants, note: withFloorLines(extraNote, note) });
+      out.push({ ...single(base, minOf(nights)), unit: '晚', roomNumbers: rooms, variants, note: ledger ? extraNote : withFloorLines(extraNote, note) });
       checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
       continue;
     }
 
     // 按房间计时的房型：「399/2H起开」「超时199/H」「999封顶过夜」（棋牌房另有「699/8H」）
-    const start = perTime(price);
+    // 休息大厅「不收费」：没有价格（不当成看不懂），费用备注写「不收费」的也不提醒
+    const free = isFree(price);
+    const start = free ? null : perTime(price);
     if (!price) ctx.error(S, r, '收费参考', '价格为空');
-    else if (!start || start.minutes === null) ctx.error(S, r, '收费参考', `「${oneLine(price)}」看不懂（写 399/2H起开）`);
+    else if (!free && (!start || start.minutes === null)) ctx.error(S, r, '收费参考', `「${oneLine(price)}」看不懂（写 399/2H起开）`);
     const over = overtimeOf(rule);
     const cap = capOf(rule);
     // 写了超时 / 封顶，金额却不合法（「0封顶」「超时0/H」）：报错，不当成没有超时价、没有封顶
     if (/超时/.test(rule) && !over) ctx.error(S, r, '收费参考', `超时价「${oneLine(rule)}」看不懂或金额不对（写 超时199/H，金额大于 0、最多两位小数）`);
-    else if (rule && !over) ctx.warn(S, r, '备注', `超时价「${oneLine(rule)}」没认出来`);
+    else if (rule && !over && !isFree(rule)) ctx.warn(S, r, ledger ? '费用备注' : '备注', `超时价「${oneLine(rule)}」没认出来`);
     if (/封顶/.test(rule) && cap === null) ctx.error(S, r, '收费参考', `封顶价「${oneLine(rule)}」看不懂或金额不对（写 999封顶，金额大于 0、最多两位小数）`);
     // 另外的价格档（棋牌房「699/8H」）逐行核对：一行像是在写一档（有「/xH」「x小时:」「包天」）却认不全的报错，不跳过它
     for (const line of half(rule)
@@ -633,7 +677,8 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
         /^包天\s*:\s*(\d+(?:\.\d+)?)$/.exec(line);
       if (looksTier && (!tier || yuanToCents(tier[1]!) === null)) ctx.error(S, r, '收费参考', `价格档「${oneLine(line)}」看不懂或金额不对（一行写一档，例如 699/8H）`);
     }
-    const rooms = noFours(roomsAt(r, note.split('\n')[0] ?? note));
+    // 原来的版式只从备注第一行认房号（后面几行是说明）；新版式房间备注一行一种几人间，每一行都认
+    const rooms = noFours(roomsAt(r, ledger ? note : (note.split('\n')[0] ?? note)));
     out.push({
       ...single(base, start?.cents ?? null),
       durationMinutes: start?.minutes ?? null,
@@ -642,7 +687,8 @@ function roomSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       capCents: cap,
       roomNumbers: rooms,
       variants: hourTiers(rule.replace(/超时[^\n]*/g, '')),
-      note: withFloorLines(oneLine(note.split('\n').slice(1).join('；')), note),
+      // 「不收费」的存成无价格（导出写回「不收费」），不另写进说明
+      note: ledger ? extraNote : withFloorLines(oneLine(note.split('\n').slice(1).join('；')), note),
     });
     checkRooms(ctx, S, r, grp.type, base.unitsCount, rooms);
   }

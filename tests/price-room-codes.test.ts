@@ -119,3 +119,74 @@ describe('房间价格模版', () => {
     expect(back.issues.filter((i) => i.message.includes('尾号 4'))).toEqual([]);
   });
 });
+
+// 店主 2026-12-11 的新模版（房型台账的八列：区域、CRM模块、房间备注、其他备注；v8.4.93 演示库导入报「表头少了『备注』」）。
+// 合成的小表，照着那份表的写法（一行一个房型、「单人间：」「大房间：」、F312、313、「不收费」的休息大厅）
+const LEDGER_HEAD: Row = ['房型', '总数', '收费参考', '费用备注', '区域', 'CRM模块', '房间备注', '其他备注'];
+const LEDGER: Row[] = [
+  ['spa房', '3间', '399/2H起开', '超时199/H\n999封顶过夜', 'SPA', '房态中心', '单人间：S301，S302（2间）\n双人间：S303（1间）\n', '无'],
+  ['头疗房', '2间', '399/2H起开', '超时199/H\n999封顶过夜', 'SPA', '房态中心', '单人间：S310—S311（2间）', '无'],
+  ['足浴棋牌房', '5间', '299/2H起开', '超时199/H', '足浴区', '房态中心', '三人间：F308-311（4间）\n四人间：F312、313（2间）', '无'],
+  ['棋牌房', '3间', '299/2H起开', '超时199/H\n999封顶', '足浴区', '房态中心', 'E301 E302 E303', '无'],
+  ['休息大厅', '8间', '不收费', '不收费', '休息大厅', '房态中心', '共2排（每排无尾号为4编号）\nL101～L105（4张）\nL201～L205（4张）', '无'],
+  ['客房', '3间', '小房间 599/晚  \n大房间 699/晚 ', '399/3小时 \n499/3小时 ', '客房', '房态中心', '大房间：G301\n小房间：G302-G303', '无'],
+  ['轰趴房', '2间', '6小时：999\n12小时 ：1599', null, '轰趴房', '休闲娱乐', '  70平（P203) 4人位', '开瓶费另算'],
+  [null, null, '6小时：899\n12小时 ：1299', null, null, '休闲娱乐', '40平（P210)', null],
+  ['餐饮包房', '2间', '688元/位（只限餐饮）\n低销：6888元起', '或者套餐低消', '餐饮包房', '房态中心', '2楼：V999 4楼：V777（均12位）', '开瓶费另算'],
+];
+const LEDGER_MERGES = ['A8:A9', 'B8:B9', 'E8:E9', 'H8:H9'];
+
+describe('房间价格新模版（八列：区域、CRM模块、房间备注、其他备注）', () => {
+  const p = parsePriceCatalog(readXlsx(buildWorkbook([priceSheet('房间价格', [LEDGER_HEAD, ...LEDGER], LEDGER_MERGES)])), { only: 'room' });
+  const by = (n: string) => p.entries.find((e) => e.name === n)!;
+
+  it('认得这份表头（没有「备注」一列不报错）；房号从「房间备注」里每一行读，区域、CRM模块、房间备注原样记下', () => {
+    expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
+    expect(p.entries.map((e) => e.name)).toEqual(['spa房', '头疗房', '足浴棋牌房', '棋牌房', '休息大厅', '客房', '轰趴房', '餐饮包房']);
+    expect(by('spa房').roomNumbers).toEqual(['S301', 'S302', 'S303']);
+    expect(by('spa房')).toMatchObject({ roomArea: 'SPA', roomModule: '房态中心', roomNote: '单人间：S301，S302（2间）\n双人间：S303（1间）' });
+    expect(by('头疗房').roomNumbers).toEqual(['S310', 'S311']);
+    expect(by('轰趴房').roomModule).toBe('休闲娱乐');
+    // 「其他备注」写「无」的当没写
+    expect(by('spa房').note).toBe('');
+    expect(by('餐饮包房').note).toContain('开瓶费另算');
+  });
+
+  it('「F312、313」后面省了字母的接着前一个算；只写房号的不另存原文', () => {
+    expect(by('足浴棋牌房').roomNumbers).toEqual(['F308', 'F309', 'F310', 'F311', 'F312', 'F313']);
+    expect(p.issues.find((i) => i.row === 4)!.message).toContain('总数写 5 间，房号清单算出来是 6 个');
+    expect(by('棋牌房').roomNumbers).toEqual(['E301', 'E302', 'E303']);
+    expect(by('棋牌房').roomNote).toBe('');
+    // 单写的数字不是房号（「（4间）」「12位」）
+    expect(roomCodesOf('三人间：F308-311（4间）').codes).toEqual(['F308', 'F309', 'F310', 'F311']);
+    expect(roomCodesOf('V999、V888（均12位）').codes).toEqual(['V999', 'V888']);
+  });
+
+  it('休息大厅「不收费」不报错，床位号从每一排读（区间里尾号 4 的不算）', () => {
+    const hall = by('休息大厅');
+    expect(hall.roomNumbers).toEqual(['L101', 'L102', 'L103', 'L105', 'L201', 'L202', 'L203', 'L205']);
+    expect(hall.priceCents).toBeNull();
+    expect(p.issues.filter((i) => i.row === 6)).toEqual([]);
+  });
+
+  it('客房、轰趴房、餐饮包房照原来的读法：客房的大房间、小房间，轰趴房的档位，餐饮包房的楼层', () => {
+    expect(by('客房').roomNumbers).toEqual(['G301', 'G302', 'G303']);
+    expect(by('客房').roomNote).toBe('大房间：G301\n小房间：G302-G303');
+    expect(by('轰趴房').roomNumbers).toEqual(['P203', 'P210']);
+    expect(by('餐饮包房').roomNumbers).toEqual(['V999', 'V777']);
+    expect(floorHintsOf(by('餐饮包房').roomNote ?? '').get('V777')).toBe(4);
+  });
+
+  it('导出、下载模版就是这八列（再加项目编码）；导出再导回，房号、区域、CRM模块、房间备注都不丢', () => {
+    const sheet = readXlsx(buildWorkbook([exportSheet('room', p.entries, '合成门店')]));
+    const back = parsePriceCatalog(sheet, { only: 'room' });
+    expect(back.issues.filter((i) => i.level === 'error')).toEqual([]);
+    for (const e of p.entries) {
+      const again = back.entries.find((x) => x.name === e.name)!;
+      expect(again.roomNumbers, e.name).toEqual(e.roomNumbers);
+      expect(again.roomArea, e.name).toBe(e.roomArea);
+      expect(again.roomModule, e.name).toBe(e.roomModule);
+      expect(again.roomNote, e.name).toBe(e.roomNote);
+    }
+  });
+});

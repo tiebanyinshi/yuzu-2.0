@@ -26,7 +26,7 @@ import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
-import { priceSheet, priceSheets } from './sheet-io';
+import { priceSheet, priceSheets, ROOM_SHEET_HEAD } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
 import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
 import type { Db, Tx } from '../../db';
@@ -279,7 +279,8 @@ export function priceCatalogTemplate(): Buffer {
     { name: PRICE_SHEET_NAMES.store, widths: [10, 16, 10, 16, 24], rows: [title('门店价格', 5), head(['类型', '项目', '价格', '备注', '时间'])], merges: ['A1:E1'] },
     // 店主 2026-12-11 新模版：多一列「其他备注」写设备号 / 房间号（休闲娱乐的台位按它建）
     { name: PRICE_SHEET_NAMES.entertainment, widths: [14, 8, 12, 16, 48], rows: [title('娱乐价格', 5), head(['类型', '数量', '价格', '备注', '其他备注'])], merges: ['A1:E1'] },
-    { name: PRICE_SHEET_NAMES.room, widths: [12, 8, 22, 18, 30, 30], rows: [head(['房型', '总数', '收费参考', '', '备注', ''])] },
+    // 店主 2026-12-11 新版式：与房型台账同一个版式（区域、CRM模块、房间备注）
+    { name: PRICE_SHEET_NAMES.room, widths: [12, 8, 22, 18, 10, 10, 40, 30], rows: [head(ROOM_SHEET_HEAD)] },
     {
       name: PRICE_SHEET_NAMES.dish,
       widths: [6, 12, 30, 8, 6],

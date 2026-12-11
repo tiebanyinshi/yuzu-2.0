@@ -19,6 +19,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { activePriceCatalog, floorHintsOf, roomLabelsOf } from './price-catalog/index';
+import { isLobbyBusinessType } from '@shared/room-center';
 import { busyRooms, floorByDigit, loadState, planRows, writeRoomTypeRows, type Plan, type PlanOpts, type State } from './room-types';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
@@ -44,6 +45,9 @@ const REMOVABLE = ['service', 'party'];
 
 interface Target {
   name: string;
+  /** 新版式（区域、CRM模块那两列）写进房型的；原来的版式为空，不改 */
+  area: string;
+  module: string;
   /** 写进房型的大类：自己就是这一类的为空 */
   group: string;
   /** 这一类（大类）的名字：新房间的楼层、业态照这一类的房间推 */
@@ -64,18 +68,23 @@ async function catalogRows(db: Db) {
   const cats = [...state.categories, ...state.all.filter((c) => !c.active)];
   const catOf = (key: string) => cats.find((c) => nameKey(c.name) === key) ?? null;
   const groupOf = (key: string) => state.categories.find((c) => c.groupName && nameKey(c.groupName) === key)?.groupName ?? null;
-  const byCode = new Map(state.rooms.map((r) => [r.code, r]));
   const typeNow = (code: string) => {
-    const r = byCode.get(code);
+    const r = state.roomOf(code);
     return r?.active ? state.typeOf(r) : null;
   };
   const claimed = new Set(withRooms.map((e) => catOf(nameKey(e.name))?.id).filter((id) => id !== undefined));
   const targets = new Map<string, Target>();
   const want = (name: string, cls: string, entry: number) => {
     const key = nameKey(name);
-    if (!targets.has(key)) targets.set(key, { name, group: nameKey(cls) === key ? '' : cls, cls, entry, rooms: new Map() });
+    const e = withRooms[entry]!;
+    if (!targets.has(key)) targets.set(key, { name, group: nameKey(cls) === key ? '' : cls, cls, entry, area: e.roomArea ?? '', module: e.roomModule ?? '', rooms: new Map() });
     return targets.get(key)!;
   };
+  // 新版式的「区域」→ 大类（店主 2026-12-11 新模版：SPA 的 spa房、头疗房，按摩区的按摩中式房、按摩泰式房）：
+  // 已有的大类名、自己就是一类的房型名，与区域一样或去掉末尾「区 / 房」一样的用它（「按摩区」→ 按摩房，「SPA」→ SPA 房），都没有的就用区域本身
+  const stemOf = (n: string) => nameKey(n).replace(/[区房]$/, '');
+  const classNames = [...state.categories.map((c) => c.groupName).filter(Boolean), ...state.categories.filter((c) => !c.groupName).map((c) => c.name)];
+  const areaClass = (area: string) => classNames.find((n) => nameKey(n) === nameKey(area)) ?? classNames.find((n) => stemOf(area).length >= 2 && stemOf(n) === stemOf(area)) ?? area;
   const covered = new Set<string>();
   const listed = new Set<string>();
   const owner = new Map<string, string>();
@@ -88,7 +97,12 @@ async function catalogRows(db: Db) {
     let cls = e.name;
     const own = catOf(key);
     const group = groupOf(key);
-    if (own) {
+    // 新版式（表头有区域、房间备注）：一行一个房型，大类按区域分，房间备注里的「名字：」都是几人间（大房间、单人间）
+    const ledger = !!(e.roomArea || e.roomNote);
+    if (ledger) {
+      tName = own?.name ?? e.name;
+      cls = e.roomArea ? areaClass(e.roomArea) : own ? classOf(own) : e.name;
+    } else if (own) {
       tName = own.name;
       cls = classOf(own);
     } else if (group) {
@@ -111,8 +125,8 @@ async function catalogRows(db: Db) {
     // 备注里「名字：房号」：房型名的那几间归那个房型（放进这一类），几人间的记下来
     const sub = new Map<string, string>();
     const kinds = new Map<string, { label: string; capacity: number | null }>();
-    for (const l of roomLabelsOf(e.note)) {
-      if (isKindLabel(l.label)) {
+    for (const l of roomLabelsOf(ledger ? (e.roomNote ?? '') : e.note)) {
+      if (ledger || isKindLabel(l.label)) {
         for (const c of l.codes) kinds.set(c, { label: l.label, capacity: capacityOfLabel(l.label) });
         continue;
       }
@@ -123,7 +137,8 @@ async function catalogRows(db: Db) {
     }
     for (const v of e.variants) if (v.seats) for (const c of v.roomNumbers ?? []) kinds.set(c, { label: labelOfCapacity(v.seats), capacity: v.seats });
 
-    for (const code of new Set([...e.roomNumbers, ...sub.keys(), ...kinds.keys()])) {
+    // 房间只按这一行的房号建（页面上改过房号的，备注里删掉的那几间不再建）；备注只用来分房型、记几人间
+    for (const code of new Set(e.roomNumbers)) {
       if (owner.has(code)) {
         notes.push({ name: e.name, reason: `房号 ${code} 在「${owner.get(code)}」里也写了：一间房只能归一个房型，按「${owner.get(code)}」` });
         continue;
@@ -138,7 +153,8 @@ async function catalogRows(db: Db) {
       }
       const now = typeNow(code);
       // 已经在这一类里另一个房型的（按摩中式房、头疗房）不动；写了几人间的照记
-      if (now && isClassType && nameKey(now.name) !== nameKey(tName) && now.groupName && nameKey(now.groupName) === nameKey(cls)) {
+      // 新版式一行一个房型，写在哪一行就归哪个房型，不在此列
+      if (!ledger && now && isClassType && nameKey(now.name) !== nameKey(tName) && now.groupName && nameKey(now.groupName) === nameKey(cls)) {
         if (kind.label) want(now.name, cls, i).rooms.set(code, kind);
         continue;
       }
@@ -154,30 +170,37 @@ async function catalogRows(db: Db) {
       g.rooms.push(code);
       groups.set(k.label, g);
     }
-    return { row: i + 1, name: t.name, total: t.rooms.size, feeRef: '', feeNote: '', area: '', module: DEFAULT_ROOM_TYPE_MODULE, groups: [...groups.values()], otherNote: '' };
+    return { row: i + 1, name: t.name, total: t.rooms.size, feeRef: '', feeNote: '', area: t.area, module: t.module || DEFAULT_ROOM_TYPE_MODULE, groups: [...groups.values()], otherNote: '' };
   });
   const issues = rows.filter((r) => [...r.name].length > MAX_ROOM_TYPE_NAME).map((r) => ({ row: r.row, message: `房型名超过 ${MAX_ROOM_TYPE_NAME} 个字，房态中心放不下：在价目表里改短再切换生效` }));
   const targetOf = (row: RoomTypeRow) => all[row.row - 1]!;
   const inClass = (cls: string) => state.rooms.filter((r) => r.active && nameKey(classOf(state.typeOf(r) ?? { name: '', groupName: '' })) === nameKey(cls));
   const roomsOfType = (name: string) => state.rooms.filter((r) => r.active && nameKey(state.typeOf(r)?.name ?? '') === nameKey(name));
-  const hints = withRooms.map((e) => floorHintsOf(e.note));
-  const opts: PlanOpts & { groupOf: (row: RoomTypeRow) => string } = {
+  const hints = withRooms.map((e) => floorHintsOf([e.roomNote ?? '', e.note].join('\n')));
+  // 新房间的业态照这个房型已有的（最多的那种），再照这一类的，都没有按房型名推
+  const businessTypeOf = (row: RoomTypeRow) =>
+    mostCommon(roomsOfType(row.name).map((r) => r.businessType)) ?? mostCommon(inClass(targetOf(row).cls).map((r) => r.businessType)) ?? businessTypeOfName(row.name);
+  const opts: PlanOpts & { groupOf: (row: RoomTypeRow) => string; fieldsOf: NonNullable<PlanOpts['fieldsOf']> } = {
     keepFields: true,
     groupOf: (row) => targetOf(row).group,
-    // 新房间的业态照这个房型已有的（最多的那种），再照这一类的，都没有按房型名推
-    businessTypeOf: (row) => mostCommon(roomsOfType(row.name).map((r) => r.businessType)) ?? mostCommon(inClass(targetOf(row).cls).map((r) => r.businessType)) ?? businessTypeOfName(row.name),
+    // 新版式写了区域、CRM模块的，写进房型（空的不改）；收费参考等别的几样照旧不改
+    fieldsOf: (row) => ({ ...(targetOf(row).area ? { area: targetOf(row).area } : {}), ...(targetOf(row).module ? { crmModule: targetOf(row).module } : {}) }),
+    businessTypeOf,
     floorOf: (row, code, st) => {
       const hint = hints[targetOf(row).entry]?.get(code);
       if (hint !== undefined && st.floors.has(`L${hint}`)) return `L${hint}`;
+      const sameType = () => mostCommon(roomsOfType(row.name).map((r) => r.floorCode)) ?? mostCommon(inClass(targetOf(row).cls).map((r) => r.floorCode));
+      // 休息大厅的床位号「L201」的 2 是第几排、不是楼层：放在这个房型已有床位最多的那一层，再看店里别的大厅类空间；都没有的不按号推（备注里写楼层）
+      if (isLobbyBusinessType(businessTypeOf(row))) return sameType() ?? mostCommon(state.rooms.filter((r) => r.active && isLobbyBusinessType(r.businessType)).map((r) => r.floorCode));
       // 按房号推；R01、V999 这种推不出（或没有那一层）的放在这个房型、这一类已有房间最多的那一层
-      return floorByDigit(code, st) ?? mostCommon(roomsOfType(row.name).map((r) => r.floorCode)) ?? mostCommon(inClass(targetOf(row).cls).map((r) => r.floorCode));
+      return floorByDigit(code, st) ?? sameType();
     },
   };
 
   // 以新表为准：表里写到的这几类里、表里没有的在用房间停用（客房、大厅类不在这里停）
   const leftover = flags?.replaceRooms
     ? state.rooms.filter((r) => {
-        const c = r.active && !listed.has(r.code) ? state.typeOf(r) : null;
+        const c = r.active && !listed.has(r.code) && !(r.bedNo && listed.has(r.bedNo)) ? state.typeOf(r) : null;
         return !!c && covered.has(nameKey(classOf(c)));
       })
     : [];
@@ -189,15 +212,18 @@ async function catalogRows(db: Db) {
     const t = all[row - 1];
     const h = t ? hints[t.entry] : undefined;
     if (!t || !h) return null;
+    const r = rows[row - 1];
+    if (r && isLobbyBusinessType(businessTypeOf(r)) && ![...t.rooms.keys()].some((c) => h.has(c)))
+      return `${r.name}的床位号推不出楼层（「L201」的 2 是第几排、不是楼层），店里也还没有大厅类的空间：在价目表「房间备注」里写上楼层（如「2楼：L101～L921」），或先在「房态房型」里建一张${r.name}的床位`;
     const miss = new Map<number, string[]>();
     for (const code of t.rooms.keys()) {
       const f = h.get(code);
-      if (f !== undefined && !byCode.has(code) && !state.floors.has(`L${f}`)) miss.set(f, [...(miss.get(f) ?? []), code]);
+      if (f !== undefined && !state.roomOf(code) && !state.floors.has(`L${f}`)) miss.set(f, [...(miss.get(f) ?? []), code]);
     }
     return miss.size ? [...miss].map(([f, codes]) => `备注写在 ${f} 楼的 ${codes.join('、')}，系统里还没有这一层（楼层编号 L${f}）：请先在「楼层与区域」里建好`).join('；') : null;
   };
   const sha256 = createHash('sha256')
-    .update(JSON.stringify({ rows, groups: rows.map((r) => opts.groupOf(r)), remove: remove.map((r) => r.code) }))
+    .update(JSON.stringify({ rows, groups: rows.map((r) => opts.groupOf(r)), fields: rows.map((r) => opts.fieldsOf(r)), remove: remove.map((r) => r.code) }))
     .digest('hex');
   return { set, rows, issues, opts, sha256, remove, notes, floorGap, noRooms: list.filter((e) => e.roomNumbers.length === 0).map((e) => e.name) };
 }
@@ -252,7 +278,7 @@ export async function syncRoomTypesFromCatalog(deps: Deps, ctx: OpContext): Prom
     out.blocked = [...blocked, ...src.notes];
     out.types = ok.map((r) => r.name);
     // 要改的、要停用的空间按 id 升序锁住，锁住以后再核对占用：有人用着的不停用
-    const byCode = new Map(p.state.rooms.map((x) => [x.code, x]));
+    const byCode = { get: p.state.roomOf };
     const touched = [...new Set([...todo.flatMap((r) => r.rooms.filter((x) => x.changes.length).map((x) => Number(byCode.get(x.code)!.id))), ...src.remove.map((x) => Number(x.id))])].sort(
       (a, b) => a - b,
     );
@@ -267,6 +293,7 @@ export async function syncRoomTypesFromCatalog(deps: Deps, ctx: OpContext): Prom
       note: `价目表「${title}」切换生效按房号建`,
       keepFields: true,
       groupOf: src.opts.groupOf,
+      fieldsOf: src.opts.fieldsOf,
     });
     if (remove.length) await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id IN ${tx(remove.map((x) => Number(x.id)))}`;
     const skipped = blocked.map((b) => b.name);
