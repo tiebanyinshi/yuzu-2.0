@@ -557,4 +557,38 @@ describe('按模板导入', () => {
     expect(emails).toEqual(['', '', '', 'Li@Example.cn', 'a@x.cn']);
     expect((await supplier('代码夹零宽字符'))!.creditCode).toBe(c2);
   });
+
+  it('全称夹着看不见的字符（店主 2026-12-11）：表里的去掉再认、再建；档案里原来夹着的照样对得上，预览写明、按表更新存成干净的；对话框也去掉', async () => {
+    const dlg = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'ZW00', name: '对话框\u200b零宽' });
+    expect(dlg.status, JSON.stringify(dlg.body)).toBe(201);
+    expect(await supplier('对话框零宽')).toBeDefined();
+
+    // 以前存进来的全称夹着零宽空格（导入、对话框都还没去的时候）
+    const old = await api(ctx.app, buyer, 'POST', '/api/inventory/suppliers', { code: 'ZW01', name: '零宽老店' });
+    expect(old.status, JSON.stringify(old.body)).toBe(201);
+    await ctx.sql`UPDATE suppliers SET name = ${'零宽\u200b老店'} WHERE code = 'ZW01'`;
+
+    const base = { 主体类型: '其他', 供货品类: '杂货', 联系人: '甲', 联系电话: '1', 适用门店: '宝安店' };
+    const b64 = book([
+      {
+        name: '供应商主档',
+        rows: [MAIN_HEAD, mainRow({ ...base, 供应商全称: '零宽老店' }), mainRow({ ...base, 供应商全称: '\ufeff零宽\u200b新店\u200d' })],
+      },
+    ]);
+    const pv = await preview(buyer, file('全称零宽.xlsx', b64));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.issues).toEqual([]);
+    expect(pv.body.lines.map((l: { name: string; outcome: { kind: string } }) => [l.name, l.outcome.kind])).toEqual([
+      ['零宽老店', 'existing'],
+      ['零宽新店', 'create'],
+    ]);
+    const ex = pv.body.existing[0];
+    expect([ex.code, ex.matchedBy]).toEqual(['ZW01', '全称']);
+    expect(ex.changes.find((c: { label: string }) => c.label === '供应商全称')).toEqual({ label: '供应商全称', before: '零宽老店（夹着看不见的字符）', after: '零宽老店' });
+
+    const done = await apply(buyer, { ...file('全称零宽.xlsx', b64), choices: [{ supplierId: ex.supplierId, version: ex.version, update: true }] });
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect((await supplier('零宽老店'))!.code).toBe('ZW01');
+    expect(await supplier('零宽新店')).toBeDefined();
+  });
 });
