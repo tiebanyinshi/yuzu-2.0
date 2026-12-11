@@ -21,6 +21,7 @@ import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { loadDiningOutlets } from './dining-v8139';
 import { lockZones } from './dining-zones';
+import { loadDishZoneLimits, storeZones } from './dish-zones';
 
 /** 一个分区设过的格子（分类编码 → 值）；没有这个分区为空 */
 async function storedCells(db: Db, zoneId: number | null): Promise<Map<string, CategoryAccess>> {
@@ -51,7 +52,7 @@ export async function assertZoneCategories(db: Db, at: { area: string; buffet: b
     // 自助桌上「收钱，记手牌」的分类：第 3b 批做好记手牌以前，桌台上点不了（请记到客人的手牌上）
     if (access === 'off' || (at.buffet && access === 'charge')) blocked.push({ name: i.name, set: stored !== undefined });
   }
-  if (blocked.length === 0) return;
+  if (blocked.length === 0) return assertDishZones(db, zone ? Number(zone.id) : null, items, zone?.name ?? null);
   const names = blocked.map((b) => `「${b.name}」`).join('');
   // 没设过的自助分区：和升级前同一句话、同一个编号（平板、点单页认这个编号）
   if (at.buffet && blocked.every((b) => !b.set)) {
@@ -59,6 +60,29 @@ export async function assertZoneCategories(db: Db, at: { area: string; buffet: b
   }
   const where = zone ? `「${zone.name}」` : '这张桌';
   throw unprocessable('DISH_NOT_IN_ZONE', `${names}在${where}不能点（「餐饮设置 → 分类在哪能点」里设的），请换一道菜`, { items: blocked.map((b) => b.name), zone: zone?.name ?? null });
+}
+
+/**
+ * 按菜限定的分区（2026-12-11，dish-zones.ts）：限了分区的菜，这张桌不在那几个分区里（或这张桌没有分区）的不能点。
+ * 只读、不加锁；分类的核对过了以后再看
+ */
+async function assertDishZones(db: Db, zoneId: number | null, items: readonly { id: number; name: string }[], zoneName: string | null) {
+  const zones = await storeZones(db);
+  const limits = await loadDishZoneLimits(db, zones);
+  if (limits.size === 0) return;
+  const blocked = items.flatMap((i) => {
+    const only = limits.get(i.id);
+    return only && (zoneId === null || !only.includes(zoneId)) ? [{ name: i.name, zones: only.map((id) => zones.find((z) => z.id === id)?.name ?? '') }] : [];
+  });
+  if (blocked.length === 0) return;
+  const where = zoneName ? `「${zoneName}」` : '这张桌';
+  const first = blocked[0]!;
+  const only = first.zones.map((n) => `「${n}」`).join('');
+  const names = blocked.map((b) => `「${b.name}」`).join('');
+  throw unprocessable('DISH_NOT_IN_ZONE', `${names}在${where}不能点（${blocked.length === 1 ? `只在${only}能点，` : ''}「菜品管理」里设的），请换一道菜`, {
+    items: blocked.map((b) => b.name),
+    zone: zoneName,
+  });
 }
 
 /** 一张桌（按名称，这家店在用的）在哪个分区、这个分区现在算不算自助（平板刷手牌、填了桌号的单用） */

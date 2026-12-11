@@ -18,7 +18,19 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { defaultTier, PRICE_TIERS, sortTiers, tierPrice, type TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_LABELS, diningSlotOf, isDiningOutlet, parseSlotKey, slotLabel, slotOrder, splitSlotKey, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
+import {
+  DINING_OUTLET_LABELS,
+  diningSlotOf,
+  isDiningOutlet,
+  MAX_DINING_ZONES,
+  parseSlotKey,
+  slotLabel,
+  slotOrder,
+  splitSlotKey,
+  type DiningOutlet,
+  type DiningOutletDef,
+  type DiningSlot,
+} from '@shared/dining';
 import {
   DISH_EXPORT_EXTRA_COLUMNS,
   DISH_OP_LABELS,
@@ -28,6 +40,7 @@ import {
   DISH_PERMISSIONS,
   DISH_PRICE_PERMISSION,
   DISH_SHEET_COLUMNS,
+  DISH_ZONES_SEPARATOR,
   filterDishes,
   isDishStatusFilter,
   MAX_COMBO_ITEM_QUANTITY,
@@ -87,6 +100,8 @@ import { isSalePeriod, normalizeSalePeriods, SALE_PERIOD_KEYS, salePeriodsText, 
 import { pinnedForStation } from './dining-v8224';
 import { loadDiningRules } from './dining';
 import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindowsOf, writeDishWindows } from './dining-v8139';
+import { lockZones } from './dining-zones';
+import { checkZoneIds, loadDishZoneLimits, storeZones, writeDishZoneLimits, zonesText } from './dish-zones';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
 const dishImageUrl = (id: number | null | undefined) => (id ? `/api/dining/dishes/images/${id}` : null);
@@ -165,6 +180,8 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   // 8.1.39：小分类按后台设的名单；售卖时段、档口时段
   const outlets = await loadDiningOutlets(db);
   const stationWindows = await stationWindowsOf(db, ids);
+  // 2026-12-11：限定能点的分区（按店的设置，dish-zones.ts）
+  const zoneLimits = await loadDishZoneLimits(db);
   return rows.map((r) => {
     const { assigned, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
     const prices = sortTiers(r.prices);
@@ -214,6 +231,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
       saleWindows: r.saleWindows ?? [],
       stationWindows: stationWindows.get(r.id) ?? [],
       salePeriods: normalizeSalePeriods((r.salePeriods ?? []).filter(isSalePeriod)),
+      zoneIds: zoneLimits.get(r.id) ?? [],
       deleted: r.deletedAt !== null,
       rev: r.rev,
       updatedAt: new Date(r.updatedAt).toISOString(),
@@ -234,6 +252,7 @@ async function dishesBoard(db: Db, deps: Deps, filter?: DishFilter): Promise<Dis
     stations,
     categories: categories.map((c) => c.category),
     mealPeriods: mealPeriods.map((p) => ({ key: p.key, start: p.start, end: p.end })),
+    zones: await storeZones(db),
   };
 }
 
@@ -403,6 +422,12 @@ const DishFields = z.object({
   stationWindows: StationWindowsInput,
   /** 菜单配置第 3a 批（MC8）：按餐段卖（全天 / 早午晚夜宵）；null 为不按餐段；不带的不改 */
   salePeriods: z.array(z.enum(SALE_PERIOD_KEYS, '售卖餐段不正确')).max(SALE_PERIOD_KEYS.length).nullable().optional(),
+  /** 2026-12-11：限定能点的分区（这家店的分区编号）；空数组为哪个分区都能点；不带的不改 */
+  zoneIds: z
+    .array(z.number().int().positive())
+    .max(MAX_DINING_ZONES, `一道菜最多限 ${MAX_DINING_ZONES} 个分区`)
+    .refine((list) => unique(list), '分区重复了')
+    .optional(),
 });
 export type DishFieldsData = z.output<typeof DishFields>;
 
@@ -653,6 +678,21 @@ async function childrenOf(db: Db, id: number) {
 const sameList = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
+ * 限定能点的分区（2026-12-11）：不带的不改；有变化的取门店的「分区」锁（在菜品的锁之后）核对分区、写设置，返回改了什么。
+ * 新建的菜没有旧的限制
+ */
+async function writeZoneLimits(tx: Tx, id: number, raw: number[] | undefined, staffId: number, opts: { fresh?: boolean } = {}): Promise<FieldChange[]> {
+  if (raw === undefined || (opts.fresh && raw.length === 0)) return [];
+  await lockZones(tx);
+  const zones = await storeZones(tx);
+  const next = await checkZoneIds(tx, raw, zones);
+  const cur = opts.fresh ? [] : ((await loadDishZoneLimits(tx, zones)).get(id) ?? []);
+  if (sameList(cur, next)) return [];
+  await writeDishZoneLimits(tx, new Map([[id, next]]), staffId);
+  return [{ label: '能点的分区', before: zonesText(cur, zones), after: zonesText(next, zones) }];
+}
+
+/**
  * 新建一道菜（事务里；「菜品维护」锁已取）：要目标出品口的维护权限与定价权限；定价记进改价记录。
  * 返回新菜的编号。
  */
@@ -678,6 +718,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   await writeCombo(tx, id, resolveCombo(f.combo, [], refs), true);
   await writeDishWindows(tx, id, f, { fresh: true });
   await writeSalePeriods(tx, id, f.salePeriods, { fresh: true });
+  await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id, { fresh: true });
   await recordPriceChanges(tx, { itemId: id, itemName: f.name, before: [], after: f.prices, reason: opts.reason, source: opts.source, staffId: ctx.actor.id });
   return id;
 }
@@ -740,6 +781,7 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   // 8.1.39：售卖时段、档口时段（不带的不改）：有变化的直接写，下面跟别的改动一起改版本
   changes.push(...(await writeDishWindows(tx, id, f)));
   changes.push(...(await writeSalePeriods(tx, id, f.salePeriods)));
+  changes.push(...(await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id)));
   if (changes.length === 0) return [];
 
   await tx`
@@ -1137,6 +1179,7 @@ const yuan = (cents: number | null) => (cents === null ? null : cents / 100);
 /** 导出全部菜品（Excel）：列与导入认的一样，改完可以原样导回来；后面三列只读 */
 async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileName: string; count: number }> {
   const board = await dishesBoard(db, deps);
+  const zoneName = (id: number) => board.zones?.find((z) => z.id === id)?.name ?? '';
   // 删除了的（8.1.17）不导出：菜品表上默认也不列
   const rows = board.dishes
     .filter((d) => !d.deleted)
@@ -1154,11 +1197,28 @@ async function dishesXlsx(db: Db, deps: Deps): Promise<{ buffer: Buffer; fileNam
       methodsCellText(d.methodOptions, d.methodGroups),
       d.addons.map((a) => a.name).join('、'),
       partsText(d.combo),
+      // 2026-12-11：限定能点的分区（没限的空着；导回来空着是不改）
+      (d.zoneIds ?? []).map(zoneName).join(DISH_ZONES_SEPARATOR),
       remainingText(d.remaining),
       d.imageUrl ? '有' : '',
       d.emenuDish ?? '',
     ]);
-  const widths: Record<string, number> = { 编号: 8, 名称: 22, 分类: 12, 出品口: 8, 小类: 10, 档口: 12, 状态: 8, 做法: 26, 加料: 26, 套餐内容: 34, 今日沽清: 10, 图片: 6, 电子菜单: 18 };
+  const widths: Record<string, number> = {
+    编号: 8,
+    名称: 22,
+    分类: 12,
+    出品口: 8,
+    小类: 10,
+    档口: 12,
+    状态: 8,
+    做法: 26,
+    加料: 26,
+    套餐内容: 34,
+    关联消费分区: 20,
+    今日沽清: 10,
+    图片: 6,
+    电子菜单: 18,
+  };
   const buffer = buildXlsx({
     name: '菜品',
     columns: [...DISH_SHEET_COLUMNS, ...DISH_EXPORT_EXTRA_COLUMNS].map((header) => ({ header, width: widths[header] ?? 10 })),

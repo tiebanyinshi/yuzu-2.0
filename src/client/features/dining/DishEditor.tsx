@@ -70,6 +70,8 @@ interface Draft {
   station: StationWindowDraft[];
   /** 菜单配置第 3a 批：按餐段卖勾的（null 为自定钟点）；新建的默认按餐段、全天 */
   periods: SalePeriod[] | null;
+  /** 2026-12-11：限定能点的分区（分区编号）；空为哪个分区都能点 */
+  zones: number[];
 }
 
 const emptyDraft = (outlets: DiningOutlet[], slots: readonly DiningSlot[]): Draft => ({
@@ -88,6 +90,7 @@ const emptyDraft = (outlets: DiningOutlet[], slots: readonly DiningSlot[]): Draf
   sale: [],
   station: [],
   periods: ['all'],
+  zones: [],
 });
 
 const draftOf = (d: DishRow): Draft => ({
@@ -111,6 +114,7 @@ const draftOf = (d: DishRow): Draft => ({
   sale: saleDraftOf(d.saleWindows),
   station: stationDraftOf(d.stationWindows),
   periods: d.salePeriods ? [...d.salePeriods] : null,
+  zones: [...(d.zoneIds ?? [])],
 });
 
 export function DishEditor({
@@ -247,6 +251,7 @@ export function DishEditor({
       methodGroups: f.groups,
       addons: f.addons,
       combo,
+      zoneIds: f.zones,
     };
     let extra: Record<string, unknown>;
     if (dish) extra = { rev: dish.rev };
@@ -524,6 +529,42 @@ export function DishEditor({
             mealPeriods={board.mealPeriods}
             onChange={(p) => set({ ...(p.sale ? { sale: p.sale } : {}), ...(p.station ? { station: p.station } : {}), ...(p.periods !== undefined ? { periods: p.periods } : {}) })}
           />
+        </Section>
+
+        <Section title="能点的分区" hint="不选就是哪个分区的桌都能点；选了的只在这几个分区的桌上能点（只刷手牌、不知道坐在哪的单不看分区）。">
+          {(board.zones ?? []).length === 0 ? (
+            <p className="text-[13px] text-ink-3">还没有分区（在「餐饮设置 → 分区」里加）。</p>
+          ) : (
+            <div className="flex flex-wrap gap-2" data-testid="dish-zones">
+              {(board.zones ?? []).map((z) => {
+                const on = f.zones.includes(z.id);
+                return (
+                  <button
+                    key={z.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => set({ zones: on ? f.zones.filter((x) => x !== z.id) : [...f.zones, z.id] })}
+                    className={cn(
+                      'tap relative flex min-h-11 items-center gap-1.5 rounded-lg border px-3 text-[14px] font-semibold',
+                      on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+                    )}
+                    data-testid={`dish-zone-${z.name}`}
+                  >
+                    {z.name}
+                    {!z.active && <span className="text-[12px] font-normal text-ink-3">已停用</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <p className="mt-1.5 text-[12.5px] text-ink-3" data-testid="dish-zones-summary">
+            {f.zones.length
+              ? `只在${(board.zones ?? [])
+                  .filter((z) => f.zones.includes(z.id))
+                  .map((z) => `「${z.name}」`)
+                  .join('')}能点`
+              : '所有分区都能点'}
+          </p>
         </Section>
 
         <Section title={`加料 ${f.addons.length ? f.addons.length : ''}`} hint="另外的菜（各有各的价、沽清、档口）。点单时另起一行，出品单上写「配 这道菜」。">
