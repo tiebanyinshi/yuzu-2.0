@@ -4,6 +4,7 @@
  *   GET /api/admin/leisure/plan  → 价目表「娱乐价格」里按时长收费的几种、楼层、建议的编码前缀
  *   POST /api/admin/leisure/setup { floorId, types: [{ name, prefix }] } → 建台位与计费（已有的编码跳过，重复点不会重复建）
  * 编码前缀用价目表给的默认（NB、ZQ……）；要改前缀的到旧版页面改（就地问一句只适合选，不适合一排输入框）。
+ * 价目表「其他备注」写了设备号的（店主 2026-12-11）按设备号建；价目表切换生效时已经自动建过一遍，这里是补建、换楼层用。
  */
 import { useRef } from 'react';
 import { leisureCode, type LeisurePlan, type LeisureSetupResult } from '@shared/leisure';
@@ -56,7 +57,7 @@ export function useLeisureSetup(o: {
 
       const lines = ok.map(
         (r) =>
-          `${r.name} ${r.units > 0 ? `${r.units} 台 ${leisureCode(r.prefix, 1)}…${leisureCode(r.prefix, r.units)}` : '只设计费'}（${durationText(r.minMinutes)} ${formatYuan(r.basePrice)}，之后每 ${r.stepMinutes} 分钟加 ${formatYuan(r.extraPrice)}${r.extraGuessed ? '，加钟按基础价折算' : ''}；台账已有 ${r.existing} 台）`,
+          `${r.name} ${r.units > 0 ? `${r.units} 台 ${r.codes.length ? `按设备号 ${r.codes[0]}…${r.codes.at(-1)}` : `${leisureCode(r.prefix, 1)}…${leisureCode(r.prefix, r.units)}`}` : '只设计费'}（${durationText(r.minMinutes)} ${formatYuan(r.basePrice)}，之后每 ${r.stepMinutes} 分钟加 ${formatYuan(r.extraPrice)}${r.extraGuessed ? '，加钟按基础价折算' : ''}；台账已有 ${r.existing} 台）`,
       );
       const v = await o.kit.askFor({
         title: `按价目表一键建 · ${floor.code} ${floor.name}`,

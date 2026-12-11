@@ -3,10 +3,12 @@
  * 从上到下：手牌（带出姓名）、房间、项目（选档）、人数、技师、过夜；核对不过的这一列描红、写原因。
  * 鼠标移上去、焦点在这一列里时边框加深（看得出正在填哪一位）。
  * 店主 2026-12-10：技师不填就轮排（没人空的先开房候排，钟房补排），点钟在框里敲工号回车或点下面列出来的；过夜是两个按钮。
+ * 店主 2026-12-11：选了过夜可以拍「留夜确认单」（选填，NightSlip.tsx），出单成功以后挂到这一位的登记单上。
  */
 import { useState } from 'react';
 import { Copy, Trash2, X } from 'lucide-react';
 import type { PriceTier } from '@shared/catalog';
+import type { ImageRef } from '@shared/requests';
 import type { BoardTechnician } from '@shared/clockroom';
 import { asksOvernight, type RoomCard } from '@shared/room-center';
 import type { TechnicianRules } from '@shared/technicians';
@@ -15,6 +17,7 @@ import { IconButton, Input, Segmented } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 import { NightPick } from './NightPick';
+import { NightSlipDraft } from './NightSlip';
 import { techByText, techHits, type ArrangeRow } from './roomArrangeModel';
 import { pickedText } from './roomArrangePickers';
 import { canDo, isDual, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
@@ -43,6 +46,9 @@ export interface ArrangeColumnProps {
   /** 技师框里敲的字（没选定的也记在这一列上，出单前核对） */
   onTechText: (text: string) => void;
   onNight: (on: boolean) => void;
+  /** 留夜确认单拍好、删掉了几张；busy：还有没有在上传的（传完才出单） */
+  onPhotos: (photos: ImageRef[]) => void;
+  onSlipBusy: (busy: boolean) => void;
   onCopy: () => void;
   onDelete: () => void;
 }
@@ -272,6 +278,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
           testId={`arrange-overnight-${n}`}
         />
       </div>
+      {night && r.overnight && <NightSlipDraft photos={r.photos} onChange={p.onPhotos} onBusyChange={p.onSlipBusy} testId={`arrange-slip-${n}`} />}
 
       {p.problem && (
         <p className="rounded-md bg-clay-soft px-2.5 py-1.5 text-[12.5px] font-medium text-clay" role="alert" data-testid={`arrange-problem-${n}`}>

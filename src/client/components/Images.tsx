@@ -2,7 +2,7 @@
 // 压缩后单张不超过 1 MB；缩略图点开看大图。图片地址要登录才能看（同源 cookie）。
 
 import { useEffect, useRef, useState } from 'react';
-import { ImagePlus, X } from 'lucide-react';
+import { Camera, ImagePlus, X } from 'lucide-react';
 import { IMAGE_MAX_EDGE, IMAGE_QUALITY, MAX_IMAGE_BYTES, MAX_LINE_IMAGES, type ImageRef } from '@shared/requests';
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/utils';
@@ -58,8 +58,8 @@ export async function imagePayload(file: File): Promise<{ mime: string; data: st
   return { mime, data };
 }
 
-/** 只读缩略图；点开看大图 */
-export function ImageThumbs({ images, size = 44, className }: { images: ImageRef[]; size?: number; className?: string }) {
+/** 只读缩略图；点开看大图。thumb：小图另有地址的（通用附件的缩略图），格子里用它，点开照旧看 url */
+export function ImageThumbs({ images, size = 44, className }: { images: (ImageRef & { thumb?: string | null })[]; size?: number; className?: string }) {
   const [open, setOpen] = useState<ImageRef | null>(null);
   if (images.length === 0) return null;
   return (
@@ -74,7 +74,7 @@ export function ImageThumbs({ images, size = 44, className }: { images: ImageRef
             style={{ width: size, height: size }}
             aria-label={`查看图片 ${i + 1}`}
           >
-            <img src={img.url} alt="" loading="lazy" className="size-full object-cover" />
+            <img src={img.thumb ?? img.url} alt="" loading="lazy" className="size-full object-cover" />
           </button>
         ))}
       </span>
@@ -88,6 +88,7 @@ export function ImageThumbs({ images, size = 44, className }: { images: ImageRef
 /**
  * 可编辑的图片：上传（压缩）、删除；最多 max 张。
  * onBusyChange 告诉表单还有没有图片在上传：上传完之前表单不能提交，否则提交的是上传前的图片（v0.7.9 修正）。
+ * upload：自己传（通用附件那一类接口，留夜确认单，店主 2026-12-11）；capture：手机、平板上点了直接开后置相机拍（电脑上照旧选文件）。
  */
 export function ImagePicker({
   value,
@@ -97,6 +98,9 @@ export function ImagePicker({
   disabled,
   testId,
   onBusyChange,
+  upload,
+  capture,
+  addLabel = '加图片',
 }: {
   value: ImageRef[];
   onChange: (next: ImageRef[]) => void;
@@ -106,6 +110,11 @@ export function ImagePicker({
   disabled?: boolean;
   testId?: string;
   onBusyChange?: (busy: boolean) => void;
+  /** 不传到 uploadUrl、自己传（压缩也自己做）：返回传好的图 */
+  upload?: (file: File) => Promise<ImageRef>;
+  capture?: 'environment' | 'user';
+  /** 加图片那一格写的字 */
+  addLabel?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -131,8 +140,8 @@ export function ImagePicker({
     const next = [...value];
     try {
       for (const f of [...files].slice(0, max - value.length)) {
-        const { ref: img, blob } = await uploadCompressed(f, uploadUrl);
-        if (!local.current.has(img.id)) local.current.set(img.id, URL.createObjectURL(blob));
+        const { ref: img, blob } = upload ? { ref: await upload(f), blob: null } : await uploadCompressed(f, uploadUrl);
+        if (blob && !local.current.has(img.id)) local.current.set(img.id, URL.createObjectURL(blob));
         if (!next.some((x) => x.id === img.id)) next.push(img);
       }
       onChange(next);
@@ -170,11 +179,11 @@ export function ImagePicker({
             className="flex size-14 flex-col items-center justify-center gap-0.5 rounded-md border border-dashed border-line-strong text-[12px] text-ink-3 hover:bg-paper-2 disabled:opacity-50"
             data-testid={testId}
           >
-            <ImagePlus className="size-4" />
-            {busy ? '上传中' : '加图片'}
+            {capture ? <Camera className="size-4" aria-hidden /> : <ImagePlus className="size-4" aria-hidden />}
+            {busy ? '上传中' : addLabel}
           </button>
         )}
-        <input ref={input} type="file" accept="image/*" multiple className="hidden" onChange={(e) => void add(e.target.files)} data-testid={testId ? `${testId}-input` : undefined} />
+        <input ref={input} type="file" accept="image/*" capture={capture} multiple className="hidden" onChange={(e) => void add(e.target.files)} data-testid={testId ? `${testId}-input` : undefined} />
       </div>
       {error && <p className="text-[12px] font-semibold text-clay">{error}</p>}
     </div>

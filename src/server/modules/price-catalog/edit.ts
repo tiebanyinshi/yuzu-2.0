@@ -29,22 +29,25 @@ import {
   priceNameKey,
   priceSignature,
   withDerivedPrice,
+  type PriceActivateResult,
   type PriceCatalogEntry,
   type PriceCatalogOverview,
   type PriceChange,
   type PriceChangeAction,
   type PriceKind,
 } from '@shared/price-catalog';
+import type { LeisureSyncResult } from '@shared/leisure';
 import type { Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
+import { syncLeisureTables } from '../leisure';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
 import { ENTRY_COLUMNS, entriesOf, entryOf, priceCatalogOverview, rowOf } from './read';
 
@@ -468,7 +471,19 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
     const q = parse(z.object({ entryId: z.coerce.number().int().positive().optional(), priceOnly: z.enum(['1', '0']).optional() }), req.query);
     return priceChanges(deps, parse(Id, req.params).id, { entryId: q.entryId, priceOnly: q.priceOnly === '1' });
   });
-  app.post('/api/admin/price-catalog/activate', { preHandler: manage }, async (req) => activatePriceCatalog(deps, req.body, ctxOf(req)));
+  // 切换生效以后按「娱乐价格」自动设台位（店主 2026-12-11）：另起一个事务；没成不影响已经生效的价目表，回一句原因让店长去「按价目表一键建」
+  app.post('/api/admin/price-catalog/activate', { preHandler: manage }, async (req): Promise<PriceActivateResult> => {
+    const ctx = ctxOf(req);
+    const overview = await activatePriceCatalog(deps, req.body, ctx);
+    let leisure: LeisureSyncResult | null;
+    try {
+      leisure = await syncLeisureTables(deps, ctx);
+    } catch (e) {
+      req.log.error({ err: e }, 'price catalog activate: leisure sync failed');
+      leisure = { types: [], created: [], blocked: [], skippedAll: `台位没自动建（${e instanceof AppError ? e.message : '服务器出错'}）：请到休闲娱乐点「按价目表一键建」` };
+    }
+    return { ...overview, leisure };
+  });
   app.post('/api/admin/price-catalog/rollback', { preHandler: manage }, async (req) => rollbackPriceCatalog(deps, req.body, ctxOf(req)));
   app.post('/api/admin/price-catalog/discard', { preHandler: manage }, async (req) => discardPriceDraft(deps, req.body, ctxOf(req)));
 }

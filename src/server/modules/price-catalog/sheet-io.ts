@@ -92,12 +92,13 @@ function storeRows(entries: PriceCatalogEntry[], linked: readonly StoreLinkedRow
 
 // ───────────────────────── 娱乐价格 ─────────────────────────
 
+/** 店主 2026-12-11 新模版：类型、数量、价格、备注、其他备注（设备号 / 房间号，「设备号：PS01-PS03 PS05-PS13」，导回去照样认） */
 function entertainmentRows(entries: PriceCatalogEntry[]): Cell[][] {
   return live(entries, 'entertainment').map((e) => {
     const base = e.priceCents !== null ? yuan(e.priceCents) : '';
     const price = e.durationMinutes !== null && base !== '' ? `${base}/${dur(e.durationMinutes).toLowerCase()}` : base;
     const note = [e.note, e.extraPriceCents !== null ? `加钟/${yuan(e.extraPriceCents)}` : ''].filter(Boolean).join(' ');
-    return [e.name, e.unitsCount ?? '', price, note, code(e)];
+    return [e.name, e.unitsCount ?? '', price, note, e.roomNumbers.length ? `设备号：${roomsText(e.roomNumbers)}` : '', code(e)];
   });
 }
 
@@ -233,7 +234,12 @@ export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], stor
     };
   }
   if (sheet === 'entertainment') {
-    return { name, widths: [14, 8, 12, 18, 12], rows: [banner(title, 5), head(['类型', '数量', '价格', '备注', ITEM_CODE_HEAD]), ...entertainmentRows(entries).map(row)], merges: ['A1:E1'] };
+    return {
+      name,
+      widths: [14, 8, 12, 18, 48, 12],
+      rows: [banner(title, 6), head(['类型', '数量', '价格', '备注', '其他备注', ITEM_CODE_HEAD]), ...entertainmentRows(entries).map(row)],
+      merges: ['A1:F1'],
+    };
   }
   if (sheet === 'room') {
     return { name, widths: [12, 8, 26, 20, 34, 34, 12], rows: [head(['房型', '总数', '收费参考', '', '备注', '', ITEM_CODE_HEAD]), ...roomRows(entries).map(row)] };

@@ -222,7 +222,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   room_center_revoke: { label: '房态中心 · 撤房', tone: 'clay' },
   room_center_backfill: { label: '房态中心 · 补单', tone: 'yuzu' },
   session_amend: { label: '房态中心 · 改已做完的安排', tone: 'clay' },
-  room_center_overnight_photo: { label: '房态中心 · 留宿确认单', tone: 'lake' },
+  room_center_overnight_photo: { label: '房态中心 · 留夜确认单', tone: 'lake' },
   cs_review_submit: { label: '差评评查 · 登记', tone: 'lake' },
   cs_review_update: { label: '差评评查 · 评查', tone: 'lake' },
   cs_review_forward: { label: '差评评查 · 转发抄送', tone: 'lake' },

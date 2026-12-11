@@ -1,12 +1,11 @@
 // 后台「空间台账」（飞书需求 RQ-004 第一段，v0.7.14，见 docs/SPACES.md）：楼层 → 区域 → 空间（编码图的编码做主键，建好后不能改，缺号不补）、
 // 别名（品牌名、编码图原始标注、旧名；只追加，不用了停用）、核对状态（已核对 / 推断 / 待现场核对，改状态要写说明）、
 // 空间清单与区域清单的导入、导出。客房房间在「客房 → 房间」里挂接空间（房号就是空间编码）。店主、店总可以改（与「客房」同一组权限）。
+// 店主 2026-12-11：「空间」页签删了（与「房态房型」重了）：空间在房态房型的树上看、改，台账总数与导出在它上面（SpaceLedgerBar），设区域在「楼层与区域」。
 // 「底图」（RQ-004 第二段，v0.7.15）：上传编码图 → 转换出每层底图与房间轮廓 → 与台账比对 → 启用（FloorplanCard）。
 
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router';
-import { Download, Plus, Search } from 'lucide-react';
-import { ADMIN_SECTIONS } from '@shared/admin';
+import { Plus, Search } from 'lucide-react';
 import {
   FLOOR_CODE_RE,
   MAX_ALIAS,
@@ -34,7 +33,7 @@ import {
   type Zone,
 } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
-import { cn, downloadUrl, formatDateTime } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
@@ -48,31 +47,22 @@ import { LocationsCard, useInvalidateLocations } from './LocationsCard';
 import { RoomCategoriesCard } from './RoomCategoriesCard';
 import { RoomCenterRulesCard } from './RoomCenterRulesCard';
 import { HallZonesCard } from './HallZonesCard';
-import { useActiveSubTab, useGoSubTab } from '../../components/SubNav';
+import { useActiveSubTab } from '../../components/SubNav';
 
-type Tab = 'spaces' | 'zones' | 'room-categories' | 'room-rules' | 'import' | 'plans' | 'locations';
-type VerifyFilter = '' | SpaceVerifyStatus | 'unverified';
-interface Filters {
-  floorId: number;
-  /** 0 = 全部，-1 = 不分区域 */
-  zoneId: number;
-  type: string;
-  verify: VerifyFilter;
-  q: string;
-  showInactive: boolean;
-}
-const NO_FILTER: Filters = { floorId: 0, zoneId: 0, type: '', verify: '', q: '', showInactive: false };
+type Tab = 'zones' | 'room-categories' | 'room-rules' | 'import' | 'plans' | 'locations';
 
 const VERIFY_TONE = { confirmed: 'pine', inferred: 'yuzu', site_check: 'ember' } as const;
 
-const SPACE_BASE = '/admin/spaces';
-/** 二级页签（8.0.17）：写进地址（/admin/spaces/plans）；清单在前，导入与工具在最后 */
+/**
+ * 二级页签（8.0.17）：写进地址（/admin/spaces/plans）；清单在前，导入与工具在最后。
+ * 店主 2026-12-11：「空间」页签与「房态房型」重了，删掉；台账总数、导出空间清单、新建空间、没核对的、停用的空间挪到「房态房型」上面（SpaceLedgerBar），
+ * 给空间设区域挪到「楼层与区域」每个区域的「放空间」。旧地址 /admin/spaces/spaces 不认识，回到第一个页签「房态房型」
+ */
 const SPACE_TABS = [
-  { key: 'spaces', label: '空间' },
-  { key: 'zones', label: '楼层与区域' },
   // 房态页按房型分页签（8.1.16，docs/ROOM_CENTER_V8115.md 第 7.4 节）；店主 2026-12-10「空间台账有点乱」：房型与规则分成两个页签
   { key: 'room-categories', label: '房态房型' },
   { key: 'room-rules', label: '房态规则' },
+  { key: 'zones', label: '楼层与区域' },
   { key: 'plans', label: '底图' },
   { key: 'locations', label: '实时位置' },
   { key: 'import', label: '导入' },
@@ -80,17 +70,14 @@ const SPACE_TABS = [
 
 export function SpacesSection() {
   return (
-    <AdminPage section="spaces" wide tabs={SPACE_TABS} description="门店的每个房间（空间）与楼层区域，房态页的房型、板块与规则。客房房间在「客房」里挂接。">
+    <AdminPage section="spaces" wide tabs={SPACE_TABS} description="房态页的房型、房间、台位与规则，门店的楼层区域。客房房间在「客房」里挂接。">
       <SpacesBody />
     </AdminPage>
   );
 }
 
 function SpacesBody() {
-  const tab = (useActiveSubTab() ?? 'spaces') as Tab;
-  const go = useGoSubTab(SPACE_TABS, SPACE_BASE);
-  const setTab = (t: Tab) => go(t);
-  const [filters, setFilters] = useState<Filters>(NO_FILTER);
+  const tab = (useActiveSubTab() ?? 'room-categories') as Tab;
   const ledger = useSpaceLedger();
   const invalidate = useInvalidateSpaces();
   const invalidateLocations = useInvalidateLocations();
@@ -98,22 +85,6 @@ function SpacesBody() {
     <div className="space-y-4">
       {/* 导入与模拟刷卡的「结果待确认」：关掉对话框、刷新后在这里查回、按原内容重新提交或作废 */}
       <ErpPendingPanel types={['space_import', 'location_report']} className="space-y-2" onFound={(op) => (op.type === 'location_report' ? invalidateLocations() : void invalidate())} />
-      {/* 台账总数只在「空间」页签上（店主 2026-12-10：每个页签都顶着一张一样的卡片，乱） */}
-      {tab !== 'spaces' ? null : !ledger.data ? (
-        <Skeleton className="h-28" />
-      ) : (
-        <Summary
-          ledger={ledger.data}
-          onShowUnverified={() => {
-            setFilters({ ...NO_FILTER, verify: 'unverified' });
-            setTab('spaces');
-          }}
-          onShowRoomSpaces={() => {
-            setFilters({ ...NO_FILTER, type: '客房' });
-            setTab('spaces');
-          }}
-        />
-      )}
       {tab === 'room-categories' ? (
         <RoomCategoriesCard />
       ) : tab === 'room-rules' ? (
@@ -133,232 +104,10 @@ function SpacesBody() {
         </>
       ) : !ledger.data ? (
         <Skeleton className="h-64" />
-      ) : tab === 'spaces' ? (
-        <SpacesCard ledger={ledger.data} filters={filters} setFilters={setFilters} />
       ) : (
         <FloorsZonesCard ledger={ledger.data} />
       )}
     </div>
-  );
-}
-
-function Summary({ ledger, onShowUnverified, onShowRoomSpaces }: { ledger: SpaceLedger; onShowUnverified: () => void; onShowRoomSpaces: () => void }) {
-  const c = ledger.counts;
-  const zones = ledger.zones.filter((z) => z.active).length;
-  return (
-    <Card className="space-y-3 p-5" data-testid="spaces-summary">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <p className="text-[14px]">
-          <span className="text-[20px] font-bold">{c.active}</span> 个在用的空间
-          {c.spaces > c.active && <span className="text-ink-3">（另有停用的 {c.spaces - c.active} 个）</span>}
-        </p>
-        <p className="text-[13.5px] text-ink-2">
-          区域 {zones} 个 · 楼层 {ledger.floors.filter((f) => f.active).length} 个
-        </p>
-        <p className="text-[13.5px] text-ink-2">
-          客房 {c.roomSpaces} 间 · 已挂接客房房间 {c.roomSpacesLinked} 间
-        </p>
-        <span className="flex-1" />
-        <Button size="sm" variant="secondary" icon={<Download className="size-4" />} onClick={() => downloadUrl('/api/admin/spaces/export')} disabled={c.spaces === 0}>
-          导出空间清单
-        </Button>
-      </div>
-      {c.spaces === 0 && (
-        <Notice tone="info" title="台账还是空的">
-          先在「导入」里导入区域清单、空间清单（与需求文档附件的列名一致），也可以在「空间」里逐个新建。门店环境导入真实台账须店主同意。
-        </Notice>
-      )}
-      {c.unverified > 0 && (
-        <Notice tone="warning" title={`${c.unverified} 个空间还没核对（推断或待现场核对）`}>
-          导入时备注写了「推断」「近邻标签」的标为推断。现场核对后在空间详情里改成「已核对」并写明怎么核对的。{' '}
-          <button type="button" className="font-semibold text-pine hover:underline" onClick={onShowUnverified} data-testid="spaces-show-unverified">
-            只看没核对的
-          </button>
-        </Notice>
-      )}
-      {c.roomSpacesWithoutBrand > 0 && (
-        <Notice tone="info" title={`${c.roomSpacesWithoutBrand} 间客房还没有品牌名`}>
-          品牌图上的房名（如「客房 C5」，可能几间同名）要现场按门牌核对后，在空间详情里加「品牌名」别名，系统不按图纸坐标推断。{' '}
-          <button type="button" className="font-semibold text-pine hover:underline" onClick={onShowRoomSpaces}>
-            只看客房
-          </button>
-          {' · '}
-          <Link to={ADMIN_SECTIONS.rooms.path} className="font-semibold text-pine hover:underline">
-            去「客房」挂接房间
-          </Link>
-        </Notice>
-      )}
-    </Card>
-  );
-}
-
-// ───────────────────────── 空间清单 ─────────────────────────
-
-function SpacesCard({ ledger, filters, setFilters }: { ledger: SpaceLedger; filters: Filters; setFilters: (f: Filters) => void }) {
-  const [editing, setEditing] = useState<Space | 'new' | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [bulk, setBulk] = useState(false);
-  const floorOf = useMemo(() => new Map(ledger.floors.map((f) => [f.id, f])), [ledger.floors]);
-  const zoneOf = useMemo(() => new Map(ledger.zones.map((z) => [z.id, z])), [ledger.zones]);
-  const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch });
-  const q = filters.q.trim().toLowerCase();
-  const shown = ledger.spaces.filter(
-    (s) =>
-      (filters.showInactive || s.active) &&
-      (!filters.floorId || s.floorId === filters.floorId) &&
-      (!filters.zoneId || (filters.zoneId === -1 ? s.zoneId === null : s.zoneId === filters.zoneId)) &&
-      (!filters.type || s.businessType === filters.type) &&
-      (!filters.verify || (filters.verify === 'unverified' ? s.verifyStatus !== 'confirmed' : s.verifyStatus === filters.verify)) &&
-      (!q || s.code.toLowerCase().includes(q) || s.displayName.toLowerCase().includes(q) || s.aliases.some((a) => a.alias.toLowerCase().includes(q))),
-  );
-  const zoneChoices = ledger.zones.filter((z) => !filters.floorId || z.floorId === filters.floorId);
-  const picked = shown.filter((s) => selected.has(s.id));
-  const allPicked = shown.length > 0 && picked.length === shown.length;
-  const toggle = (id: number) => {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
-  };
-  const filtered = JSON.stringify({ ...filters, q: '' }) !== JSON.stringify({ ...NO_FILTER }) || q !== '';
-
-  return (
-    <Card className="p-5" data-testid="spaces-list">
-      <SectionTitle
-        aside={
-          <div className="flex flex-wrap gap-2">
-            {picked.length > 0 && (
-              <Button size="sm" variant="secondary" onClick={() => setBulk(true)} data-testid="spaces-bulk-zone">
-                给选中的 {picked.length} 个设区域
-              </Button>
-            )}
-            <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="spaces-new">
-              新建空间
-            </Button>
-          </div>
-        }
-      >
-        空间
-      </SectionTitle>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.4fr)]">
-        <Select aria-label="楼层" value={filters.floorId} onChange={(e) => set({ floorId: Number(e.target.value), zoneId: 0 })} data-testid="spaces-filter-floor">
-          <option value={0}>全部楼层</option>
-          {ledger.floors.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.code} {f.name}
-            </option>
-          ))}
-        </Select>
-        <Select aria-label="区域" value={filters.zoneId} onChange={(e) => set({ zoneId: Number(e.target.value) })}>
-          <option value={0}>全部区域</option>
-          <option value={-1}>不分区域</option>
-          {zoneChoices.map((z) => (
-            <option key={z.id} value={z.id}>
-              {floorOf.get(z.floorId)?.code} · {z.name}
-            </option>
-          ))}
-        </Select>
-        <Select aria-label="业态" value={filters.type} onChange={(e) => set({ type: e.target.value })} data-testid="spaces-filter-type">
-          <option value="">全部业态</option>
-          {ledger.businessTypes.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </Select>
-        <Select aria-label="核对状态" value={filters.verify} onChange={(e) => set({ verify: e.target.value as VerifyFilter })} data-testid="spaces-filter-verify">
-          <option value="">全部核对状态</option>
-          <option value="unverified">没核对的（推断、待现场核对）</option>
-          {SPACE_VERIFY_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {SPACE_VERIFY_LABELS[s]}
-            </option>
-          ))}
-        </Select>
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
-          <Input
-            className="h-10 pl-9"
-            placeholder="搜编码、显示名或别名"
-            aria-label="搜编码、显示名或别名"
-            value={filters.q}
-            onChange={(e) => set({ q: e.target.value })}
-            data-testid="spaces-search"
-          />
-        </div>
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
-        <span data-testid="spaces-count">
-          {filtered ? `筛出 ${shown.length} 个` : `共 ${shown.length} 个`}
-          {picked.length > 0 && `，选中 ${picked.length} 个`}
-        </span>
-        <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={filters.showInactive} onChange={(e) => set({ showInactive: e.target.checked })} />
-          显示停用的
-        </label>
-        {shown.length > 0 && (
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={allPicked}
-              onChange={(e) => setSelected(e.target.checked ? new Set([...selected, ...shown.map((s) => s.id)]) : new Set([...selected].filter((id) => !shown.some((s) => s.id === id))))}
-            />
-            全选筛出的
-          </label>
-        )}
-        {filtered && (
-          <button type="button" className="font-semibold text-pine hover:underline" onClick={() => setFilters(NO_FILTER)}>
-            清除筛选
-          </button>
-        )}
-      </div>
-      {shown.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">
-          {ledger.spaces.length === 0 ? '台账里还没有空间：在「导入」里导入空间清单，或点「新建空间」。' : '没有符合筛选的空间。'}
-        </p>
-      ) : (
-        <ul className="mt-3 divide-y divide-line/70 rounded-lg border border-line">
-          {shown.map((s) => {
-            const zone = s.zoneId ? zoneOf.get(s.zoneId) : null;
-            const aliases = s.aliases.filter((a) => a.active && a.kind !== 'source').map((a) => a.alias);
-            return (
-              <li key={s.id} className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5', !s.active && 'bg-paper-2/50 opacity-70')} data-testid={`space-${s.code}`}>
-                <input type="checkbox" aria-label={`选中 ${s.code}`} checked={selected.has(s.id)} onChange={() => toggle(s.id)} className="size-4" />
-                <span className="num min-w-[56px] text-[14.5px] font-bold">{s.code}</span>
-                <span className="min-w-0 flex-1">
-                  {/* 显示名与编码一样的不再写一遍（店主 2026-12-10「空间台账有点乱」） */}
-                  {s.displayName !== s.code && <span className="block truncate text-[13.5px] font-semibold">{s.displayName}</span>}
-                  <span className="block truncate text-[12px] text-ink-3">
-                    {floorOf.get(s.floorId)?.code} · {zone ? zone.name : '不分区域'} · {s.businessType}
-                    {s.capacity ? ` · ${s.capacity} 人` : ''}
-                    {s.areaCentiM2 ? ` · ${areaText(s.areaCentiM2)}㎡` : ''}
-                    {aliases.length ? ` · 别名：${aliases.join('、')}` : ''}
-                  </span>
-                </span>
-                {s.verifyStatus !== 'confirmed' && <Badge tone={VERIFY_TONE[s.verifyStatus]}>{SPACE_VERIFY_LABELS[s.verifyStatus]}</Badge>}
-                {s.room && <Badge tone="lake">客房 {s.room.roomNo}</Badge>}
-                {!s.sellable && <Badge>不可售</Badge>}
-                {!s.active && <Badge tone="clay">已停用</Badge>}
-                <Button size="sm" variant="ghost" onClick={() => setEditing(s)} data-testid={`space-open-${s.code}`}>
-                  详情
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <SpaceDialog target={editing} ledger={ledger} onClose={() => setEditing(null)} />
-      {bulk && (
-        <BulkZoneDialog
-          spaces={picked}
-          ledger={ledger}
-          onClose={(done) => {
-            setBulk(false);
-            if (done) setSelected(new Set());
-          }}
-        />
-      )}
-    </Card>
   );
 }
 
@@ -761,21 +510,39 @@ function AliasPanel({ space }: { space: Space }) {
   );
 }
 
-function BulkZoneDialog({ spaces, ledger, onClose }: { spaces: Space[]; ledger: SpaceLedger; onClose: (done: boolean) => void }) {
+/**
+ * 给区域放空间（原「空间」页签里勾选以后「设区域」，店主 2026-12-11 删了那个页签挪到这里）：列出这一层在用、还不在这个区域的空间，
+ * 勾上的一次放进来（带着每个空间的版本号，刚被别人改过的整批拒绝）。要拿出去：放进别的区域，或在空间详情里改成「不分区域」
+ */
+function ZoneSpacesDialog({ zone, ledger, onClose }: { zone: Zone; ledger: SpaceLedger; onClose: () => void }) {
   const toast = useToast();
   const invalidate = useInvalidateSpaces();
-  const floors = [...new Set(spaces.map((s) => s.floorId))];
-  const zones = floors.length === 1 ? ledger.zones.filter((z) => z.floorId === floors[0] && z.active) : [];
-  const [zoneId, setZoneId] = useState<number | null>(zones[0]?.id ?? null);
+  const zoneName = useMemo(() => new Map(ledger.zones.map((z) => [z.id, z.name])), [ledger.zones]);
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const all = ledger.spaces.filter((s) => s.active && s.floorId === zone.floorId && s.zoneId !== zone.id).sort((a, b) => a.code.localeCompare(b.code, 'zh-CN', { numeric: true }));
+  const key = q.trim().toLowerCase();
+  const shown = key ? all.filter((s) => [s.code, s.displayName, s.businessType].some((w) => w.toLowerCase().includes(key))) : all;
+  const allShown = shown.length > 0 && shown.every((s) => picked.has(s.id));
+  const flip = (ids: number[], on: boolean) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
   const save = async () => {
+    const spaces = all.filter((s) => picked.has(s.id));
     setBusy(true);
     setError(null);
     try {
-      await invalidate(await api.post<SpaceLedger>('/api/admin/spaces/bulk-zone', { spaces: spaces.map((s) => ({ id: s.id, version: s.version })), zoneId }));
-      toast({ tone: 'success', title: `${spaces.length} 个空间已设区域` });
-      onClose(true);
+      await invalidate(await api.post<SpaceLedger>('/api/admin/spaces/bulk-zone', { spaces: spaces.map((s) => ({ id: s.id, version: s.version })), zoneId: zone.id }));
+      toast({ tone: 'success', title: `${spaces.length} 个空间放进了「${zone.name}」` });
+      onClose();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -785,36 +552,61 @@ function BulkZoneDialog({ spaces, ledger, onClose }: { spaces: Space[]; ledger: 
   return (
     <Dialog
       open
-      onClose={busy ? () => {} : () => onClose(false)}
-      title={`给 ${spaces.length} 个空间设区域`}
-      description={spaces
-        .map((s) => s.code)
-        .slice(0, 12)
-        .join('、')
-        .concat(spaces.length > 12 ? '……' : '')}
+      onClose={busy ? () => {} : onClose}
+      title={`给「${zone.name}」放空间`}
+      description="勾上要放进这个区域的空间（这一层在用、还不在这个区域的）。"
       footer={
         <>
-          <Button variant="ghost" onClick={() => onClose(false)} disabled={busy}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             取消
           </Button>
-          <Button variant="primary" loading={busy} onClick={save} data-testid="spaces-bulk-save">
-            保存
+          <Button variant="primary" loading={busy} disabled={picked.size === 0} onClick={() => void save()} data-testid="zone-spaces-save">
+            {picked.size ? `放进 ${picked.size} 个` : '放进来'}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
-        {floors.length > 1 && <Notice tone="warning" title="选中的空间不在同一层：只能设为「不分区域」；要设区域请按楼层筛选后再选" />}
-        <Field label="区域" htmlFor="bulk-zone">
-          <Select id="bulk-zone" value={zoneId ?? ''} onChange={(e) => setZoneId(Number(e.target.value) || null)} data-testid="spaces-bulk-zone-select">
-            <option value="">不分区域</option>
-            {zones.map((z) => (
-              <option key={z.id} value={z.id}>
-                {z.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
+          <Input className="h-11 pl-9" placeholder="搜编码、显示名或业态" aria-label="搜编码、显示名或业态" value={q} onChange={(e) => setQ(e.target.value)} data-testid="zone-spaces-search" />
+        </div>
+        {all.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-ink-3">这一层在用的空间都已经在这个区域里了。</p>
+        ) : (
+          <>
+            <label className="tap relative flex items-center gap-2 text-[13px] text-ink-2">
+              <input
+                type="checkbox"
+                className="size-4"
+                checked={allShown}
+                onChange={(e) =>
+                  flip(
+                    shown.map((s) => s.id),
+                    e.target.checked,
+                  )
+                }
+                data-testid="zone-spaces-all"
+              />
+              {key ? `全选筛出的 ${shown.length} 个` : `全选 ${shown.length} 个`}
+            </label>
+            <ul className="max-h-[50dvh] divide-y divide-line/70 overflow-y-auto rounded-lg border border-line">
+              {shown.map((s) => (
+                <li key={s.id}>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-1.5" data-testid={`zone-space-${s.code}`}>
+                    <input type="checkbox" className="size-4" checked={picked.has(s.id)} onChange={(e) => flip([s.id], e.target.checked)} />
+                    <span className="num min-w-14 text-[14px] font-bold">{s.code}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink-2">
+                      {s.businessType}
+                      {s.displayName !== s.code ? ` · ${s.displayName}` : ''}
+                    </span>
+                    <span className="shrink-0 text-[12.5px] text-ink-3">{s.zoneId ? `在「${zoneName.get(s.zoneId) ?? ''}」` : '不分区域'}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
@@ -826,6 +618,7 @@ function BulkZoneDialog({ spaces, ledger, onClose }: { spaces: Space[]; ledger: 
 function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
   const [floor, setFloor] = useState<Floor | 'new' | null>(null);
   const [zone, setZone] = useState<Zone | { floorId: number } | null>(null);
+  const [filling, setFilling] = useState<Zone | null>(null);
   return (
     <Card className="p-5" data-testid="spaces-zones">
       <SectionTitle
@@ -837,7 +630,10 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
       >
         楼层与区域
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] text-ink-3">系统基线是会所 1 至 3 层；公区（大堂、男汤、休息大厅……）只建区域、不建空间。楼层、区域不删除，不用了停用（里面没有在用的空间、区域时才能停用）。</p>
+      <p className="mt-1 text-[12.5px] text-ink-3">
+        系统基线是会所 1 至 3
+        层；公区（大堂、男汤、休息大厅……）只建区域、不建空间。楼层、区域不删除，不用了停用（里面没有在用的空间、区域时才能停用）。导入的空间没分区域的，点区域后面的「放空间」整批放进来。
+      </p>
       <div className="mt-3 space-y-3">
         {ledger.floors.map((f) => {
           const zones = ledger.zones.filter((z) => z.floorId === f.id);
@@ -871,6 +667,11 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
                       <span className="min-w-0 flex-1 truncate text-[12px] text-ink-4">{z.note}</span>
                       <span className="num text-[12px] text-ink-3">空间 {z.spaceCount}</span>
                       {!z.active && <Badge tone="clay">已停用</Badge>}
+                      {z.active && f.active && (
+                        <Button size="sm" variant="ghost" icon={<Plus className="size-4" />} onClick={() => setFilling(z)} data-testid={`zone-fill-${z.name}`}>
+                          放空间
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" onClick={() => setZone(z)}>
                         编辑
                       </Button>
@@ -884,6 +685,7 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
       </div>
       {floor && <FloorDialog target={floor} onClose={() => setFloor(null)} />}
       {zone && <ZoneDialog target={zone} ledger={ledger} onClose={() => setZone(null)} />}
+      {filling && <ZoneSpacesDialog zone={filling} ledger={ledger} onClose={() => setFilling(null)} />}
     </Card>
   );
 }

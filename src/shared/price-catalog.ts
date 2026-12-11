@@ -2,6 +2,8 @@
 // 《汤崎宝安全品类价目表 1119》六张表录成一份价目表数据集。价格以分存整数；三种价格形态——双价（专业价 / 资深价）、
 // 单价、无价格（待定价或免费，空值不存 0、页面不显示「0 元」）；服务费按比例存。时长一律分钟。
 
+import type { LeisureSyncResult } from './leisure';
+
 /** 六张表（储值政策本次不录入，只记下那一句） */
 export const PRICE_SHEETS = ['store', 'entertainment', 'room', 'dish', 'massage'] as const;
 export type PriceSheet = (typeof PRICE_SHEETS)[number];
@@ -173,6 +175,24 @@ export interface PriceImportPreview {
   sheet?: PriceSheet;
   /** 零点菜品的表格里认出的图片（路径，去重、按先后）：页面逐张压缩上传，再带着「路径 → 图片编号」重新预览 */
   imageRefs?: string[];
+  /** 「只追加」导入（店主 2026-12-11）：对着哪一份追加、新加几项、原来已有（不动）的是哪几项；「以新表为准」时没有 */
+  append?: { base: string | null; added: number; existing: string[] };
+}
+
+/**
+ * 导入方式（店主 2026-12-11）：replace 以新表为准（覆盖：这张表——整份导入时是整份——换成新表，新表里没有的项目切换生效以后就不在了）；
+ * append 只追加（原来的项目都留着、价格不动，只加新表里原来没有的；同一张表、同一个板块 / 分类里同名的算原来就有）
+ */
+export const PRICE_IMPORT_MODES = ['replace', 'append'] as const;
+export type PriceImportMode = (typeof PRICE_IMPORT_MODES)[number];
+
+/** 只追加：新表里按名称键（priceNameKey）原来没有的才加；原来有的（含停用的）列出来、不动 */
+export function splitAppend<T extends Pick<PriceCatalogEntry, 'sheet' | 'section' | 'category' | 'name'>>(base: readonly T[], incoming: readonly T[]): { added: T[]; existing: T[] } {
+  const keys = new Set(base.map(priceNameKey));
+  const added: T[] = [];
+  const existing: T[] = [];
+  for (const e of incoming) (keys.has(priceNameKey(e)) ? existing : added).push(e);
+  return { added, existing };
 }
 
 export interface PriceCatalogSetSummary {
@@ -201,6 +221,11 @@ export interface PriceCatalogOverview {
   draft: PriceCatalogSetSummary | null;
   /** 上一版：最近一次被换下来的那份（整体回滚回到它） */
   previous: PriceCatalogSetSummary | null;
+}
+
+/** 切换生效的结果：价目表的样子，加上按「娱乐价格」自动设台位的结果（店主 2026-12-11；没有按时长收费的娱乐时什么都不做） */
+export interface PriceActivateResult extends PriceCatalogOverview {
+  leisure: LeisureSyncResult | null;
 }
 
 /** 条数对照（导入预览、数据集都用）：停用的不算 */

@@ -21,6 +21,7 @@ import {
   type PriceVariant,
   type PriceVenue,
 } from '@shared/price-catalog';
+import { SPACE_CODE_RE } from '@shared/spaces';
 import { dispImgId, type XlsxSheet, type XlsxWorkbook } from '../../lib/xlsx-read';
 
 type Grid = Map<number, Map<number, string>>;
@@ -129,6 +130,25 @@ export function roomNumbersOf(text: string): string[] {
     for (let n = a; n <= b && out.size <= PRICE_ROOM_NUMBERS_MAX; n++) add(prefix + String(n).padStart(from.length, '0'));
   }
   return [...out].slice(0, PRICE_ROOM_NUMBERS_MAX + 1);
+}
+
+/** 设备号、房间号前面的那几个字（娱乐价格「其他备注」「备注」里写的，店主 2026-12-11 新模版） */
+const DEVICE_LABEL_RE = /(设备编号|设备号|台位号|台号|房间号|房号)\s*[:：]?\s*/;
+
+/**
+ * 娱乐价格的设备号 / 房间号（店主 2026-12-11 新模版「其他备注」：「设备号：PS01～PS03、P S05～P S13、PS15～PS19」「C501～503」）：
+ * 认到「设备号」「房间号」这几个字以后、到句号或换行为止的号，逐个展开成台位编码（大写）；号里多打的空格去掉（「P S05」= PS05）。
+ * 没写这几个字的返回 null（不从别的备注里猜号）
+ */
+export function deviceCodesOf(text: string): string[] | null {
+  const t = half(text);
+  const m = DEVICE_LABEL_RE.exec(t);
+  if (!m) return null;
+  const list = t
+    .slice(m.index + m[0].length)
+    .split(/[。\n]/)[0]!
+    .replace(/([A-Za-z])\s+(?=[A-Za-z0-9])/g, '$1');
+  return roomNumbersOf(list);
 }
 
 const blank = (sheet: PriceSheet, kind: PriceCatalogEntry['kind'], name: string, row: number, sort: number): PriceCatalogEntry => ({
@@ -245,6 +265,11 @@ function perTime(text: string): { cents: number; minutes: number | null } | null
   return { cents, minutes };
 }
 
+/**
+ * 娱乐价格（店主 2026-12-11 起以新模版为准：类型、数量、价格、备注、其他备注）：「其他备注」写设备号 / 房间号，
+ * 这些号就是休闲娱乐的台位编码（价目表切换生效以后按它们建台位，leisure.ts）。旧模版没有「其他备注」照样认；
+ * 设备号写在「备注」里的也认。认出的号与「数量」对不上的提醒（台位按设备号建），号不像台位编码的报错
+ */
 function entertainmentSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
   const S: PriceSheet = 'entertainment';
   const head = headerRow(g, ctx, S, ['类型', '价格'], ['类型', '数量', '价格', '备注']);
@@ -256,6 +281,7 @@ function entertainmentSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     const count = at(g, r, col('数量'));
     const priceText = at(g, r, col('价格'));
     const note = oneLine(at(g, r, col('备注')));
+    const other = oneLine(at(g, r, col('其他备注')));
     if (!name && !priceText) continue;
     const sort = out.length + 1;
     const p = perTime(priceText);
@@ -268,18 +294,42 @@ function entertainmentSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     const extra = /加钟\s*[/／:：]?\s*(\d+(?:\.\d+)?)(?![\d.])(?!\s*[,，]\s*\d)/.exec(half(note));
     const extraCents = extra ? yuanToCents(extra[1]!) : null;
     if (/加钟/.test(note) && extraCents === null) ctx.error(S, r, '备注', `加钟价「${note}」看不懂（写 加钟/19.9，最多 2 位小数）`);
+    // 设备号 / 房间号：先看「其他备注」，没写再看「备注」
+    const otherCodes = deviceCodesOf(other);
+    const noteCodes = otherCodes ? null : deviceCodesOf(note);
+    const codes = otherCodes ?? noteCodes ?? [];
+    const codeField = otherCodes ? '其他备注' : '备注';
+    if (codes.length > PRICE_ROOM_NUMBERS_MAX) ctx.error(S, r, codeField, `设备号太多（超过 ${PRICE_ROOM_NUMBERS_MAX} 个），请核对`);
+    const badCode = codes.find((c) => !SPACE_CODE_RE.test(c));
+    if (badCode) ctx.error(S, r, codeField, `设备号「${badCode}」不像台位编码（字母开头、字母或数字，最多 8 位）`);
+    if ((otherCodes ?? noteCodes) && codes.length === 0) ctx.warn(S, r, codeField, '写了「设备号」却没认出号（写 PS01～PS03、C201 这样），台位按数量建');
+    else if (codes.length && count && Number.isInteger(units) && units !== codes.length) ctx.warn(S, r, codeField, `数量写 ${units}，设备号认出 ${codes.length} 个：台位按设备号建，请核对`);
     if (!p) continue;
     const isPass = p.minutes === null && !extra;
     const e = single(blank(S, isPass ? 'play_pass' : 'entertainment', name, r, sort), p.cents);
+    // 备注里除了加钟、设备号以外的字照旧记成备注；其他备注里除了设备号以外的字接在后面
+    const rest = (text: string, hasCodes: boolean) => (hasCodes ? oneLine(text.slice(0, DEVICE_LABEL_RE.exec(half(text))?.index ?? text.length)) : text);
+    const noteRest = rest(extra ? oneLine(note.replace(extra[0], '')) : note, noteCodes !== null);
+    const otherRest = rest(other, otherCodes !== null);
     out.push({
       ...e,
       durationMinutes: p.minutes,
       extraPriceCents: extraCents,
       extraMinutes: extraCents !== null ? 60 : null,
       unitsCount: count && Number.isInteger(units) ? units : null,
+      roomNumbers: codes.slice(0, PRICE_ROOM_NUMBERS_MAX),
       unit: isPass ? '次' : '',
-      note: extra ? oneLine(note.replace(extra[0], '')) : note,
+      note: [noteRest, otherRest].filter(Boolean).join('；'),
     });
+  }
+  // 一台设备只能是一种娱乐：两行写了同一个设备号的报错（台位编码在台账里不重复）
+  const owner = new Map<string, string>();
+  for (const e of out) {
+    for (const c of e.roomNumbers) {
+      const o = owner.get(c);
+      if (o !== undefined && o !== e.name) ctx.error(S, e.sourceRow, '其他备注', `设备号 ${c} 在「${o}」里也写了：一台设备只能是一种娱乐`);
+      else owner.set(c, e.name);
+    }
   }
   return out;
 }

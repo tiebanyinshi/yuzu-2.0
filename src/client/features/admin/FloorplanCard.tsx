@@ -847,12 +847,12 @@ function LedgerDiffView({ diff, title, testId }: { diff: FloorplanLedgerDiff | n
       <p className="text-[13px] text-ink-2">编码与楼层都对上的 {diff.matched} 个。</p>
       {none && <Notice tone="success">图上的编码与台账（图上这几层的在用空间）一致。</Notice>}
       {diff.onlyDrawing.length > 0 && (
-        <DiffRow title={`图上有、台账没有 ${diff.onlyDrawing.length} 个`} hint="核对后在「空间」里新建（或导入），停用的要重新启用">
+        <DiffRow title={`图上有、台账没有 ${diff.onlyDrawing.length} 个`} hint="核对后在「房态房型」里新建空间（或导入），停用的在那里「停用的空间」重新启用">
           <CodeChips tone="yuzu" items={diff.onlyDrawing.map((x) => `${x.code}${x.ledgerInactive ? '（已停用）' : ''}`)} />
         </DiffRow>
       )}
       {diff.onlyLedger.length > 0 && (
-        <DiffRow title={`台账有、图上没有 ${diff.onlyLedger.length} 个`} hint="确认已拆除的在「空间」里停用；图纸漏标的请设计方补上">
+        <DiffRow title={`台账有、图上没有 ${diff.onlyLedger.length} 个`} hint="确认已拆除的在「房态房型」里点那一间停用；图纸漏标的请设计方补上">
           <CodeChips tone="clay" items={diff.onlyLedger.map((x) => `${x.code} ${x.displayName}`)} />
         </DiffRow>
       )}

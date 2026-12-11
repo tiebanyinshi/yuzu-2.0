@@ -25,15 +25,18 @@ import {
   entryFacts,
   matchesPriceSearch,
   priceText,
+  type PriceActivateResult,
   type PriceCatalogEntry,
   type PriceCatalogOverview,
   type PriceCatalogSet,
   type PriceCatalogSetSummary,
   type PriceChange,
   type PriceCountCheck,
+  type PriceImportMode,
   type PriceImportPreview,
   type PriceSheet,
 } from '@shared/price-catalog';
+import type { LeisureSyncResult } from '@shared/leisure';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -465,6 +468,42 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
 
 // ───────────────────────── 切换生效、回滚、放弃草稿（第三批） ─────────────────────────
 
+/** 切换生效以后「娱乐价格」自动设台位的结果（店主 2026-12-11）：建了哪几台、哪几种没建成与原因；什么都不用做的不显示 */
+function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClose: () => void }) {
+  const done = r.created.length > 0 || r.types.length > 0;
+  if (!done && !r.blocked.length && !r.skippedAll) return null;
+  const close = (
+    <Button variant="ghost" size="sm" onClick={onClose}>
+      知道了
+    </Button>
+  );
+  return (
+    <div className="mt-3 space-y-2" data-testid="price-catalog-leisure">
+      {r.skippedAll ? (
+        <Notice tone="warning" title={r.skippedAll} action={close} />
+      ) : (
+        <Notice
+          tone={r.blocked.length ? 'warning' : 'success'}
+          title={done ? `休闲娱乐的台位跟着「娱乐价格」设好了${r.created.length ? `：新建 ${r.created.length} 台` : ''}` : '「娱乐价格」里有几种没设成台位'}
+          action={close}
+        >
+          {r.types.length > 0 && <p>设成台位、计费跟着价目表：{r.types.join('、')}</p>}
+          {r.created.length > 0 && <p className="num">新建的台位：{r.created.join('、')}（房态「休闲娱乐 → 台位」里开台；楼层、显示名在空间台账「房态房型 → 台位」里改）</p>}
+          {r.blocked.length > 0 && (
+            <ul className="mt-1 space-y-0.5">
+              {r.blocked.map((b) => (
+                <li key={b.name}>
+                  {b.name}：{b.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Notice>
+      )}
+    </div>
+  );
+}
+
 function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary; previous: PriceCatalogSetSummary | null; onDone: (which: Which) => void }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState<'activate' | 'rollback' | 'discard' | null>(null);
@@ -473,15 +512,18 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
   const setPending = useErpRecorded(PENDING_TYPES);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 切换生效以后按「娱乐价格」自动设的台位（店主 2026-12-11）：写在按钮下面，关掉或下一次操作才消失
+  const [leisure, setLeisure] = useState<LeisureSyncResult | null>(null);
   const mismatches = countMismatches(shown.counts);
   const run = async (path: string, body: unknown, which: Which) => {
     setBusy(true);
     setError(null);
+    setLeisure(null);
     try {
       // 每次带新的操作编号：先把编号和原请求记在本机并读回核对，记不下就不发；结果不确定的在页面上方查回、重提或作废
       const key = uuid();
       const summary = path === 'rollback' ? `整体回滚：换下「${shown.title}」，恢复「${previous?.title ?? ''}」` : path === 'activate' ? `切换生效「${shown.title}」` : `放弃草稿「${shown.title}」`;
-      await sendErpOp({
+      const r = await sendErpOp<Partial<PriceActivateResult>>({
         key,
         type: path === 'rollback' ? 'price_rollback' : 'price_set',
         url: `/api/admin/price-catalog/${path}`,
@@ -491,6 +533,13 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       });
       setOpen(null);
       onDone(which);
+      if (r.leisure) {
+        setLeisure(r.leisure);
+        if (r.leisure.created.length || r.leisure.types.length) {
+          // 台位与计费变了：房态、休闲娱乐、空间台账跟着刷新
+          for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
+        }
+      }
     } catch (e) {
       setError(e instanceof UncertainError ? '结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要再点一次' : errorMessage(e));
       setOpen(null);
@@ -528,6 +577,7 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
         )}
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
+      {leisure && <LeisureSyncNotice r={leisure} onClose={() => setLeisure(null)} />}
       {mismatches.length > 0 ? (
         <ReasonDialog
           open={open === 'activate'}
@@ -696,6 +746,8 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
   // 导哪一份：整份六张表，或某个模块单独的一张表（草稿里只换这一张）
   const [target, setTarget] = useState<'all' | PriceSheet>(initial ?? 'all');
   const sheetOf = target === 'all' ? {} : { sheet: target };
+  // 导入方式（店主 2026-12-11）：以新表为准（覆盖）或只追加原来没有的；预览、导入都带着，换了要重新预览
+  const [mode, setMode] = useState<PriceImportMode>('replace');
   const [file, setFile] = useState<LoadedTable | null>(null);
   // 带图片的表格（品牌部的零点总表）：原文件留在本机，表格部分去掉图片本体后上传；图片逐张取出、压缩、上传（docs/PRICE_CATALOG.md 第 11 节）
   const [source, setSource] = useState<{ file: File; entries: ZipEntry[]; droppedBytes: number } | null>(null);
@@ -741,7 +793,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     setBusy('preview');
     setError(null);
     try {
-      const body = { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf };
+      const body = { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, mode };
       let p = await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', body);
       const refs = p.imageRefs ?? [];
       if (refs.length) {
@@ -751,8 +803,8 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
         const map = await uploadSheetImages(source.file, source.entries, refs, images, dishOf, (n, total) => setProgress({ n, total }));
         setImages(map);
         p = await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', { ...body, images: map });
-        // 品牌部的表（有图、有英文）默认按「覆盖」导：切换生效时餐厅里没对上的菜下架；可以取消勾选
-        if (target === 'dish' || target === 'all') setReplaceDishes(true);
+        // 品牌部的表（有图、有英文）默认按「覆盖」导：切换生效时餐厅里没对上的菜下架；可以取消勾选（只追加时不勾）
+        if ((target === 'dish' || target === 'all') && mode === 'replace') setReplaceDishes(true);
       }
       setPreview(p);
     } catch (e) {
@@ -771,19 +823,22 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     try {
       const key = uuid();
       const withImages = preview.imageRefs?.length ? { images } : {};
-      const replace = replaceDishes && (target === 'dish' || target === 'all') ? { replaceDishes: true } : {};
+      const replace = replaceDishes && mode === 'replace' && (target === 'dish' || target === 'all') ? { replaceDishes: true } : {};
+      const append = mode === 'append' ? preview.append : undefined;
       const set = await sendErpOp<PriceCatalogSet>({
         key,
         type: 'price_import',
         url: '/api/admin/price-catalog/import',
-        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, ...withImages, ...replace, previewDigest: preview.digest, opKey: key },
-        summary: `价目表导入${target === 'all' ? '' : `（${PRICE_SHEET_NAMES[target]}）`} · ${file.fileName} · ${preview.total.actual} 项${replace.replaceDishes ? ' · 覆盖餐厅原有的菜' : ''}`,
+        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, ...withImages, ...replace, mode, previewDigest: preview.digest, opKey: key },
+        summary: `价目表${append ? '追加' : '导入'}${target === 'all' ? '' : `（${PRICE_SHEET_NAMES[target]}）`} · ${file.fileName} · ${append ? `新加 ${append.added} 项` : `${preview.total.actual} 项`}${replace.replaceDishes ? ' · 覆盖餐厅原有的菜' : ''}`,
         staffName: session.staff.displayName,
       });
       setDone(
-        (target === 'all'
-          ? `已存成草稿「${set.title}」：${set.total.actual} 项。核对下面的条数与价格，确认后再切换生效。`
-          : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`) +
+        (append
+          ? `已追加到草稿「${set.title}」：新加 ${append.added} 项${append.existing.length ? `，原来有的 ${append.existing.length} 项没动` : ''}。核对后再切换生效。`
+          : target === 'all'
+            ? `已存成草稿「${set.title}」：${set.total.actual} 项。核对下面的条数与价格，确认后再切换生效。`
+            : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`) +
           (replace.replaceDishes ? '切换生效时，餐厅里没对上这份零点菜品的菜会下架（不删）。生效后到「电子菜单 → 菜品图文」点「按价目表覆盖」，电子菜单的菜名、英文、图片就一道道照这份表换。' : ''),
       );
       setPreview(null);
@@ -846,6 +901,30 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
           ))}
         </Select>
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="price-catalog-mode">
+        <span className="text-[13px] text-ink-3">方式</span>
+        <Segmented
+          size="sm"
+          ariaLabel="导入方式"
+          value={mode}
+          onChange={(v) => {
+            setMode(v);
+            setPreview(null);
+            setDone(null);
+            setError(null);
+            if (v === 'append') setReplaceDishes(false);
+          }}
+          options={[
+            { value: 'replace', label: '以新表为准（覆盖）' },
+            { value: 'append', label: '只追加新的' },
+          ]}
+        />
+      </div>
+      <p className="mt-1 text-[12.5px] text-ink-3" data-testid="price-catalog-mode-hint">
+        {mode === 'replace'
+          ? `${target === 'all' ? '整份' : '这张表'}换成新表：价格按新表改，新表里没有的项目切换生效以后就不在了。`
+          : `原来的项目都留着、价格不动，只加新表里原来没有的（同一张表、同一个分类里同名的算原来就有）。要改价选「以新表为准」。`}
+      </p>
       <p className="mt-2 text-[12.5px] text-ink-3">
         {target === 'all'
           ? '选《汤崎宝安全品类价目表》（六张工作表在一个 Excel 里）→ 预览逐行核对 → 没有问题再导入。导入先存成草稿（替换原来的草稿），不影响正在用的价格；核对条数后再切换生效。'
@@ -862,12 +941,12 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
         </Button>
         <Button
           variant="primary"
-          disabled={!preview || errors.length > 0 || busy !== null || pending.length > 0}
+          disabled={!preview || errors.length > 0 || busy !== null || pending.length > 0 || preview.append?.added === 0}
           loading={busy === 'import'}
           onClick={() => void runImport()}
           data-testid="price-catalog-apply"
         >
-          {preview && errors.length === 0 ? `导入成草稿（${preview.total.actual} 项）` : '导入成草稿'}
+          {preview && errors.length === 0 ? (preview.append ? `追加到草稿（${preview.append.added} 项）` : `导入成草稿（${preview.total.actual} 项）`) : '导入成草稿'}
         </Button>
       </div>
       {source && (
@@ -880,7 +959,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
           正在上传图片 {progress.n} / {progress.total}…
         </p>
       )}
-      {preview && (target === 'dish' || target === 'all') && preview.entries.some((e) => e.sheet === 'dish') && (
+      {preview && mode === 'replace' && (target === 'dish' || target === 'all') && preview.entries.some((e) => e.sheet === 'dish') && (
         <label className="mt-3 flex items-start gap-2 rounded-md border border-line px-3 py-2 text-[13px]" data-testid="price-catalog-replace">
           <input type="checkbox" className="mt-0.5 size-4" checked={replaceDishes} disabled={busy !== null} onChange={(e) => setReplaceDishes(e.target.checked)} />
           <span>
@@ -900,6 +979,19 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
             <Notice tone="error" title={`有 ${errors.length} 处问题，${target === 'all' ? '整份' : '这张表'}不能导入；改好表格再预览`} />
           ) : (
             <Notice tone="success" title={`没有问题：${preview.total.actual} 项（表格应有 ${preview.total.expected} 项）${warnings.length ? `，另有 ${warnings.length} 条提醒` : ''}`} />
+          )}
+          {preview.append && (
+            <Notice
+              tone={preview.append.added ? 'info' : 'warning'}
+              title={
+                preview.append.added
+                  ? `只追加：对着「${preview.append.base ?? '空的价目表'}」新加 ${preview.append.added} 项${preview.append.existing.length ? `，原来有的 ${preview.append.existing.length} 项不动` : ''}`
+                  : '新表里的项目原来都有，没有要追加的（要按新表改价，选「以新表为准」）'
+              }
+              data-testid="price-catalog-append"
+            >
+              {preview.append.existing.length > 0 && <p className="text-[12.5px]">原来就有、不动的：{preview.append.existing.join('、')}</p>}
+            </Notice>
           )}
           <CountTable counts={preview.counts} total={preview.total} />
           {preview.entries.some((e) => e.sheet === 'dish' && (e.imageRef !== undefined || e.nameEn)) && <PriceDishPreview entries={preview.entries} />}

@@ -469,7 +469,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
   const [feeItem] = rules.wormhole.feeItemId
     ? await db<{ id: number; name: string; price: number }[]>`SELECT id, name, price FROM service_items WHERE id = ${rules.wormhole.feeItemId} AND active`
     : [];
-  // 过夜的留宿确认单照片（FT-03）：挂在登记单上的附件
+  // 过夜的留夜确认单照片（FT-03）：挂在登记单上的附件
   const regIds = [...facts.values()].flatMap((f) => f.guests.flatMap((g) => (g.registration ? [Number(g.registration.id)] : [])));
   const photos = await overnightPhotos(db, regIds);
   // 排队的钟（8.3.57 FL3，房2）
@@ -1103,7 +1103,7 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     return board(req);
   });
   registerHallZoneRoutes(app, deps);
-  // 过夜的留宿确认单照片（FT-03）：先传附件（/api/oa/attachments），再挂到这间房的登记单上；可以开房以后补传
+  // 过夜的留夜确认单照片（FT-03，店主 2026-12-11 开单时就能拍）：先传附件（/api/oa/attachments），再挂到这间房的登记单上；可以开房以后补传
   app.post('/api/room-center/rooms/:id/overnight-photo', { preHandler: [guardAny('technician.dispatch', 'frontdesk.operate', 'room.housekeep'), notStatusOnly] }, async (req) => {
     await attachOvernightPhoto(deps, await space(req), req.body, ctxOf(req));
     return board(req);

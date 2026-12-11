@@ -3,7 +3,7 @@
 //   房型：类别、板块、大类、排序、开头字母、点单、管的业态；修改、批量建房间、房间显示名、点单开关、停用 / 启用。
 //   台位：哪些业态算台位（PS5、台球、乒乓球……不归房型，休闲娱乐页「台位」里开台）。台位的一种业态：批量建台位、不再算台位。
 //   房间（台位）：房号、空间编码、床位号、业态、楼层区域、容量、别名；改房号（大厅床位改床位号）、归哪个房型、修改详情、停用。
-// 「删」一律是停用：房型、房间停用以后历史单据照旧，能再启用（房型在「停用的房型」里，房间在「空间」页签里勾「显示停用的」）。
+// 「删」一律是停用：房型、房间停用以后历史单据照旧，能再启用（房型在「停用的房型」里，房间在上面台账一栏的「停用的空间」里）。
 
 import { useState, type ReactNode } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
@@ -29,6 +29,8 @@ export type TreeDialog =
   | { kind: 'names'; name: string; spaceIds: number[] }
   | { kind: 'switch'; categoryId: number }
   | { kind: 'space'; spaceId: number }
+  /** 新建空间（店主 2026-12-11 从删掉的「空间」页签挪到房态房型的标题栏） */
+  | { kind: 'space-new' }
   | { kind: 'recode'; space: TreeSpace };
 
 /** 写完以后：房型接口的结果（树跟着变）；spaces 是空间的版本号也变了（台账要重取），tables 是台位的业态变了 */
@@ -615,7 +617,7 @@ function SpacePanel({ d, node, ledger, open, onSaved, onLedger }: PanelProps & {
       'stop',
       async () => onLedger(await api.put<SpaceLedger>(`/api/admin/spaces/${s.spaceId}`, { ...spaceBody(sp!), active: false, version: sp!.version })),
       `${s.code} 已停用`,
-      '要再用：到「空间」页签勾「显示停用的」，打开它改回在用',
+      '要再用：在上面「停用的空间」里点它，改回在用',
     );
     if (ok) setStopping(false);
   };
@@ -684,7 +686,7 @@ function SpacePanel({ d, node, ledger, open, onSaved, onLedger }: PanelProps & {
       )}
       {stopping && (
         <ConfirmDialog title={`停用 ${s.code}？`} confirm="停用" busy={busy === 'stop'} onClose={() => setStopping(false)} onConfirm={() => void stop()} testId="room-tree-space-stop">
-          房态页、登记、排钟里不再出这一间；历史单据照旧。有客人在用的停不了（服务端核对）。要再用，到「空间」页签勾「显示停用的」改回在用。
+          房态页、登记、排钟里不再出这一间；历史单据照旧。有客人在用的停不了（服务端核对）。要再用，在上面「停用的空间」里点它改回在用。
         </ConfirmDialog>
       )}
     </Panel>

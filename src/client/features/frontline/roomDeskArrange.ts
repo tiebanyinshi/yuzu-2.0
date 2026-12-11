@@ -6,6 +6,7 @@
  * 需求 5 自动排房（推荐的房号先填进输入框，回车确认）、需求 7 Esc 回到上一步（填过的都留着）。
  * 8.3.23 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
  * 选填的备注（F7）、开始时间（F6）。
+ * 店主 2026-12-11：选了过夜可以拍「留夜确认单」（选填，NightSlip.tsx）：拍了先传成附件，派钟（开房候排）成功以后挂到这位客人的登记单上。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { PriceTier } from '@shared/catalog';
@@ -13,6 +14,7 @@ import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import {
   asksOvernight,
+  NIGHT_SLIP,
   ROOM_START_LABELS,
   ROOM_STATUS_LABELS,
   type RoomCard as Room,
@@ -22,6 +24,7 @@ import {
   type RoomStartMode,
 } from '@shared/room-center';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
+import type { ImageRef } from '@shared/requests';
 import type { ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
@@ -29,6 +32,7 @@ import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
 import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
+import { bindNightSlips } from './NightSlip';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
 import { bookingClash, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, seatsLeft, stepNow, type OrderStep } from './roomDeskCrm';
@@ -67,6 +71,8 @@ export type Order = {
   seller: RoomSellerLookup | null;
   tier: PriceTier | null;
   overnight: boolean;
+  /** 留夜确认单（店主 2026-12-11，选填）：过夜时拍的，已传成附件、还没挂；开单成功以后挂上 */
+  photos: ImageRef[];
   /** 开始时间（8.3.23，照柚子旧版登记框；登记默认稍后上钟，照新版，店主 2026-12-03）：ago 是「已经开始了」的几分钟前 */
   start: RoomStartMode;
   ago: number;
@@ -94,6 +100,7 @@ export const newOrder = (guest: RoomGuestLookup, roomKey: string | null = null, 
   seller: null,
   tier: null,
   overnight: false,
+  photos: [],
   start: 'later',
   ago: 10,
   note: '',
@@ -149,6 +156,22 @@ export function useArrange(c: ArrangeCtx) {
   const sellerNow = order?.seller ?? c.seller.data ?? null;
   const askNight = !!room && asksOvernight(room.kind, room.businessType);
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, staffName: c.staffName, pick: foundPosted });
+  /** 留夜确认单还在上传（店主 2026-12-11）：传完才派钟，免得照片没跟上这一单 */
+  const [slipBusy, setSlipBusy] = useState(false);
+  /** 这一单带着的留夜确认单（选了过夜、房间记过夜的才算） */
+  const slipsOf = (o: Order, r: Room | null) => (o.overnight && !!r && asksOvernight(r.kind, r.businessType) ? o.photos : []);
+  /**
+   * 开单成功以后把这一单拍的留夜确认单挂到这位客人的登记单上（选填：挂不上的不影响这一单，详情里补传）。
+   * board 是开单回的看板；「结果待确认」查回生效的没有看板，挂之前取一份
+   */
+  const bindSlips = async (o: Order, board: RoomCenterBoard | null) => {
+    const r = rooms.find((x) => x.key === o.roomKey) ?? null;
+    const photos = slipsOf(o, r);
+    if (!photos.length || !r || r.spaceId === null) return;
+    const out = await bindNightSlips(r.spaceId, o.guest.visitId, photos, board);
+    if (out.board) c.refresh(out.board);
+    if (out.error) c.bad(`手牌 ${o.guest.tagCode} 的${NIGHT_SLIP}没挂上：${out.error}`, `这一单已经开好了；选中${roomName(r)}，在这位客人下面点「拍照补传」`);
+  };
 
   /**
    * 排队等房的提交（1206-05；Codex #291 第 1 轮）：照前台写操作的「结果待确认」——提交前本机保存原编号与原请求（保存不了就不发），
@@ -464,10 +487,13 @@ export function useArrange(c: ArrangeCtx) {
     }));
     if (!done) return;
     c.refresh(done === true ? null : done);
+    const slips = slipsOf(order, room).length;
+    void bindSlips(order, done === true ? null : done);
     setOrder(null);
     c.cleared();
     c.dispatched?.(room, order);
-    if (waiting) c.say(`${where}开房候排：手牌 ${order.guest.tagCode} · ${item.name}`, '还没挂账、没派钟；钟房补排技师（选中这间回车或按 F9）以后卡片上写技师', room.key);
+    const slipText = slips ? `；${NIGHT_SLIP} ${slips} 张随后挂上` : '';
+    if (waiting) c.say(`${where}开房候排：手牌 ${order.guest.tagCode} · ${item.name}`, `还没挂账、没派钟；钟房补排技师（选中这间回车或按 F9）以后卡片上写技师${slipText}`, room.key);
     else
       c.say(
         `已派钟：${techLabel(tech!)}请到 ${where}`,
@@ -481,7 +507,7 @@ export function useArrange(c: ArrangeCtx) {
               : start === 'at'
                 ? `按 ${order.ago} 分钟前开始计时`
                 : '已经开始计时'
-        }`,
+        }${slipText}`,
         room.key,
       );
   };
@@ -503,6 +529,7 @@ export function useArrange(c: ArrangeCtx) {
     if (!room) return pickRoom(order);
     // 轮钟没人空的已经算作候排（waiting）；这里只剩技师排位还没取回来
     if (!tech && !waiting) return no('技师排位还没取到', '稍等一下再按回车');
+    if (slipBusy && askNight && order.overnight) return no(`${NIGHT_SLIP}还在上传`, '传完再按回车（不拍也能开单：选填）');
     return dispatch();
   };
   /**
@@ -625,6 +652,12 @@ export function useArrange(c: ArrangeCtx) {
     setOrder,
     item,
     op,
+    /**
+     * 「过夜」一行下面的留夜确认单（店主 2026-12-11）：这间房记过夜、选了过夜才有；photos 改的是这一单拍的那几张，
+     * busy 告诉这一单还有没有在上传的。bindSlips 给「结果待确认」查回生效以后用
+     */
+    slip: order && askNight && order.overnight ? { photos: order.photos, set: (photos: ImageRef[]) => setOrder((o) => (o ? { ...o, photos } : o)), busy: setSlipBusy } : null,
+    bindSlips,
     waitOp,
     sellerNow,
     rows,

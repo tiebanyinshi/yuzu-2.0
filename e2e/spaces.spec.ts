@@ -124,31 +124,30 @@ test.describe('空间台账（v0.7.14）', () => {
         [room, 'confirmed'],
       ]);
 
-      // 只看没核对的 → 核对踩背那间
-      await page.getByTestId('subnav-spaces').click();
-      await page.getByTestId('spaces-show-unverified').click();
-      await expect(page.getByTestId(`space-${back}`)).toBeVisible();
-      await expect(page.getByTestId(`space-${foot}`)).toContainText('推断');
-      await expect(page.getByTestId(`space-${spa}`)).toHaveCount(0);
-      await page.getByTestId(`space-open-${back}`).click();
+      // 没核对的列在「房态房型」上面的台账一栏（店主 2026-12-11 删了「空间」页签）→ 点踩背那间核对
+      await page.getByTestId('subnav-room-categories').click();
+      const unverified = page.getByTestId('spaces-unverified');
+      await expect(unverified.getByTestId(`spaces-unverified-${back}`)).toBeVisible();
+      await expect(unverified.getByTestId(`spaces-unverified-${foot}`)).toBeVisible();
+      await expect(unverified.getByTestId(`spaces-unverified-${spa}`)).toHaveCount(0);
+      await unverified.getByTestId(`spaces-unverified-${back}`).click();
       const dialog = page.getByRole('dialog');
+      await expect(dialog.getByTestId('space-verify')).toContainText('推断');
       await dialog.getByTestId('space-verify-note').fill('E2E 店长现场按门牌核对');
       await dialog.getByTestId('space-verify-save').click();
       await expect(page.getByText(`${back} 改为已核对`)).toBeVisible();
       await expect(dialog.getByTestId('space-verify')).toContainText('E2E 店长现场按门牌核对');
       await dialog.getByText('关闭', { exact: true }).click();
-      await expect(page.getByTestId(`space-${back}`)).toHaveCount(0);
+      await expect(page.getByTestId(`spaces-unverified-${back}`)).toHaveCount(0);
 
-      // 客房空间加品牌名（品牌图上可能几间同名）
-      await page.getByRole('button', { name: '清除筛选' }).click();
-      await page.getByTestId('spaces-search').fill(room);
-      await page.getByTestId(`space-open-${room}`).click();
+      // 客房空间加品牌名（品牌图上可能几间同名）：没品牌名的客房也列在台账一栏
+      await page.getByTestId('spaces-nobrand').getByTestId(`spaces-nobrand-${room}`).click();
       await dialog.getByTestId('space-alias-input').fill('E2E 客房 C5');
       await dialog.getByTestId('space-alias-add').click();
       await expect(page.getByText('已加品牌名「E2E 客房 C5」')).toBeVisible();
       await expect(dialog.getByTestId('space-aliases')).toContainText('E2E 客房 C5');
       await dialog.getByText('关闭', { exact: true }).click();
-      await expect(page.getByTestId(`space-${room}`)).toContainText('别名：E2E 客房 C5');
+      await expect(page.getByTestId(`spaces-nobrand-${room}`)).toHaveCount(0);
 
       // 「客房」里新建房间：选空间，房号就是编码
       let admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
@@ -168,9 +167,10 @@ test.describe('空间台账（v0.7.14）', () => {
       await expect(page.getByTestId(`rooms-room-${room}`)).toContainText(`空间 ${room}`);
       await expect(page.getByTestId(`rooms-room-${room}`)).toContainText('E2E 客房');
 
-      // 导出：带别名与核对状态
+      // 导出：带别名与核对状态（按钮在「房态房型」的标题栏，空间台账默认就是这个页签）
       await page.goto('/admin/spaces');
-      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '导出空间清单' }).click()]);
+      await expect(page.getByTestId('subnav-room-categories')).toHaveAttribute('aria-current', 'page');
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('spaces-export').click()]);
       const path = await download.path();
       const text = (await import('node:fs')).readFileSync(path!, 'utf8');
       expect(text).toContain(`L3,${zoneRoom},${room},客房,2,,E2E 客房,,E2E 客房 ${room},E2E 客房 C5,是,已核对,,是`);

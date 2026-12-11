@@ -61,6 +61,7 @@ import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
 import { newOrder, useArrange, type Order } from './roomDeskArrange';
+import { attachNightSlip, NightSlipDraft } from './NightSlip';
 import { seatsLeft } from './roomDeskCrm';
 import { WaitPendings, WaitsBar } from './RoomDeskWaits';
 import type { RoomWaitView } from '@shared/room-waits';
@@ -200,6 +201,12 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     const to = g.overnight ? '不过夜' : '过夜';
     const ok = await moves.run('overnight', { visitId: g.visitId, overnight: !g.overnight }, `过夜（${r.code}）手牌 ${g.tagCode}：改为${to}`);
     if (ok) say(`手牌 ${g.tagCode} 改为${to}`, g.overnight ? '钟都做完以后照后台设的分钟数自动转待清' : '过夜的客人钟做完不自动转待清，第二天前台退房', r.key);
+  };
+  /** 店主 2026-12-11：详情里给过夜的客人补传留夜确认单（钟房、前台、客房保洁都能传；康美部只看房态的不给，服务端同样核对） */
+  const canSlip = !board?.statusOnly && (dispatcher || can('frontdesk.operate') || can('room.housekeep'));
+  const addSlip = async (r: Room, g: RoomGuestView, photo: { id: number }) => {
+    if (r.spaceId === null || g.registrationId === null) return;
+    refresh(await attachNightSlip(r.spaceId, g.registrationId, photo.id));
   };
 
   const arrange = useArrange({
@@ -1143,6 +1150,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               rows={arrange.rows}
               visitId={order.guest.visitId}
               guest={<GuestProfileBox guest={order.guest} showMoney={showMoney} />}
+              nightSlip={arrange.slip && <NightSlipDraft photos={arrange.slip.photos} onChange={arrange.slip.set} onBusyChange={arrange.slip.busy} testId="room-order-slip" />}
               note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。"
             >
               <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1178,6 +1186,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 op={op}
                 onResolved={() => {
                   refresh();
+                  // 查回已经生效（或按原内容重提成了）：开单时拍的留夜确认单照样挂上
+                  void arrange.bindSlips(order, null);
                   setOrder(null);
                   say('这一单核对过了', undefined, order.roomKey);
                 }}
@@ -1215,6 +1225,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 canBook={can('booking.manage')}
                 onOvernight={canNight ? (g) => void toggleNight(sel, g) : undefined}
                 overnightBusy={moves.busy || moves.locked}
+                onNightSlip={canSlip ? (g, photo) => addSlip(sel, g, photo) : undefined}
                 orderActs={
                   dispatcher && !board?.statusOnly
                     ? { move: (x) => void ops.move(sel, x.g), swap: (x) => void ops.swapTech(sel, x), change: (x) => void ops.changeItem(sel, x), swapLeft: (x) => ops.swapLeft(x.s) }

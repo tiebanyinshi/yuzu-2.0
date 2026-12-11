@@ -16,7 +16,7 @@ import type { FastifyInstance } from 'fastify';
 import { PRICE_TIERS } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
-import { isRoomStatusOnly, MAX_ROOM_NOTE, MAX_SELLER_NO, type RoomGuestView } from '@shared/room-center';
+import { isRoomStatusOnly, MAX_ROOM_NOTE, MAX_SELLER_NO, NIGHT_SLIP, NIGHT_SLIP_HOURS, NIGHT_SLIP_MAX, type RoomOvernightPhoto } from '@shared/room-center';
 import { supplementSlipNo } from '@shared/backfill';
 import { HHMM } from '@shared/business-date';
 import { MAX_CLEAN_WINDOWS, MAX_ROOM_FEE_MIN_MINUTES, MAX_RULE_MINUTES, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY, ROOM_FEE_STEP_OPTIONS, type RoomCenterRules } from '@shared/room-center-rules';
@@ -358,12 +358,9 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
   });
 }
 
-// ───────────────────────── FT-03 过夜的留宿确认单照片 ─────────────────────────
+// ───────────────────────── FT-03 过夜的留夜确认单照片（原叫留宿确认单，店主 2026-12-11 照门店的叫法改） ─────────────────────────
 
 const OVERNIGHT_PHOTO_REF = 'room_overnight';
-const MAX_OVERNIGHT_PHOTOS = 6;
-/** 开房以后多久以内能补传（小时） */
-const OVERNIGHT_PHOTO_HOURS = 72;
 
 export const OvernightPhotoInput = z.object({
   registrationId: z.number('请指定是哪位客人的登记').int().positive(),
@@ -376,9 +373,9 @@ registerAttachmentRef(
   async (_db, actor) => !isRoomStatusOnly(actor) && (['technician.dispatch', 'frontdesk.read', 'room.operate', 'room.housekeep'] as const).some((p) => can(actor, p)),
 );
 
-/** 这几张登记单上的留宿确认单照片 */
-export async function overnightPhotos(db: Db, registrationIds: number[]): Promise<Map<number, RoomGuestView['overnightPhotos']>> {
-  const out = new Map<number, RoomGuestView['overnightPhotos']>();
+/** 这几张登记单上的留夜确认单照片 */
+export async function overnightPhotos(db: Db, registrationIds: number[]): Promise<Map<number, RoomOvernightPhoto[]>> {
+  const out = new Map<number, RoomOvernightPhoto[]>();
   if (!registrationIds.length) return out;
   const rows = await db<{ id: number; refId: number; hasThumb: boolean }[]>`
     SELECT id, ref_id, thumb IS NOT NULL AS has_thumb FROM oa_attachments WHERE ref_type = ${OVERNIGHT_PHOTO_REF} AND ref_id IN ${db(registrationIds)} ORDER BY id`;
@@ -392,7 +389,7 @@ export async function overnightPhotos(db: Db, registrationIds: number[]): Promis
 }
 
 /**
- * 给过夜客人的登记挂一张留宿确认单照片（选填，不挡开房；开房以后 72 小时内可以补传，退了房也能补）。
+ * 给过夜客人的登记挂一张留夜确认单照片（选填，不挡开房；开单时拍的在开单成功以后挂，开房以后 72 小时内可以补传，退了房也能补）。
  * 照片先经通用附件传上来（只能挂自己传的、还没挂过的图片）；同一张再挂一次（结果没收到重提）照样成功。锁：登记单 → 附件
  */
 export async function attachOvernightPhoto(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
@@ -403,14 +400,14 @@ export async function attachOvernightPhoto(deps: Deps, spaceId: number, raw: unk
       FROM room_registrations r JOIN visits v ON v.id = r.visit_id JOIN hand_tags h ON h.id = v.tag_id
       WHERE r.id = ${input.registrationId} AND r.store_id = ${currentStoreId()} FOR UPDATE OF r`;
     if (!reg || Number(reg.spaceId) !== spaceId) throw notFound('这间房里没有这张登记，请刷新');
-    if (!reg.overnight) throw unprocessable('NOT_OVERNIGHT', `手牌 ${reg.tagCode} 登记时没选过夜，不用传留宿确认单`);
-    if (Date.now() - new Date(reg.openedAt).getTime() > OVERNIGHT_PHOTO_HOURS * 3_600_000) throw unprocessable('PHOTO_TOO_LATE', `开房已经超过 ${OVERNIGHT_PHOTO_HOURS} 小时，不能再补传`);
+    if (!reg.overnight) throw unprocessable('NOT_OVERNIGHT', `手牌 ${reg.tagCode} 登记时没选过夜，不用传${NIGHT_SLIP}`);
+    if (Date.now() - new Date(reg.openedAt).getTime() > NIGHT_SLIP_HOURS * 3_600_000) throw unprocessable('PHOTO_TOO_LATE', `开房已经超过 ${NIGHT_SLIP_HOURS} 小时，不能再补传${NIGHT_SLIP}`);
     const [att] = await tx<{ mime: string; refType: string | null; refId: number | null; uploadedBy: number }[]>`
       SELECT mime, ref_type, ref_id, uploaded_by FROM oa_attachments WHERE id = ${input.attachmentId}`;
     if (att && att.refType === OVERNIGHT_PHOTO_REF && Number(att.refId) === reg.id && Number(att.uploadedBy) === ctx.actor.id) return;
-    if (!att || !att.mime.startsWith('image/')) throw unprocessable('ATTACHMENT_INVALID', '留宿确认单要传照片');
+    if (!att || !att.mime.startsWith('image/')) throw unprocessable('ATTACHMENT_INVALID', `${NIGHT_SLIP}要传照片`);
     const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_attachments WHERE ref_type = ${OVERNIGHT_PHOTO_REF} AND ref_id = ${reg.id}`;
-    if (n!.n >= MAX_OVERNIGHT_PHOTOS) throw unprocessable('PHOTO_LIMIT', `一位客人最多传 ${MAX_OVERNIGHT_PHOTOS} 张`);
+    if (n!.n >= NIGHT_SLIP_MAX) throw unprocessable('PHOTO_LIMIT', `${NIGHT_SLIP}一位客人最多传 ${NIGHT_SLIP_MAX} 张`);
     await bindAttachments(tx, [input.attachmentId], ctx.actor, { type: OVERNIGHT_PHOTO_REF, id: Number(reg.id) });
     await writeAudit(tx, {
       staffId: ctx.actor.id,
