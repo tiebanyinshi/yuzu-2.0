@@ -20,6 +20,7 @@ export const GROUPS = [
   ['canteen_', '员工食堂（canteen_）'],
   ['concierge_', '客户关系（concierge_）'],
   ['price_catalog_', '价目表（price_catalog_）'],
+  ['product_', '商品库（product_）'],
   ['training_', '员工培训（training_）'],
   ['mall_', '采购商城（mall_）'],
   ['legacy_', '旧系统导入（legacy_）'],
