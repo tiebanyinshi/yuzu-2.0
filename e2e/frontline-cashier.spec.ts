@@ -349,6 +349,15 @@ test.describe('前端线 · 收银台（新版）', () => {
     await page.keyboard.press('Shift+Space');
     await expect(count).toHaveAttribute('data-stay', '0');
     await expect(page.getByText('「买单不离场」暂未开放')).toHaveCount(0);
+    // 命令栏敲「/买单不离场」（QY5，店主 2026-12-11）：与 ⇧空格 一样只标记、再敲一次改回，不当场弹收款
+    for (const stay of ['1', '0']) {
+      await page.keyboard.press('/');
+      await page.keyboard.type('mdblc', { delay: HAND_DELAY });
+      await expect(page.getByTestId('cmd-matches')).toContainText('买单不离场');
+      await page.keyboard.press('Enter');
+      await expect(count).toHaveAttribute('data-stay', stay);
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+    }
 
     // 左栏「放下这组」：清空，回到敲牌号开始
     await page.getByTestId('team-drop').click();
@@ -791,6 +800,77 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('line-op-blocked')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(strip).toHaveCount(0);
+  });
+
+  test('收银台退餐饮的菜（QY3，店主 2026-12-11）：不再让去点单页，写原因回车按退菜的规矩提交、加料一起退；要授权的弹「退菜」当场授权，Esc 不退（只读，接口用改过的固定）', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const id = tag!.visit!.id;
+    const at = new Date().toISOString();
+    const line = (over: Record<string, unknown>) => ({
+      source: 'dining',
+      itemId: null,
+      tier: null,
+      quantity: 1,
+      status: 'active',
+      postKey: 'e2e',
+      businessDate: at.slice(0, 10),
+      postedById: 1,
+      postedByName: 'E2E',
+      postedAt: at,
+      voidReason: null,
+      voidedByName: null,
+      voidedAt: null,
+      backfill: null,
+      technician: null,
+      kitchen: { status: 'served', note: '', orderNo: 'E2E' },
+      sessionId: null,
+      addonOf: null,
+      ...over,
+    });
+    // 只改这一页取到的这张手牌：多一道别人点的菜（¥88）和挂在它上面的一份加料
+    await page.route(new RegExp(`/api/frontdesk/visits/${id}$`), async (route) => {
+      const res = await route.fetch();
+      const real = (await res.json()) as { lines: unknown[] } & Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: {
+          ...real,
+          lines: [
+            ...real.lines,
+            line({ id: 990_301, name: 'E2E 剁椒鱼头', unitPrice: 8800, amount: 8800 }),
+            line({ id: 990_302, name: 'E2E 加面', unitPrice: 500, amount: 500, addonOf: 990_301 }),
+          ],
+        },
+      });
+    });
+    // 退菜接口不真退：照服务端的说法回「要当场授权」，记下页面提交了什么
+    const sent: Record<string, unknown>[] = [];
+    await page.route('**/api/frontdesk/lines/990301/void', async (route) => {
+      sent.push(route.request().postDataJSON() as Record<string, unknown>);
+      await route.fulfill({ status: 403, json: { error: { code: 'VOID_NEEDS_GRANT', message: '「E2E 剁椒鱼头」¥88.00 超过小额退菜上限 ¥50.00，请值班经理及以上当场授权后再退' } } });
+    });
+    await openDesk(page);
+    await openTag(page, tag!.code);
+    await page.getByTestId('line-990301').click();
+    await page.getByTestId('line-990301').click();
+    const strip = page.getByTestId('line-op');
+    await expect(strip).toBeVisible();
+    await page.keyboard.press('4');
+    await expect(strip).not.toContainText('先到餐饮点单页退');
+    await expect(strip).toContainText('连同加料「E2E 加面」一起退');
+    await page.getByTestId('line-op-reason').fill('客人不要了');
+    await page.getByTestId('line-op-reason').press('Enter');
+    const dialog = page.getByRole('dialog').filter({ hasText: '退菜（超过小额上限）' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('E2E 剁椒鱼头');
+    expect(sent).toEqual([{ reason: '客人不要了', withAddons: true }]);
+    // 不授权就关掉：这一项照旧在、单项操作还开着，没提示退成
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(strip).toBeVisible();
+    await expect(page.getByText('已退「E2E 剁椒鱼头')).toHaveCount(0);
   });
 });
 

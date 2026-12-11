@@ -438,7 +438,7 @@ export function depositBlock(canOperate: boolean, shift: { required: boolean; lo
 
 /**
  * 单项操作这一项此刻能不能做（同旧版账单行上的「作废」「打折」按钮：灰着并写明原因）；能做是 null。
- * 退项：餐饮的菜另走退菜（不在这里拦）；别的要「前台更正」，或是自己在规定分钟内挂的（见 lineFixable）。
+ * 退项：餐饮的菜照退菜的规矩（小额直接退，超过的服务端回 VOID_NEEDS_GRANT 再当场授权，不在这里拦）；别的要「前台更正」，或是自己在规定分钟内挂的（见 lineFixable）。
  * 赠送、打折、改价、恢复原价：要有结账权限。只是事先说明，服务端照样核对
  */
 export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore', o: { dining: boolean; fixable: boolean; canDiscount: boolean; selfMinutes: number }): string | null {
