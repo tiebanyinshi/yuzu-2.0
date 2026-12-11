@@ -208,7 +208,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(noneRow!.none).toBe(2);
     const overview = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
     expect(overview.active).toBeNull();
-    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 190, actual: 33 } });
+    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 193, actual: 33 } });
     // 再导一份：替换原来的草稿（一家门店只有一份草稿）
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {
       fileName: '第二版.xlsx',

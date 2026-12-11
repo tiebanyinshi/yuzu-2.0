@@ -33,9 +33,10 @@ export const PRICE_MOVED_CATEGORY_CODES: readonly string[] = ['store.ticket', 's
  * 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则）。
  * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）。
  * 零点菜品 2026-12-09 起按品牌部《厨房零点总表（中英对照）1208》核对：2 楼零点 26、早餐 26、午餐 26、晚餐 28，共 106（原《价目表 1119》131；合计 215 → 190）
+ * 房间价格 2026-12-11 起按店主的新模版《各房间类型及价格》核对：一行一个房型，12 项（原来一行一类 9 项；合计 190 → 193；docs/CRM_ROOM_FLOW.md 第 29 节）
  */
-export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 9, dish: 106, massage: 67 };
-export const PRICE_EXPECTED_TOTAL = 190;
+export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 12, dish: 106, massage: 67 };
+export const PRICE_EXPECTED_TOTAL = 193;
 
 /** 按摩及助浴的 9 个板块与项数（原始编号 1–76，编号 43 空缺，护理自 74 起） */
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;

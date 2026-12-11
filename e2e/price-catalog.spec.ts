@@ -66,7 +66,7 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await root.getByTestId('price-catalog-preview').click();
     const result = root.getByTestId('price-catalog-preview-result');
     // 1206-03：门票两行跳过并提示（门票只在「门票」页配），不挡导入
-    await expect(result).toContainText('没有问题：6 项（表格应有 190 项）');
+    await expect(result).toContainText('没有问题：6 项（表格应有 193 项）');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「门票」这一行没有导入');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「蚝皇扣鲍鱼」暂无售价');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
