@@ -151,6 +151,8 @@ export interface GroupPackage {
   rules: GroupCoverRules;
   /** 清单套餐为每人套餐价（清单合计，按现在的价目表）；旧套餐是录的每人参考价 */
   perPersonPriceCents: number | null;
+  /** 每人优惠价（分，店主 2026-12-11，迁移 874）；null = 没设，按清单合计。只有清单套餐有 */
+  dealPriceCents: number | null;
   /** 是清单套餐（1206-10）；旧套餐重新编辑保存以后变成清单 */
   listed: boolean;
   note: string;
@@ -204,6 +206,15 @@ export interface GroupBookingSummary {
   ticketTypeName: string | null;
   payMode: GroupPayMode;
   rules: GroupCoverRules;
+  /**
+   * 每人成交价（分，店主 2026-12-11，迁移 874）：建预订时照套餐优惠价抄（没设的抄清单合计），管家能改；
+   * 没选清单套餐的为 null。这一期只写进确认单、团队卡片，结账照旧按账单算
+   */
+  dealPriceCents: number | null;
+  /** 保底人数：实到少于它按它算；null = 不设 */
+  minCount: number | null;
+  /** 附加优惠（包房、PS5 之类），一行一句话；写进确认单，结账由收银员照确认单手动处理 */
+  extras: string[];
   specialRequirements: string;
   source: GroupBookingSource;
   status: GroupBookingStatus;
@@ -232,6 +243,112 @@ export interface GroupPackageOptions {
 
 /** 还能发几张 */
 export const remainingOf = (b: Pick<GroupBookingSummary, 'expectedCount' | 'issuedCount'>) => Math.max(0, b.expectedCount - b.issuedCount);
+
+// ── 每人优惠价、成交价与总价确认单（店主 2026-12-11，docs/GROUP_DEAL_PRICE.md，PENDING_DECISIONS TD1 起） ──
+
+/** 附加优惠最多几行、每行最多几个字 */
+export const MAX_GROUP_EXTRAS = 10;
+export const MAX_GROUP_EXTRA_LEN = 40;
+
+/** 「6.9 折」：成交价 / 门市价，四舍五入到一位小数；没打折（成交价不低于门市价）或门市价为 0 时为 null */
+export function discountRateText(dealCents: number, listCents: number): string | null {
+  if (listCents <= 0 || dealCents >= listCents) return null;
+  const tenths = Math.round((dealCents * 100) / listCents);
+  return `${tenths % 10 === 0 ? tenths / 10 : (tenths / 10).toFixed(1)} 折`;
+}
+
+/** 这张预订的报价（分）：门市价 = 预订记下的清单合计；没有成交价（没选清单套餐）为 null */
+export interface BookingQuote {
+  /** 每人门市价（清单合计） */
+  listCents: number;
+  /** 每人成交价 */
+  dealCents: number;
+  /** 每人省多少（成交价高于门市价时为 0） */
+  saveCents: number;
+  /** 「6.9 折」；没打折为 null */
+  rateText: string | null;
+  expectedCount: number;
+  minCount: number | null;
+  /** 按几人算预计总价：max(预计人数, 保底人数) */
+  billedCount: number;
+  /** 预计总价 = 成交价 × max(预计人数, 保底人数) */
+  estimateCents: number;
+  /** 最低总价 = 成交价 × 保底人数；没设保底为 null */
+  minimumCents: number | null;
+}
+
+export function bookingQuote(b: Pick<GroupBookingSummary, 'dealPriceCents' | 'minCount' | 'expectedCount' | 'rules'>): BookingQuote | null {
+  if (b.dealPriceCents === null || !b.rules.lines) return null;
+  const listCents = quotaTotal(b.rules.lines);
+  const billedCount = Math.max(b.expectedCount, b.minCount ?? 0);
+  return {
+    listCents,
+    dealCents: b.dealPriceCents,
+    saveCents: Math.max(0, listCents - b.dealPriceCents),
+    rateText: discountRateText(b.dealPriceCents, listCents),
+    expectedCount: b.expectedCount,
+    minCount: b.minCount,
+    billedCount,
+    estimateCents: b.dealPriceCents * billedCount,
+    minimumCents: b.minCount === null ? null : b.dealPriceCents * b.minCount,
+  };
+}
+
+/** 一句话写清每人价：「每人 ¥660.00（门市价 ¥946.00，7 折）」；没打折的只写一个价 */
+export function dealPriceText(dealCents: number, listCents: number): string {
+  const rate = discountRateText(dealCents, listCents);
+  return rate ? `每人 ${formatYuan(dealCents)}（门市价 ${formatYuan(listCents)}，${rate}）` : `每人 ${formatYuan(dealCents)}`;
+}
+
+/** 确认单的内容（页面照它画成图片，测试照它核对文字）：抬头、逐行的「项 · 内容」、附加优惠、结算说明、落款 */
+export interface ConfirmationSheet {
+  storeName: string;
+  title: string;
+  rows: { label: string; value: string; strong?: boolean }[];
+  extras: string[];
+  notes: string[];
+  footer: string;
+}
+
+export function confirmationSheet(
+  b: Pick<
+    GroupBookingSummary,
+    'bookingNo' | 'businessDate' | 'teamName' | 'leaderName' | 'leaderPhone' | 'expectedCount' | 'packageName' | 'payMode' | 'rules' | 'dealPriceCents' | 'minCount' | 'extras' | 'specialRequirements'
+  >,
+  o: { storeName: string; operatorName: string; generatedAt: string },
+): ConfirmationSheet {
+  const q = bookingQuote(b);
+  const rows: ConfirmationSheet['rows'] = [
+    { label: '预订号', value: b.bookingNo },
+    { label: '日期', value: b.businessDate },
+    { label: '团队', value: b.teamName },
+    { label: '负责人', value: `${b.leaderName}${b.leaderPhone ? ` · ${b.leaderPhone}` : ''}` },
+    { label: '套餐', value: b.packageName ?? '没选套餐' },
+  ];
+  if (b.rules.lines?.length) rows.push({ label: '每人含', value: quotaText(b.rules.lines) });
+  if (q) {
+    rows.push({ label: '每人门市价', value: formatYuan(q.listCents) });
+    rows.push({ label: '每人成交价', value: `${formatYuan(q.dealCents)}${q.saveCents > 0 ? `（每人省 ${formatYuan(q.saveCents)}${q.rateText ? `，${q.rateText}` : ''}）` : ''}`, strong: true });
+  }
+  rows.push({ label: '人数', value: `预计 ${b.expectedCount} 人${b.minCount !== null && q ? ` · 保底 ${b.minCount} 人` : ''}` });
+  if (q) {
+    rows.push({ label: '预计总价', value: `${formatYuan(q.estimateCents)}（${formatYuan(q.dealCents)} × ${q.billedCount} 人）`, strong: true });
+    if (q.minimumCents !== null) rows.push({ label: '最低总价', value: `${formatYuan(q.minimumCents)}（按保底 ${q.minCount} 人）` });
+  }
+  rows.push({ label: '买单方式', value: GROUP_PAY_MODE_LABELS[b.payMode] });
+  if (b.specialRequirements) rows.push({ label: '特殊要求', value: b.specialRequirements });
+  const notes = q
+    ? [q.minCount !== null ? `按实到人数结算，不少于保底 ${q.minCount} 人。` : '按实到人数结算。', '套餐每人一份，价格已含服务费；没用完的部分不退。', '套餐外的消费按门市价另计。']
+    : ['按实际消费结算。'];
+  return {
+    storeName: o.storeName,
+    title: '团队预订确认单',
+    rows,
+    extras: b.extras,
+    notes,
+    footer: `生成于 ${o.generatedAt} · 经办 ${o.operatorName}`,
+  };
+}
 
 /** 签字时给负责人看的确认内容（服务端按当时的预订生成，页面照着显示） */
 export function signatureTerms(b: Pick<GroupBookingSummary, 'bookingNo' | 'teamName' | 'leaderName' | 'expectedCount' | 'payMode' | 'packageName' | 'specialRequirements'>): string {
@@ -370,8 +487,12 @@ export interface VisitTeamCard {
   packageName: string | null;
   /** 套餐的说明（套餐里写的） */
   packageNote: string;
-  /** 套餐每人参考价（分；只给报价参考，结账照单算）；清单套餐是这张预订记下的清单合计 */
+  /** 套餐每人参考价（分；只给报价参考，结账照单算）；清单套餐是这张预订记下的清单合计（门市价） */
   perPersonPriceCents: number | null;
+  /** 这张预订的每人成交价（分，店主 2026-12-11）；没选清单套餐、升级前的服务端为 null */
+  dealPriceCents?: number | null;
+  /** 保底人数（店主 2026-12-11）；没设、升级前的服务端为 null */
+  minCount?: number | null;
   ticketTypeName: string | null;
   payMode: GroupPayMode;
   /** 这张预订记下的套餐清单（1206-10）；1206-10 以前的预订为 null，照下面四项 */

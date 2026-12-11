@@ -9,12 +9,17 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCw } from 'lucide-react';
 import {
+  bookingQuote,
+  dealPriceText,
   EMPTY_COVER_RULES,
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
+  MAX_GROUP_EXTRA_LEN,
+  MAX_GROUP_EXTRAS,
   MAX_GROUP_SIZE,
   quotaText,
   quotaTotal,
+  type GroupQuotaLine,
   signatureTerms,
   type GroupBookingDetail,
   type GroupBookingSummary,
@@ -22,13 +27,14 @@ import {
   type GroupPayMode,
   type GroupSignature,
 } from '@shared/group-reception';
-import { formatYuan } from '@shared/money';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import type { LocalOp } from '../../lib/localOps';
 import { formatTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { Button, Field, Input, MoneyInput, Notice, Segmented, Select, Textarea } from '../../components/ui';
 import { groupOpLabel, useGroupOp, useGroupOps } from './groupOps';
 
 export const groupKeys = {
@@ -250,6 +256,12 @@ export interface BookingDraft {
   packageId: number | null;
   payMode: GroupPayMode;
   specialRequirements: string;
+  /** 每人成交价（元，输入框里的字）；空 = 照套餐优惠价（店主 2026-12-11，TD2） */
+  dealPrice: string;
+  /** 保底人数；空 = 不设（TD3） */
+  minCount: string;
+  /** 附加优惠，一行一条（TD10） */
+  extras: string;
 }
 
 const draftOf = (b: GroupBookingSummary | null, date: string): BookingDraft => ({
@@ -261,7 +273,46 @@ const draftOf = (b: GroupBookingSummary | null, date: string): BookingDraft => (
   packageId: b?.packageId ?? null,
   payMode: b?.payMode ?? 'all_master',
   specialRequirements: b?.specialRequirements ?? '',
+  dealPrice: b?.dealPriceCents != null ? centsToInput(b.dealPriceCents) : '',
+  minCount: b?.minCount != null ? String(b.minCount) : '',
+  extras: b?.extras.join('\n') ?? '',
 });
+
+/** 套餐的每人默认价：有优惠价照优惠价，没有照清单合计（门市价） */
+const packageDeal = (p: GroupPackage | null | undefined): number | null => (p?.listed && p.rules.lines ? Math.min(p.dealPriceCents ?? quotaTotal(p.rules.lines), quotaTotal(p.rules.lines)) : null);
+
+const extrasOf = (text: string) =>
+  text
+    .split('\n')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/**
+ * 对话框里的成交价、保底人数（店主 2026-12-11，TD2 / TD3）：核对与预计总价都照服务端的算法。
+ * 成交价空着 = 照套餐优惠价（套餐没设优惠价照门市价），预计总价也按它算
+ */
+function dealTermsOf(d: BookingDraft, quota: GroupQuotaLine[] | null, count: number, chosen: GroupPackage | null) {
+  const none = { dealCents: null, fallbackCents: null, minCount: null, dealError: null, minError: null, quote: null };
+  if (!quota) return none;
+  const list = quotaTotal(quota);
+  const fallbackCents = Math.min(chosen?.listed && chosen.dealPriceCents !== null ? chosen.dealPriceCents : list, list);
+  let dealError: string | null = null;
+  let dealCents: number | null = null;
+  if (d.dealPrice.trim()) {
+    dealCents = parseYuan(d.dealPrice);
+    if (dealCents === null) dealError = '金额格式不对，例如 688 或 688.50';
+    else if (dealCents > list) dealError = `不能高于门市价 ${formatYuan(list)}`;
+  }
+  let minError: string | null = null;
+  const minCount = d.minCount ? Number(d.minCount) : null;
+  if (minCount !== null && (!Number.isInteger(minCount) || minCount < 1)) minError = '保底人数至少 1 人';
+  else if (minCount !== null && Number.isInteger(count) && count >= 1 && minCount > count) minError = `保底人数不能多于预计人数 ${count}`;
+  const quote =
+    !dealError && Number.isInteger(count) && count >= 1
+      ? bookingQuote({ dealPriceCents: dealCents ?? fallbackCents, minCount: minError ? null : minCount, expectedCount: count, rules: { ...EMPTY_COVER_RULES, lines: quota } })
+      : null;
+  return { dealCents, fallbackCents, minCount, dealError, minError, quote };
+}
 
 /**
  * 新建 / 改一张预订。walkin：发卡台现场新建（只能今天、没有日期）；butler：管家部录入（能选日期）；
@@ -283,6 +334,8 @@ export function BookingDialog({
   onSaved: (b: GroupBookingDetail) => void;
 }) {
   const pkgs = usePackages(false);
+  // 改每人成交价、设保底人数与附加优惠要「团队预订」权限（TD2）：发卡台没有的照套餐优惠价，不显示这几项
+  const manage = useCan()('group.manage');
   const [d, setD] = useState<BookingDraft>(() => draftOf(editing, date));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -300,14 +353,19 @@ export function BookingDialog({
   const locked = !!editing && editing.issuedCount > 0;
   const pick = (id: number | null) => {
     const p = pkgs.data?.find((x) => x.id === id);
-    setD((x) => ({ ...x, packageId: id, payMode: p ? p.defaultPayMode : x.payMode }));
+    // 换了套餐，成交价回到新套餐的优惠价（同服务端）
+    const deal = packageDeal(p);
+    setD((x) => ({ ...x, packageId: id, payMode: p ? p.defaultPayMode : x.payMode, dealPrice: deal === null ? '' : centsToInput(deal) }));
   };
   const count = Number(d.expectedCount);
-  const ok = d.teamName.trim() && d.leaderName.trim() && Number.isInteger(count) && count >= 1 && count <= MAX_GROUP_SIZE;
   // 选中的套餐（1206-10）：清单套餐在下面写明含什么、每人多少。改预订没换套餐的照这张预订记下的（发过牌的不再照套餐重抄，同服务端）
   const chosen = pkgs.data?.find((x) => x.id === d.packageId) ?? null;
   const keepOwn = !!editing && editing.packageId === d.packageId && (!!editing.rules.lines || editing.issuedCount > 0);
   const quota = keepOwn && editing ? (editing.rules.lines ?? null) : chosen?.listed ? (chosen.rules.lines ?? null) : null;
+  const terms = dealTermsOf(d, quota, count, chosen);
+  const extraLines = extrasOf(d.extras);
+  const extrasError = extraLines.length > MAX_GROUP_EXTRAS ? `最多 ${MAX_GROUP_EXTRAS} 条` : extraLines.some((x) => x.length > MAX_GROUP_EXTRA_LEN) ? `每条最多 ${MAX_GROUP_EXTRA_LEN} 个字` : null;
+  const ok = d.teamName.trim() && d.leaderName.trim() && Number.isInteger(count) && count >= 1 && count <= MAX_GROUP_SIZE && (!manage || (!terms.dealError && !terms.minError && !extrasError));
   const submit = async () => {
     setBusy(true);
     setErr(null);
@@ -321,6 +379,8 @@ export function BookingDialog({
       packageId: d.packageId,
       payMode: d.payMode,
       specialRequirements: d.specialRequirements.trim(),
+      // 没「团队预订」权限的不带这几项，服务端照套餐优惠价（TD2）
+      ...(manage ? { dealPriceCents: quota ? terms.dealCents : null, minCount: quota ? terms.minCount : null, extras: extraLines } : {}),
     };
     try {
       // 换了套餐：票种、主手牌付哪些都照新套餐（不选套餐的回到默认票种、全部挂主），同新建（Codex 审查 c9f0843）
@@ -387,7 +447,8 @@ export function BookingDialog({
           hint={
             quota ? (
               <span data-testid="group-booking-quota">
-                每人 {formatYuan(quotaTotal(quota))}：{quotaText(quota)}
+                门市价每人 {formatYuan(quotaTotal(quota))}：{quotaText(quota)}
+                {!manage && terms.fallbackCents !== null && terms.fallbackCents < quotaTotal(quota) && <>；成交价照套餐优惠价，{dealPriceText(terms.fallbackCents, quotaTotal(quota))}</>}
               </span>
             ) : undefined
           }
@@ -401,6 +462,41 @@ export function BookingDialog({
             ))}
           </Select>
         </Field>
+        {manage && quota && (
+          <>
+            <Field
+              label="每人成交价"
+              error={terms.dealError}
+              hint={
+                terms.quote?.rateText
+                  ? `门市价 ${formatYuan(terms.quote.listCents)} · 每人省 ${formatYuan(terms.quote.saveCents)} · ${terms.quote.rateText}`
+                  : '空着照套餐优惠价；能改，不用授权，改了留记录'
+              }
+            >
+              <MoneyInput
+                value={d.dealPrice}
+                placeholder={terms.fallbackCents === null ? undefined : centsToInput(terms.fallbackCents)}
+                invalid={!!terms.dealError}
+                onChange={(e) => set('dealPrice', e.target.value)}
+                data-testid="group-booking-deal"
+              />
+            </Field>
+            <Field label="保底人数" error={terms.minError} hint="可以不填；实到比保底少的按保底收">
+              <Input value={d.minCount} inputMode="numeric" placeholder="不设" onChange={(e) => set('minCount', e.target.value.replace(/\D/g, ''))} data-testid="group-booking-min" />
+            </Field>
+            {terms.quote && (
+              <p className="num text-[13px] text-ink-2 sm:col-span-2" data-testid="group-booking-total">
+                预计总价 <strong className="text-[15px] text-ink">{formatYuan(terms.quote.estimateCents)}</strong>（{formatYuan(terms.quote.dealCents)} × {terms.quote.billedCount} 人）
+                {terms.quote.minimumCents !== null && (
+                  <>
+                    {' '}
+                    · 最低 {formatYuan(terms.quote.minimumCents)}（保底 {terms.quote.minCount} 人）
+                  </>
+                )}
+              </p>
+            )}
+          </>
+        )}
         <Field
           label="买单方式"
           className="sm:col-span-2"
@@ -416,6 +512,11 @@ export function BookingDialog({
         <Field label="特殊要求" className="sm:col-span-2">
           <Textarea value={d.specialRequirements} maxLength={500} rows={2} onChange={(e) => set('specialRequirements', e.target.value)} data-testid="group-booking-special" />
         </Field>
+        {manage && (
+          <Field label="附加优惠" className="sm:col-span-2" error={extrasError} hint="一行一条，写进确认单，例如「包房 1 间，赠送」；结账时收银照确认单处理">
+            <Textarea value={d.extras} rows={2} onChange={(e) => set('extras', e.target.value)} data-testid="group-booking-extras" />
+          </Field>
+        )}
       </fieldset>
       {err && <Notice tone="error" title={err} className="mt-3" />}
     </Dialog>

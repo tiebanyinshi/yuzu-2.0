@@ -3,7 +3,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Users } from 'lucide-react';
-import { GROUP_PAY_MODE_LABELS, quotaText, teamPayText, type VisitTeamCard } from '@shared/group-reception';
+import { discountRateText, GROUP_PAY_MODE_LABELS, quotaText, teamPayText, type VisitTeamCard } from '@shared/group-reception';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -35,7 +35,16 @@ export function TeamCard({ visitId, className }: { visitId: number | null; class
       </p>
       <p className="mt-0.5" data-testid="team-card-package">
         套餐：{t.packageName ?? '没选套餐'}
-        {t.perPersonPriceCents !== null && `（每人${t.quota ? '' : '参考'} ${formatYuan(t.perPersonPriceCents)}）`}
+        {/* 店主 2026-12-11（TD2/TD3）：预订上记了成交价的写成交价，收银对照 */}
+        {t.dealPriceCents != null && t.perPersonPriceCents !== null ? (
+          <span data-testid="team-card-deal">
+            （成交价每人 {formatYuan(t.dealPriceCents)}
+            {t.dealPriceCents < t.perPersonPriceCents && ` · 门市价 ${formatYuan(t.perPersonPriceCents)} · ${discountRateText(t.dealPriceCents, t.perPersonPriceCents)}`}
+            {t.minCount != null && ` · 保底 ${t.minCount} 人`}）
+          </span>
+        ) : (
+          t.perPersonPriceCents !== null && `（每人${t.quota ? '' : '参考'} ${formatYuan(t.perPersonPriceCents)}）`
+        )}
         {t.ticketTypeName && ` · 票种 ${t.ticketTypeName}`} · {GROUP_PAY_MODE_LABELS[t.payMode]}：{teamPayText(t)}
       </p>
       {t.quota && (

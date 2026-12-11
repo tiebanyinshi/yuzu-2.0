@@ -8,6 +8,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import {
+  bookingQuote,
+  dealPriceText,
+  discountRateText,
   GROUP_BOOKING_STATUS_LABELS,
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
@@ -26,7 +29,7 @@ import {
 } from '@shared/group-reception';
 import { lineName, PRICE_TIER_LABELS } from '@shared/catalog';
 import { shiftDate } from '@shared/labels';
-import { formatYuan } from '@shared/money';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
@@ -38,9 +41,10 @@ import { QtyInput } from '../../components/QtyInput';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, ConfirmCheck, Field, Input, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
 import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
+import { ConfirmationDialog } from './GroupConfirmation';
 import { closeOp, useGroupOp, useGroupOps } from './groupOps';
 
 /** 预订最远能建到几天以后 */
@@ -77,6 +81,7 @@ function BookingsTab() {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [cancelling, setCancelling] = useState<GroupBookingSummary | null>(null);
+  const [confirming, setConfirming] = useState<GroupBookingSummary | null>(null);
   const list = useQuery({
     queryKey: groupKeys.bookings(date, '', all),
     queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${date}&all=${all ? 1 : 0}`),
@@ -118,7 +123,25 @@ function BookingsTab() {
     },
     { key: 'leader', header: '负责人', cell: (b) => `${b.leaderName}${b.leaderPhone ? ` · ${b.leaderPhone}` : ''}` },
     { key: 'count', header: '已发 / 人数', numeric: true, cell: (b) => `${b.issuedCount} / ${b.expectedCount}` },
-    { key: 'pkg', header: '套餐 · 买单', cell: (b) => `${b.packageName ?? '没选套餐'} · ${GROUP_PAY_MODE_LABELS[b.payMode]}` },
+    {
+      key: 'pkg',
+      header: '套餐 · 买单',
+      cell: (b) => {
+        // 店主 2026-12-11（TD2/TD3）：清单套餐的预订写上每人成交价与预计总价
+        const q = bookingQuote(b);
+        return (
+          <>
+            {b.packageName ?? '没选套餐'} · {GROUP_PAY_MODE_LABELS[b.payMode]}
+            {q && (
+              <p className="num text-[12px] text-ink-3" data-testid="group-row-quote">
+                {dealPriceText(q.dealCents, q.listCents)} · 预计 {formatYuan(q.estimateCents)}
+                {q.minCount !== null && `（保底 ${q.minCount} 人）`}
+              </p>
+            )}
+          </>
+        );
+      },
+    },
     {
       key: 'status',
       header: '状态',
@@ -138,12 +161,17 @@ function BookingsTab() {
       header: '',
       align: 'right',
       cell: (b) =>
-        isOpen(b) && (
+        shown(b) !== 'cancelled' && (
           <span className="whitespace-nowrap">
-            <Button size="sm" variant="ghost" onClick={() => setEditing(b)}>
-              改
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(b)} data-testid={`group-confirm-${b.bookingNo}`}>
+              确认单
             </Button>
-            {b.issuedCount === 0 && (
+            {isOpen(b) && (
+              <Button size="sm" variant="ghost" onClick={() => setEditing(b)}>
+                改
+              </Button>
+            )}
+            {isOpen(b) && b.issuedCount === 0 && (
               <Button size="sm" variant="ghost" onClick={() => setCancelling(b)}>
                 取消
               </Button>
@@ -212,6 +240,7 @@ function BookingsTab() {
           toast({ tone: 'success', title: `已导入 ${n} 张团队预订` });
         }}
       />
+      <ConfirmationDialog booking={confirming} onClose={() => setConfirming(null)} />
       <CancelDialog
         booking={cancelling}
         onClose={() => setCancelling(null)}
@@ -268,7 +297,10 @@ function CancelDialog({ booking, onClose, onDone }: { booking: GroupBookingSumma
   );
 }
 
-/** 从表格贴进来的一行：日期、团队名称、负责人、电话、人数、套餐编号、特殊要求（Tab 或逗号隔开；第一行是表头的跳过） */
+/**
+ * 从表格贴进来的一行：日期、团队名称、负责人、电话、人数、套餐编号、特殊要求、每人成交价（元）、保底人数（Tab 或逗号隔开；第一行是表头的跳过）。
+ * 后两列店主 2026-12-11 加（TD6），可空；认不出的原样交给服务端，报第几行哪里不对，不悄悄当成空
+ */
 export function parseImport(text: string) {
   const lines = text
     .split(/\r?\n/)
@@ -284,6 +316,8 @@ export function parseImport(text: string) {
     expectedCount: Number(c[4] ?? ''),
     packageCode: c[5] ?? '',
     specialRequirements: c[6] ?? '',
+    dealPriceCents: c[7] ? (parseYuan(c[7]) ?? c[7]) : null,
+    minCount: c[8] ? (/^\d+$/.test(c[8]) ? Number(c[8]) : c[8]) : null,
   }));
 }
 
@@ -327,7 +361,7 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
       open={open}
       onClose={onClose}
       title="从表格导入团队预订"
-      description={`一行一张：日期、团队名称、负责人、电话、人数、套餐编号、特殊要求（从表格复制过来即可；一次最多 ${MAX_IMPORT_ROWS} 行，有一行不对整批不写）`}
+      description={`一行一张：日期、团队名称、负责人、电话、人数、套餐编号、特殊要求、每人成交价、保底人数（后两列可空，成交价空着照套餐优惠价；从表格复制过来即可；一次最多 ${MAX_IMPORT_ROWS} 行，有一行不对整批不写）`}
       width="max-w-2xl"
       footer={
         <>
@@ -344,7 +378,7 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
         disabled={!!pendingOp}
         rows={10}
         onChange={(e) => setText(e.target.value)}
-        placeholder={'日期\t团队名称\t负责人\t电话\t人数\t套餐编号\t特殊要求\n2026-12-05\t柚子科技\t王总\t13800000000\t20\tTJ-A\t要两间包房'}
+        placeholder={'日期\t团队名称\t负责人\t电话\t人数\t套餐编号\t特殊要求\t每人成交价\t保底人数\n2026-12-05\t柚子科技\t王总\t13800000000\t20\tTJ-A\t要两间包房\t660\t18'}
         className="font-mono text-[12.5px]"
         data-testid="group-import-text"
       />
@@ -386,7 +420,7 @@ function PackagesTab() {
               </span>
               <span className="text-[12.5px] text-ink-2">
                 {GROUP_PAY_MODE_LABELS[p.defaultPayMode]}
-                {p.perPersonPriceCents !== null ? ` · 每人 ${formatYuan(p.perPersonPriceCents)}` : ''}
+                {p.perPersonPriceCents !== null ? ` · ${p.dealPriceCents !== null ? dealPriceText(p.dealPriceCents, p.perPersonPriceCents) : `每人 ${formatYuan(p.perPersonPriceCents)}`}` : ''}
               </span>
               {p.listed ? (
                 <span className="text-[12px] text-ink-3" data-testid="group-package-lines-text">
@@ -421,6 +455,8 @@ interface PackageDraft {
   name: string;
   defaultPayMode: GroupPayMode;
   lines: GroupQuotaLine[];
+  /** 每人优惠价（元，输入框里的字）；空 = 不设，照门市价（店主 2026-12-11，TD1） */
+  dealPrice: string;
   note: string;
   active: boolean;
 }
@@ -431,6 +467,7 @@ const pkgDraft = (p: GroupPackage | null): PackageDraft => ({
   name: p?.name ?? '',
   defaultPayMode: p?.defaultPayMode ?? 'all_master',
   lines: p?.listed ? (p.rules.lines ?? []) : p?.ticketTypeId ? [{ kind: 'ticket', refId: p.ticketTypeId, tier: null, name: p.ticketTypeName ?? '门票', qty: 1, unitCents: 0 }] : [],
+  dealPrice: p?.dealPriceCents != null ? centsToInput(p.dealPriceCents) : '',
   note: p?.note ?? '',
   active: p?.active ?? true,
 });
@@ -486,7 +523,9 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
   const remove = (i: number) => setD((x) => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }));
   const q = find.trim();
   const matched = q ? (opts.data?.items ?? []).filter((i) => i.name.includes(q) || i.category.includes(q)) : [];
-  const ok = d.code.trim() && d.name.trim() && d.lines.length > 0 && !gone && !!opts.data;
+  const deal = d.dealPrice.trim() ? parseYuan(d.dealPrice) : null;
+  const dealError = d.dealPrice.trim() && deal === null ? '金额格式不对，例如 688 或 688.50' : deal !== null && !gone && deal > total ? `不能高于门市价 ${formatYuan(total)}` : null;
+  const ok = d.code.trim() && d.name.trim() && d.lines.length > 0 && !gone && !!opts.data && !dealError;
   const submit = async () => {
     setBusy(true);
     setErr(null);
@@ -495,6 +534,7 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
       name: d.name.trim(),
       defaultPayMode: d.defaultPayMode,
       lines: d.lines.map((l) => ({ kind: l.kind, refId: l.refId, tier: l.tier, qty: l.qty })),
+      dealPriceCents: deal,
       note: d.note.trim(),
       active: d.active,
     };
@@ -630,7 +670,7 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
                   {tickets.length === 0 ? '清单里没有门票：发牌用默认票种' : tickets.length > 1 ? `发牌用第一种门票「${tickets[0]!.name}」` : '按现在的价目表算；建预订时照这一份记下'}
                 </span>
                 <span>
-                  每人套餐价{' '}
+                  每人门市价{' '}
                   <b className="num text-[15px]" data-testid="group-package-total">
                     {formatYuan(total)}
                   </b>
@@ -639,6 +679,21 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
             </>
           )}
         </div>
+        <Field
+          label="每人优惠价"
+          error={dealError}
+          hint={
+            deal !== null && deal < total ? (
+              <span className="num" data-testid="group-package-deal-hint">
+                门市价 {formatYuan(total)} → 优惠价 {formatYuan(deal)}，每人省 {formatYuan(total - deal)}（{discountRateText(deal, total)}）
+              </span>
+            ) : (
+              '可以不填，照门市价；建预订时管家还能按团再改'
+            )
+          }
+        >
+          <MoneyInput value={d.dealPrice} placeholder="不设" invalid={!!dealError} onChange={(e) => set('dealPrice', e.target.value)} data-testid="group-package-deal" />
+        </Field>
         <Field label="默认买单方式" className="sm:col-span-2" hint={d.defaultPayMode === 'partial_self' ? '清单里的份数挂主手牌，超出的、清单里没有的各自付' : '团员在店的消费都记在主手牌上'}>
           <Segmented
             value={d.defaultPayMode}
