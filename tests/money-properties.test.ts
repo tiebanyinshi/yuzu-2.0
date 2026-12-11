@@ -556,7 +556,12 @@ describe('团队套餐按成交价收（src/shared/group-deal.ts，店主 2026-1
 
   it('一个团最后一起结：套餐合计 = 成交价 × max(实到, 保底)；每张牌应收 = 门市价合计 − 抵掉的 + 1 份成交价', () => {
     forAll(
-      [fc.integer({ min: 0, max: 1_000_000 }), fc.array(fc.array(charge, { maxLength: 5 }), { minLength: 1, maxLength: 8 }), fc.option(fc.integer({ min: 1, max: 12 }), { nil: null }), fc.array(quotaLine, { maxLength: 4 })],
+      [
+        fc.integer({ min: 0, max: 1_000_000 }),
+        fc.array(fc.array(charge, { maxLength: 5 }), { minLength: 1, maxLength: 8 }),
+        fc.option(fc.integer({ min: 1, max: 12 }), { nil: null }),
+        fc.array(quotaLine, { maxLength: 4 }),
+      ],
       (deal, visits, minCount, quota) => {
         const plans = visits.map((cs, i) => dealVisitPlan(`A${i}`, deal, quota, cs));
         const short = dealShortfall(deal, visits.length, minCount);
