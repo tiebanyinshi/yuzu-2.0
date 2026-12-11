@@ -48,6 +48,8 @@ export const ADMIN_SECTIONS = {
   coupons: { path: '/admin/coupons', label: '券', perms: ['coupon.manage'] },
   // 签赠（8.1.9，docs/GIFTS_V819.md）：知识库、配置、台账三个页签；管家部、客户部的签赠台账在各自的面板里
   gifts: { path: '/admin/gifts', label: '签赠', perms: ['gift.manage'] },
+  // 商品库（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）：全部消费类目统一建档——SKU 编码、类目、归类；权限沿用「管理充值套餐与消费项目」
+  products: { path: '/admin/products', label: '商品库', perms: ['catalog.manage'] },
   catalog: { path: '/admin/catalog', label: '价目与套餐', perms: ['catalog.manage'] },
   tags: { path: '/admin/tags', label: '手牌与前台', perms: ['frontdesk.tags', 'settings.manage'] },
   technicians: { path: '/admin/technicians', label: '技师', perms: ['technician.manage', 'settings.manage', 'catalog.manage', 'audit.read'] },
@@ -135,7 +137,7 @@ export const ADMIN_GROUPS: readonly { key: string; title: string; board: AdminBo
   { key: 'overview', title: '概览', board: 'crm', items: ['home', 'dashboard'] },
   { key: 'rules', title: '规则中心', board: 'crm', items: ['settings', 'rules', 'dictionaries'] },
   { key: 'members', title: '会员与营销', board: 'crm', items: ['membership', 'coupons', 'gifts'] },
-  { key: 'business', title: '营业项目', board: 'crm', items: ['catalog', 'tags', 'technicians', 'dining', 'emenu', 'rooms', 'bookings'] },
+  { key: 'business', title: '营业项目', board: 'crm', items: ['products', 'catalog', 'tags', 'technicians', 'dining', 'emenu', 'rooms', 'bookings'] },
   { key: 'venue', title: '场地、设备与线上', board: 'crm', items: ['spaces', 'devices', 'mp'] },
   { key: 'erpSystem', title: '主体、接口与审计', board: 'erp', items: ['stores', 'integrations', 'opening', 'audit'] },
   {

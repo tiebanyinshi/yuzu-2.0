@@ -158,6 +158,7 @@
 - [`POSITIONS_V8118.md`](POSITIONS_V8118.md)：组织架构与岗位（8.1.18）
 - [`PRICE_CATALOG.md`](PRICE_CATALOG.md)：价目表录入（汤崎宝安全品类价目表 1119）
 - [`PRICE_V8134.md`](PRICE_V8134.md)：8.1.34 价目重构：只认「全品类价目表」
+- [`PRODUCT_LIBRARY.md`](PRODUCT_LIBRARY.md)：商品库：消费类目统一建档与 SKU 编码（店主 2026-12-11）
 - [`PURCHASING_V801.md`](PURCHASING_V801.md)：采购组整改需求（8.0.1）
 - [`REQUISITIONS.md`](REQUISITIONS.md)：部门采购需求单、采购单的图片与规格（v0.7.8，飞书需求 RQ-005 第二步）
 - [`RESILIENCE_V813.md`](RESILIENCE_V813.md)：8.1.3 · 代码整洁与网络波动防护

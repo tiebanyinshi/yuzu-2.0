@@ -60,6 +60,7 @@ describe('后台的一级分组', () => {
       'membership',
       'coupons',
       'gifts',
+      'products',
       'catalog',
       'tags',
       'technicians',
@@ -96,13 +97,14 @@ describe('二级页签', () => {
   const files = readdirSync(ADMIN_DIR).filter((f) => f.endsWith('.tsx'));
   const withPanes = files.map((f) => ({ f, text: readFileSync(join(ADMIN_DIR, f), 'utf8') })).filter((x) => /<SubPane tab="/.test(x.text));
 
-  it('拆了页签的 9 个分区', () => {
+  it('拆了页签的 10 个分区', () => {
     expect(withPanes.map((x) => x.f).sort()).toEqual([
       'CatalogTab.tsx',
       'DevicesSection.tsx',
       'DictionariesSection.tsx',
       'DiningSection.tsx',
       'OpeningTab.tsx',
+      'ProductLibraryTab.tsx',
       'RoomsSection.tsx',
       'RulesTab.tsx',
       'TagsTab.tsx',
@@ -122,7 +124,7 @@ describe('二级页签', () => {
   });
 
   it('有页签的分区，路由写成 `<分区>/:tab?`（页签写进地址）', () => {
-    for (const section of ['rules', 'catalog', 'tags', 'technicians', 'dining', 'rooms', 'devices']) {
+    for (const section of ['rules', 'products', 'catalog', 'tags', 'technicians', 'dining', 'rooms', 'devices']) {
       expect(routes, section).toContain(`path: '${section}/:tab?'`);
     }
     // 归 ERP 的分区挂在 ERP 外壳那一组里，路径写全（8.3.7，店主 2026-12-02）

@@ -23,6 +23,7 @@ import { registerAdminRoutes } from './modules/admin';
 import { registerPositionCatalogRoutes } from './modules/position-catalog';
 import { registerRoomOrderRoutes } from './modules/room-orders';
 import { registerPriceCatalogRoutes } from './modules/price-catalog';
+import { registerProductLibraryRoutes } from './modules/product-library';
 import { registerTechBoardRoutes } from './modules/tech-board';
 import type { PingReply } from '@shared/resilience';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
@@ -493,6 +494,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerPositionCatalogRoutes(app, deps);
   registerRoomOrderRoutes(app, deps);
   registerPriceCatalogRoutes(app, deps);
+  registerProductLibraryRoutes(app, deps);
   registerTechBoardRoutes(app, deps);
   registerMasterRoutes(app, deps);
   registerDocRoutes(app, deps);
