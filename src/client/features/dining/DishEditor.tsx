@@ -22,6 +22,7 @@ import {
   MAX_DISH_METHOD_PRICE,
   MAX_DISH_METHODS,
   MAX_DISH_NAME,
+  dishDraftText,
   plusYuan,
   pricesText,
   type DishBody,
@@ -318,6 +319,13 @@ export function DishEditor({
     >
       <div className="space-y-5" data-testid="dish-editor">
         {waiting && <DishPendingNotice op={waiting} onApplied={(saved) => (saved ? onSaved(saved, !dish) : onRejected())} onAbandoned={onRejected} />}
+        {/* 2026-12-11：导入的草稿——小类、出品档口、分区看一遍、保存就算补齐；价格要在菜品表里改价 */}
+        {dish?.draft && (
+          <Notice tone="warning" title={`这道菜是导入的${dishDraftText(dish.draft)}`} data-testid="dish-editor-draft">
+            {dish.draft.some((f) => f !== '价格') ? '把出品口与小类、档口、能点的分区看一遍，点「保存」就算补齐。' : ''}
+            {dish.draft.includes('价格') ? '价格在菜品表里点「改价」定。' : ''}补齐以后才能上架。
+          </Notice>
+        )}
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="菜名" htmlFor="dish-name" className="sm:col-span-2">
             <Input id="dish-name" value={f.name} onChange={(e) => set({ name: e.target.value })} maxLength={MAX_DISH_NAME} placeholder="例如 牛肉面" data-autofocus data-testid="dish-name" />

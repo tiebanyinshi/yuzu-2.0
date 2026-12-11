@@ -297,6 +297,8 @@ export interface DishRow {
   salePeriods?: SalePeriod[] | null;
   /** 2026-12-11：限定能点的分区（这家店的分区编号，按分区的排序）；空为哪个分区都能点 */
   zoneIds?: number[];
+  /** 导入成的草稿还缺哪几样（店主 2026-12-11「不用填完也能导」）：有的不能上架；没有这一项或空的不是草稿 */
+  draft?: DishDraftField[];
   deleted: boolean;
   /** 版本：保存时带回来，别人先改过会被拒绝 */
   rev: string;
@@ -577,8 +579,9 @@ export const DISH_STORE_SLOT_COLUMN = '分类';
 export const isStoreDishSheet = (header: readonly string[]): boolean => header.some((h) => sheetHeaderKey(h) === '菜品名称');
 
 export const DISH_STORE_TEMPLATE_HINT =
-  '菜品名称、分类、价格必填；分类写点单页的小类（餐饮、酒水、手作饮料、糖水、调酒；果吧写「果吧」），出品口跟着小类走；价格写元，是标准价。' +
-  '关联消费分区写桌台的分区，几个用「//」隔开，菜只在这几个分区的桌上能点；空着是不限（已有的菜空着是不改），写「所有分区」去掉限制。' +
+  '不用填完也能导：新菜缺分类、价格、出品档口的照样建，但先下架、标成「草稿」，补齐了才能上架；写错的行跳过，别的照导。' +
+  '分类写点单页的小类（餐饮、酒水、手作饮料、糖水、调酒；果吧写「果吧」），还没有的小类导入时建（预览上选放餐厅还是水吧），出品口跟着小类走；价格写元，是标准价。' +
+  '关联消费分区写桌台的分区，几个用「//」隔开，菜只在这几个分区的桌上能点，还没有的分区导入时加；空着是不限（已有的菜空着是不改），写「所有分区」去掉限制。' +
   '售卖餐段写全天，或早餐、午餐、晚餐、夜宵（几个用顿号隔开），只在这几个餐段能点；空着不改（新菜不按餐段卖），写「无」是不按餐段卖。' +
   '出品档口空着的新菜用这个小类的默认档口；售卖状态写在售 / 停售。按菜品名称找菜，找不到就新建，同名的写两行算重复。规格和会员价、条形码等其余几列系统里没有对应的设置，不导入。';
 
@@ -587,6 +590,43 @@ export const DISH_SHEET_CLEAR = '无';
 export const DISH_SHEET_HINT =
   '名称必填；有「编号」的按编号找菜、没有的按名称找，找不到就新建。已有的菜格子空着是不改；做法、加料、套餐内容、某一档价格要清掉写「无」。' +
   '出品口写餐厅 / 水吧 / 果吧，小类写这一处的小分类（果吧不用写）；价格写元；状态写上架 / 下架；做法、加料用顿号隔开；套餐内容写「菜名×份数」、用顿号隔开；关联消费分区写分区名、几个用「//」隔开（写「所有分区」去掉限制）；售卖餐段写全天，或早餐、午餐、晚餐、夜宵（顿号隔开，写「无」是不按餐段卖）。';
+
+/**
+ * 菜品草稿（店主 2026-12-11：门店模板不用填完也能导）：新菜缺了下面几样的照样建出来，但先下架、标成草稿，补齐以前不能上架。
+ *   · 小类：分类没写，或写的小类建不了（名字太长、带空格冒号、那一处已经 12 个了）——先放在那一处的第一个小类里；
+ *   · 价格：没写或不是金额——先记 1 分（价格表不收 0），菜品表上显示「未定价」；改了价就算补齐；
+ *   · 出品档口：没写、写的不存在，小类也没设默认档口——先挂第一个启用的档口；之后给这个小类设了默认档口也算补齐；
+ *   · 分区：写的分区建不了（一家店最多的分区数满了）——只限在建得了的那几个分区。
+ * 小类、出品档口（没设默认档口时）、分区在菜品编辑里看过、保存一次就算补齐；导入时这一行写了那一项也算。
+ */
+export const DISH_DRAFT_FIELDS = ['小类', '价格', '出品档口', '分区'] as const;
+export type DishDraftField = (typeof DISH_DRAFT_FIELDS)[number];
+/** 草稿没写价格时先记的价（分）：价格表不收 0 */
+export const DISH_DRAFT_PRICE = 1;
+export const isDishDraftField = (v: unknown): v is DishDraftField => typeof v === 'string' && (DISH_DRAFT_FIELDS as readonly string[]).includes(v);
+/** 「草稿 · 缺价格、出品档口」 */
+export const dishDraftText = (draft: readonly DishDraftField[]): string => `草稿 · 缺${draft.join('、')}`;
+/** 草稿怎么补齐：价格用「改价」，别的在「编辑」里看一遍、保存 */
+export function dishDraftHowTo(left: readonly DishDraftField[]): string {
+  const others = left.filter((f) => f !== '价格');
+  return [left.includes('价格') ? '价格在菜品表里点「改价」' : '', others.length ? `${others.join('、')}在「编辑」里补好、保存` : ''].filter(Boolean).join('；');
+}
+/** 草稿的价格还没定：每一档都是先记的 1 分 */
+export const isDraftPrice = (prices: readonly { price: number }[]): boolean => prices.length > 0 && prices.every((p) => p.price === DISH_DRAFT_PRICE);
+
+/** 门店模板里写了、还没有的小类：导入时建（店主 2026-12-11「预览时自动建」）；没写明哪一处的按名字猜，预览上能改 */
+export interface DishImportNewGroup {
+  name: string;
+  outlet: 'restaurant' | 'water';
+  /** 分类写成了「餐厅·点心」这样、写明了哪一处的（预览上不给改） */
+  fixed: boolean;
+  /** 用到它的几行 */
+  rows: number;
+  /** 建不了的原因（名字太长、那一处满了、没有权限）：用到它的新菜成草稿 */
+  error?: string;
+}
+/** 没写明哪一处的新小类按名字猜：带茶、咖啡、饮的放水吧，别的放餐厅 */
+export const guessGroupOutlet = (name: string): 'restaurant' | 'water' => (/[茶饮]|咖啡/.test(name) ? 'water' : 'restaurant');
 
 export interface DishImportIssue {
   /** 文件里的第几行（表头是第 1 行） */
@@ -600,6 +640,10 @@ export interface DishImportChange {
   action: 'create' | 'update';
   /** 改了什么：「标准 ¥38.00 → ¥42.00」「做法 微辣 → 微辣、中辣」 */
   fields: string[];
+  /** 门店模板：新建成草稿的缺哪几样（先下架） */
+  draft?: DishDraftField[];
+  /** 门店模板：这一行有几格没用上（写错了的状态、餐段……），照别的格子导 */
+  notes?: string[];
 }
 
 export interface DishImportPreview {
@@ -614,6 +658,16 @@ export interface DishImportPreview {
   changes: DishImportChange[];
   /** 门店模板里填了内容、但系统里没有对应设置的列（不导入，预览上提醒一句） */
   ignoredColumns?: string[];
+  /**
+   * 门店模板（店主 2026-12-11「不用填完也能导」）：有问题的行跳过、别的照导（issues 里是跳过的行）；缺东西的新菜导成草稿。
+   * 原来的表（导出全部、旧模板）照旧有一行有问题整份不写
+   */
+  lenient?: boolean;
+  /** 其中新建成草稿的几道 */
+  draftCount?: number;
+  /** 导入时要建的小类、分区（门店模板） */
+  newGroups?: DishImportNewGroup[];
+  newZones?: string[];
   /** 这份预览的摘要：生效时带回来，和当时算出来的不一样（别人改过菜、换了文件）就拒绝 */
   planHash: string;
 }
@@ -623,6 +677,9 @@ export interface DishImportResult {
   updated: number;
   unchanged: number;
   priceChanges: number;
+  /** 门店模板：其中建成草稿的、跳过的行 */
+  drafts?: number;
+  skipped?: number;
   replayed: boolean;
 }
 

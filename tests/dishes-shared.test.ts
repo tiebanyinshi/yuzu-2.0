@@ -6,6 +6,10 @@ import { MAX_DISH_NOTE } from '../src/shared/dining';
 import {
   addonNote,
   composeDishNote,
+  dishDraftHowTo,
+  dishDraftText,
+  guessGroupOutlet,
+  isDraftPrice,
   dishNoteFits,
   filterDishes,
   parseComboPart,
@@ -154,5 +158,27 @@ describe('导入表格：一格一格怎么读', () => {
   it('出品口：餐厅 / 水吧 / 果吧（或它们的编码）', () => {
     expect(['餐厅', '水吧', '果吧', 'water'].map(parseSheetOutlet)).toEqual(['restaurant', 'water', 'fruit', 'water']);
     expect(parseSheetOutlet('吧台')).toBeNull();
+  });
+});
+
+// 店主 2026-12-11「不用填完也能导，成草稿」：草稿怎么写、怎么补齐，新小类按名字猜放哪
+describe('导入成的草稿', () => {
+  it('缺什么、怎么补齐：价格用改价，别的在编辑里保存', () => {
+    expect(dishDraftText(['价格', '出品档口'])).toBe('草稿 · 缺价格、出品档口');
+    expect(dishDraftHowTo(['价格', '出品档口'])).toBe('价格在菜品表里点「改价」；出品档口在「编辑」里补好、保存');
+    expect(dishDraftHowTo(['小类', '分区'])).toBe('小类、分区在「编辑」里补好、保存');
+    expect(dishDraftHowTo(['价格'])).toBe('价格在菜品表里点「改价」');
+  });
+
+  it('价格还没定：每一档都是先记的 1 分', () => {
+    expect(isDraftPrice([{ price: 1 }])).toBe(true);
+    expect(isDraftPrice([{ price: 1 }, { price: 1200 }])).toBe(false);
+    expect(isDraftPrice([{ price: 1200 }])).toBe(false);
+    expect(isDraftPrice([])).toBe(false);
+  });
+
+  it('新小类没写明哪一处：带茶、咖啡、饮的放水吧，别的放餐厅', () => {
+    expect(['鲜泡茶', '手冲咖啡', '手作饮品', '铜锅奶茶'].map(guessGroupOutlet)).toEqual(['water', 'water', 'water', 'water']);
+    expect(['中餐零点', '早餐粥', '包房套餐', '甜品'].map(guessGroupOutlet)).toEqual(['restaurant', 'restaurant', 'restaurant', 'restaurant']);
   });
 });

@@ -12,16 +12,37 @@
 // 原来的表（导出全部、旧模板）照旧认，也多认一列「关联消费分区」。
 // 「售卖餐段」（店主 2026-12-11，两种表都认，门店模板接在最后一列）：全天，或早餐、午餐、晚餐、夜宵里的几个，同菜品编辑的「按餐段卖」；
 // 空着不改（新菜不按餐段卖），写「无」是不按餐段卖。
+// 门店模板不用填完也能导（店主 2026-12-11「识别到多少可以预览，然后成草稿直接导入」）：
+//   · 有问题的行跳过、别的照导（原来的表照旧一行有问题整份不写）；跳过的是认不出是哪道菜的（名称空、重名……）与已有的菜写错了的格子；
+//   · 新菜缺小类、价格、出品档口，或者分区建不了的，照样建出来，但先下架、标成草稿（dish-drafts.ts），补齐以前不能上架；
+//     写错的售卖状态、售卖餐段不用，照别的格子建，预览上那一行写明；
+//   · 「分类」写了还没有的小类、「关联消费分区」写了还没有的分区，导入时建（店主「预览时自动建」）：没写明哪一处的小类按名字猜
+//     （带茶、咖啡、饮的放水吧），预览上能改；建小类要「餐饮设置」的权限，建分区要「餐饮设置」或「管理价目」的权限，没有的那几行成草稿。
 //
-// 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 → 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）
+// 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 →（门店模板）规则设置的咨询锁、门店的「分区」咨询锁（建小类、分区用；
+// 规则保存、分区保存都不会反过来锁菜品）→ 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）
 // → 写到分区限制的那几行再取门店的「分区」咨询锁（与单道保存同一个顺序）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_LABELS, outletDef, slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
+import {
+  DINING_OUTLET_LABELS,
+  MAX_DINING_GROUP_NAME,
+  MAX_DINING_GROUPS,
+  MAX_DINING_ZONES,
+  MAX_TABLE_AREA,
+  outletDef,
+  slotKey,
+  slotLabel,
+  type DiningOutlet,
+  type DiningOutletDef,
+  type DiningSlot,
+} from '@shared/dining';
+import { can } from '@shared/permissions';
 import { loadDiningOutlets } from './dining-v8139';
 import {
+  DISH_DRAFT_PRICE,
   DISH_IMPORT_MAX_ROWS,
   DISH_OUTLET_PERMISSIONS,
   DISH_SHEET_CLEAR,
@@ -59,7 +80,10 @@ import {
   parseZonesCell,
   sheetHeaderKey,
   splitSheetList,
+  guessGroupOutlet,
+  type DishDraftField,
   type DishImportChange,
+  type DishImportNewGroup,
   type DishImportIssue,
   type DishImportPreview,
   type DishImportResult,
@@ -75,11 +99,16 @@ import { hashRequest } from '../lib/idempotency';
 import { attachment } from '../lib/csv';
 import { readSheet, type Sheet } from '../lib/sheet-read';
 import { setTxTimeouts } from '../lib/tx';
+import { lockSettings } from '../lib/rule-settings';
+import { isStoreScopedKey, upsertSetting } from '../lib/store-settings';
+import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { buildWorkbook } from '../lib/xlsx';
 import { isSalePeriod, normalizeSalePeriods, salePeriodsText, type SalePeriod } from '@shared/menu-rules';
 import { loadDiningRules } from './dining';
 import { loadDishZoneLimits, storeZones } from './dish-zones';
+import { lockZones } from './dining-zones';
+import { clearDishDraft, effectiveDraft, loadDishDrafts, writeDishDrafts } from './dish-drafts';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
 
 const FileInput = z
@@ -87,6 +116,8 @@ const FileInput = z
     fileName: z.string('请选择文件').trim().min(1, '请选择文件').max(200, '文件名太长'),
     csv: z.string().max(3_000_000, '文件太大').optional(),
     xlsxBase64: z.string().max(6_000_000, '文件太大').optional(),
+    /** 门店模板里没写明哪一处的新小类放哪（预览上选的；没选的按名字猜） */
+    groupOutlets: z.record(z.string().max(40), z.enum(['restaurant', 'water'], '新小类放在餐厅或水吧')).optional(),
   })
   .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个 CSV 或 Excel 文件');
 const ApplyInput = FileInput.extend({
@@ -125,6 +156,24 @@ interface RowPlan {
   fields: string[];
   created: boolean;
   priceChanged: boolean;
+  /** 门店模板的新菜：缺的几样（有的建成草稿、先下架） */
+  draft: DishDraftField[];
+  /** 门店模板：这一行没用上的格子（写错的状态、餐段……）、先用了别的（默认档口） */
+  notes: string[];
+  /** 门店模板：「分类」写了还没有的小类（outlet 为 null 的是没写明哪一处） */
+  newGroup?: { name: string; outlet: 'restaurant' | 'water' | null };
+  /** 门店模板：「关联消费分区」写的分区名（有还没有的分区，等建完再对成编号） */
+  zoneNames?: string[];
+  /** 门店模板的新菜：出品档口没写（''）或写的不存在（写的字）；等小类定了再按默认档口挑 */
+  stationMiss?: string;
+  /** 门店模板的新菜：分类一格写的字（小类定不下来时按它猜放餐厅还是水吧） */
+  slotHint?: string;
+}
+
+/** 缺一样（门店模板的新菜）：记下缺什么，有话说的写一句 */
+function addDraft(p: RowPlan, field: DishDraftField, note?: string) {
+  if (!p.draft.includes(field)) p.draft.push(field);
+  if (note) p.notes.push(note);
 }
 
 interface MethodSet {
@@ -147,26 +196,122 @@ interface Kids {
 
 /**
  * 门店模板「分类」一格 → 出品口与小类：写小类（餐饮、手作饮料……），不分小类的出品口写它自己（果吧）；
- * 两处有同名小类的写「餐厅·餐饮」。认不出返回问题
+ * 两处有同名小类的写「餐厅·餐饮」。还没有的小类返回要建的（写明了「餐厅·点心」的就建在那一处）；写不对的返回问题
  */
-function slotFromStoreCell(text: string, outlets: readonly DiningOutletDef[]): DiningSlot | string {
-  const all = outlets.flatMap((o) => (o.groups.length ? o.groups : [DINING_OUTLET_LABELS[o.key]]));
-  const known = `点单页的小类有 ${all.join('、')}`;
+type StoreSlot = { slot: DiningSlot } | { create: NonNullable<RowPlan['newGroup']> } | { error: string };
+function slotFromStoreCell(text: string, outlets: readonly DiningOutletDef[]): StoreSlot {
   const pair = text.split(/\s*[·・/\s]\s*/).filter(Boolean);
   const named = (t: string) => outlets.find((o) => o.key === t || DINING_OUTLET_LABELS[o.key] === t);
   if (pair.length === 2 && named(pair[0]!)) {
     const o = named(pair[0]!)!;
-    return o.groups.includes(pair[1]!) ? { outlet: o.key, group: pair[1]! } : `${DINING_OUTLET_LABELS[o.key]}没有「${pair[1]}」这个小类（${known}）`;
+    if (o.groups.includes(pair[1]!)) return { slot: { outlet: o.key, group: pair[1]! } };
+    if (o.key === 'fruit') return { error: `果吧不分小类，分类写「果吧」就行，不写「${text}」` };
+    return { create: { name: pair[1]!, outlet: o.key } };
   }
   const outlet = named(text);
-  if (outlet) return outlet.groups.length ? `分类写${DINING_OUTLET_LABELS[outlet.key]}的小类（${outlet.groups.join('、')}），不写「${text}」` : { outlet: outlet.key, group: '' };
+  if (outlet) return outlet.groups.length ? { error: `分类写${DINING_OUTLET_LABELS[outlet.key]}的小类（${outlet.groups.join('、')}），不写「${text}」` } : { slot: { outlet: outlet.key, group: '' } };
   const hits = outlets.filter((o) => o.groups.includes(text));
-  if (hits.length === 1) return { outlet: hits[0]!.key, group: text };
-  if (hits.length > 1) return `「${text}」在${hits.map((o) => DINING_OUTLET_LABELS[o.key]).join('、')}都有，请写成「${DINING_OUTLET_LABELS[hits[0]!.key]}·${text}」`;
-  return `分类「${text}」不是点单页的小类（${known}；小类在「餐饮设置」里改）`;
+  if (hits.length === 1) return { slot: { outlet: hits[0]!.key, group: text } };
+  if (hits.length > 1) return { error: `「${text}」在${hits.map((o) => DINING_OUTLET_LABELS[o.key]).join('、')}都有，请写成「${DINING_OUTLET_LABELS[hits[0]!.key]}·${text}」` };
+  return { create: { name: text, outlet: null } };
 }
 
-async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): Promise<Omit<DishImportPreview, 'fileName'>> {
+/**
+ * 门店模板：「分类」写了还没有的小类，建在餐厅或水吧（写明了的建在那一处，没写明的按预览上选的、没选的按名字猜）。
+ * 规则设置的锁已取。建得了的写进餐饮规则（与后台「菜单小分类」同一份），那几行对到新小类；建不了的——新菜成草稿，已有的菜这一行跳过
+ */
+async function createGroups(tx: Tx, ctx: OpContext, plans: RowPlan[], outlets: readonly DiningOutletDef[], choice: Record<string, 'restaurant' | 'water'>): Promise<DishImportNewGroup[]> {
+  const want = new Map<string, DishImportNewGroup>();
+  const keyOf = new Map<RowPlan, string>();
+  for (const p of plans) {
+    if (p.problems.length || !p.newGroup) continue;
+    const g = p.newGroup;
+    const outlet = g.outlet ?? choice[g.name] ?? guessGroupOutlet(g.name);
+    const key = `${outlet}:${g.name}`;
+    const have = want.get(key);
+    if (have) {
+      have.rows += 1;
+      have.fixed ||= g.outlet !== null;
+    } else want.set(key, { name: g.name, outlet, fixed: g.outlet !== null, rows: 1 });
+    keyOf.set(p, key);
+  }
+  if (want.size === 0) return [];
+  const allowed = can(ctx.actor, 'settings.manage') || can(ctx.actor, 'dining.settings');
+  const lists = { restaurant: [...outletDef('restaurant', outlets).groups], water: [...outletDef('water', outlets).groups] };
+  for (const g of want.values()) {
+    if (!allowed) g.error = '要「餐饮设置」的权限才能建小类';
+    else if (g.name.length > MAX_DINING_GROUP_NAME) g.error = `小类最多 ${MAX_DINING_GROUP_NAME} 个字`;
+    else if (/[:：\s·・/]/.test(g.name)) g.error = '小类里不要带冒号、空格、点或斜杠';
+    else if (lists[g.outlet].length >= MAX_DINING_GROUPS) g.error = `${DINING_OUTLET_LABELS[g.outlet]}已经有 ${MAX_DINING_GROUPS} 个小类了`;
+    else lists[g.outlet].push(g.name);
+  }
+  const made = [...want.values()].filter((g) => !g.error);
+  if (made.length) {
+    const before = await loadDiningRules(tx);
+    const after = { ...before, outletGroups: lists };
+    await upsertSetting(tx, 'dining_rules', after, ctx.actor.id);
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'settings_updated',
+      targetType: 'settings',
+      detail: {
+        key: 'dining_rules',
+        before,
+        after,
+        summary: `导入菜品时新建小类：${made.map((g) => `${DINING_OUTLET_LABELS[g.outlet]}·${g.name}`).join('、')}`,
+        ...(isStoreScopedKey('dining_rules') && currentStoreId() !== DEFAULT_STORE_ID ? { storeId: currentStoreId() } : {}),
+      },
+      ip: ctx.ip,
+    });
+  }
+  for (const [p, key] of keyOf) {
+    const g = want.get(key)!;
+    if (!g.error) p.slot = { outlet: g.outlet, group: g.name };
+    else if (p.target) p.problems.push(`新小类「${g.name}」建不了：${g.error}`);
+    else addDraft(p, '小类', `新小类「${g.name}」建不了：${g.error}`);
+  }
+  return [...want.values()];
+}
+
+/**
+ * 门店模板：「关联消费分区」写了还没有的分区，加进这家店的分区（排在最后，开着、不是自助，与保存桌台时补进来的一样）。
+ * 「分区」的锁已取。返回建了的；建不了的原因记在 errors（按名字）
+ */
+async function createZones(tx: Tx, ctx: OpContext, plans: RowPlan[], zones: readonly { name: string }[], errors: Map<string, string>): Promise<string[]> {
+  const wanted: string[] = [];
+  for (const p of plans) {
+    if (p.problems.length || !p.zoneNames) continue;
+    for (const n of p.zoneNames) if (!zones.some((z) => norm(z.name) === norm(n)) && !wanted.some((w) => norm(w) === norm(n))) wanted.push(n);
+  }
+  if (wanted.length === 0) return [];
+  const allowed = can(ctx.actor, 'catalog.manage') || can(ctx.actor, 'dining.settings');
+  const made: string[] = [];
+  let count = zones.length;
+  for (const n of wanted) {
+    const error = !allowed
+      ? '要「餐饮设置」或「管理价目」的权限才能建分区'
+      : n.length > MAX_TABLE_AREA
+        ? `分区名称最多 ${MAX_TABLE_AREA} 个字`
+        : /[\r\n\t]/.test(n)
+          ? '分区名称不能有换行'
+          : count >= MAX_DINING_ZONES
+            ? `一家店最多 ${MAX_DINING_ZONES} 个分区`
+            : '';
+    if (error) {
+      errors.set(norm(n), error);
+      continue;
+    }
+    const [at] = await tx<{ next: number }[]>`SELECT coalesce(max(sort_order), 0)::int + 10 AS next FROM dining_zones WHERE store_id = ${currentStoreId()}`;
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO dining_zones (name, sort_order, updated_by) VALUES (${n}, ${Math.min(at!.next, 9999)}, ${ctx.actor.id}) RETURNING id`;
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'dining_zone_saved', targetType: 'dining_zone', targetId: row!.id, detail: { summary: `导入菜品时新加分区「${n}」` }, ip: ctx.ip });
+    count += 1;
+    made.push(n);
+  }
+  return made;
+}
+
+async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, opts: { groupOutlets?: Record<string, 'restaurant' | 'water'> } = {}): Promise<Omit<DishImportPreview, 'fileName'>> {
   // 门店模板（表头里有「* 菜品名称」）按它的列名对；原来的表按系统的列名（去掉「*」与括号里的说明）
   const store = isStoreDishSheet(sheet.header);
   const keys = sheet.header.map(sheetHeaderKey);
@@ -186,20 +331,25 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   // 门店模板里系统不认的列：填了内容的在预览上列出来（不导入）
   const ignoredColumns = store ? keys.filter((k, i) => k && k !== DISH_STORE_SLOT_COLUMN && !storeMap[k] && sheet.rows.some((r) => (r.cells[i] ?? '').trim() !== '')) : [];
 
+  // 门店模板会建小类、分区：先取规则设置与「分区」的咨询锁（在锁菜品之前；规则保存、分区保存都不会反过来锁菜品）
+  if (store) {
+    await lockSettings(tx);
+    await lockZones(tx);
+  }
   // 全部价目项目按 id 升序锁住（与价目表导入同一个顺序；这一步以后的单道核对不会再等锁）
   const allIds = (await tx<{ id: number }[]>`SELECT id FROM service_items ORDER BY id FOR NO KEY UPDATE`).map((r) => r.id);
   const items = await readItems(tx, allIds);
-  // 8.1.39：小类按后台设的名单
-  const outlets = await loadDiningOutlets(tx);
+  // 8.1.39：小类按后台设的名单（门店模板建了新小类以后重读）
+  let outlets = await loadDiningOutlets(tx);
   const groupsOf = (o: DiningOutlet) => outletDef(o, outlets).groups;
-  const stations = await tx<{ id: number; name: string }[]>`SELECT id, name FROM kitchen_stations`;
+  const stations = await tx<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM kitchen_stations ORDER BY sort_order, id`;
   const stationByName = new Map(stations.map((s) => [norm(s.name), s]));
   const stationName = (id: number) => stations.find((s) => s.id === id)?.name ?? '';
   // 小类的默认档口（门店模板的新菜没写出品档口时用）
   const { groupStations } = await loadDiningRules(tx);
-  // 2026-12-11：这家店的分区与每道菜现在限定的分区（「关联消费分区」一列）
-  const zones = await storeZones(tx);
-  const zoneByName = new Map(zones.map((z) => [norm(z.name), z]));
+  // 2026-12-11：这家店的分区与每道菜现在限定的分区（「关联消费分区」一列；门店模板建了新分区以后重读）
+  let zones = await storeZones(tx);
+  let zoneByName = new Map(zones.map((z) => [norm(z.name), z]));
   const zoneLimits = await loadDishZoneLimits(tx, zones);
   const zoneNames = (ids: readonly number[]) => ids.map((id) => zones.find((z) => z.id === id)?.name ?? '').join('、');
   // 每道菜现在的售卖餐段（「售卖餐段」一列比较有没有变）
@@ -207,6 +357,8 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   for (const r of await tx<{ id: number; salePeriods: string[] }[]>`SELECT id, sale_periods FROM service_items WHERE sale_periods IS NOT NULL`)
     periodsNow.set(r.id, normalizeSalePeriods(r.salePeriods.filter(isSalePeriod)));
   const periodsText = (p: SalePeriod[] | null | undefined) => (p ? salePeriodsText(p) : '不按餐段');
+  // 导入成的草稿还缺什么（dish-drafts.ts）
+  const drafts = await loadDishDrafts(tx);
   // 现在的做法、加料、套餐内容（比较有没有变）
   const kids = new Map<number, Kids>();
   const kidsOf = (id: number) => {
@@ -243,7 +395,7 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   const seenTarget = new Map<number, number>();
   const seenNew = new Map<string, number>();
   const plans: RowPlan[] = sheet.rows.map((r) => {
-    const p: RowPlan = { row: r.row, name: cell(r, '名称'), target: null, problems: [], fields: [], created: false, priceChanged: false };
+    const p: RowPlan = { row: r.row, name: cell(r, '名称'), target: null, problems: [], fields: [], created: false, priceChanged: false, draft: [], notes: [] };
     const bad = (message: string) => p.problems.push(message);
     if (!p.name) bad('名称为空');
     else if (p.name.length > MAX_DISH_NAME) bad(`名称超过 ${MAX_DISH_NAME} 个字`);
@@ -273,6 +425,9 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     // 这一行是哪道菜都没认出来（名称为空、编号不对、重名……）：后面只看写了的格子对不对，不再按新菜要求必填的几项
     const isNew = !p.target && p.problems.length === 0;
     const known = p.target !== null || isNew;
+    // 门店模板的新菜：缺的、写错的不挡这一行（建成草稿，或者那一格不用）
+    const lenient = store && isNew;
+    const skip = (message: string) => (lenient ? p.notes.push(`${message}，没用上`) : bad(message));
 
     const category = cell(r, '分类');
     if (category.length > MAX_DISH_CATEGORY) bad(`分类超过 ${MAX_DISH_CATEGORY} 个字`);
@@ -286,13 +441,14 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     if (store) {
       if (storeSlot) {
         const slot = slotFromStoreCell(storeSlot, outlets);
-        if (typeof slot === 'string') bad(slot);
-        else {
-          p.slot = slot;
-          // 新菜的价目分类也写它（已有的菜价目分类不改）
-          if (isNew && !p.category) p.category = storeSlot.slice(0, MAX_DISH_CATEGORY);
-        }
-      } else if (isNew) bad('新菜要写分类（点单页的小类，如餐饮、手作饮料；果吧写「果吧」）');
+        if ('slot' in slot) p.slot = slot.slot;
+        else if ('create' in slot) p.newGroup = slot.create;
+        else if (lenient) addDraft(p, '小类', slot.error);
+        else bad(slot.error);
+        // 新菜的价目分类也写它（已有的菜价目分类不改）
+        if (isNew && !p.category) p.category = storeSlot.slice(0, MAX_DISH_CATEGORY);
+        p.slotHint = storeSlot;
+      } else if (lenient) addDraft(p, '小类', '分类没写');
     } else if (outletText || groupText) {
       const outlet = outletText ? parseSheetOutlet(outletText) : (current?.outlet ?? null);
       if (outletText && !outlet) bad(`出品口「${outletText}」不认识（写餐厅、水吧或果吧）`);
@@ -311,13 +467,12 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     const stationText = cell(r, '档口');
     if (stationText) {
       const st = stationByName.get(norm(stationText));
-      if (!st) bad(`档口「${stationText}」不存在（先在后台「餐饮 → 出品档口与菜品」里建）`);
-      else p.stationId = st.id;
-    } else if (isNew && store && p.slot) {
-      // 门店模板：出品档口空着的新菜用这个小类的默认档口
-      const id = groupStations?.[slotKey(p.slot)];
-      if (id !== undefined && stations.some((s) => s.id === id)) p.stationId = id;
-      else bad(`出品档口没写，「${slotLabel(p.slot)}」也没设默认档口：写上出品档口，或先在「餐饮设置」里给这个小类设默认档口`);
+      if (st) p.stationId = st.id;
+      else if (lenient) p.stationMiss = stationText;
+      else bad(`档口「${stationText}」不存在（先在后台「餐饮 → 出品档口与菜品」里建）`);
+    } else if (lenient) {
+      // 门店模板：出品档口空着的新菜用这个小类的默认档口（小类建完再挑，见下面）
+      p.stationMiss = '';
     } else if (isNew && !store) bad('新菜要写档口');
 
     // 价格：空着不改，「无」去掉这一档
@@ -330,15 +485,22 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       prices = prices.filter((x) => x.tier !== tier);
       if (text === DISH_SHEET_CLEAR) continue;
       const price = parseSheetPrice(text);
-      if (price === null) bad(`${DISH_TIER_COLUMNS[tier]}「${text}」不是有效的金额（写元，最多两位小数）`);
-      else prices.push({ tier, price });
+      if (price === null) {
+        const message = `${store ? '价格' : DISH_TIER_COLUMNS[tier]}「${text}」不是有效的金额（写元，最多两位小数）`;
+        if (lenient) p.notes.push(message);
+        else bad(message);
+      } else prices.push({ tier, price });
     }
     prices = PRICE_TIERS.flatMap((tier) => prices.filter((x) => x.tier === tier));
-    if (prices.length === 0 && known) bad(isNew ? '新菜至少要写一档价格' : '不能把价格全去掉（至少留一档）');
+    if (prices.length === 0 && lenient) {
+      // 门店模板的新菜没写价：先记 1 分（价格表不收 0），草稿、先下架，菜品表上显示「未定价」
+      addDraft(p, '价格');
+      p.prices = [{ tier: 'standard', price: DISH_DRAFT_PRICE }];
+    } else if (prices.length === 0 && known) bad(isNew ? '新菜至少要写一档价格' : '不能把价格全去掉（至少留一档）');
     else if (priceTouched || isNew) p.prices = prices;
 
     const status = parseSheetStatus(cell(r, '状态'));
-    if (status === null) bad(`状态「${cell(r, '状态')}」不认识（写上架或下架）`);
+    if (status === null) skip(`${store ? '售卖状态' : '状态'}「${cell(r, '状态')}」不认识（写${store ? '在售或停售' : '上架或下架'}）`);
     else if (status !== undefined) p.active = status;
 
     const methodsText = cell(r, '做法');
@@ -378,7 +540,9 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     if (zonesCell) {
       const parsed = parseZonesCell(zonesCell);
       const unknown = parsed === 'all' ? [] : parsed.filter((n) => !zoneByName.has(norm(n)));
-      if (unknown.length) {
+      // 门店模板：还没有的分区导入时建（建完再对成编号，见下面）
+      if (unknown.length && store && parsed !== 'all') p.zoneNames = parsed;
+      else if (unknown.length) {
         bad(`分区${unknown.map((n) => `「${n}」`).join('')}不存在（${zones.length ? `有 ${zones.map((z) => z.name).join('、')}` : '还没有分区'}；分区在「餐饮设置 → 分区」里加）`);
       } else p.zoneIds = parsed === 'all' ? [] : zones.filter((z) => parsed.some((n) => norm(n) === norm(z.name))).map((z) => z.id);
     }
@@ -386,11 +550,63 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     const periodsCell = cell(r, '售卖餐段');
     if (periodsCell) {
       const parsed = parseSalePeriodsCell(periodsCell);
-      if ('error' in parsed) bad(parsed.error);
+      if ('error' in parsed) skip(parsed.error);
       else p.salePeriods = parsed.periods;
     }
     return p;
   });
+
+  // ── 门店模板：建还没有的小类、分区，把新菜缺的几样补成草稿 ──
+  const newGroups: DishImportNewGroup[] = [];
+  const newZones: string[] = [];
+  if (store) {
+    newGroups.push(...(await createGroups(tx, ctx, plans, outlets, opts.groupOutlets ?? {})));
+    if (newGroups.some((g) => !g.error)) outlets = await loadDiningOutlets(tx);
+    const zoneErrors = new Map<string, string>();
+    newZones.push(...(await createZones(tx, ctx, plans, zones, zoneErrors)));
+    if (newZones.length) {
+      zones = await storeZones(tx);
+      zoneByName = new Map(zones.map((z) => [norm(z.name), z]));
+    }
+    // 分区：建完以后对成编号；建不了的——新菜成草稿（只限在建得了的那几个），已有的菜这一行跳过
+    for (const p of plans) {
+      if (p.problems.length || !p.zoneNames) continue;
+      const names = p.zoneNames;
+      const missing = names.filter((n) => !zoneByName.has(norm(n)));
+      const ids = zones.filter((z) => names.some((n) => norm(n) === norm(z.name))).map((z) => z.id);
+      if (missing.length === 0) p.zoneIds = ids;
+      else {
+        const why = `分区${missing.map((n) => `「${n}」`).join('')}建不了：${[...new Set(missing.map((n) => zoneErrors.get(norm(n)) ?? '请先在「餐饮设置 → 分区」里加'))].join('；')}`;
+        if (p.target) p.problems.push(why);
+        else {
+          addDraft(p, '分区', why);
+          p.zoneIds = ids;
+        }
+      }
+    }
+    const activeStations = stations.filter((st) => st.active);
+    for (const p of plans) {
+      if (p.problems.length || p.target) continue;
+      // 小类定不下来的先放在那一处的第一个小类（分类一格写了哪一处的就放那一处，不然按分类、没写的按菜名猜餐厅还是水吧）
+      if (!p.slot) {
+        const hint = p.slotHint ?? '';
+        const outlet = (['water', 'restaurant', 'fruit'] as const).find((o) => hint.includes(DINING_OUTLET_LABELS[o])) ?? guessGroupOutlet(hint || p.name);
+        p.slot = { outlet, group: groupsOf(outlet)[0] ?? '' };
+      }
+      if (p.stationId === undefined) {
+        const def = stations.find((st) => st.id === groupStations?.[slotKey(p.slot!)] && st.active);
+        if (def) {
+          p.stationId = def.id;
+          if (p.stationMiss) p.notes.push(`出品档口「${p.stationMiss}」不存在，先用「${slotLabel(p.slot)}」的默认档口「${def.name}」`);
+        } else if (activeStations[0]) {
+          p.stationId = activeStations[0].id;
+          addDraft(p, '出品档口', p.stationMiss ? `出品档口「${p.stationMiss}」不存在` : `出品档口没写，「${slotLabel(p.slot)}」也没设默认档口`);
+        } else p.problems.push('还没有启用的出品档口：先在后台「餐饮 → 出品档口与菜品」里建一个');
+      }
+      // 草稿先下架（补齐以前不能上架）
+      if (p.draft.length) p.active = false;
+    }
+  }
 
   /** 一行的写入放在保存点里：被拒绝（规矩、权限）的记下原因、只回滚这一行；别的错误照旧抛出 */
   const attempt = async (p: RowPlan, fn: (sp: Tx) => Promise<void>) => {
@@ -438,12 +654,18 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       const active = p.active ?? true;
       const zoneIds = p.zoneIds ?? [];
       const ok = await attempt(p, async (sp) => {
-        p.itemId = await createDishTx(sp, ctx, { ...f, zoneIds, salePeriods: p.salePeriods, prices: p.prices!, active }, { reason: '导入新建', source: 'import' });
+        p.itemId = await createDishTx(
+          sp,
+          ctx,
+          { ...f, zoneIds, salePeriods: p.salePeriods, prices: p.prices!, active },
+          { reason: p.draft.length ? '导入新建（草稿）' : '导入新建', source: 'import' },
+        );
+        if (p.draft.length) await writeDishDrafts(sp, new Map([[p.itemId, p.draft]]), ctx.actor.id);
       });
       if (!ok) continue;
       p.created = true;
       p.fields.push(
-        `${slotLabel(p.slot!)} · ${stationName(p.stationId!)} · ${pricesText(p.prices!)}${active ? '' : ' · 下架'}${f.methods.length ? ` · 做法 ${methodsTextOf(f)}` : ''}` +
+        `${slotLabel(p.slot!)} · ${stationName(p.stationId!)} · ${p.draft.includes('价格') ? '未定价' : pricesText(p.prices!)}${active ? '' : ' · 下架'}${f.methods.length ? ` · 做法 ${methodsTextOf(f)}` : ''}` +
           (zoneIds.length ? ` · 只在${zoneNames(zoneIds)}能点` : '') +
           (p.salePeriods ? ` · 售卖餐段 ${periodsText(p.salePeriods)}` : ''),
       );
@@ -478,8 +700,23 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       zonesChanged ||
       periodsChanged;
     const diff = p.prices ? priceDiff(cur.prices, p.prices) : [];
+    // 草稿：这一行写了小类、出品档口、分区的，那几样算补齐；还缺东西的不上架（门店模板这一格不用，原来的表照旧被拒绝）
+    const supplied: DishDraftField[] = [...(p.slot ? (['小类'] as const) : []), ...(p.stationId !== undefined ? (['出品档口'] as const) : []), ...(p.zoneIds !== undefined ? (['分区'] as const) : [])];
+    const storedDraft = drafts.get(cur.id) ?? [];
+    const filled = storedDraft.filter((f) => supplied.includes(f));
+    if (store && p.active === true && !cur.active) {
+      const left = effectiveDraft(
+        storedDraft.filter((f) => !filled.includes(f)),
+        { prices: p.prices ?? cur.prices, slot: p.slot ?? slotOfState(cur) },
+        groupStations,
+      );
+      if (left.length) {
+        p.notes.push(`还是草稿（缺${left.join('、')}），先不上架`);
+        delete p.active;
+      }
+    }
     const activeChanged = p.active !== undefined && p.active !== cur.active;
-    if (!basicChanged && diff.length === 0 && !activeChanged) {
+    if (!basicChanged && diff.length === 0 && !activeChanged && filled.length === 0) {
       fieldsNow.set(cur.id, base);
       continue;
     }
@@ -491,6 +728,10 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
       if (diff.length) {
         const r = await changeDishPriceTx(sp, ctx, cur.id, p.prices!, { reason, source: 'import' });
         fields.push(...r.diff.map(priceChangeText));
+      }
+      if (filled.length) {
+        await clearDishDraft(sp, cur.id, filled, ctx.actor.id);
+        fields.push(`草稿补上了${filled.join('、')}`);
       }
       if (activeChanged && (await setDishActiveTx(sp, ctx, cur.id, p.active!)).changed) fields.push(p.active ? '下架 → 上架' : '上架 → 下架');
     });
@@ -547,7 +788,14 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
   const issues: DishImportIssue[] = plans.flatMap((p) => p.problems.map((message) => ({ row: p.row, message })));
   const changes: DishImportChange[] = plans
     .filter((p) => p.problems.length === 0 && p.fields.length > 0)
-    .map((p) => ({ row: p.row, name: p.name, action: p.created ? ('create' as const) : ('update' as const), fields: p.fields }));
+    .map((p) => ({
+      row: p.row,
+      name: p.name,
+      action: p.created ? ('create' as const) : ('update' as const),
+      fields: p.fields,
+      ...(p.created && p.draft.length ? { draft: p.draft } : {}),
+      ...(p.notes.length ? { notes: p.notes } : {}),
+    }));
   const createCount = changes.filter((c) => c.action === 'create').length;
   const updateCount = changes.length - createCount;
   // 摘要带上要改的那几道菜（与它们按菜名找到的加料、套餐内容）开始时的版本（8.1.16，Codex 审查 d12390f 的 P1）：
@@ -565,7 +813,9 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string): 
     issues,
     changes,
     ...(ignoredColumns.length ? { ignoredColumns } : {}),
-    planHash: hashRequest({ changes, rowCount: plans.length, revs }),
+    // 门店模板：跳过的行、建的小类与分区也算进摘要（预览以后它们变了，生效被拒绝、请重新预览）
+    ...(store ? { lenient: true, draftCount: changes.filter((c) => c.draft).length, newGroups, newZones } : {}),
+    planHash: hashRequest({ changes, rowCount: plans.length, revs, ...(store ? { issues, newGroups, newZones } : {}) }),
   };
 }
 
@@ -584,7 +834,7 @@ export async function previewDishImport(deps: Deps, raw: unknown, ctx: OpContext
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       await lockDishLedger(tx);
-      throw new PreviewDone(await runImport(tx, ctx, sheet, '（预览）'));
+      throw new PreviewDone(await runImport(tx, ctx, sheet, '（预览）', { groupOutlets: f.groupOutlets }));
     });
   } catch (error) {
     if (error instanceof PreviewDone) return { fileName: f.fileName, ...error.result };
@@ -593,12 +843,15 @@ export async function previewDishImport(deps: Deps, raw: unknown, ctx: OpContext
   throw new Error('菜品导入预览没有结果');
 }
 
-/** 生效：整份在一个事务里；有一行有问题就整份不写；与预览时算出来的不一样（菜品被改过、文件换过）拒绝 */
+/**
+ * 生效：整份在一个事务里；有一行有问题就整份不写（门店模板跳过有问题的行、别的照导）；
+ * 与预览时算出来的不一样（菜品被改过、文件换过、预览上换了新小类放哪）拒绝
+ */
 export async function applyDishImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<DishImportResult> {
   const { clientKey: key, ...f } = parse(ApplyInput, raw);
   const run = await runDishOp<Omit<DishImportResult, 'replayed'>>(deps, { key, opType: 'import', requestHash: hashRequest(f), staffId: ctx.actor.id }, async (tx) => {
-    const r = await runImport(tx, ctx, readSheet(f), f.reason || '菜品导入');
-    if (r.issues.length) {
+    const r = await runImport(tx, ctx, readSheet(f), f.reason || '菜品导入', { groupOutlets: f.groupOutlets });
+    if (r.issues.length && (!r.lenient || r.changes.length === 0)) {
       throw unprocessable(
         'IMPORT_INVALID',
         `有 ${r.issues.length} 处要先改好才能导入：${r.issues
@@ -611,7 +864,25 @@ export async function applyDishImport(deps: Deps, raw: unknown, ctx: OpContext):
     if (r.planHash !== f.planHash) throw conflict('IMPORT_CHANGED', '预览以后菜品有变化（或文件换过），请重新预览再生效');
     if (r.changes.length === 0) throw unprocessable('IMPORT_NOTHING', '这份表和现在的菜品一样，没有要改的');
     if (r.priceChangeCount > 0 && f.reason.length < 2) throw badRequest('这份表里有改价，请填写改价原因（至少 2 个字）');
-    const result = { created: r.createCount, updated: r.updateCount, unchanged: r.unchangedCount, priceChanges: r.priceChangeCount };
+    const skipped = new Set(r.issues.map((i) => i.row)).size;
+    const result = {
+      created: r.createCount,
+      updated: r.updateCount,
+      unchanged: r.unchangedCount,
+      priceChanges: r.priceChangeCount,
+      ...(r.lenient ? { drafts: r.draftCount ?? 0, skipped } : {}),
+    };
+    const made = [
+      r.draftCount ? `其中草稿 ${r.draftCount} 道（先下架）` : '',
+      skipped ? `跳过 ${skipped} 行` : '',
+      r.newGroups?.some((g) => !g.error)
+        ? `新建小类 ${r.newGroups
+            .filter((g) => !g.error)
+            .map((g) => `${DINING_OUTLET_LABELS[g.outlet]}·${g.name}`)
+            .join('、')}`
+        : '',
+      r.newZones?.length ? `新加分区 ${r.newZones.join('、')}` : '',
+    ].filter(Boolean);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'dishes_imported',
@@ -621,7 +892,12 @@ export async function applyDishImport(deps: Deps, raw: unknown, ctx: OpContext):
         ...result,
         reason: f.reason,
         changes: r.changes.slice(0, 50),
-        summary: `导入菜品（${f.fileName}）：新建 ${r.createCount} 道、修改 ${r.updateCount} 道${r.priceChangeCount ? `（其中改价 ${r.priceChangeCount} 道：${f.reason}）` : ''}`.slice(0, 500),
+        ...(skipped ? { skippedRows: r.issues.slice(0, 50) } : {}),
+        summary:
+          `导入菜品（${f.fileName}）：新建 ${r.createCount} 道、修改 ${r.updateCount} 道${r.priceChangeCount ? `（其中改价 ${r.priceChangeCount} 道：${f.reason}）` : ''}${made.length ? `；${made.join('；')}` : ''}`.slice(
+            0,
+            500,
+          ),
       },
       ip: ctx.ip,
     });

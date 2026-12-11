@@ -102,6 +102,7 @@ import { loadDiningRules } from './dining';
 import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindowsOf, writeDishWindows } from './dining-v8139';
 import { lockZones } from './dining-zones';
 import { checkZoneIds, loadDishZoneLimits, storeZones, writeDishZoneLimits, zonesText } from './dish-zones';
+import { assertDraftComplete, clearDishDraft, effectiveDraft, groupStationsNow, loadDishDrafts } from './dish-drafts';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
 const dishImageUrl = (id: number | null | undefined) => (id ? `/api/dining/dishes/images/${id}` : null);
@@ -138,6 +139,12 @@ interface DishBase {
   saleWindows: DishRow['saleWindows'] | null;
   salePeriods: string[] | null;
 }
+
+/** 草稿还缺的（没缺的不带这一项） */
+const draftOf = (...args: Parameters<typeof effectiveDraft>): { draft?: DishRow['draft'] } => {
+  const left = effectiveDraft(...args);
+  return left.length ? { draft: left } : {};
+};
 
 /** 全部菜品（或给定的几道）：挂了出品档口、不需要技师的价目项目，含下架的、档口停用的 */
 async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<DishRow[]> {
@@ -182,6 +189,9 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   const stationWindows = await stationWindowsOf(db, ids);
   // 2026-12-11：限定能点的分区（按店的设置，dish-zones.ts）
   const zoneLimits = await loadDishZoneLimits(db);
+  // 2026-12-11：导入成的草稿还缺什么（dish-drafts.ts；价格、默认档口按现在的样子算）
+  const drafts = await loadDishDrafts(db);
+  const groupStations = drafts.size ? await groupStationsNow(db) : {};
   return rows.map((r) => {
     const { assigned, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
     const prices = sortTiers(r.prices);
@@ -232,6 +242,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
       stationWindows: stationWindows.get(r.id) ?? [],
       salePeriods: normalizeSalePeriods((r.salePeriods ?? []).filter(isSalePeriod)),
       zoneIds: zoneLimits.get(r.id) ?? [],
+      ...draftOf(drafts.get(r.id), { prices, slot }, groupStations),
       deleted: r.deletedAt !== null,
       rev: r.rev,
       updatedAt: new Date(r.updatedAt).toISOString(),
@@ -806,6 +817,8 @@ export async function setDishActiveTx(tx: Tx, ctx: OpContext, id: number, active
   assertOutlet(ctx.actor, slotOfState(cur).outlet, `把「${cur.name}」${active ? '上架' : '下架'}`);
   if (opts.rev !== undefined && opts.rev !== cur.rev) throw changedSince(cur, active ? '上架' : '下架');
   if (cur.active === active) return { name: cur.name, changed: false };
+  // 2026-12-11：导入的草稿补齐以前不能上架
+  if (active) await assertDraftComplete(tx, id);
   await tx`UPDATE service_items SET active = ${active}, updated_at = clock_timestamp() WHERE id = ${id}`;
   return { name: cur.name, changed: true };
 }
@@ -914,6 +927,8 @@ async function updateDish(deps: Deps, id: number, raw: unknown, ctx: OpContext):
   const { clientKey: key, rev, ...input } = parse(UpdateInput, raw);
   const run = await runDishOp(deps, { key, opType: 'update', requestHash: hashRequest({ id, rev, ...input }), staffId: ctx.actor.id }, async (tx) => {
     const changes = await updateDishTx(tx, ctx, id, input, { rev });
+    // 2026-12-11：草稿在编辑里看过、保存了，小类、出品档口、分区就算补齐（价格要改价）
+    await clearDishDraft(tx, id, ['小类', '出品档口', '分区'], ctx.actor.id);
     if (changes.length) {
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -1049,6 +1064,8 @@ async function setDishesActive(deps: Deps, raw: unknown, ctx: OpContext): Promis
       if (revOf.get(id) !== cur.rev) throw changedSince(cur, `批量${active ? '上架' : '下架'}`);
     }
     const changed = sorted.filter((id) => locked.get(id)!.active !== active);
+    // 2026-12-11：导入的草稿补齐以前不能上架（有一道是草稿整批拒绝）
+    if (active) for (const id of changed) await assertDraftComplete(tx, id);
     if (changed.length) {
       // 删除了的重新上架就不再算删除（迁移 196 的触发器清掉标记）
       await tx`UPDATE service_items SET active = ${active}, updated_at = clock_timestamp() WHERE id IN ${tx(changed)}`;
