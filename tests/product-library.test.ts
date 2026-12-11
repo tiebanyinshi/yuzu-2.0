@@ -360,8 +360,11 @@ describe('商品库：统一建档与 SKU 编码（店主 2026-12-11）', () => 
     const { sheets } = readXlsx(res.rawPayload);
     expect(sheets.map((s) => s.name)).toEqual(['编码规则', '类目', '商品清单', '分档明细']);
     const list = grid(sheets[2]!);
-    expect(list[0]!.slice(0, 6)).toEqual(['SKU 编码', '类目编码', '一级类目', '二级类目', '三级类目', '名称']);
-    const row = list.find((r) => r[0] === spa.skuCode)!;
+    // 第一列登记号、最后一列「导入能改」：这张表改完原样导回来就是商品库导入（product-library-import.test.ts）
+    expect(list[0]!.slice(0, 7)).toEqual(['登记号', 'SKU 编码', '类目编码', '一级类目', '二级类目', '三级类目', '名称']);
+    expect(list[0]!.at(-1)).toBe('导入能改');
+    const row = list.find((r) => r[1] === spa.skuCode)!;
+    expect(row[0]).toBe(String(spa.id));
     expect(row).toEqual(expect.arrayContaining([spa.skuCode, 'AM-02', '康美理疗', 'SPA', '泰式 SPA', '专业 ¥499.00 / 资深 ¥599.00', '在用', '消费项目', '商品库', '美团同款']));
     expect(list.length - 1).toBe(lib.products.length);
     const tiers = grid(sheets[3]!);

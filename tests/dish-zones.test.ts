@@ -178,15 +178,15 @@ describe('删分区', () => {
 });
 
 describe('下载模板', () => {
-  it('门店那份表原样：一张「菜品」表、门店的 30 列表头再接一列「售卖餐段」，前 5 列深红、后面深灰，列宽照原表；店员下载不了', async () => {
+  it('门店那份表原样：一张「菜品」表、门店的 30 列表头再接「售卖餐段」「SKU 编码」两列，前 5 列深红、后面深灰，列宽照原表；店员下载不了', async () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/api/dining/dishes/import/template', headers: { cookie: ctx.owner } });
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-type']).toContain('spreadsheetml');
     expect(decodeURIComponent(String(r.headers['content-disposition']))).toContain('菜品和奶茶导入模板.xlsx');
     const sheet = readSheet({ xlsxBase64: r.rawPayload.toString('base64') });
     expect(sheet.header).toEqual([...DISH_STORE_TEMPLATE_HEADERS]);
-    expect(sheet.header).toHaveLength(31);
-    expect(sheet.header.slice(29)).toEqual(['菜品描述', '售卖餐段']);
+    expect(sheet.header).toHaveLength(32);
+    expect(sheet.header.slice(29)).toEqual(['菜品描述', '售卖餐段', 'SKU 编码']);
     expect(sheet.rows).toEqual([]);
     const files = unzip(r.rawPayload);
     expect(files.get('xl/workbook.xml')!.toString()).toContain('name="菜品"');
@@ -196,6 +196,7 @@ describe('下载模板', () => {
     expect(xml).toContain('<c r="F1" s="7"');
     expect(xml).toContain('<c r="AD1" s="7"');
     expect(xml).toContain('<c r="AE1" s="7"');
+    expect(xml).toContain('<c r="AF1" s="7"');
     expect(xml).toContain('<col min="5" max="5" width="50.6333333333333" customWidth="1"/>');
     const styles = files.get('xl/styles.xml')!.toString();
     expect(styles).toContain('FFB02418');

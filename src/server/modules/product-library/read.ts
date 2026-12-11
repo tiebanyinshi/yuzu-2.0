@@ -1,9 +1,13 @@
 // 商品库：读——类目与商品清单、改动记录、导出（docs/PRODUCT_LIBRARY.md 第 6 节）。只读、不加锁。
 // 名称、规格、价格、在不在用都是从原来的档案现读的（商品库只存编码、类目与名称快照）；原来的档案没了的用快照。
 
+import type { PriceTier } from '@shared/catalog';
 import {
   categoryPath,
   PRODUCT_CHANGE_LABELS,
+  PRODUCT_EDITABLE_TEXT,
+  PRODUCT_SHEET,
+  PRODUCT_SHEET_COLUMNS,
   PRODUCT_ROOTS,
   PRODUCT_RULES,
   PRODUCT_SOURCE_LABELS,
@@ -18,6 +22,8 @@ import {
 } from '@shared/product-library';
 import type { Db } from '../../db';
 import { buildWorkbook, type WbCell, type WbSheet } from '../../lib/xlsx';
+import { loadItems } from '../catalog';
+import { editableOf } from './import';
 import { loadSources, sourceId } from './sources';
 
 async function loadCategories(db: Db): Promise<LibraryCategory[]> {
@@ -173,17 +179,25 @@ export async function exportLibrary(db: Db): Promise<Buffer> {
     (a, b) =>
       (a.categoryId === null ? -1 : (order.get(a.categoryId) ?? 0)) - (b.categoryId === null ? -1 : (order.get(b.categoryId) ?? 0)) || (a.skuCode ?? '').localeCompare(b.skuCode ?? '') || a.id - b.id,
   );
+  // 「商品清单」也是导入的表（import.ts）：登记号、三档价格（元）与「导入能改」是给改完导回来用的
+  const items = new Map((await loadItems(db, true, true)).map((i) => [String(i.id), i]));
+  const tierYuan = (p: LibraryProduct, tier: PriceTier) => {
+    const t = p.prices.find((x) => x.tier === tier);
+    return t ? t.cents / 100 : '';
+  };
   const list: WbSheet = {
-    name: '商品清单',
-    widths: [12, 12, 14, 16, 16, 28, 30, 26, 8, 12, 12, 16, 24],
+    name: PRODUCT_SHEET,
+    widths: [8, 12, 12, 14, 16, 16, 28, 30, 26, 9, 9, 9, 8, 12, 12, 16, 24, 30],
     freezeRows: 1,
     active: true,
     rows: [
-      head(['SKU 编码', '类目编码', '一级类目', '二级类目', '三级类目', '名称', '规格', '价格', '状态', '档案在哪', '编码谁发的', '以前的编码', '备注']),
+      head([...PRODUCT_SHEET_COLUMNS]),
       ...sorted.map((p) => {
         const [l1, l2, l3] = levelNames(categories, p.categoryId);
+        const item = p.sourceKind === 'service_item' ? items.get(p.sourceKey) : undefined;
         return {
           cells: [
+            p.id,
             p.skuCode ?? '',
             p.categoryId === null ? '' : (byId.get(p.categoryId)?.code ?? ''),
             l1,
@@ -192,11 +206,15 @@ export async function exportLibrary(db: Db): Promise<Buffer> {
             p.name,
             p.spec,
             p.priceText,
+            tierYuan(p, 'standard'),
+            tierYuan(p, 'professional'),
+            tierYuan(p, 'premium'),
             status(p),
             PRODUCT_SOURCE_LABELS[p.sourceKind] ?? p.sourceKind,
             p.codeOrigin === 'price' ? '价目表' : p.codeOrigin === 'library' ? '商品库' : '',
             p.formerCodes.join('、'),
             p.note,
+            PRODUCT_EDITABLE_TEXT[editableOf(p, item, p.gone)],
           ],
         };
       }),

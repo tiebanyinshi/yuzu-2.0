@@ -11,6 +11,7 @@ import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { DepartmentItemsCard } from './DepartmentItems';
+import { ProductRootsCard } from './ProductRoots';
 import { Columns, HBars, Kpi, PeriodPicker, presetRange, yuan, yuanShort, type Period } from './charts';
 import { Stagger } from '../../lib/motion';
 import { useReportScope } from '../../lib/reportScope';
@@ -153,6 +154,7 @@ export function OverviewTab() {
             </div>
 
             <DepartmentItemsCard report={d} />
+            <ProductRootsCard report={d} />
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
               <Card className="p-5">

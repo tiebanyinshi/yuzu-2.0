@@ -77,6 +77,7 @@ import { withTicketDiscount } from './ticket-line-discount';
 import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
 import { visitMemberExtras } from './member-attach-read';
 import { linkLeaderReturn, lockLeaderReturn } from './team-return';
+import { lineSkuCodeSql } from '../product-sku-codes';
 
 /** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
 async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
@@ -973,6 +974,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
              (SELECT json_build_object('status', k.status, 'note', k.note, 'orderNo', k.order_no) FROM kitchen_items k WHERE k.bill_line_id = l.id) AS kitchen,
              -- 8.2.1：经办人的工号与手机尾号；手动定价的明细（手动金额、时价 / 杂项、称重）标「改价」
              pp.emp_no AS posted_by_emp_no, right(pp.phone, 4) AS posted_by_phone_tail,
+             -- 商品库的 SKU 编码（店主 2026-12-11）：对不上的、还没编码的为空
+             ${lineSkuCodeSql(db, 'l')} AS sku_code,
              ((l.item_id IS NULL AND l.ticket_type_id IS NULL AND l.source <> 'room' AND l.charge_kind IS NULL AND l.name NOT LIKE '手牌丢失赔偿%'
                AND NOT EXISTS (SELECT 1 FROM space_usage_charges uc WHERE uc.line_id = l.id))
               OR coalesce(si.price_mode, 'fixed') <> 'fixed') AS manual_price

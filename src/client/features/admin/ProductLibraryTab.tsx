@@ -1,17 +1,19 @@
 // 后台「商品库」（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）：全部消费类目统一建档——每样东西一个 SKU 编码、一个类目。
 // 四个页签：商品清单（搜、筛、批量归类）、类目、编码规则、改动记录。打开页面先同步一次（把各处新建、改名的商品对进来），
-// 平时服务端每分钟自动同步。名称、价格、上下架仍在原来的页面改，清单里每行有「去维护」。
+// 平时服务端每分钟自动同步。名称、价格、上下架仍在原来的页面改，清单里每行有「去维护」；
+// 「导入」用导出的「商品清单」成批建商品、改商品（消费项目还能改名称、价格、上下架，ImportDialog.tsx）。
 
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download, RefreshCw } from 'lucide-react';
-import type { ProductSyncResult } from '@shared/product-library';
+import { Download, FileUp, RefreshCw } from 'lucide-react';
+import type { ProductImportResult, ProductSyncResult } from '@shared/product-library';
 import { api, errorMessage } from '../../lib/api';
 import { SubPane } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
 import { CategoryPane } from '../product-library/CategoryPane';
 import { ChangesPane } from '../product-library/ChangesPane';
+import { ImportDialog } from '../product-library/ImportDialog';
 import { changesKey, LIBRARY_API, libraryKey, useLibrary } from '../product-library/lib';
 import { ProductListPane } from '../product-library/ProductListPane';
 import { RulesPane } from '../product-library/RulesPane';
@@ -29,15 +31,16 @@ export function ProductLibraryTab() {
   const toast = useToast();
   const library = useLibrary();
   const [syncing, setSyncing] = useState(false);
+  const refreshAll = async () => {
+    await qc.invalidateQueries({ queryKey: libraryKey });
+    await qc.invalidateQueries({ queryKey: changesKey });
+  };
   const sync = async (quiet: boolean) => {
     setSyncing(true);
     try {
       const r = await api.post<ProductSyncResult>(`${LIBRARY_API}/sync`);
       const changed = r.coded + r.pending + r.recoded + r.gone > 0;
-      if (changed) {
-        await qc.invalidateQueries({ queryKey: libraryKey });
-        await qc.invalidateQueries({ queryKey: changesKey });
-      }
+      if (changed) await refreshAll();
       if (!quiet || changed) {
         const parts = [
           r.coded ? `新建档 ${r.coded} 样` : '',
@@ -53,6 +56,19 @@ export function ProductLibraryTab() {
     } finally {
       setSyncing(false);
     }
+  };
+  const [importing, setImporting] = useState(false);
+  const imported = (r: ProductImportResult) => {
+    setImporting(false);
+    void refreshAll();
+    const parts = [
+      r.created ? `新建 ${r.created} 样` : '',
+      r.updated ? `修改 ${r.updated} 样` : '',
+      r.coded ? `新发编码 ${r.coded} 个` : '',
+      r.recoded ? `换编码 ${r.recoded} 样` : '',
+      r.skipped ? `跳过 ${r.skipped} 行` : '',
+    ].filter(Boolean);
+    toast({ tone: 'success', title: '商品已导入', body: parts.join('，') || undefined });
   };
   const started = useRef(false);
   useEffect(() => {
@@ -72,6 +88,9 @@ export function ProductLibraryTab() {
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
           <Button size="sm" icon={<RefreshCw className="size-4" />} onClick={() => sync(false)} loading={syncing} data-testid="product-sync">
             同步
+          </Button>
+          <Button size="sm" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)} data-testid="product-import-open">
+            导入
           </Button>
           <a
             href={`${LIBRARY_API}/export`}
@@ -97,6 +116,7 @@ export function ProductLibraryTab() {
       <SubPane tab="changes" lazy>
         <ChangesPane />
       </SubPane>
+      <ImportDialog open={importing} onClose={() => setImporting(false)} onDone={imported} onMaybeApplied={() => void refreshAll()} />
     </AdminPage>
   );
 }

@@ -1,5 +1,6 @@
 // 商品库（店主 2026-12-11，docs/PRODUCT_LIBRARY.md；迁移 670 / 671）：全部消费类目统一建档——类目树、SKU 编码、自动归类。
-//   · 规则与内置类目在 src/shared/product-library.ts；来源适配 sources.ts、同步建档 sync.ts、人做的操作 ops.ts、读与导出 read.ts。
+//   · 规则与内置类目在 src/shared/product-library.ts；来源适配 sources.ts、同步建档 sync.ts、人做的操作 ops.ts、读与导出 read.ts、
+//     一张 Excel 建商品改商品 import.ts；别的模块按编码找档案、给明细带编码在 ../product-sku-codes.ts（不经这里，免得循环引用）。
 //   · 不替换原来的档案：开单、结账照旧从消费项目、票种、价目表取价；商品库在上面加一层「每样东西一个编码、一个类目」。
 // 权限沿用「管理充值套餐与消费项目」（catalog.manage）。加锁见 sync.ts 与 docs/LOCKING.md「商品库」。
 
@@ -10,6 +11,7 @@ import { guard } from '../../auth/guard';
 import { ctxOf, type Deps } from '../../lib/context';
 import { attachment } from '../../lib/csv';
 import { idParam, parse } from '../../lib/validate';
+import { applyProductImport, previewProductImport } from './import';
 import { createCategory, fileProducts, setProductNote, updateCategory } from './ops';
 import { exportLibrary, listChanges, loadLibrary } from './read';
 import { syncProductLibrary, syncProductLibraryAtStartup } from './sync';
@@ -59,6 +61,10 @@ export function registerProductLibraryRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/product-library/products/file', { preHandler: manage }, async (req) => fileProducts(deps, ctxOf(req), parse(FileInput, req.body)));
   app.put('/api/admin/product-library/products/:id', { preHandler: manage }, async (req) => setProductNote(deps, ctxOf(req), parse(idParam, req.params).id, parse(NoteInput, req.body)));
   app.get('/api/admin/product-library/changes', { preHandler: manage }, async (req) => listChanges(deps.sql, parse(ChangesQuery, req.query)));
+  // 一张 Excel 建商品、改商品（店主 2026-12-11）：先预览（只读）再导入；表就是导出的「商品清单」
+  const bodyLimit = 13_000_000;
+  app.post('/api/admin/product-library/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewProductImport(deps, req.body));
+  app.post('/api/admin/product-library/import', { preHandler: manage, bodyLimit }, async (req) => applyProductImport(deps, req.body, ctxOf(req)));
   app.get('/api/admin/product-library/export', { preHandler: manage }, async (_req, reply) => {
     attachment(reply, '商品库.xlsx', XLSX);
     return reply.send(await exportLibrary(deps.sql));

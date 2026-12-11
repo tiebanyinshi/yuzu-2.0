@@ -465,6 +465,8 @@ export interface BillLine {
   sessionId: number | null;
   /** 加料挂在哪一行主菜上（8.1.17 BW8，退主菜时问要不要一起退）；不是加料、老的明细为 null */
   addonOf?: number | null;
+  /** 商品库的 SKU 编码（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）：对不上的（服务费、房费）、还没编码的为 null；升级前的服务端没有这一项 */
+  skuCode?: string | null;
 }
 
 export interface VisitMember {

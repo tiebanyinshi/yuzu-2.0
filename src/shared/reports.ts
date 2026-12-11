@@ -68,6 +68,8 @@ export interface ExecutiveReport {
    * 每个部门各项相加 = departments 里这个部门的数；按部门的销售金额从大到小、部门内按销售金额从大到小排好
    */
   items: DepartmentItem[];
+  /** 商品库的一级类目（前缀与名称，店主 2026-12-11）：「按商品类目」那一块按它分组；升级前的服务端没有这一项 */
+  productRoots?: { prefix: string; name: string }[];
   /** 到店时段：各小时接待的人数（撤销误开的不计） */
   arrivals: { hour: number; count: number }[];
   /**
@@ -151,6 +153,13 @@ export interface DepartmentRevenue {
 export interface DepartmentItem extends DepartmentRevenue {
   /** 项目名称（结账时记下的名称） */
   name: string;
+  /**
+   * 商品库的 SKU 编码（店主 2026-12-11，docs/PRODUCT_LIBRARY.md）：这一行是哪几样（同名的两样、几种房型合成一行的房费会有几个）；
+   * 对不上的（服务费、房费、结账以后改过分类的）为空。升级前的服务端没有这一项
+   */
+  skuCodes?: string[];
+  /** 这几样在商品库的一级类目（前缀）：对不上的为 null，分在几个一级的为 SKU_ROOT_MIXED */
+  skuRoot?: string | null;
 }
 
 export interface DepartmentItemRow extends DepartmentItem {
@@ -221,4 +230,51 @@ export interface DutyExtras {
   departments: DepartmentRevenue[];
   /** 在店最久的客人（前 8 位）；没有「查看在店手牌」权限的岗位为 null（v0.7.1） */
   longStays: { visitId: number; tagCode: string; guest: string; checkedInAt: string; amountCents: number }[] | null;
+}
+
+// ───────────── 按商品类目（店主 2026-12-11，docs/PRODUCT_LIBRARY.md 第 12 节）─────────────
+
+/** 项目分在商品库的几个一级类目（同名的几样不在一个一级） */
+export const SKU_ROOT_MIXED = '*';
+
+export interface ProductRootGroup {
+  /** 一级类目的前缀；对不上商品库的为 null，分在几个一级的为 SKU_ROOT_MIXED */
+  prefix: string | null;
+  name: string;
+  quantity: number;
+  amount: number;
+  discount: number;
+  refund: number;
+  net: number;
+  /** 占全部销售金额的比例（0–1）；合计不是正数时为 null */
+  share: number | null;
+  items: (DepartmentItemRow & { category: string })[];
+}
+
+/**
+ * 部门项目明细按商品库的一级类目重新分组（页面与导出的 CSV 用同一份）：每一行原样归到它那一个一级，不拆、不重算，
+ * 所以合计与部门项目明细一分不差。一级按销售金额从大到小，对不上的、跨类目的排最后；组内按销售金额从大到小
+ */
+export function productRootTable(items: readonly DepartmentItem[], roots: readonly { prefix: string; name: string }[]): { groups: ProductRootGroup[]; total: DepartmentItemTable['total'] } {
+  const byRoot = new Map<string, DepartmentItem[]>();
+  const keyOf = (i: DepartmentItem) => i.skuRoot ?? '';
+  for (const i of items) byRoot.set(keyOf(i), [...(byRoot.get(keyOf(i)) ?? []), i]);
+  const { total } = departmentItemTable(items);
+  const nameOf = (k: string) => (k === '' ? '没对上商品库（服务费、房费等）' : k === SKU_ROOT_MIXED ? '同名的几样分在不同类目' : `${k} ${roots.find((r) => r.prefix === k)?.name ?? ''}`.trim());
+  const last = (k: string) => (k === '' || k === SKU_ROOT_MIXED ? 1 : 0);
+  const groups = [...byRoot.entries()]
+    .map(([k, list]): ProductRootGroup => {
+      const t = departmentItemTable(list).total;
+      return {
+        prefix: k === '' ? null : k,
+        name: nameOf(k),
+        ...t,
+        share: total.amount > 0 && t.amount >= 0 ? t.amount / total.amount : null,
+        items: [...list]
+          .sort((a, b) => b.amount - a.amount || b.quantity - a.quantity || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+          .map((i) => ({ ...i, net: i.amount - i.discount - i.refund, share: t.amount > 0 && i.amount >= 0 ? i.amount / t.amount : null })),
+      };
+    })
+    .sort((a, b) => last(a.prefix ?? '') - last(b.prefix ?? '') || b.amount - a.amount || ((a.prefix ?? '') < (b.prefix ?? '') ? -1 : 1));
+  return { groups, total };
 }

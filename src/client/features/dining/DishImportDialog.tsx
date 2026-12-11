@@ -211,7 +211,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
         <details className="text-[12.5px] leading-relaxed text-ink-3">
           <summary className="cursor-pointer">改已有的菜：用「导出全部」的表</summary>
           <p className="mt-1">
-            先点菜品表上的「导出全部」，在导出的表里改，再导回来（有「编号」的按编号对，可以改名）。列：{DISH_SHEET_COLUMNS.join('、')}。{DISH_SHEET_HINT}
+            先点菜品表上的「导出全部」，在导出的表里改，再导回来（有「SKU 编码」或「编号」的按它对，可以改名）。列：{DISH_SHEET_COLUMNS.join('、')}。{DISH_SHEET_HINT}
           </p>
         </details>
 
