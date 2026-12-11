@@ -66,7 +66,7 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await root.getByTestId('price-catalog-preview').click();
     const result = root.getByTestId('price-catalog-preview-result');
     // 1206-03：门票两行跳过并提示（门票只在「门票」页配），不挡导入
-    await expect(result).toContainText('没有问题：6 项（表格应有 190 项）');
+    await expect(result).toContainText('没有问题：6 项（表格应有 193 项）');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「门票」这一行没有导入');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「蚝皇扣鲍鱼」暂无售价');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
@@ -277,7 +277,8 @@ test.describe('价目表模板替换（店主 2026-11-24）：各模块单独导
     const exported = await page.request.get(`/api/admin/price-catalog/sets/${ov.draft.id}/export-sheets?sheet=room`);
     expect(exported.ok()).toBe(true);
     const { readXlsx } = await import('../src/server/lib/xlsx-read');
-    const rows = [...readXlsx(Buffer.from(await exported.body())).sheets[0]!.rows.values()].map((r) => [...r.values()].map((c) => c.value));
+    // 照列号放回原位（只取有值的单元格会把空着的区域、CRM模块那几列挤掉，房号就错到区域里了）
+    const rows = [...readXlsx(Buffer.from(await exported.body())).sheets[0]!.rows.values()].map((r) => Array.from({ length: Math.max(...r.keys()) + 1 }, (_, i) => r.get(i)?.value ?? null));
     expect(rows.flat()).toContain('399/2H起开');
     const edited = buildWorkbook([
       {

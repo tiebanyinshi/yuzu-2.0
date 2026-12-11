@@ -68,13 +68,14 @@ export function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClos
 
 /** 「房间价格」的房号写房型与房间：新建了哪些房型、房间，改归了哪些，哪些房型没写成与原因 */
 export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose: () => void }) {
-  const changed = r.createdTypes.length + r.reactivatedTypes.length + r.createdRooms.length + r.movedRooms.length > 0;
+  const changed = r.createdTypes.length + r.reactivatedTypes.length + r.groupedTypes.length + r.createdRooms.length + r.movedRooms.length + r.removedRooms.length > 0;
   if (!changed && !r.blocked.length) return null;
   const parts = [
     r.createdTypes.length ? `新建 ${r.createdTypes.length} 个房型` : '',
     r.reactivatedTypes.length ? `重新启用 ${r.reactivatedTypes.length} 个房型` : '',
     r.createdRooms.length ? `新建 ${r.createdRooms.length} 间房` : '',
     r.movedRooms.length ? `${r.movedRooms.length} 间改归房型` : '',
+    r.removedRooms.length ? `停用 ${r.removedRooms.length} 间` : '',
   ].filter(Boolean);
   return (
     <SyncNotice
@@ -86,9 +87,11 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
     >
       {r.createdTypes.length > 0 && <p>新建的房型：{r.createdTypes.join('、')}</p>}
       {r.reactivatedTypes.length > 0 && <p>重新启用的房型：{r.reactivatedTypes.join('、')}</p>}
+      {r.groupedTypes.length > 0 && <p>归到大类（房态里同一个页签）：{r.groupedTypes.join('、')}</p>}
       {r.createdRooms.length > 0 && <p className="num">新建的房间：{compressRooms(r.createdRooms)}</p>}
       {r.movedRooms.length > 0 && <p className="num">改归房型（或重新启用）的房间：{compressRooms(r.movedRooms)}</p>}
-      {changed && <p>表里没写的房型、房间不动；楼层、显示名在空间台账「房态房型」里改。</p>}
+      {r.removedRooms.length > 0 && <p className="num">表里没有、已停用的房间（以新表为准）：{compressRooms(r.removedRooms)}</p>}
+      {changed && <p>{r.removedRooms.length ? '表里没写的房型大类不动' : '表里没写的房型、房间不动'}；楼层、显示名、几人间在空间台账「房态房型」里改。</p>}
       {r.noRooms.length > 0 && <p>备注里没写房号、没建房间的：{r.noRooms.join('、')}</p>}
     </SyncNotice>
   );

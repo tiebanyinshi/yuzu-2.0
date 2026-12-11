@@ -401,8 +401,12 @@ export interface RoomTypeSyncResult {
   reactivatedTypes: string[];
   /** 新建的房间（房号） */
   createdRooms: string[];
-  /** 改归这个房型或重新启用的房间 */
+  /** 改归这个房型或重新启用的房间（只改了几人间的也算） */
   movedRooms: string[];
+  /** 放进大类的房型：「头疗房 → SPA 房」（店主 2026-12-11：SPA 房这一类里分 SPA 房和头疗房） */
+  groupedTypes: string[];
+  /** 以新表为准导入时停用的房间（表里写到的大类里、表里没有的，迁移 984） */
+  removedRooms: string[];
   /** 没写成的房型与原因 */
   blocked: { name: string; reason: string }[];
   /** 备注里没写房号的房型：不建房间 */

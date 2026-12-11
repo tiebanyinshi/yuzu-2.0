@@ -17,11 +17,13 @@ interface SetRow {
   activatedByName: string | null;
   retiredAt: string | null;
   replaceDishes: boolean;
+  replaceRooms: boolean;
 }
 
 export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
-  audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version, name_en, category_en, image_id`;
+  audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version, name_en, category_en, image_id,
+  room_area, room_module, room_note`;
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
@@ -57,6 +59,9 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
     note: String(r.note),
     variants: (r.variants as PriceCatalogEntry['variants']) ?? [],
     orderable: Boolean(r.orderable),
+    roomArea: String(r.roomArea ?? ''),
+    roomModule: String(r.roomModule ?? ''),
+    roomNote: String(r.roomNote ?? ''),
     active: Boolean(r.active),
     sourceRow: num(r.sourceRow),
     sortOrder: Number(r.sortOrder),
@@ -68,7 +73,7 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
 
 async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'active' | 'retired' }): Promise<SetRow[]> {
   return db<SetRow[]>`
-    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at, s.replace_dishes
+    SELECT s.id, s.status, s.title, s.file_name, s.notes, s.created_at, c.display_name AS created_by_name, s.activated_at, a.display_name AS activated_by_name, s.retired_at, s.replace_dishes, s.replace_rooms
     FROM price_catalog_sets s JOIN staff c ON c.id = s.created_by LEFT JOIN staff a ON a.id = s.activated_by
     WHERE s.store_id = ${currentStoreId()}
       ${where.id !== undefined ? db`AND s.id = ${where.id}` : db``}
@@ -105,6 +110,7 @@ async function summaryOf(db: Db | Tx, s: SetRow): Promise<PriceCatalogSetSummary
     total,
     notes: s.notes ?? {},
     replaceDishes: Boolean(s.replaceDishes),
+    replaceRooms: Boolean(s.replaceRooms),
   };
 }
 
@@ -164,6 +170,9 @@ export const rowOf = (setId: number, e: PriceCatalogEntry) => ({
   name_en: e.nameEn ?? '',
   category_en: e.categoryEn ?? '',
   image_id: e.imageId ?? null,
+  room_area: e.roomArea ?? '',
+  room_module: e.roomModule ?? '',
+  room_note: e.roomNote ?? '',
 });
 
 /** 生效中的价目表，只含在用的条目（第四批：前台试算、开单取价）；还没有生效的一份时 set 为 null */

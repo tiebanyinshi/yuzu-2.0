@@ -33,9 +33,10 @@ export const PRICE_MOVED_CATEGORY_CODES: readonly string[] = ['store.ticket', 's
  * 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则）。
  * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）。
  * 零点菜品 2026-12-09 起按品牌部《厨房零点总表（中英对照）1208》核对：2 楼零点 26、早餐 26、午餐 26、晚餐 28，共 106（原《价目表 1119》131；合计 215 → 190）
+ * 房间价格 2026-12-11 起按店主的新模版《各房间类型及价格》核对：一行一个房型，12 项（原来一行一类 9 项；合计 190 → 193；docs/CRM_ROOM_FLOW.md 第 29 节）
  */
-export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 9, dish: 106, massage: 67 };
-export const PRICE_EXPECTED_TOTAL = 190;
+export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 12, dish: 106, massage: 67 };
+export const PRICE_EXPECTED_TOTAL = 193;
 
 /** 按摩及助浴的 9 个板块与项数（原始编号 1–76，编号 43 空缺，护理自 74 起） */
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;
@@ -125,6 +126,13 @@ export interface PriceCatalogEntry {
   variants: PriceVariant[];
   orderable: boolean;
   active: boolean;
+  /**
+   * 房间价格新版式（店主 2026-12-11，与房型台账同一个版式；迁移 984）：这一行的「区域」「CRM模块」与「房间备注」原文。
+   * 切换生效按区域分大类、按房间备注记几人间（docs/CRM_ROOM_FLOW.md 第 29 节）；别的表、原来版式的为空
+   */
+  roomArea?: string;
+  roomModule?: string;
+  roomNote?: string;
   /** 表格里的行号 */
   sourceRow: number | null;
   sortOrder: number;
@@ -211,6 +219,8 @@ export interface PriceCatalogSetSummary {
   notes: Record<string, string>;
   /** 覆盖餐厅原有的菜（迁移 922）：这份切换生效时，餐厅里没对上这份零点菜品的菜一律下架（不删） */
   replaceDishes: boolean;
+  /** 以新表为准导进了「房间价格」（迁移 984）：这份切换生效时，表里写到的房型大类里、表里没有的房间停用（客房、大厅类与有人用着的不停） */
+  replaceRooms: boolean;
 }
 
 export interface PriceCatalogSet extends PriceCatalogSetSummary {
@@ -448,6 +458,9 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.nameEn ?? '', 80, '英文名');
   len(e.categoryEn ?? '', 32, '分类英文');
   len(e.note, 400, '备注');
+  len(e.roomArea ?? '', 8, '区域');
+  len(e.roomModule ?? '', 12, 'CRM模块');
+  len(e.roomNote ?? '', 800, '房间备注');
   len(e.audience, 400, '核心人群');
   len(e.content, 800, '服务操作内容');
   len(e.highlight, 400, '项目亮点');

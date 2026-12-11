@@ -649,6 +649,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '981_room_category_group.sql',
   '982_room_category_group_validate.sql',
   '983_space_recode.sql',
+  '984_price_replace_rooms.sql',
   '990_room_terminal.sql',
   '991_room_terminal_validate.sql',
 ];

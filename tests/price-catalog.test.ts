@@ -208,7 +208,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(noneRow!.none).toBe(2);
     const overview = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
     expect(overview.active).toBeNull();
-    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 190, actual: 33 } });
+    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 193, actual: 33 } });
     // 再导一份：替换原来的草稿（一家门店只有一份草稿）
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {
       fileName: '第二版.xlsx',
@@ -251,7 +251,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(priceText(find(p, '十二经络疏通调理'), yuan)).toBe('¥700');
     expect(priceText(p.entries.find((e) => e.name === '沙姜炒鸡')!, yuan)).toBe('待定价');
     expect(priceText(find(p, '服务费'), yuan)).toBe('10%');
-    expect(entryFacts(find(p, 'spa房'), yuan)).toEqual(['含 2 小时', '超时 ¥199/1 小时', '封顶 ¥999', '35 间', 'S301–S335（35 个）']);
+    expect(entryFacts(find(p, 'spa房'), yuan)).toEqual(['含 2 小时', '超时 ¥199/1 小时', '封顶 ¥999', '35 间', 'S301–S339（35 个）']);
     expect(entryFacts(find(p, '台球'), yuan)).toEqual(['含 2 小时', '加钟 ¥19.9/1 小时', '4 台']);
     // 门票（1206-03 起只在「门票」页配）：试算按票种算的那一项只写时长，含几餐在票种上
     expect(entryFacts(ticketQuoteEntries([{ id: 1, name: '标准票', price12h: 49900, price24h: 69900, active: true }])[1]!, yuan)).toEqual(['24 小时']);
@@ -1114,7 +1114,8 @@ describe('价目表录入 第四批：对接收银项目', () => {
         ['房型', '总数', '收费参考', null, '备注'],
         ['spa房', '201间', '399/2H起开', '超时199/H\n999封顶过夜', rooms],
       ]);
-    const file = workbook({ 房间价格: spa('S001-S201') });
+    // 区间里尾号 4 的不算（店主 2026-12-11）：S001-S223 去掉 22 个尾号 4 正好 201 个
+    const file = workbook({ 房间价格: spa('S001-S223') });
     const p = (await preview(file)).body as PriceImportPreview & { digest: string };
     expect(p.errorCount).toBe(0);
     expect(find(p, 'spa房').roomNumbers).toHaveLength(201);
@@ -1140,14 +1141,15 @@ describe('价目表录入 第四批：对接收银项目', () => {
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(await tiers(ball)).toEqual({ standard: 4900 });
 
-    // 房号区间：S001-S300 照实 300 个；S001-S301 报「超过 300 个」（不再悄悄当成一个房号）
+    // 房号区间：S001-S300 照实展开（尾号 4 的 30 个不算，店主 2026-12-11，剩 270 个）；S001-S301 报「超过 300 个」（不再悄悄当成一个房号）
     const spa = (rooms: string) =>
       sheet('房间价格', [
         ['房型', '总数', '收费参考', null, '备注'],
         ['spa房', '300间', '399/2H起开', '超时199/H\n999封顶过夜', rooms],
       ]);
     const ok = (await preview(workbook({ 房间价格: spa('S001-S300') }))).body as PriceImportPreview;
-    expect(find(ok, 'spa房').roomNumbers).toHaveLength(300);
+    expect(find(ok, 'spa房').roomNumbers).toHaveLength(270);
+    expect(find(ok, 'spa房').roomNumbers.at(-1)).toBe('S300');
     const over = ((await preview(workbook({ 房间价格: spa('S001-S301') }))).body as PriceImportPreview).issues;
     expect(over.some((i) => i.level === 'error' && i.message.includes('超过 300 个'))).toBe(true);
   });

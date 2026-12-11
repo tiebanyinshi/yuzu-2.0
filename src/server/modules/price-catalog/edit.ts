@@ -497,6 +497,8 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
         reactivatedTypes: [],
         createdRooms: [],
         movedRooms: [],
+        groupedTypes: [],
+        removedRooms: [],
         noRooms: [],
         blocked: [{ name: '房间价格', reason: `房型与房间没按房号建（${why(e)}）：请到「房态房型」里加` }],
       };

@@ -26,7 +26,7 @@ import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
-import { priceSheet, priceSheets } from './sheet-io';
+import { priceSheet, priceSheets, ROOM_SHEET_HEAD } from './sheet-io';
 import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
 import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
 import type { Db, Tx } from '../../db';
@@ -34,7 +34,7 @@ import { emenuImage, saveEmenuImage } from '../emenu';
 // 电子菜单「按价目表覆盖」（emenu/replace.ts）要的：哪些是能点的菜、餐厅里哪些算酒水饮品、电子菜单菜名的长度
 export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
 export { activePriceCatalog, backfillPriceItemCodes, backfillStoreLinkedCodes };
-export { floorHintsOf } from './parse';
+export { floorHintsOf, roomLabelsOf } from './parse';
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;
@@ -186,8 +186,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
     await assertNotFenced(tx, f.opKey, 'price_import', erpOpAbandoned);
     // 一家门店一份草稿：门店级咨询锁（与切换、回滚、放弃同一把）→ 原来的草稿行，删掉它与它的条目，再写新的
     await lockStoreCatalog(tx);
-    const [old] = await tx<{ id: number; title: string; notes: Record<string, string> | null }[]>`
-      SELECT id, title, notes FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft' FOR UPDATE`;
+    const [old] = await tx<{ id: number; title: string; notes: Record<string, string> | null; replaceRooms: boolean }[]>`
+      SELECT id, title, notes, replace_rooms FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'draft' FOR UPDATE`;
     // 只导一张表：别的表照现在的草稿（没有草稿就照生效中的那份）原样带过来，只换这一张。
     // 只追加（店主 2026-12-11）：那一份的项目全都带过来、不动，新表里只加原来没有的（排在同一张表的后面）
     const append = f.mode === 'append';
@@ -218,13 +218,17 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       });
     }
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
+    // 以新表为准导进了「房间价格」（整份或只导这一张）：切换生效时表里写到的房型大类里、表里没有的房间停用（迁移 984，店主 2026-12-11）。
+    // 「房间价格」照原来的草稿带过来的（接着导别的表、或只追加）：照那份草稿的记法，不因为后导了一张娱乐价格就丢了
+    const replaceRooms = (!append && (!f.sheet || f.sheet === 'room')) || (old?.replaceRooms ?? false);
     const stem = baseTitle.replace(/（(导入|追加)[^）]*）$/, '') || '价目表';
     const title = (
       f.title || (append ? `${stem}（追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}）` : f.sheet ? `${stem}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)
     ).slice(0, 60);
     const [set] = await tx<{ id: number }[]>`
-      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes)
-      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json(append ? { ...p.notes, ...keptNotes } : { ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes}) RETURNING id`;
+      INSERT INTO price_catalog_sets (status, title, file_name, file_sha256, notes, created_by, replace_dishes, replace_rooms)
+      VALUES ('draft', ${title}, ${f.fileName}, ${p.sha256}, ${tx.json(append ? { ...p.notes, ...keptNotes } : { ...keptNotes, ...p.notes })}, ${ctx.actor.id}, ${f.replaceDishes},
+              ${replaceRooms}) RETURNING id`;
     const setId = Number(set!.id);
     await tx`INSERT INTO price_catalog_import_ops (op_key, set_id, file_sha256, staff_id) VALUES (${f.opKey}, ${setId}, ${p.sha256}, ${ctx.actor.id})`;
     // 只用来对图的路径不进库。项目编码（2026-12-09 需求 11）：带过来的照旧；新导进来的按名称键拿回原来的编码，没有的取新号
@@ -254,6 +258,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
         replacedDraft: old ? Number(old.id) : null,
         newItemCodes: coded.created.length,
         ...(f.replaceDishes ? { replaceDishes: true } : {}),
+        ...(replaceRooms ? { replaceRooms: true } : {}),
         images: p.entries.filter((e) => e.imageId).length,
       },
       ip: ctx.ip,
@@ -274,7 +279,8 @@ export function priceCatalogTemplate(): Buffer {
     { name: PRICE_SHEET_NAMES.store, widths: [10, 16, 10, 16, 24], rows: [title('门店价格', 5), head(['类型', '项目', '价格', '备注', '时间'])], merges: ['A1:E1'] },
     // 店主 2026-12-11 新模版：多一列「其他备注」写设备号 / 房间号（休闲娱乐的台位按它建）
     { name: PRICE_SHEET_NAMES.entertainment, widths: [14, 8, 12, 16, 48], rows: [title('娱乐价格', 5), head(['类型', '数量', '价格', '备注', '其他备注'])], merges: ['A1:E1'] },
-    { name: PRICE_SHEET_NAMES.room, widths: [12, 8, 22, 18, 30, 30], rows: [head(['房型', '总数', '收费参考', '', '备注', ''])] },
+    // 店主 2026-12-11 新版式：与房型台账同一个版式（区域、CRM模块、房间备注）
+    { name: PRICE_SHEET_NAMES.room, widths: [12, 8, 22, 18, 10, 10, 40, 30], rows: [head(ROOM_SHEET_HEAD)] },
     {
       name: PRICE_SHEET_NAMES.dish,
       widths: [6, 12, 30, 8, 6],
