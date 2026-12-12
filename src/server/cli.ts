@@ -89,6 +89,9 @@
 //                                         文件名以 .pdf 结尾时写 PDF 版（1:100、每层一页、英文文字），否则写 DXF
 //   import-devices --quote [--apply]      按采购清单（12 类 81 台）登记设备（RQ-001，v0.7.21；真实门店数据，默认只预览，加 --apply 才写入，编号已有的跳过）
 //   import-benefits --quote [--apply]     导入本店权益清单（会员体系 v2 第二期，v0.7.24：会员文档附录三 A 57 项与补充 2 项，导入为草稿；默认只预览，编号已有的跳过）
+//   import-cost-cards <成本卡.xlsx> --operator <店主账号> [--dept kitchen] [--apply]
+//                                         把厨房的成本卡 Excel 导成成本卡餐饮板块的原料与一个部门（默认出品部）的快捷成本卡（2026-12-12，
+//                                         docs/COST_CARDS.md 第 12 节；真实业务数据，默认只预览，加 --apply 才写入，门店环境须店主同意；重跑没变的跳过）
 //   device-selftest                       硬件连接一键自检（不连数据库、不要真机）：模拟打印机与模拟桥走一遍打印、状态、拔线恢复、读卡、扫码
 //   device-printer-mock [--port 9100] [--mode normal|paper_out|cover_open|fault|silent|drop]
 //                                         模拟网口打印机（不连数据库）：收到的打印内容打到屏幕上；输入 mode <模式>、stop、start、quit
@@ -111,6 +114,7 @@ import { businessDateOf, ISO_DATE } from '@shared/business-date';
 import { ZONE_LABELS } from '@shared/frontdesk';
 import { parseHandTagCsv, parseHandTagTable } from '@shared/hand-tag-import';
 import { formatYuan, parseYuan } from '@shared/money';
+import { ORG_DEPARTMENTS } from '@shared/positions';
 import { decodeImportFile, encodingNote } from '@shared/text-decode';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
 import { decodePrintedText } from './devices/escpos';
@@ -138,6 +142,7 @@ import { seedCsReviewDemo } from './seed-cs-reviews';
 import { seedBillingDemo } from './seed-billing';
 import { seedLegacyDemo } from './seed-legacy';
 import { applyLegacyImport, fileMeta, LegacyParseError, parseLegacyWorkbook, previewLegacyImport, voidLegacyImport } from './modules/legacy';
+import { applyCostCardImport, CostImportParseError, costImportReport, previewCostCardImport, readCostCardBook } from './modules/cost-card-import/index';
 import { legacySampleFiles } from './modules/legacy/samples';
 import { LEGACY_SOURCE_LABELS, type LegacyAudit } from '@shared/legacy';
 import { priceAudit } from './modules/price-catalog/audit';
@@ -145,7 +150,7 @@ import { importTechnicians } from './modules/technician-import';
 import { parseGradeMap, parseTechnicianTable } from '@shared/technician-import';
 import { csvToTable } from '@shared/csv-read';
 import { TECH_GRADE_LABELS, type TechGrade } from '@shared/technicians';
-import { readXlsx } from './lib/xlsx-read';
+import { readXlsx, XlsxReadError } from './lib/xlsx-read';
 import { STORE_HAND_TAGS_CSV } from './demo/hand-tags-2026-10-27';
 import { importHandTags } from './modules/frontdesk/tags';
 import { applyOpeningImport, previewOpeningImport } from './modules/opening';
@@ -896,6 +901,42 @@ async function main() {
             { actor: { id: actor.id, username: actor.username, displayName: actor.displayName, role: 'owner', duties: [], mustChangePassword: false } },
           );
           console.log(`✓ 已导入，批次 ${report.importNo}：${report.matchedRows} 行、${report.memberCount} 位会员；会员详情「旧系统流水」里看。`);
+          break;
+        }
+        case 'import-cost-cards': {
+          const file = args.find((a, i) => !a.startsWith('--') && !['--operator', '--dept'].includes(args[i - 1] ?? ''));
+          const username = flag(args, 'operator')?.toLowerCase();
+          if (!file || !username) throw new Error('用法：import-cost-cards <成本卡.xlsx> --operator <店主账号> [--dept kitchen] [--apply]');
+          const dept = flag(args, 'dept') ?? 'kitchen';
+          if (!ORG_DEPARTMENTS.some((d) => d.key === dept)) throw new Error(`没有「${dept}」这个部门（--dept 写部门代码，如 kitchen 出品部、dining 餐饮部）`);
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, '成本卡导入');
+          const buf = await readFile(file);
+          const meta = fileMeta(basename(file), buf);
+          let raw;
+          try {
+            raw = readCostCardBook(buf);
+          } catch (e) {
+            if (e instanceof CostImportParseError || e instanceof XlsxReadError) throw new Error(`✗ ${e.message}`);
+            throw e;
+          }
+          console.log(`文件：${meta.fileName}（${(meta.bytes / 1024).toFixed(0)} KB，摘要 ${meta.sha256.slice(0, 12)}）`);
+          const preview = await previewCostCardImport(sql, raw, dept);
+          for (const line of costImportReport(preview)) console.log(line);
+          if (preview.plan.errors.length) throw new Error('✗ 表里有上面这几处不对，没有写入。');
+          if (!args.includes('--apply')) {
+            console.log('\n以上是预览，没有写入。核对无误后加 --apply 写入（真实业务数据，门店环境须店主同意）。');
+            break;
+          }
+          try {
+            const r = await applyCostCardImport({ sql, config }, raw, { operatorId: actor.id, dept, fileName: meta.fileName, sha256: meta.sha256 });
+            console.log(
+              `✓ 已导入：新建原料 ${r.itemsCreated} 样（沿用已有 ${r.itemsReused} 样）；快捷成本卡新建 ${r.quicksCreated} 张、换成新卡 ${r.quicksReplaced} 张、没变跳过 ${r.quicksSame} 张。在 ERP「供应链 → 成本卡 → 我要建单」上方看。`,
+            );
+          } catch (e) {
+            if (e instanceof CostImportParseError) throw new Error(`✗ ${e.message}`);
+            throw e;
+          }
           break;
         }
         case 'import-legacy': {

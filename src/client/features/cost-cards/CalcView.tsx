@@ -2,6 +2,7 @@
 // 用量按克 / 毫升 / 件，存千分之一的整数；每行成本 = 用量 × 采购价 ÷ 每采购单位含量（与服务端同一算法），合计以服务端算的为准。
 // 第三次开发（店主 2026-12-10）：上方一排快捷成本卡，点一下带出那张卡的全部原料与用量；底部可勾「设为快捷成本卡」；
 // 从历史记录点「修改」进来时上方有提示条，「保存修改」= 原卡作废、改好的卡接替它（服务端同一事务）。
+// 快捷成本卡多了以后（店主 2026-12-12 导入 93 张）那一排加搜索：按品名筛，只剩一张时回车带出，Esc 清空。
 
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
@@ -20,6 +21,7 @@ import {
   type CostQuick,
 } from '@shared/cost-cards';
 import { parseQty } from '@shared/quantity';
+import { composing } from '../../lib/keymap';
 import { cn, uuid } from '../../lib/utils';
 import { emptyDraft, failText, unsettledText, useCc, useUnsettled, writeOp, type Draft } from './cc-context';
 import { BoardIc, boardCls, ConfirmModal, dayText, Ic, useHost } from './cc-kit';
@@ -47,12 +49,17 @@ export function CalcView({
   setDraft,
   shelfQuery,
   setShelfQuery,
+  quickQuery,
+  setQuickQuery,
   focusName,
 }: {
   draft: Draft;
   setDraft: Dispatch<SetStateAction<Draft>>;
   shelfQuery: string;
   setShelfQuery: (q: string) => void;
+  /** 快捷成本卡的搜索（放在页面上，切页签回来还在） */
+  quickQuery: string;
+  setQuickQuery: (q: string) => void;
   focusName: boolean;
 }) {
   const cc = useCc();
@@ -89,6 +96,8 @@ export function CalcView({
   const editing = draft.editing;
   // 这个板块的快捷成本卡；同名再设会换成新卡（同板块、同部门：新卡记在自己的部门，修改出来的卡照原卡）
   const quicks = cc.quicks.filter((qk) => qk.board === draft.board);
+  const qq = quickQuery.trim().toLowerCase();
+  const shownQuicks = qq ? quicks.filter((qk) => qk.name.toLowerCase().includes(qq)) : quicks;
   const cardDept = editing ? editing.dept : cc.me.dept;
   const sameQuick = quicks.find((qk) => qk.name === draft.name.trim() && qk.dept === cardDept);
   const quickOfCard = editing ? quicks.find((qk) => qk.cardId === editing.id) : undefined;
@@ -312,10 +321,36 @@ export function CalcView({
         <span className="cc-quick-lb">
           <Ic n="bolt" w={2} />
           快捷成本卡
+          {quicks.length ? <span className="cnt">{qq ? `${shownQuicks.length}/${quicks.length}` : quicks.length}</span> : null}
         </span>
+        {quicks.length ? (
+          <div className="search cc-quick-search">
+            <Ic n="search" w={2} />
+            <input
+              type="text"
+              placeholder="搜索快捷成本卡"
+              aria-label="搜索快捷成本卡"
+              enterKeyHint="search"
+              value={quickQuery}
+              onChange={(e) => setQuickQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (composing(e)) return;
+                if (e.key === 'Enter' && !manage && qq && shownQuicks.length === 1) {
+                  e.preventDefault();
+                  pickQuick(shownQuicks[0]!);
+                } else if (e.key === 'Escape' && quickQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuickQuery('');
+                }
+              }}
+              data-testid="cc-quick-search"
+            />
+          </div>
+        ) : null}
         <div className="cc-quick-list">
-          {quicks.length ? (
-            quicks.map((qk) => (
+          {shownQuicks.length ? (
+            shownQuicks.map((qk) => (
               <button
                 key={qk.id}
                 type="button"
@@ -330,6 +365,13 @@ export function CalcView({
                 <span className="n">{cc.dept || !qk.deptName ? `${qk.lines.length} 样` : `${qk.deptName} · ${qk.lines.length} 样`}</span>
               </button>
             ))
+          ) : quicks.length ? (
+            <span className="cc-quick-empty" role="status">
+              没有品名里带「{quickQuery.trim()}」的快捷成本卡
+              <button type="button" className="cc-quick-clear" onClick={() => setQuickQuery('')} data-testid="cc-quick-clear">
+                清除搜索
+              </button>
+            </span>
           ) : (
             <span className="cc-quick-empty">建单时勾「设为快捷成本卡」，下次点这里直接带出全部原料</span>
           )}

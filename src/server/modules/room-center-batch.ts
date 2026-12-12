@@ -37,6 +37,8 @@ const BatchRow = z.object({
   /** 店主 2026-12-10：轮钟没人空时先开房候排（钟房补排技师）；不带时与以前的请求一样（摘要不变） */
   awaitTech: z.boolean().optional(),
   overnight: z.boolean().default(false),
+  /** 店主 2026-12-12：进的是有人在用、还没满的多人间，页面上确认过同房加人；不带时与以前的请求一样（摘要不变） */
+  join: z.boolean().optional(),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
   expectedTotal: positiveCents('这一行的合计'),
 });
@@ -91,7 +93,8 @@ async function parseRows(batch: z.infer<typeof BatchRegisterInput>): Promise<Row
 
 /**
  * 派的先后：点钟的行先、轮钟的行后、候排的最后（各按行的先后），点名的技师不会先被轮钟派走；页面照同样的先后算轮钟派给谁。
- * 同一间房先派的那一行开房，后派的按同房加人——不按行的先后：轮钟的行写在点钟的前面时，是点钟的那一行先进房
+ * 同一间房先派的那一行开房，后派的按同房加人——不按行的先后：轮钟的行写在点钟的前面时，是点钟的那一行先进房。
+ * 页面上确认过同房加人的行（店主 2026-12-12：有人在用、还没满的多人间）本来就按同房加人；没确认的进有人的房照旧拒绝（ROOM_IN_USE）
  */
 const dispatchRank = (r: Row) => (r.input.awaitTech ? 2 : r.input.callType === 'rotation' ? 1 : 0);
 function dispatchOrder(rows: Row[]): number[] {
@@ -99,7 +102,7 @@ function dispatchOrder(rows: Row[]): number[] {
   const entered = new Set<number>();
   for (const i of order) {
     const r = rows[i]!;
-    r.input = { ...r.input, join: entered.has(r.spaceId) };
+    r.input = { ...r.input, join: r.input.join || entered.has(r.spaceId) };
     entered.add(r.spaceId);
   }
   return order;

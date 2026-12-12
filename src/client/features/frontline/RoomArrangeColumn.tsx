@@ -145,6 +145,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                 <span className="block truncate text-[12px] text-ink-3">
                   {room.businessType}
                   {capacityText(room) ? ` · ${capacityText(room)}` : ''}
+                  {r.join ? ' · 同房加人' : ''}
                 </span>
               </span>
             ) : (

@@ -177,10 +177,21 @@ test.describe('成本卡', () => {
     await expect(page.getByTestId('cc-row')).toHaveCount(0);
     const chip = page.getByTestId('cc-quick-chip').filter({ hasText: name });
     await expect(chip).toContainText('1 样');
-    await chip.click();
+    // 搜索（店主 2026-12-12）：搜不到的给「清除搜索」；只剩一张时回车带出；Esc 清空
+    const search = page.getByTestId('cc-quick-search');
+    await search.fill(`没有这张${stamp}`);
+    await expect(page.getByTestId('cc-quick-chip')).toHaveCount(0);
+    await page.getByTestId('cc-quick-clear').click();
+    await expect(search).toHaveValue('');
+    await expect(chip).toHaveCount(1);
+    await search.fill(name);
+    await expect(page.getByTestId('cc-quick-chip')).toHaveCount(1);
+    await search.press('Enter');
     await expect(page.getByTestId('cc-name')).toHaveValue(name);
     await expect(page.getByTestId('cc-row')).toHaveCount(1);
     await expect(page.getByTestId('cc-qty')).toHaveValue('100');
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
 
     // 历史记录里修改：单子里有东西先确认；加一样原料，保存后原卡作废、新卡接替
     await page.getByTestId('cc-tab-history').click();

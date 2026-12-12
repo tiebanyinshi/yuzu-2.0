@@ -6,7 +6,7 @@
 //   · 计费（v0.7.28，N2，docs/SCHEDULE_FINISH.md 第 3 节）：业态设了计费的，结束使用时按时长把房费（与开台费）挂到使用人的手牌账单上，
 //     明细是价目表里的项目（部门按项目的分类），space_usage_charges 记下是哪张使用单的；使用人结账前要先结束（不自动结束、不漏收）；
 //     撤单、撤销来访不收；没设计费的业态与 v0.7.19 一样。
-//   · 轰趴房按价目表（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 42 节，RF50–RF52 待确认）：这间房的房号写在当前价目表「轰趴房」那一行里的，
+//   · 轰趴房按价目表（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 43 节，RF51–RF53 待确认）：这间房的房号写在当前价目表「轰趴房」那一行里的，
 //     结束使用时按那几档（6 小时、12 小时、包天……）算一条房费（@shared/party-room-price），在业态计费之前、不另收开台费；结账前同样要先结束。
 //   · 畅玩券（店主 2026-12-10，WQ5，docs/PLAY_PASS.md）：休闲娱乐里「免费」的那几类，选了票种的客人结束时挂的几行随门票结
 //     （记原价、同一笔里自动折成 0），结账时按每张票有没有畅玩券定另收什么（play-pass-data.ts）。
@@ -183,7 +183,7 @@ export async function usagePricingViews(db: Db, rules: UsageRules): Promise<Map<
 }
 
 /**
- * 价目表「轰趴房」写了房号的这几间（空间编号 → 几档与宽限）：开关与宽限用房态中心规则里「按导入的房间价格」那一项（RF50 待确认），关着的为空。
+ * 价目表「轰趴房」写了房号的这几间（空间编号 → 几档与宽限）：开关与宽限用房态中心规则里「按导入的房间价格」那一项（RF51 待确认），关着的为空。
  * 页面估算（读使用单、看板、平面图、结账预览）与结束时记账、结账前核对都从这里取，同一个口径
  */
 export async function partyRoomViews(db: Db, spaceIds: readonly number[]): Promise<Map<number, PartyRoomPriceView>> {
@@ -589,7 +589,7 @@ type UsageCharge = {
 };
 
 /**
- * 轰趴房按价目表那几档（2026-12-11，RF50–RF52）：来访、账单、使用单都已锁。用了多久（开单到结束，分钟向下取整）落到哪几档由 partyRoomFee 定，
+ * 轰趴房按价目表那几档（2026-12-11，RF51–RF53）：来访、账单、使用单都已锁。用了多久（开单到结束，分钟向下取整）落到哪几档由 partyRoomFee 定，
  * 记一条房费明细（名称写收了哪几档；价目表的档没有收银项目，部门按业态归，与业态计费的房费一样），不另收开台费
  */
 async function chargeCatalogUsage(tx: Tx, a: UsageCharge & { catalog: PartyRoomPriceView }): Promise<{ minutes: number; chargedMinutes: number; amount: number; openFee: number; tiers: string }> {

@@ -36,6 +36,7 @@ export { DRINK_GROUP, emenuDishName, NOT_ITEMS, sellable } from './materialize';
 // 商品库（modules/product-library）读门票、餐段连同它们的门店编码用 storeLinkedRows
 export { activePriceCatalog, backfillPriceItemCodes, backfillStoreLinkedCodes, storeLinkedRows };
 export { floorHintsOf, roomCodesNoFour, roomLabelsOf } from './parse';
+export { priceLinkedItemIds } from './linked';
 
 /** 一份表最多多少张图（品牌部的零点总表 61 张） */
 const IMAGES_MAX = 500;

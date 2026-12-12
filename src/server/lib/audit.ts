@@ -429,6 +429,8 @@ export type AuditAction =
   | 'cost_card_revise'
   | 'cost_card_quick'
   | 'cost_card_quick_remove'
+  // 成本卡导入（2026-12-12，docs/COST_CARDS.md 第 12 节）：命令行把厨房的成本卡 Excel 导成原料与快捷成本卡，一次导入记一条
+  | 'cost_card_import'
   | 'material_ref_price'
   | 'linen_doc_void'
   // 8.0.21 自定义字段（docs/FINANCE_V8021.md 第 1 节）

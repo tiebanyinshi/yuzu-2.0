@@ -82,6 +82,7 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
   const [view, setView] = useState<CcView>(views[0]!);
   const [draft, setDraft] = useState<Draft>(() => emptyDraft(boards[0] ?? 'dining'));
   const [shelfQuery, setShelfQuery] = useState('');
+  const [quickQuery, setQuickQuery] = useState('');
   const [focusDone, setFocusDone] = useState(false);
   const [todayOwner, setTodayOwner] = useState<Owner>(all ? 'all' : 'mine');
   const [histOwner, setHistOwner] = useState<Owner>(all ? 'all' : 'mine');
@@ -191,7 +192,9 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
       );
     switch (view) {
       case 'calc':
-        return <CalcView draft={draft} setDraft={setDraft} shelfQuery={shelfQuery} setShelfQuery={setShelfQuery} focusName={bizMode && !focusDone} />;
+        return (
+          <CalcView draft={draft} setDraft={setDraft} shelfQuery={shelfQuery} setShelfQuery={setShelfQuery} quickQuery={quickQuery} setQuickQuery={setQuickQuery} focusName={bizMode && !focusDone} />
+        );
       case 'today':
         return (
           <TodayView

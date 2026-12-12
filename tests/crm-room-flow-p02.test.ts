@@ -396,6 +396,26 @@ describe('需求 12「项目安排」一次出单', () => {
     expect((await idleQueue([])).some((t) => t.id === tech['01'])).toBe(true);
   });
 
+  // 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能接着安排，页面上确认过的行带 join
+  it('有人在用的双人间：没确认同房加人的拒绝（ROOM_IN_USE）；带 join 的按同房加人出单；满了再带 join 也拒绝（ROOM_FULL）', async () => {
+    const [a, b, c] = [await enter(), await enter(), await enter()];
+    expect((await register('S402', { tagCode: a.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    const plain = await batch([row(b.tagCode, 'S402', tech['02']!)]);
+    expect(plain.status).toBe(409);
+    expect(plain.body.error.code).toBe('ROOM_IN_USE');
+    expect(plain.body.error.details.row).toBe(1);
+    const joined = await batch([{ ...row(b.tagCode, 'S402', tech['02']!), join: true }]);
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    const s402 = await room('S402');
+    expect(s402.guests.map((g) => g.tagCode).sort()).toEqual([a.tagCode, b.tagCode].sort());
+    const h = (await api(ctx.app, ctx.clerk, 'GET', on('S402', 'history'))).body as RoomHistory;
+    expect(h.rows.some((x) => x.kind === 'register' && x.text.includes(`手牌 ${b.tagCode}（同房加人）`))).toBe(true);
+    const full = await batch([{ ...row(c.tagCode, 'S402', tech['03']!), join: true }]);
+    expect(full.status).toBe(409);
+    expect(full.body.error.code).toBe('ROOM_FULL');
+    await release('S402');
+  });
+
   it('同一张手牌两行、没在店的手牌、点钟的技师不空闲、一行都没有、超过上限：都拦下，写第几行', async () => {
     const [a, b] = [await enter(), await enter()];
     const dup = await batch([row(a.tagCode, 'S401', tech['01']!), row(a.tagCode, 'S403', tech['02']!)]);

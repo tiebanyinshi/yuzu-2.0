@@ -7,6 +7,7 @@
  * 敲字或按分类都能选，用不了的房间置灰写原因；出单前核对不过的列描红并滚到眼前；Ctrl + Enter 出单、「复制」同项目同房间再加一位。
  * 店主 2026-12-10：技师默认轮排，没人空的不拦，先开房候排（钟房补排技师）；点钟在技师框里敲工号回车；过夜是「不过夜 / 过夜」两个按钮。
  * 店主 2026-12-11：过夜的那一列可以拍「留夜确认单」（选填）：出单成功以后挂到那一位的登记单上，挂不上的在康美养生的房间详情里补传。
+ * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选，选的时候再确认一次，出单按同房加人。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -130,6 +131,8 @@ export function RoomArrangePage() {
           ...(p.tech ? { technicianId: p.tech.id } : { awaitTech: true }),
           callType: p.callType,
           overnight: p.overnight,
+          // 店主 2026-12-12：有人在用的多人间，选房时确认过同房加人
+          ...(p.join ? { join: true } : {}),
           expectedTotal: p.unit,
         })),
       },
@@ -269,7 +272,7 @@ export function RoomArrangePage() {
             onTag={(tag) => patch(r.id, { tag, guest: null, lookupError: null })}
             onLookup={() => void lookup(r)}
             onRoom={() => setPicking({ id: r.id, what: 'room' })}
-            onClearRoom={() => patch(r.id, { roomKey: null })}
+            onClearRoom={() => patch(r.id, { roomKey: null, join: false })}
             onItem={() => setPicking({ id: r.id, what: 'item' })}
             onClearItem={() => patch(r.id, { itemId: null, tier: null })}
             onTier={(tier) => patch(r.id, { tier })}
@@ -288,7 +291,9 @@ export function RoomArrangePage() {
             }
             onCopy={() =>
               setRows((list) =>
-                list.length >= ROOM_BATCH_MAX ? list : list.flatMap((x) => (x.id === r.id ? [x, { ...nextRow(), itemId: x.itemId, tier: x.tier, roomKey: x.roomKey, overnight: x.overnight }] : [x])),
+                list.length >= ROOM_BATCH_MAX
+                  ? list
+                  : list.flatMap((x) => (x.id === r.id ? [x, { ...nextRow(), itemId: x.itemId, tier: x.tier, roomKey: x.roomKey, join: x.join, overnight: x.overnight }] : [x])),
               )
             }
             onDelete={() => setRows((list) => (list.length > 1 ? list.filter((x) => x.id !== r.id) : [nextRow()]))}
@@ -370,6 +375,7 @@ export function RoomArrangePage() {
                   <Badge tone="yuzu">轮排 · 先开房候排</Badge>
                 )}
                 <span>{roomName(p.room)}</span>
+                {p.join && <Badge tone="yuzu">同房加人</Badge>}
                 {p.overnight && <Badge tone="lake">过夜</Badge>}
                 {p.awaitTech ? <span className="ml-auto text-[12.5px] text-ink-3">钟房补排技师时挂账</span> : <span className="num ml-auto font-semibold">{formatYuan(p.unit)}</span>}
               </li>
@@ -390,6 +396,7 @@ export function RoomArrangePage() {
       <RoomPickerDialog
         open={picking?.what === 'room' && !!active}
         title={`第 ${activeN} 位 · 选房间`}
+        who={`第 ${activeN} 位${active?.guest ? `（手牌 ${active.guest.tagCode}）` : ''}`}
         picks={
           active
             ? roomPicks(
@@ -401,9 +408,8 @@ export function RoomArrangePage() {
         }
         categories={board.categories}
         value={active?.roomKey ?? null}
-        onPick={(key) => {
-          const room = board.rooms.find((x) => x.key === key);
-          if (active) patch(active.id, { roomKey: key, ...(room && !asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}) });
+        onPick={({ room, join }) => {
+          if (active) patch(active.id, { roomKey: room.key, join, ...(!asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}) });
           setPicking(null);
         }}
         onClose={() => setPicking(null)}
