@@ -479,8 +479,8 @@ export const AREAS = [
       'src/client/features/assets/AssetLabelsPrintPage.tsx',
       'src/client/public/tools/**',
     ],
-    tests: ['tests/devices.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts'],
-    e2e: ['e2e/devices.spec.ts', 'e2e/netprint.spec.ts', 'e2e/local-print.spec.ts', 'e2e/print.spec.ts'],
+    tests: ['tests/devices.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts', 'tests/cup-labels*.test.ts'],
+    e2e: ['e2e/devices.spec.ts', 'e2e/netprint.spec.ts', 'e2e/local-print.spec.ts', 'e2e/print.spec.ts', 'e2e/cup-labels-netprint.spec.ts'],
   },
   {
     name: '后台、岗位权限、看板',

@@ -654,8 +654,8 @@ async function sendJob(deps: Deps, jobId: number, job: { kind: DeviceJobKind; pa
   const { sql, config } = deps;
   let data: Buffer;
   if (job.payload) {
-    // 业务单据：提交时排好的内容，末尾补上走纸、切纸（等过打印机恢复的注明补打）
-    data = finishSlip(Buffer.from(job.payload), { waitedSince: job.firstWaitedAt, now: new Date(), timeZone: config.timezone });
+    // 业务单据：提交时排好的内容，末尾补上走纸、切纸（等过打印机恢复的注明补打）；杯贴原样发（标签机按标签走纸，不切纸，cup-labels.ts）
+    data = job.kind === 'cup_label' ? Buffer.from(job.payload) : finishSlip(Buffer.from(job.payload), { waitedSince: job.firstWaitedAt, now: new Date(), timeZone: config.timezone });
   } else {
     const settings = await loadSettings(sql);
     const info = {
@@ -797,7 +797,10 @@ export async function createDocJob(
       if (again !== null) return { id: again, queued: false };
       const d = await lockDevice(tx, input.deviceId);
       if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
-      if (d.kind !== 'printer') throw unprocessable('DEVICE_UNSUPPORTED', '单据只能打到小票打印机');
+      // 杯贴（店主 2026-12-12）只打到标签打印机，别的单据只打到小票打印机
+      if (input.kind === 'cup_label' ? d.kind !== 'label_printer' : d.kind !== 'printer') {
+        throw unprocessable('DEVICE_UNSUPPORTED', input.kind === 'cup_label' ? '杯贴只能打到标签打印机' : '单据只能打到小票打印机');
+      }
       if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
       const [cur] = await tx<{ status: DeviceStatus; statusCode: DeviceErrorCode | null }[]>`SELECT status, status_code FROM devices WHERE id = ${input.deviceId}`;
       // 打印机离线、故障：直接进「等打印机恢复」，恢复后自动补打
