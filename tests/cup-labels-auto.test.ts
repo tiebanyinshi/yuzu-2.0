@@ -298,6 +298,27 @@ describe('下单自动出杯贴', () => {
     expect(label.jobs.length).toBe(before + 1);
   });
 
+  it('同一编号同时补打、同时「不用打了」两张不同的杯贴：一张成、一张明确拒绝（不报服务器出错）', async () => {
+    await ctx.sql`UPDATE devices SET enabled = false WHERE id = ${labelId}`;
+    const ids: number[] = [];
+    for (let i = 0; i < 4; i += 1) ids.push((await ticketOf(await order([{ name: '柠檬茶', quantity: 1 }])))!.id);
+    await ctx.sql`UPDATE devices SET enabled = true WHERE id = ${labelId}`;
+    const [a, b, c, d] = ids as [number, number, number, number];
+    const key = randomUUID();
+    const reprints = await Promise.all([reprint(a, key), reprint(b, key)]);
+    expect(reprints.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(reprints.find((r) => r.status === 409)!.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await prints(a)).length + (await prints(b)).length).toBe(1);
+    const dkey = randomUUID();
+    const dismissed = await Promise.all([dismiss(c, dkey), dismiss(d, dkey)]);
+    expect(dismissed.map((r) => r.status).sort()).toEqual([200, 409]);
+    const rows = await ctx.sql`SELECT id FROM cup_label_tickets WHERE id IN ${ctx.sql([c, d])} AND dismissed_at IS NOT NULL`;
+    expect(rows).toHaveLength(1);
+    await settle();
+    // 收尾：没补的那几张点「不用打了」，后面的用例只看自己的
+    for (const id of ids) if ((await prints(id)).length === 0) expect((await dismiss(id)).status).toBe(200);
+  });
+
   it('补打打到后台现在选的那台', async () => {
     await ctx.sql`UPDATE devices SET enabled = false WHERE id = ${labelId}`;
     const t = (await ticketOf(await order([{ name: '柠檬茶', quantity: 1 }])))!;

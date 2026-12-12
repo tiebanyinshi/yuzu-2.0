@@ -7,7 +7,7 @@
 // · 吧台页右栏（cupLabelStatus，跟着吧台页 5 秒取一次）：杯贴打到哪台、现在怎样，没打出来的杯贴；每张两个键「补打」「不用打了」。
 // · 补打打到后台现在选的那台（没选了的打回上一次那台）；排着、等恢复的那一次先取消，正在发的不让补（锁住打印任务以后看）。
 // · 打印方式是「本机打印」的不登记、不派发（同厨房单 ZB11）；补录纸质单、收银台补单（一建就是已上菜）不出杯贴（同厨房单、取餐号）。
-// 锁的顺序（docs/LOCKING.md 第 5 节「杯贴」）：杯贴一行（FOR UPDATE）→ 标签机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
+// 锁的顺序（docs/LOCKING.md 第 5 节「杯贴」）：（补打、不用打了先锁操作编号的咨询锁）→ 杯贴一行（FOR UPDATE）→ 标签机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
 // 与发送线程「打印机 FOR SHARE → 任务」同序）→ 插入打印任务与打印记录。存设置：操作编号（咨询锁）→ 这家店的设置一行（没有先插入，再 FOR UPDATE）。
 
 import { randomUUID } from 'node:crypto';
@@ -397,6 +397,8 @@ export async function reprintCupLabel(deps: Deps, id: number, raw: unknown, ctx:
   // 按编号查回排在最前：已经补打过的原样重提直接算成功，不再核对现在的状态
   if ((await replay(deps.sql)) !== null) return { ok: true as const };
   const made = await deps.sql.begin(async (tx) => {
+    // 操作编号在前（同一编号同时补两张杯贴的，后一个排到锁后、查到前一个的任务按「用在别的杯贴」拒绝，不撞唯一约束）
+    await lockOpKey(tx, input.clientKey);
     const t = await lockTicket(tx, id);
     if (!t) throw notFound('这张杯贴不存在');
     if ((await replay(tx)) !== null) return null;
@@ -434,6 +436,7 @@ const DismissInput = z.object({ clientKey: z.uuid('缺少有效的操作编号�
 export async function dismissCupLabel(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const input = parse(DismissInput, raw);
   await deps.sql.begin(async (tx) => {
+    await lockOpKey(tx, input.clientKey);
     const t = await lockTicket(tx, id);
     if (!t) throw notFound('这张杯贴不存在');
     const [used] = await tx<{ id: number }[]>`SELECT id FROM cup_label_tickets WHERE dismissed_key = ${input.clientKey}`;

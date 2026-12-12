@@ -49,9 +49,10 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
   const nameOf = (id: number | null) => (id === null ? '不自动出' : (byId.get(id)?.name ?? `标签机 #${id}`));
   const describe = (b: unknown) => (isCupBody(b) ? `水吧杯贴改成「${nameOf(b.deviceId)}」` : '存水吧杯贴');
 
-  const applySaved = (next: DiningAdmin, deviceId: number | null) => {
+  /** 存上了：clearDraft 只在这次存的就是框里选的那份时清（原样重提的是以前那一份，框里新选的留着） */
+  const applySaved = (next: DiningAdmin, deviceId: number | null, clearDraft: boolean) => {
     qc.setQueryData(queryKey, next);
-    setDraft(undefined);
+    if (clearDraft) setDraft(undefined);
     toast({ tone: 'success', title: deviceId === null ? '水吧杯贴：不自动出' : `水吧杯贴自动打到「${nameOf(deviceId)}」`, body: '之后下的水吧单照新的出；已经交给打印机的照旧。' });
   };
   const refresh = (e: unknown) => {
@@ -65,7 +66,7 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
     const clientKey = uuid();
     const body: CupBody = { clientKey, expectedVersion: cfg.version, deviceId: cur };
     try {
-      applySaved(await cupOps.send<DiningAdmin>({ key: clientKey, method: 'PUT', url: CUP_URL, body, summary: describe(body), staffId: me }), body.deviceId);
+      applySaved(await cupOps.send<DiningAdmin>({ key: clientKey, method: 'PUT', url: CUP_URL, body, summary: describe(body), staffId: me }), body.deviceId, true);
     } catch (e) {
       if (e instanceof UncertainError) {
         toast({ tone: 'info', title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「水吧杯贴」里按原内容重提核对。' });
@@ -82,7 +83,7 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
     setResending(op.key);
     setError(null);
     try {
-      applySaved(await cupOps.send<DiningAdmin>(op), isCupBody(op.body) ? op.body.deviceId : cur);
+      applySaved(await cupOps.send<DiningAdmin>(op), isCupBody(op.body) ? op.body.deviceId : cur, false);
     } catch (e) {
       const unsure = e instanceof UncertainError;
       toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '这次没存上', body: errorMessage(e) });
@@ -102,7 +103,7 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
         <Select
           fullWidth={false}
           value={cur === null ? '' : String(cur)}
-          disabled={!editable || busy}
+          disabled={!editable || busy || resending !== null}
           onChange={(e) => setDraft(e.target.value ? Number(e.target.value) : null)}
           className="h-9 w-64 text-[13px]"
           aria-label="水吧杯贴打到哪台标签机"
