@@ -179,11 +179,13 @@ export interface MarkOption {
   patch: MarkPatch;
   /** 改成了以后「刚刚」写的（照旧版的提示） */
   done: string;
+  /** 包房套餐里单独出的一道（2026-12-12，RS4）：选了再问是哪一道，ids 是能标的子项单 */
+  parts?: true;
 }
 
 /**
- * 选中这道菜能改的标记：还没开始做的能等叫 / 起菜，没出餐的能加急 / 取消加急，都能打包 / 不打包；
- * 这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额
+ * 选中这道菜能改的标记：还没开始做的能等叫 / 起菜，没出餐的能加急 / 取消加急，都能打包 / 不打包；套餐里单独出的还有没开始做的，
+ * 能其中一道等叫 / 起菜；这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额
  */
 export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[]): MarkOption[] {
   const out: MarkOption[] = [];
@@ -196,6 +198,9 @@ export function markOptions(p: PendingDish | undefined, pending: readonly Pendin
       );
     if (p.status !== 'done') out.push({ label: p.urgent ? '取消加急' : '加急', sub: '厨房屏上标出来', ids: [p.id], patch: { urgent: !p.urgent }, done: `${p.name} ${p.urgent ? '取消加急' : '加急'}` });
     out.push({ label: p.takeaway ? '不打包' : '打包', sub: '出品时装打包盒', ids: [p.id], patch: { takeaway: !p.takeaway }, done: `${p.name} ${p.takeaway ? '不打包' : '打包'}` });
+    // 套餐里单独出的那几道（包房套餐的每一道、普通套餐在别的档口的）：一道道等叫 / 起菜
+    const waiting = (p.parts ?? []).filter((x) => x.status === 'queued');
+    if (waiting.length) out.push({ label: '套餐里的一道：等叫 / 起菜', sub: `单独出的还有 ${waiting.length} 道没开始做，其余照常`, ids: waiting.map((x) => x.id), patch: {}, parts: true, done: '' });
   }
   const queued = pending.filter((x) => x.status === 'queued');
   if (queued.length >= 2) {

@@ -8,6 +8,7 @@ import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { formatDateTime, formatTime } from '../../lib/utils';
+import { askPart } from './orderDeskRoomSet';
 import { markOptions, sameTableBills } from './tableDeskBills';
 import { cancelFlow, canOrder, fixFlow, histFlow, ORDER_PERM, shareFlow, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
 import { payModeOf, type Tile } from './tableDeskModel';
@@ -40,8 +41,18 @@ async function marksFlow(c: FlowCtx, t: Tile, x: ViewLine | undefined, pending: 
   });
   const o = v === null ? undefined : opts[Number(v)];
   if (!o) return;
+  if (o.parts && p) return partMarkFlow(c, t, p);
   const ok = await c.run(() => api.post('/api/dining/items/flags', { ids: o.ids, ...o.patch }), `${o.label}没改成`, t.id);
   if (ok !== null) c.say(o.done, `${t.name} · 只是标记，不动金额`, t.id);
+}
+
+/** 套餐里的一道等叫 / 起菜（包房套餐拆分等叫，2026-12-12 RS4；POST /api/dining/parts/flags） */
+async function partMarkFlow(c: FlowCtx, t: Tile, p: PendingDish) {
+  const pick = await askPart(c.kit.askFor, p.name, p);
+  if (typeof pick === 'string') return c.no(pick);
+  if (!pick) return;
+  const ok = await c.run(() => api.post('/api/dining/parts/flags', { ids: [pick.id], hold: !pick.hold }), `${pick.name}${pick.hold ? '没起成菜' : '等叫没标上'}`, t.id);
+  if (ok !== null) c.say(`${p.name} 里的 ${pick.name} ${pick.hold ? '已起菜' : '等叫'}`, `${t.name} · 只是标记，不动金额`, t.id);
 }
 
 /** 拼台：同一张桌上换到另一张单 */

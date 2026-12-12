@@ -13,10 +13,10 @@ export function PartTicketsLine({ k }: { k: KitchenItem }) {
   if (!k.partTickets?.length) return null;
   return (
     <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3" data-testid={`kds-part-tickets-${k.id}`}>
-      <span>别的档口：</span>
+      <span>单独出的：</span>
       {k.partTickets.map((t) => (
         <Badge key={t.id} tone={PART_TONE[t.status]}>
-          {t.name}×{t.quantity} · {t.stationName} {KITCHEN_PART_STATUS_LABELS[t.status]}
+          {t.name}×{t.quantity} · {t.stationName} {t.hold && t.status === 'queued' ? '等叫' : KITCHEN_PART_STATUS_LABELS[t.status]}
         </Badge>
       ))}
     </p>

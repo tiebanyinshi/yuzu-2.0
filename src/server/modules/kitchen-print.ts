@@ -156,7 +156,21 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
  * 原单还没交给打印机的不补（原单打出来就是最新的）。在调用方的事务里、出品单已锁住以后：原单按 id 升序 FOR SHARE——派发、补打正锁着它的等它们交完，
  * 这样「派发按旧内容排好了单」与「这里看到原单还没交出去」不会同时发生。
  */
-export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number[]; kind: KitchenChangeKind; note?: string | null; at: Date; actorId: number }): Promise<number> {
+export async function registerKitchenChanges(
+  tx: Tx,
+  a: {
+    kitchenItemIds: number[];
+    kind: KitchenChangeKind;
+    note?: string | null;
+    at: Date;
+    actorId: number;
+    /**
+     * 包房套餐单道起菜（2026-12-12，RS4）：只补这几张子项单（套餐那一行不补）；kitchenItemIds 是它们的套餐。
+     * 不带时整道起菜：单独还在等叫的子项单不写（它们起菜时再补）
+     */
+    partIds?: number[];
+  },
+): Promise<number> {
   const ids = [...new Set(a.kitchenItemIds)].sort((x, y) => x - y);
   if (ids.length === 0) return 0;
   const items = await tx<{ id: number; orderNo: string; itemId: number | null; stationId: number; name: string; quantity: number; note: string; storeId: number }[]>`
@@ -164,7 +178,9 @@ export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number
     FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id WHERE k.id IN ${tx(ids)} ORDER BY k.id`;
   if (items.length === 0) return 0;
   const parts = await tx<{ kitchenItemId: number; itemId: number; stationId: number; name: string; quantity: number }[]>`
-    SELECT kitchen_item_id, item_id, station_id, name, quantity FROM kitchen_item_parts WHERE kitchen_item_id IN ${tx(ids)} AND split ORDER BY id`;
+    SELECT kitchen_item_id, item_id, station_id, name, quantity FROM kitchen_item_parts
+    WHERE kitchen_item_id IN ${tx(ids)} AND split ${a.partIds ? tx`AND id IN ${tx(a.partIds.length ? a.partIds : [0])}` : tx``}
+      ${a.kind === 'fire' && !a.partIds ? tx`AND NOT hold` : tx``} ORDER BY id`;
   const orders = [...new Set(items.map((k) => k.orderNo))].sort();
   const refs = await tx<
     {
@@ -208,12 +224,13 @@ export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number
         (r.kind === 'master' && scope.includes(s)) ||
         (r.kind === 'station' && s === Number(r.stationId)) ||
         (r.kind === 'dish' && s === Number(r.stationId) && (r.itemId !== null ? Number(k.itemId) === Number(r.itemId) : Number(k.id) === Number(r.kitchenItemId)));
-      if (direct) lines.push({ name: k.name, quantity: k.quantity, note: k.note });
-      // 套餐在别的档口单独出的子项：那个档口的单子上是单独一行
-      if (r.kind === 'order') continue;
+      if (direct && !a.partIds) lines.push({ name: k.name, quantity: k.quantity, note: k.note });
+      // 套餐在别的档口单独出的子项：那个档口的单子上是单独一行（只补子项单的，整单那张上也写这几道）
+      if (r.kind === 'order' && !a.partIds) continue;
       for (const p of parts.filter((x) => Number(x.kitchenItemId) === Number(k.id))) {
         const ps = Number(p.stationId);
         const hit =
+          r.kind === 'order' ||
           (r.kind === 'master' && scope.includes(ps)) ||
           (r.kind === 'station' && ps === Number(r.stationId)) ||
           (r.kind === 'dish' && ps === Number(r.stationId) && Number(p.itemId) === Number(r.itemId));
@@ -373,7 +390,7 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
         WHERE kitchen_item_id IN ${db(items.map((i) => i.id))} AND (NOT split OR ${t.kind === 'order'}) AND status <> 'cancelled' ORDER BY id`
     : [];
   const splits = await db<{ name: string; quantity: number; comboName: string; note: string; urgent: boolean; hold: boolean; takeaway: boolean }[]>`
-    SELECT p.name, p.quantity, bl.name AS combo_name, k.note, k.urgent, k.hold, k.takeaway
+    SELECT p.name, p.quantity, bl.name AS combo_name, k.note, k.urgent, (k.hold OR p.hold) AS hold, k.takeaway
     FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id JOIN bill_lines bl ON bl.id = k.bill_line_id
     WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND p.split AND ${scopeOfParts(db, t)} AND p.status <> 'cancelled'
     ORDER BY p.id`;

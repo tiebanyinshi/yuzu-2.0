@@ -63,8 +63,11 @@ import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { comboPartsOf, withDishOptions } from './dish-options';
+import { loadDishZoneLimits, storeZones } from './dish-zones';
+import { loadRoomSets } from './room-sets';
 import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
+import { pendingPartsColumn, releaseHeldParts } from './part-hold';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
@@ -222,7 +225,17 @@ export async function createKitchenItems(
     args.lines.flatMap((l) => (l.itemId === null ? [] : [l.itemId])),
   );
   const madeParts: number[] = [];
+  // 包房套餐（第 3 批，RS4）：套餐里每道菜都单独一张子项单（与套餐同一个档口的也单独出），能一道道等叫。下单时写定（split），只读、不加锁
+  const roomSets = await loadRoomSets(
+    tx,
+    args.lines.flatMap((l) => (l.itemId !== null && l.parts?.length ? [l.itemId] : [])),
+  );
   for (const l of args.lines) {
+    const roomSet = l.itemId !== null && roomSets.has(l.itemId);
+    const holdParts = new Set(args.backfill ? [] : (l.flags?.holdParts ?? []));
+    if (holdParts.size && !roomSet) throw unprocessable('PART_HOLD_NOT_ROOM_SET', '只有包房套餐能单独等叫套餐里的菜，请刷新后重新选');
+    const stray = [...holdParts].find((id) => !(l.parts ?? []).some((p) => p.fromItemId === id));
+    if (stray !== undefined) throw unprocessable('PART_HOLD_INVALID', '要等叫的菜不在这份包房套餐里了，请刷新后重新选');
     // 套餐内容的快照（8.1.17：换过的记原来是哪一样）
     const snapshot: DishPart[] = l.parts
       ? l.parts.map((p) => ({ name: p.name, quantity: p.perCombo, ...(p.swappedFrom ? { from: p.swappedFrom } : {}) }))
@@ -240,14 +253,16 @@ export async function createKitchenItems(
               ${!args.backfill && !!l.flags?.hold}, ${!!l.flags?.urgent}, ${!!l.flags?.takeaway})
       RETURNING id`;
     made.push(Number(row!.id));
-    // 套餐按子项出品（8.1.17 BW7）：每一样一行子项单；档口与套餐的不一样的在那个档口单独出（split），一样的跟着套餐那一张
+    // 套餐按子项出品（8.1.17 BW7）：每一样一行子项单；档口与套餐的不一样的在那个档口单独出（split），一样的跟着套餐那一张；
+    // 包房套餐每一样都单独出，下单时勾了等叫的那几道先等着（2026-12-12，RS4）
     for (const p of l.parts ?? []) {
       const stationId = p.stationId ?? l.stationId;
+      const split = roomSet || stationId !== l.stationId;
       const [part] = await tx<{ id: number }[]>`
         INSERT INTO kitchen_item_parts (kitchen_item_id, item_id, name, swapped_from, per_combo, quantity, station_id, split, limit_taken, status,
-                                        business_date, created_at, done_by, done_at)
-        VALUES (${row!.id}, ${p.itemId}, ${p.name.slice(0, 48)}, ${p.swappedFrom?.slice(0, 48) ?? null}, ${p.perCombo}, ${l.quantity * p.perCombo}, ${stationId}, ${stationId !== l.stationId},
-                ${p.limitTaken}, ${done ? 'done' : 'queued'}, ${args.date}, ${args.at}, ${done ? args.actor.id : null}, ${done})
+                                        business_date, created_at, done_by, done_at, hold)
+        VALUES (${row!.id}, ${p.itemId}, ${p.name.slice(0, 48)}, ${p.swappedFrom?.slice(0, 48) ?? null}, ${p.perCombo}, ${l.quantity * p.perCombo}, ${stationId}, ${split},
+                ${p.limitTaken}, ${done ? 'done' : 'queued'}, ${args.date}, ${args.at}, ${done ? args.actor.id : null}, ${done}, ${split && holdParts.has(p.fromItemId)})
         RETURNING id`;
       madeParts.push(Number(part!.id));
     }
@@ -493,22 +508,24 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
   // 套餐的子项单（8.1.17 BW7）：在别的档口出的。套餐那一张（屏上列着的）带上各子项做到哪了；子项单在自己的档口列到出了餐
   // （出了餐的列到套餐那一张上菜为止；「出餐即算上菜」的套餐先出了，没做完的子项照旧列着，退菜时一起退）
   const items = [...open, ...recent];
-  const parts = await db<KitchenPartItem[]>`
+  const rawParts = await db<(KitchenPartItem & { ownHold: boolean })[]>`
     SELECT p.id, p.kitchen_item_id, k.order_no, bl.name AS combo_name, p.name, p.swapped_from, p.quantity, p.station_id, s.name AS station_name, p.status,
            h.code AS tag_code, dt.name AS table_name,
            coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest,
-           k.note, k.order_note, p.created_at, p.started_at, p.done_at, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.hold
+           k.note, k.order_note, p.created_at, p.started_at, p.done_at, coalesce(v.status, ts.status) <> 'open' AS visit_closed,
+           (k.hold OR p.hold) AS hold, p.hold AS own_hold
     FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id JOIN bill_lines bl ON bl.id = k.bill_line_id
     JOIN kitchen_stations s ON s.id = p.station_id
     LEFT JOIN visits v ON v.id = k.visit_id LEFT JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id LEFT JOIN members tm ON tm.id = ts.member_id
     WHERE p.split AND p.store_id = ${currentStoreId()} AND (p.status IN ('queued', 'cooking') OR p.kitchen_item_id IN ${db(items.length ? items.map((k) => k.id) : [0])})
     ORDER BY p.created_at, p.id`;
+  const parts: KitchenPartItem[] = rawParts.map(({ ownHold: _own, ...p }) => p);
   const openMain = new Set(open.map((k) => k.id));
   const withTickets = (k: KitchenItem): KitchenItem => {
-    const tickets = parts
+    const tickets = rawParts
       .filter((p) => p.kitchenItemId === k.id)
-      .map((p): KitchenPartTicket => ({ id: p.id, name: p.name, quantity: p.quantity, stationId: p.stationId, stationName: p.stationName, status: p.status }));
+      .map((p): KitchenPartTicket => ({ id: p.id, name: p.name, quantity: p.quantity, stationId: p.stationId, stationName: p.stationName, status: p.status, ...(p.ownHold ? { hold: true } : {}) }));
     return tickets.length ? { ...k, partTickets: tickets } : k;
   };
   const [t] = await db<{ orders: number; dishes: number; served: number; cancelled: number; avgMinutes: number | null }[]>`
@@ -536,11 +553,22 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
   const today = await businessDate(db as Tx, deps, now);
   const { selfVoidMinutes } = await loadFrontdeskRules(db);
   // 点单页的菜单带上做法、加料、套餐内容（8.1.15 菜品管理；厨房屏 5 秒取一次的沽清列表不带）
+  const dishes = await withDishOptions(db, await kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), today);
+  // 餐饮菜单与包房套餐第 1 批（RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：分区就是楼层；限了分区的菜带上分区编号，点单页按楼层只列这一层的
+  const zones = await storeZones(db);
+  const limits = await loadDishZoneLimits(db, zones);
+  // 第 2 批：包房套餐带人数范围（套餐才查）
+  const sets = await loadRoomSets(
+    db,
+    dishes.filter((d) => d.combo?.length).map((d) => d.id),
+  );
+  const extra = (d: MenuDish) => ({ ...(limits.has(d.id) ? { zoneIds: limits.get(d.id)! } : {}), ...(sets.has(d.id) ? { roomSet: sets.get(d.id)! } : {}) });
   return {
     rules: await loadDiningRules(db),
     businessDate: today,
-    dishes: await withDishOptions(db, await kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), today),
+    dishes: limits.size || sets.size ? dishes.map((d) => ({ ...d, ...extra(d) })) : dishes,
     selfVoidMinutes,
+    zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
   };
 }
 
@@ -596,7 +624,7 @@ export async function diningGuestOf(db: Db, visitId: number): Promise<DiningGues
   if (!v) throw notFound('来访不存在');
   const pending = await db<DiningGuest['pending']>`
     SELECT k.id, k.bill_line_id, k.item_id, l.name, k.quantity, k.note, k.status, k.rush_count, k.created_at, l.amount, l.posted_by, l.posted_at,
-           l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty
+           l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty, ${pendingPartsColumn(db)}
     FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
     WHERE k.visit_id = ${v.visitId} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
   return {
@@ -657,8 +685,11 @@ export async function kitchenAction(
     } else if (action === 'done') {
       if (k.status !== 'queued' && k.status !== 'cooking') throw stale();
       await tx`UPDATE kitchen_items SET status = 'done', done_at = ${at}, done_by = ${ctx.actor.id} WHERE id = ${id}`;
-      // 规则「出餐即算上菜」：不用服务员再点上菜
-      if (!rules.trackServed) await tx`UPDATE kitchen_items SET status = 'served', served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+      // 规则「出餐即算上菜」：不用服务员再点上菜（包房套餐里单独等叫着的随之起菜，2026-12-12 RS4）
+      if (!rules.trackServed) {
+        await tx`UPDATE kitchen_items SET status = 'served', served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+        await releaseHeldParts(tx, id, at, ctx.actor.id);
+      }
       // 套餐跟着这一张出的子项（8.1.17：与套餐同一个档口）一起算出餐
       const following = await tx<{ id: number }[]>`
         UPDATE kitchen_item_parts SET status = 'done', done_at = ${at}, done_by = ${ctx.actor.id}
@@ -676,7 +707,11 @@ export async function kitchenAction(
       const q = opts.quantity ?? left;
       if (q < 1 || q > left) throw unprocessable('SERVE_QTY', `这道菜还有 ${left} 份没上，这次上 1–${left} 份`);
       if (q < left) await tx`UPDATE kitchen_items SET served_qty = served_qty + ${q} WHERE id = ${id}`;
-      else await tx`UPDATE kitchen_items SET status = 'served', served_qty = quantity, served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+      else {
+        await tx`UPDATE kitchen_items SET status = 'served', served_qty = quantity, served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+        // 包房套餐上齐了：单独等叫着的那几道随之起菜（2026-12-12 RS4）
+        await releaseHeldParts(tx, id, at, ctx.actor.id);
+      }
     } else {
       // 撤回一步：已上菜 → 已出餐 → 制作中（开始过）/ 待做 → 待做；分次上了几份的先撤回上的份数（8.2.30）
       if (k.status === 'served') {
@@ -717,10 +752,12 @@ export async function kitchenPartAction(deps: Deps, id: number, action: PartActi
     const [parent] = await tx<{ hold: boolean }[]>`
       SELECT k.hold FROM kitchen_items k WHERE k.id = (SELECT kitchen_item_id FROM kitchen_item_parts WHERE id = ${id} AND store_id = ${currentStoreId()}) FOR KEY SHARE OF k`;
     if (parent?.hold && (action === 'start' || action === 'done')) throw conflict('DISH_HELD', '这份套餐在等叫，服务员点「起菜」以后再做');
-    const [p] = await tx<{ status: KitchenPartStatus; startedAt: string | null; split: boolean }[]>`
-      SELECT status, started_at, split FROM kitchen_item_parts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    const [p] = await tx<{ status: KitchenPartStatus; startedAt: string | null; split: boolean; hold: boolean }[]>`
+      SELECT status, started_at, split, hold FROM kitchen_item_parts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!p || !p.split) throw notFound('子项单不存在');
     if (p.status === 'cancelled') throw conflict('DISH_CANCELLED', '这道菜已经退了，请刷新');
+    // 包房套餐拆分等叫（2026-12-12，RS4）：这一道单独等叫着的，起菜以后再做
+    if (p.hold && (action === 'start' || action === 'done')) throw conflict('DISH_HELD', '这道菜在等叫，服务员点「起菜」以后再做');
     const stale = () => conflict('DISH_CHANGED', '这道菜的状态刚刚变了，请刷新');
     if (opts.from && opts.from !== p.status) throw stale();
     if (action === 'start') {

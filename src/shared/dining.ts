@@ -17,6 +17,7 @@ import type { ItemCatalogCategory } from './types';
 import type { ComboPartOption, DishAddonOption, DishMethodGroup, DishMethodOption, DishPart } from './dishes';
 import type { DishWindow } from './dining-v8139';
 import type { SalePeriod } from './menu-rules';
+import type { RoomSet } from './room-sets';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
 import type { DeviceErrorCode, DeviceStatus } from './devices';
 import type { KitchenPassMode, KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
@@ -343,6 +344,8 @@ export interface KitchenPartTicket {
   stationId: number;
   stationName: string;
   status: KitchenPartStatus;
+  /** 包房套餐里这一道单独等叫着（2026-12-12，RS4）；没等叫的不带 */
+  hold?: boolean;
 }
 
 /** 厨房屏上子项单的一张：哪一单的哪个套餐、给谁 */
@@ -362,7 +365,7 @@ export interface KitchenPartItem extends KitchenPartTicket {
   startedAt: string | null;
   doneAt: string | null;
   visitClosed: boolean;
-  /** 8.2.30：套餐那一张在等叫（服务员点「起菜」之前子项也不做） */
+  /** 8.2.30：套餐那一张在等叫（服务员点「起菜」之前子项也不做）；2026-12-12 起包房套餐里这一道单独等叫着的也算 */
   hold: boolean;
 }
 
@@ -426,6 +429,13 @@ export interface MenuDish {
    * 两餐之间的空档 offSale 为真
    */
   salePeriods?: SalePeriod[];
+  /**
+   * 餐饮菜单与包房套餐第 1 批（店主 2026-12-12 RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：限了分区（楼层）的菜才带，这家店的分区编号；
+   * 点单页按桌所在分区或本机楼层只列这一层的菜。只有点单页的菜单（GET /api/dining/menu）带
+   */
+  zoneIds?: number[];
+  /** 包房套餐（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：适合几个人；包房套餐才带，只有点单页的菜单（GET /api/dining/menu）带 */
+  roomSet?: RoomSet;
   /** 8.3.46（沽清接口清单第 1 项）：今天最后一次改沽清（谁、几点、改成多少）；只有厨房看板（GET /api/kitchen）带，今天没改过的为 null */
   limitChange?: DishLimitChange | null;
 }
@@ -445,6 +455,11 @@ export interface DiningMenu {
   dishes: MenuDish[];
   /** 自己点的多少分钟内能自己退（前台规则「店员自行更正时限」；8.0.8 退菜弹窗显示属于哪一档用） */
   selfVoidMinutes: number;
+  /**
+   * 餐饮菜单与包房套餐第 1 批（RS1、RS2）：这家店的分区（楼层），按后台排的顺序；点单页的「本机楼层」从在用的里选，
+   * 停用的也在（停用以前开的台照旧在那个分区，照它列菜）
+   */
+  zones?: { id: number; name: string; active: boolean }[];
 }
 
 /** 点单页按手牌找在店客人（服务员不一定有前台权限，只给点单需要的信息） */
@@ -489,6 +504,18 @@ export interface PendingDish {
   takeaway?: boolean;
   servedQty?: number;
   addons?: { billLineId: number; name: string; quantity: number; amount: number }[];
+  /** 单独出的子项单（包房套餐的每一道、普通套餐在别的档口出的那几样；没退的），2026-12-12 起点菜单里一道道等叫 / 起菜；没有为 null */
+  parts?: PendingPart[] | null;
+}
+
+/** 还没上的套餐里单独出的一道（子项单） */
+export interface PendingPart {
+  id: number;
+  itemId: number;
+  name: string;
+  quantity: number;
+  status: KitchenPartStatus;
+  hold: boolean;
 }
 
 export interface DiningAdmin {

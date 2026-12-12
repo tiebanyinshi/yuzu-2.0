@@ -44,7 +44,6 @@ import {
   filterDishes,
   isDishStatusFilter,
   MAX_COMBO_ITEM_QUANTITY,
-  MAX_COMBO_ITEMS,
   MAX_COMBO_SWAP_DIFF,
   MAX_COMBO_SWAPS,
   MAX_DISH_BATCH,
@@ -96,6 +95,8 @@ import { pricesColumn } from './pricing';
 import { assertNotPriceLinked } from './price-catalog/linked';
 import { setDishPriceMode } from './dish-price-mode';
 import type { PriceMode } from '@shared/dish-price-mode';
+import { MAX_ROOM_SET_ITEMS, maxComboItems, type RoomSet } from '@shared/room-sets';
+import { loadRoomSets, RoomSetInput, writeRoomSet } from './room-sets';
 import { isSalePeriod, normalizeSalePeriods, SALE_PERIOD_KEYS, salePeriodsText, type SalePeriod } from '@shared/menu-rules';
 import { pinnedForStation } from './dining-v8224';
 import { loadDiningRules } from './dining';
@@ -193,6 +194,8 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   // 2026-12-11：导入成的草稿还缺什么（dish-drafts.ts；价格、默认档口按现在的样子算）
   const drafts = await loadDishDrafts(db);
   const groupStations = drafts.size ? await groupStationsNow(db) : {};
+  // 2026-12-12：包房套餐的人数范围（room-sets.ts）
+  const roomSets = await loadRoomSets(db, ids);
   return rows.map((r) => {
     const { assigned, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
     const prices = sortTiers(r.prices);
@@ -243,6 +246,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
       stationWindows: stationWindows.get(r.id) ?? [],
       salePeriods: normalizeSalePeriods((r.salePeriods ?? []).filter(isSalePeriod)),
       zoneIds: zoneLimits.get(r.id) ?? [],
+      ...(roomSets.has(r.id) ? { roomSet: roomSets.get(r.id)! } : {}),
       ...draftOf(drafts.get(r.id), { prices, slot }, groupStations),
       deleted: r.deletedAt !== null,
       rev: r.rev,
@@ -426,7 +430,8 @@ const DishFields = z.object({
           .optional(),
       }),
     )
-    .max(MAX_COMBO_ITEMS, `一个套餐最多含 ${MAX_COMBO_ITEMS} 样`)
+    // 包房套餐最多 MAX_ROOM_SET_ITEMS 样，普通套餐 MAX_COMBO_ITEMS 样（知道是不是包房套餐以后在事务里核对，checkRoomSet）
+    .max(MAX_ROOM_SET_ITEMS, `一个包房套餐最多含 ${MAX_ROOM_SET_ITEMS} 样`)
     .refine((list) => unique(list.map((c) => c.itemId)), '套餐里同一道菜写了两次')
     .default([]),
   /** 8.1.39：售卖时段、档口时段（不带的不改：旧页面、导入） */
@@ -440,6 +445,8 @@ const DishFields = z.object({
     .max(MAX_DINING_ZONES, `一道菜最多限 ${MAX_DINING_ZONES} 个分区`)
     .refine((list) => unique(list), '分区重复了')
     .optional(),
+  /** 包房套餐（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：适合几个人；null 为不是包房套餐；不带的不改 */
+  roomSet: RoomSetInput,
 });
 export type DishFieldsData = z.output<typeof DishFields>;
 
@@ -704,6 +711,14 @@ async function writeZoneLimits(tx: Tx, id: number, raw: number[] | undefined, st
   return [{ label: '能点的分区', before: zonesText(cur, zones), after: zonesText(next, zones) }];
 }
 
+/** 包房套餐（2026-12-12）：要是套餐（至少含一道菜）；普通套餐最多 MAX_COMBO_ITEMS 样、包房套餐最多 MAX_ROOM_SET_ITEMS 样 */
+function checkRoomSet(cur: RoomSet | null, next: RoomSet | null | undefined, comboCount: number) {
+  const after = next === undefined ? cur : next;
+  if (after && comboCount === 0) throw unprocessable('ROOM_SET_EMPTY', '包房套餐至少要含一道菜');
+  const max = maxComboItems(after);
+  if (comboCount > max) throw unprocessable('DISH_COMBO_TOO_MANY', `一个${after ? '包房' : ''}套餐最多含 ${max} 样`);
+}
+
 /**
  * 新建一道菜（事务里；「菜品维护」锁已取）：要目标出品口的维护权限与定价权限；定价记进改价记录。
  * 返回新菜的编号。
@@ -714,6 +729,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   if (!can(ctx.actor, DISH_PRICE_PERMISSION)) throw forbidden('新建菜品要定价，需要「菜品管理：定价与改价」的权限');
   const refs = await lockItems(tx, [...f.addons, ...f.combo.map((c) => c.itemId), ...swapTargetsOf(f)]);
   await checkFields(tx, null, f, refs);
+  checkRoomSet(null, f.roomSet, f.combo.length);
   const methods = normalizeMethods(f, null);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO service_items (name, category, price, technician_required, station_id, dining_outlet, dining_group, dish_image_id, active, sort_order, station_pinned)
@@ -731,6 +747,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   await writeDishWindows(tx, id, f, { fresh: true });
   await writeSalePeriods(tx, id, f.salePeriods, { fresh: true });
   await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id, { fresh: true });
+  await writeRoomSet(tx, id, null, f.roomSet, ctx.actor.id);
   await recordPriceChanges(tx, { itemId: id, itemName: f.name, before: [], after: f.prices, reason: opts.reason, source: opts.source, staffId: ctx.actor.id });
   return id;
 }
@@ -781,6 +798,8 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   }
   // 套餐内容（8.1.17 带可换成的菜与差价）
   const combo = resolveCombo(f.combo, kids.combo, locked);
+  const roomSet = (await loadRoomSets(tx, [id])).get(id) ?? null;
+  checkRoomSet(roomSet, f.roomSet, combo.length);
   const comboChanged = !sameList(kids.combo.map(comboKey), combo.map(comboKey));
   if (comboChanged) {
     const nameOf = (itemId: number) => locked.get(itemId)?.name ?? kids.combo.flatMap((k) => k.swaps).find((w) => w.itemId === itemId)?.name ?? '';
@@ -794,6 +813,7 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   changes.push(...(await writeDishWindows(tx, id, f)));
   changes.push(...(await writeSalePeriods(tx, id, f.salePeriods)));
   changes.push(...(await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id)));
+  changes.push(...(await writeRoomSet(tx, id, roomSet, f.roomSet, ctx.actor.id)));
   if (changes.length === 0) return [];
 
   await tx`

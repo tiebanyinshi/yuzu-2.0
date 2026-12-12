@@ -236,6 +236,13 @@ describe('单道菜的标记（T-M10–T-M12、T-M20，照旧版 DishFlags.tsx�
     expect(markOptions(undefined, [dish(1, { hold: true }), dish(2, { hold: true })])[0]).toMatchObject({ label: '整单起菜', ids: [1, 2], patch: { hold: false } });
     expect(markOptions(undefined, [dish(1), dish(3, { status: 'done' })])).toEqual([]);
   });
+  it('套餐里单独出的还有没开始做的：多一项「套餐里的一道」，带上能标的子项单（包房套餐拆分等叫，2026-12-12 RS4）', () => {
+    const part = (id: number, status: 'queued' | 'cooking' | 'done', hold = false) => ({ id, itemId: id, name: `子${id}`, quantity: 1, status, hold });
+    const set = dish(1, { status: 'cooking', parts: [part(11, 'queued', true), part(12, 'cooking'), part(13, 'queued')] });
+    expect(markOptions(set, []).at(-1)).toMatchObject({ label: '套餐里的一道：等叫 / 起菜', ids: [11, 13], parts: true });
+    expect(markOptions(dish(1, { parts: [part(12, 'done')] }), []).some((o) => o.parts)).toBe(false);
+    expect(markOptions(dish(1, { parts: null }), []).some((o) => o.parts)).toBe(false);
+  });
 });
 
 describe('结账：服务费、房费、低消说明（T-M18）；合并结账（T-M15）；券（T-M16）', () => {

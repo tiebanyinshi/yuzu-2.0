@@ -7,6 +7,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
 import { FLAG_LABELS, FLAGS, type Target } from './orderDeskCart';
+import { PART_STATE_LABELS } from './orderDeskRoomSet';
 
 export const STATE_LABELS: Record<DiningReceiptLine['state'], string> = { waiting: '未上', cooking: '制作中', done: '已出餐', served: '已上', voided: '已退' };
 /** 点菜单（F8）：看的是谁的、只看没上的还是全部、光标在第几行、小票和还没上的菜（标记要用出品单的编号） */
@@ -112,6 +113,12 @@ export function OrderSheet({
                       </span>
                     ))}
                   {p && p.rushCount > 0 && <span className="font-semibold text-clay">催 {p.rushCount} 次</span>}
+                  {/* 包房套餐（2026-12-12 RS4）：套餐里单独出的每一道做到哪、哪几道单独等叫着 */}
+                  {p?.parts?.map((x) => (
+                    <span key={x.id} className={cn(x.hold && 'font-semibold text-yuzu-deep')} data-testid={`sheet-part-${x.id}`}>
+                      {x.name} {x.hold ? '等叫' : PART_STATE_LABELS[x.status]}
+                    </span>
+                  ))}
                   {r.line.note && <span>{r.line.note}</span>}
                   <span>
                     第 {r.o.seq} 次 · {formatTime(r.o.postedAt)} · {r.o.postedByName}
