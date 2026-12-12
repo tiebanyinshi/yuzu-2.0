@@ -12,7 +12,8 @@ import type { DishRow, DishesBoard } from '../src/shared/dishes';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
-import { api, setup, type TestContext } from './helpers';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 const item: Record<string, number> = {};
@@ -393,5 +394,29 @@ describe('第 3 批：包房套餐逐道出品、拆分等叫', () => {
     const gone = await partFlags([part(set, '凉拌木耳').id], false);
     expect(gone.status).toBe(409);
     expect(gone.body.error?.code).toBe('DISH_CHANGED');
+  });
+
+  it('厨房岗位（没有点单权限）不能单独等叫、起菜；套餐上齐了，单独等叫着的自动起菜、补起菜单', async () => {
+    await createStaff(ctx.sql, { username: 'rs-cook', displayName: '后厨', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+    const cook = await login(ctx.app, 'rs-cook');
+    expect((await order([{ itemId: dish['包房套餐 666'], quantity: 1, holdParts: [dish['凉拌木耳']] }], SET)).status).toBe(200);
+    await print();
+    const set = (await pending()).filter((x) => x.name === '包房套餐 666').at(-1)!;
+    const held = part(set, '凉拌木耳');
+    expect(held.hold).toBe(true);
+    expect((await api(ctx.app, cook, 'POST', '/api/dining/parts/flags', { ids: [held.id], hold: false })).status).toBe(403);
+
+    const orderNo = await orderNoOf(set.id);
+    const done = await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${set.id}/done`, {});
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const [k] = await ctx.sql<{ status: string }[]>`SELECT status FROM kitchen_items WHERE id = ${set.id}`;
+    if (k!.status !== 'served') expect((await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${set.id}/serve`, { from: 'done' })).status).toBe(200);
+    const [after] = await ctx.sql<{ hold: boolean; status: string }[]>`SELECT hold, status FROM kitchen_item_parts WHERE id = ${held.id}`;
+    expect(after).toEqual({ hold: false, status: 'queued' });
+    expect(await fireSlips(orderNo)).toEqual([['凉拌木耳']]);
+    expect((await partAct(held.id, 'start')).status).toBe(200);
+    const late = await partFlags([part(set, '炒时蔬').id], true);
+    expect(late.status).toBe(409);
+    expect(late.body.error?.code).toBe('DISH_CHANGED');
   });
 });

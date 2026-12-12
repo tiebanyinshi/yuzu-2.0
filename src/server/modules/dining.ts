@@ -67,7 +67,7 @@ import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { loadRoomSets } from './room-sets';
 import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
-import { pendingPartsColumn } from './part-hold';
+import { pendingPartsColumn, releaseHeldParts } from './part-hold';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
@@ -685,8 +685,11 @@ export async function kitchenAction(
     } else if (action === 'done') {
       if (k.status !== 'queued' && k.status !== 'cooking') throw stale();
       await tx`UPDATE kitchen_items SET status = 'done', done_at = ${at}, done_by = ${ctx.actor.id} WHERE id = ${id}`;
-      // 规则「出餐即算上菜」：不用服务员再点上菜
-      if (!rules.trackServed) await tx`UPDATE kitchen_items SET status = 'served', served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+      // 规则「出餐即算上菜」：不用服务员再点上菜（包房套餐里单独等叫着的随之起菜，2026-12-12 RS4）
+      if (!rules.trackServed) {
+        await tx`UPDATE kitchen_items SET status = 'served', served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+        await releaseHeldParts(tx, id, at, ctx.actor.id);
+      }
       // 套餐跟着这一张出的子项（8.1.17：与套餐同一个档口）一起算出餐
       const following = await tx<{ id: number }[]>`
         UPDATE kitchen_item_parts SET status = 'done', done_at = ${at}, done_by = ${ctx.actor.id}
@@ -704,7 +707,11 @@ export async function kitchenAction(
       const q = opts.quantity ?? left;
       if (q < 1 || q > left) throw unprocessable('SERVE_QTY', `这道菜还有 ${left} 份没上，这次上 1–${left} 份`);
       if (q < left) await tx`UPDATE kitchen_items SET served_qty = served_qty + ${q} WHERE id = ${id}`;
-      else await tx`UPDATE kitchen_items SET status = 'served', served_qty = quantity, served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+      else {
+        await tx`UPDATE kitchen_items SET status = 'served', served_qty = quantity, served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
+        // 包房套餐上齐了：单独等叫着的那几道随之起菜（2026-12-12 RS4）
+        await releaseHeldParts(tx, id, at, ctx.actor.id);
+      }
     } else {
       // 撤回一步：已上菜 → 已出餐 → 制作中（开始过）/ 待做 → 待做；分次上了几份的先撤回上的份数（8.2.30）
       if (k.status === 'served') {
