@@ -134,6 +134,8 @@ export const FENCED_OPS = [
   // 成本卡第三次开发（迁移 886）：修改卡、移除快捷成本卡；编号记在接替的新卡、快捷成本卡上（cost_cards.client_key、cost_card_quicks.remove_key）
   'cost_card_revise',
   'cost_card_quick',
+  // 成本卡导入的后台页面入口（迁移 888）：编号记在导入记录上（cost_card_imports.client_key）
+  'cost_card_import',
   // 8.0.21 开票申请（迁移 143）：编号记在申请上（invoice_requests.client_key）
   'invoice_request',
   // 8.0.21 网银流水导入（迁移 144）：编号记在导入上（bank_imports.client_key）
@@ -529,6 +531,7 @@ const ERP_P2_OPS = [
   'cost_card_send',
   'cost_card_revise',
   'cost_card_quick',
+  'cost_card_import',
 ] as const;
 type ErpP2Op = (typeof ERP_P2_OPS)[number];
 export const isErpP2Op = (op: string): op is ErpP2Op => (ERP_P2_OPS as readonly string[]).includes(op);
@@ -570,7 +573,9 @@ export async function erpP2OpRef(db: Db, key: string, op: ErpP2Op): Promise<numb
                                     ? await db<{ id: number }[]>`SELECT id FROM cost_cards WHERE client_key = ${key} AND revises_id IS NOT NULL`
                                     : op === 'cost_card_quick'
                                       ? await db<{ id: number }[]>`SELECT id FROM cost_card_quicks WHERE remove_key = ${key}`
-                                      : await db<{ id: number }[]>`SELECT id FROM asset_cards WHERE client_key = ${key} ORDER BY id LIMIT 1`;
+                                      : op === 'cost_card_import'
+                                        ? await db<{ id: number }[]>`SELECT id FROM cost_card_imports WHERE client_key = ${key}`
+                                        : await db<{ id: number }[]>`SELECT id FROM asset_cards WHERE client_key = ${key} ORDER BY id LIMIT 1`;
   return row ? Number(row.id) : null;
 }
 

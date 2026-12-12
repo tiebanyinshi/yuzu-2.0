@@ -613,6 +613,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '885_cost_card_daily_board.sql',
   '886_cost_card_quick.sql',
   '887_cost_card_quick_validate.sql',
+  '888_cost_card_imports.sql',
+  '889_cost_card_imports_validate.sql',
   '900_kitchen_tickets.sql',
   '901_kitchen_tickets_validate.sql',
   '902_kitchen_pass.sql',

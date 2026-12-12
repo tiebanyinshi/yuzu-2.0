@@ -1,7 +1,7 @@
 // 成本卡导入写库（店主 2026-12-12，docs/COST_CARDS.md 第 12 节）：导成餐饮板块的原料与出品部的快捷成本卡。
 // 出品部的人建单页上看得到、点了带出原料与用量；别的部门看不到；导入用的卡不进当日汇总、历史记录与看板；
 // ERP 里已有的同名原料沿用；同一份表再导一遍什么都不多建；改了用量的换成新卡；整份一个事务、记一条审计。
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CostCard, CostCardOptions } from '../src/shared/cost-cards';
 import { buildWorkbook } from '../src/server/lib/xlsx';
@@ -62,7 +62,8 @@ let chef: string; // 出品部员工
 let waiter: string; // 餐饮部员工
 let bizDate = '';
 const options = async (cookie: string): Promise<CostCardOptions> => (await api(ctx.app, cookie, 'GET', '/api/erp/cost-cards/options')).body;
-const run = (buf: Buffer) => applyCostCardImport({ sql: ctx.sql, config: ctx.config }, readCostCardBook(buf), { operatorId: ctx.ownerId, dept: 'kitchen', fileName: '成本卡.xlsx', sha256: 'x' });
+const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+const run = (buf: Buffer) => applyCostCardImport({ sql: ctx.sql, config: ctx.config }, readCostCardBook(buf), { operatorId: ctx.ownerId, dept: 'kitchen', fileName: '成本卡.xlsx', sha256: sha(buf) });
 
 beforeAll(async () => {
   ctx = await setup();
@@ -83,7 +84,7 @@ afterAll(async () => ctx?.close());
 
 describe('成本卡导入', () => {
   it('预览只读：认出三张卡、要新建的原料与沿用的黄油，三张快捷成本卡都是新建', async () => {
-    const p = await previewCostCardImport(ctx.sql, readCostCardBook(book()), 'kitchen');
+    const p = await previewCostCardImport(ctx.sql, readCostCardBook(book()), 'kitchen', sha(book()));
     expect(p.plan.errors).toEqual([]);
     expect(p.plan.cards.map((c) => c.name)).toEqual(['炒蛋', '单面煎', '沙姜鸡']);
     expect(p.quicks).toEqual(['new', 'new', 'new']);
@@ -93,7 +94,7 @@ describe('成本卡导入', () => {
 
   it('写入：原料建在餐饮板块；出品部的人看得到快捷成本卡、点了带出原料与用量，建出来的卡与表格一样；餐饮部看不到', async () => {
     const r = await run(book());
-    expect(r).toEqual({ itemsCreated: 4, itemsReused: 1, quicksCreated: 3, quicksReplaced: 0, quicksSame: 0 });
+    expect(r).toMatchObject({ cards: 3, itemsCreated: 4, itemsReused: 1, quicksCreated: 3, quicksReplaced: 0, quicksSame: 0 });
     const opts = await options(chef);
     expect(opts.items.map((i) => i.name).sort()).toEqual(['无菌鸡蛋', '损耗及调味料', '沙姜鸡·酱汁', '清远鸡', '黄油'].sort());
     expect(opts.quicks.map((q) => [q.name, q.dept, q.lines.length]).sort()).toEqual(
@@ -131,9 +132,9 @@ describe('成本卡导入', () => {
 
   it('同一份表再导一遍：原料都已建好、快捷成本卡没变，什么都不多建', async () => {
     const before = (await ctx.sql`SELECT count(*)::int AS n FROM cost_cards`)[0]!.n;
-    const p = await previewCostCardImport(ctx.sql, readCostCardBook(book()), 'kitchen');
+    const p = await previewCostCardImport(ctx.sql, readCostCardBook(book()), 'kitchen', sha(book()));
     expect(p.quicks).toEqual(['same', 'same', 'same']);
-    expect(await run(book())).toEqual({ itemsCreated: 0, itemsReused: 5, quicksCreated: 0, quicksReplaced: 0, quicksSame: 3 });
+    expect(await run(book())).toMatchObject({ itemsCreated: 0, itemsReused: 5, quicksCreated: 0, quicksReplaced: 0, quicksSame: 3 });
     expect((await ctx.sql`SELECT count(*)::int AS n FROM cost_cards`)[0]!.n).toBe(before);
   });
 
@@ -149,6 +150,14 @@ describe('成本卡导入', () => {
       [3, 0],
       [3, 0],
       [3, 1],
+    ]);
+    // 每次导入一行导入记录（文件名、摘要、各项数量），审计指向它
+    const rows = await ctx.sql<{ fileName: string; fileSha256: string; quicksReplaced: number }[]>`
+      SELECT file_name, file_sha256, quicks_replaced FROM cost_card_imports ORDER BY id`;
+    expect(rows.map((x) => [x.fileName, x.fileSha256, x.quicksReplaced])).toEqual([
+      ['成本卡.xlsx', sha(book()), 0],
+      ['成本卡.xlsx', sha(book()), 0],
+      ['成本卡.xlsx', sha(book(3)), 1],
     ]);
   });
 });
