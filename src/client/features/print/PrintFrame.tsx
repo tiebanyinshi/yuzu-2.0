@@ -28,12 +28,29 @@ export const yuan = formatYuan;
  * 打印页外框。paper 默认 80mm 热敏小票；a4 用于日结单（办公打印机或存成 PDF，页边距 12mm）；
  * 给标签纸尺寸（店主 2026-12-10，本机打印设置）时一张标签一页，里面用 LabelBox 排。
  * 全局样式把打印页边距设为 0（热敏机），A4 的页边距、标签的页面尺寸在这里另外声明，后声明的生效。
+ * actions：「打印」旁边多放的按钮（杯贴的「打到标签机」）；autoPrint 为 false 时 ?auto=1 也不调浏览器打印（杯贴由服务器直接打的时候）。
  */
-export function PrintFrame({ title, ready, error, children, paper = '80mm' }: { title: string; ready: boolean; error: string | null; children: ReactNode; paper?: '80mm' | 'a4' | LabelPaper }) {
+export function PrintFrame({
+  title,
+  ready,
+  error,
+  children,
+  paper = '80mm',
+  actions,
+  autoPrint = true,
+}: {
+  title: string;
+  ready: boolean;
+  error: string | null;
+  children: ReactNode;
+  paper?: '80mm' | 'a4' | LabelPaper;
+  actions?: ReactNode;
+  autoPrint?: boolean;
+}) {
   const a4 = paper === 'a4';
   const label = typeof paper === 'object' ? paper : null;
   const [params] = useSearchParams();
-  const auto = params.has('auto');
+  const auto = params.has('auto') && autoPrint;
   const popup = typeof window !== 'undefined' && window.opener !== null;
 
   useEffect(() => {
@@ -65,6 +82,7 @@ export function PrintFrame({ title, ready, error, children, paper = '80mm' }: { 
         <Button variant="primary" icon={<Printer className="size-4" />} disabled={!ready} onClick={() => window.print()} data-testid="print-now">
           打印
         </Button>
+        {actions}
         <Button variant="ghost" onClick={() => (popup ? window.close() : window.history.back())}>
           {popup ? '关闭' : '返回'}
         </Button>

@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer } from 'lucide-react';
 import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS, type DeviceErrorCode, type DeviceJob } from '@shared/devices';
-import { PRINT_DOC_LABELS, type PrintDoc, type PrintPrinter } from '@shared/print';
+import { PRINT_DOC_LABELS, printerKindOf, type PrintDoc, type PrintPrinter, type PrintPrinterKind } from '@shared/print';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
@@ -15,58 +15,85 @@ import { Badge, Button, Notice, Skeleton } from '../../components/ui';
 // 业务单据打到小票机（v0.7.28 ⑥，docs/SCHEDULE_FINISH.md 第 7 节，N7）：浏览器打印按钮旁边的「打到小票机」。
 // 选一台网口小票打印机（本机记住上次选的），服务端排好单据内容、按台排队打印；打印机离线、缺纸时进「等打印机恢复」，
 // 恢复后自动补打（最多等 30 分钟）。提交带操作编号：没收到结果时同 ERP 一套查回、原样重提或确认作废，同一编号只打一张。
+// 杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.3 节）同一个对话框打到标签打印机：选的是后台登记的标签机，本机另记一台。
 
-const PRINTER_KEY = 'yuzu.netprint.printer';
-const readPrinter = (): number | null => {
+const PRINTER_KEYS: Record<PrintPrinterKind, string> = { printer: 'yuzu.netprint.printer', label_printer: 'yuzu.netprint.label' };
+const readPrinter = (kind: PrintPrinterKind): number | null => {
   try {
-    const v = Number(localStorage.getItem(PRINTER_KEY));
+    const v = Number(localStorage.getItem(PRINTER_KEYS[kind]));
     return Number.isInteger(v) && v > 0 ? v : null;
   } catch {
     return null;
   }
 };
-const rememberPrinter = (id: number) => {
+const rememberPrinter = (kind: PrintPrinterKind, id: number) => {
   try {
-    localStorage.setItem(PRINTER_KEY, String(id));
+    localStorage.setItem(PRINTER_KEYS[kind], String(id));
   } catch {
     // 记不住只是下次要重新选，不影响打印
   }
 };
+/** 能选的打印机（小票机或标签机），对话框与杯贴页共用一份 */
+export const printersQuery = (kind: PrintPrinterKind) => ({
+  queryKey: ['print', 'printers', kind],
+  queryFn: () => api.get<PrintPrinter[]>(kind === 'printer' ? '/api/print/printers' : `/api/print/printers?kind=${kind}`),
+});
+const TARGET: Record<PrintPrinterKind, string> = { printer: '小票机', label_printer: '标签机' };
 
-const docKey = (doc: PrintDoc) => (doc.type === 'settlement' ? `${doc.type}:${doc.date}` : `${doc.type}:${doc.id}`);
+const docKey = (doc: PrintDoc) => (doc.type === 'settlement' ? `${doc.type}:${doc.date}` : doc.type === 'cup_labels' ? `${doc.type}:${doc.orderNo}` : `${doc.type}:${doc.id}`);
 const waitText = (code: DeviceErrorCode | null) => (code ? DEVICE_ERROR_LABELS[code] : '打印机暂时连不上');
 
-/** 浏览器打印按钮旁边的「打到小票机」：有「打印单据到小票机」权限才显示 */
-export function NetPrintButton({ doc, docName, size = 'md', testId }: { doc: PrintDoc; docName?: string; size?: 'sm' | 'md' | 'lg'; testId?: string }) {
+/**
+ * 浏览器打印按钮旁边的「打到小票机」（杯贴是「打到标签机」）：有「打印单据到小票机」权限、打印方式是服务器直连才显示。
+ * auto（杯贴页带 ?auto=1）：一打开就弹出对话框，本机记过的（或只有一台）标签机直接打；onDone 收到打印任务的结果
+ */
+export function NetPrintButton({
+  doc,
+  docName,
+  size = 'md',
+  variant = 'ghost',
+  testId,
+  auto = false,
+  onDone,
+}: {
+  doc: PrintDoc;
+  docName?: string;
+  size?: 'sm' | 'md' | 'lg';
+  variant?: 'ghost' | 'primary';
+  testId?: string;
+  auto?: boolean;
+  onDone?: (job: DeviceJob | null) => void;
+}) {
   const can = useCan();
   const session = useSession();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(auto);
   // 打印方式是「本机打印」（店主 2026-11-10 默认：连接打印机由各自的电脑负责）时只留浏览器打印
   if (!can('print.network') || session.rules.printMode === 'local') return null;
   return (
     <>
-      <Button size={size} variant="ghost" icon={<Printer className="size-4" />} onClick={() => setOpen(true)} data-testid={testId}>
-        打到小票机
+      <Button size={size} variant={variant} icon={<Printer className="size-4" />} onClick={() => setOpen(true)} data-testid={testId}>
+        打到{TARGET[printerKindOf(doc.type)]}
       </Button>
-      {open && <NetPrintDialog doc={doc} docName={docName ?? PRINT_DOC_LABELS[doc.type]} onClose={() => setOpen(false)} />}
+      {open && <NetPrintDialog doc={doc} docName={docName ?? PRINT_DOC_LABELS[doc.type]} auto={auto} onDone={onDone} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function NetPrintDialog({ doc, docName, onClose }: { doc: PrintDoc; docName: string; onClose: () => void }) {
+function NetPrintDialog({ doc, docName, auto, onDone, onClose }: { doc: PrintDoc; docName: string; auto: boolean; onDone?: (job: DeviceJob | null) => void; onClose: () => void }) {
   const toast = useToast();
   const session = useSession();
   const qc = useQueryClient();
-  const printers = useQuery({ queryKey: ['print', 'printers'], queryFn: () => api.get<PrintPrinter[]>('/api/print/printers'), refetchInterval: 4_000 });
-  const [chosen, setChosen] = useState<number | null>(readPrinter);
+  const kind = printerKindOf(doc.type);
+  const printers = useQuery({ ...printersQuery(kind), refetchInterval: 4_000 });
+  const [chosen, setChosen] = useState<number | null>(() => readPrinter(kind));
   const [busy, setBusy] = useState(false);
   const pending = useErpPending(['doc_print']).some((p) => (p.body as { doc?: PrintDoc } | null)?.doc && docKey((p.body as { doc: PrintDoc }).doc) === docKey(doc));
   const list = printers.data ?? [];
   const current = list.find((p) => p.id === chosen) ?? (list.length === 1 ? list[0] : undefined);
-
   const run = async (printer: PrintPrinter) => {
     setBusy(true);
-    rememberPrinter(printer.id);
+    rememberPrinter(kind, printer.id);
+    let result: DeviceJob | null = null;
     try {
       const key = uuid();
       let job: DeviceJob;
@@ -98,6 +125,7 @@ function NetPrintDialog({ doc, docName, onClose }: { doc: PrintDoc; docName: str
         }
       }
       void qc.invalidateQueries({ queryKey: ['print'] });
+      result = job;
       if (job.status === 'done') toast({ tone: 'success', title: `${printer.name}：已打出${docName}` });
       else if (job.status === 'waiting')
         toast({
@@ -113,15 +141,24 @@ function NetPrintDialog({ doc, docName, onClose }: { doc: PrintDoc; docName: str
       onClose();
     } finally {
       setBusy(false);
+      onDone?.(result);
     }
   };
+
+  // 自动打（杯贴页 ?auto=1）：本机记过的那台（或只有一台）读到了就打，只打一次；上次没收到结果的先不打，等人在对话框里处理
+  const fired = useRef(false);
+  useEffect(() => {
+    if (!auto || fired.current || !current || pending || busy) return;
+    fired.current = true;
+    void run(current);
+  });
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title={`${docName}打到小票机`}
-      description="打印机离线或缺纸时先排队，恢复后自动补打（最多等 30 分钟）。这台电脑记住上次选的打印机。"
+      title={`${docName}打到${TARGET[kind]}`}
+      description={`打印机离线或缺纸时先排队，恢复后自动补打（最多等 ${session.rules.printWaitMinutes} 分钟）。这台电脑记住上次选的打印机。`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -141,7 +178,10 @@ function NetPrintDialog({ doc, docName, onClose }: { doc: PrintDoc; docName: str
         ) : printers.error ? (
           <Notice tone="error">读不到打印机：{errorMessage(printers.error)}</Notice>
         ) : list.length === 0 ? (
-          <Notice tone="info">还没有配好的小票打印机：店主或店总在「后台 → 设备」登记网口打印机、填上 IP 与端口后，这里就能选。现在可以先用浏览器打印。</Notice>
+          <Notice tone="info">
+            还没有配好的{kind === 'printer' ? '小票打印机' : '标签打印机'}：店主或店总在「后台 → 设备」登记{kind === 'printer' ? '网口打印机' : '标签打印机'}、填上 IP
+            与端口后，这里就能选。现在可以先用浏览器打印。
+          </Notice>
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line" role="radiogroup" aria-label="选打印机">
             {list.map((p) => {
@@ -162,7 +202,7 @@ function NetPrintDialog({ doc, docName, onClose }: { doc: PrintDoc; docName: str
                         {p.name} <span className="font-mono text-[12px] font-normal text-ink-3">{p.code}</span>
                       </span>
                       <span className="block truncate text-[12px] text-ink-3">
-                        {p.area} · {p.paperWidth} 毫米
+                        {p.area} · {p.label ? `${p.label.widthMm} × ${p.label.heightMm} 毫米标签` : `${p.paperWidth} 毫米`}
                         {p.statusCode ? ` · ${DEVICE_ERROR_LABELS[p.statusCode as DeviceErrorCode] ?? p.statusCode}` : ''}
                         {p.waiting > 0 ? ` · 还有 ${p.waiting} 张没打完` : ''}
                       </span>
