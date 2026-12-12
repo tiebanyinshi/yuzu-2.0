@@ -123,7 +123,7 @@ export interface MallRequestLine {
   /** 自主申请（8.1.51）：standard 非定制 / custom 定制；选品的行为空 */
   customKind: MallCustomKind | null;
   customSpec: MallCustomSpec | null;
-  /** 核库结果（领用、替代 / 平替、转采购；没核过的为空）：部门在商城里看库管提议的平替、直接答复（ES38） */
+  /** 核库结果（领用、替代 / 平替、转采购；没核过的为空）：部门在商城里看采购核库提议的平替、直接答复（ES38 / ES39） */
   stock: RequestLineStock | null;
   /** 选了物品的行：总仓现在的结存（部门也看得到，CK9、CK17）；自主申请的为空 */
   centralStock: RequestLineCentralStock | null;
@@ -219,7 +219,7 @@ export interface MallRequest {
    * terminate（8.2.6）direct 直接终止、request 申请终止（等负责人或 BP 确认）、null 不能；decideTermination 能确认别人申请的终止
    */
   /** reorder：按原单再提（8.2.38：不采购、撤回的，提单人或店主；终止了的没有） */
-  /** answerSubstitute：能答复库管提议的替代 / 平替（提单人、这个部门的主管或店主，与 ERP 需求单同一个判断；ES38） */
+  /** answerSubstitute：能答复核库时提议的替代 / 平替（提单人、这个部门的主管或店主，与 ERP 需求单同一个判断；ES38） */
   can: {
     seePrices: boolean;
     source: boolean;

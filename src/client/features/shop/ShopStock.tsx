@@ -1,6 +1,6 @@
 // 采购商城「我的采购需求」详情里的核库结果（店主 2026-12-12 ES38，docs/ERP_SUPPLY_1209.md 第 20 节）：
 //   · 挂着物品的行写总仓现在有多少、核库怎么处理的（领用、平替、转采购）；
-//   · 库管提议了平替的，提单人、部门主管或店主在这里直接答复「就用平替」或「不用，照原来买」，不用再去 ERP 的需求单；
+//   · 核库的人（采购，ES39）提议了平替的，提单人、部门主管或店主在这里直接答复「就用平替」或「不用，照原来买」，不用再去 ERP 的需求单；
 //     接口照旧 POST /api/erp/requests/:id/lines/:lineId/substitute（与 ERP 需求单的答复同一条，操作编号 request_stock，走「结果待确认」）。
 
 import { useState } from 'react';
@@ -43,7 +43,7 @@ export function MallLineStock({ r, l }: { r: MallRequest; l: MallRequestLine }) 
           <span className={cn('num font-semibold', c.stockMilli > 0 ? 'text-pine' : 'text-ink-3')}>
             {formatQty(Math.max(0, c.stockMilli))} {c.inventoryUnit}
           </span>
-          {c.stockMilli <= 0 && r.stockCheck === 'pending' && <span>· 库管核库时看有没有能平替的</span>}
+          {c.stockMilli <= 0 && r.stockCheck === 'pending' && <span>· 采购核库时看有没有能平替的</span>}
         </p>
       )}
       {s && (
@@ -61,7 +61,7 @@ export function MallLineStock({ r, l }: { r: MallRequest; l: MallRequestLine }) 
             <>
               <Badge tone={SUB_STATE[s.substitute.state].tone}>{SUB_STATE[s.substitute.state].label}</Badge>
               <span className="text-ink-2">
-                库管推荐平替「{s.substitute.materialName}」×{' '}
+                推荐平替「{s.substitute.materialName}」×{' '}
                 <span className="num">
                   {formatQty(s.substitute.qtyMilli)} {s.substitute.unit}
                 </span>
@@ -115,7 +115,7 @@ function SubstituteAnswer({ r, l }: { r: MallRequest; l: MallRequestLine }) {
   return (
     <div className="space-y-1.5 rounded-md border border-yuzu/40 bg-yuzu-tint/40 px-3 py-2" data-testid={`shop-substitute-${l.lineNo}`}>
       <p className="text-ink-2">
-        「{l.name}」仓库没有或不够，库管推荐用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
+        「{l.name}」仓库没有或不够，{l.stock?.decidedByName || '采购'} 推荐用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
         <span className="num font-semibold">
           {formatQty(sub.qtyMilli)} {sub.unit}
         </span>{' '}
