@@ -20,19 +20,7 @@
 import { createHash, randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import {
-  MEAL_LABELS,
-  MEALS,
-  MENU_EDIT_AHEAD_DAYS,
-  MENU_EDIT_BACK_DAYS,
-  suggestDishEmoji,
-  type Dish,
-  type Meal,
-  type MenuImportItem,
-  type MenuImportPreview,
-  type MenuImportResult,
-  type MenuImportStatus,
-} from '@shared/canteen';
+import { MEAL_LABELS, MEALS, suggestDishEmoji, type Dish, type Meal, type MenuImportItem, type MenuImportPreview, type MenuImportResult, type MenuImportStatus } from '@shared/canteen';
 import type { Db, Sql } from '../../db';
 import { readSnapshot } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -41,6 +29,7 @@ import { conflict } from '../../lib/errors';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { dayText, parseMenuFile, type MenuWeek } from './menu-sheet';
+import { EDIT_AHEAD_DAYS, EDIT_BACK_DAYS } from './menus';
 import { loadCanteenSettings } from './settings';
 
 const DATE = z
@@ -115,9 +104,9 @@ function planOf(week: MenuWeek, existing: Map<string, Existing>, likes: Map<numb
     const offset = daysFrom(today, m.date);
     let status: MenuImportStatus;
     let reason: string | null = null;
-    if (offset < -MENU_EDIT_BACK_DAYS || offset > MENU_EDIT_AHEAD_DAYS) {
+    if (offset < -EDIT_BACK_DAYS || offset > EDIT_AHEAD_DAYS) {
       status = 'skip';
-      reason = `只能导入往前 ${MENU_EDIT_BACK_DAYS} 天到往后 ${MENU_EDIT_AHEAD_DAYS} 天的菜单`;
+      reason = `只能导入往前 ${EDIT_BACK_DAYS} 天到往后 ${EDIT_AHEAD_DAYS} 天的菜单`;
     } else if (!names.length) {
       // 认表时已经不收空的一餐，这里再挡一道：不新建空菜单、不把原来那一份换成空的（同手机上保存的 MENU_EMPTY）
       status = 'skip';

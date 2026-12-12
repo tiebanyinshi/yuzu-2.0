@@ -4,7 +4,7 @@
 // 锁：只锁那一份菜单（新建靠「哪天哪餐」的唯一约束兜底）；点赞靠主键去重，不加锁。
 
 import { z } from 'zod';
-import { DISH_ID, DISH_TAGS, MEAL_LABELS, MEALS, MENU_EDIT_AHEAD_DAYS, MENU_EDIT_BACK_DAYS, MENU_LIMITS, suggestDishEmoji, type CanteenMenu, type Dish, type Meal } from '@shared/canteen';
+import { DISH_ID, DISH_TAGS, MEAL_LABELS, MEALS, MENU_LIMITS, suggestDishEmoji, type CanteenMenu, type Dish, type Meal } from '@shared/canteen';
 import { businessDateOf } from '@shared/business-date';
 import type { Db, Sql } from '../../db';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
@@ -13,9 +13,12 @@ import { parse } from '../../lib/validate';
 import type { CanteenSessionEmployee } from './types';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式应为 YYYY-MM-DD');
-/** 能编辑的日子：往前 7 天、往后 30 天（免得手滑改到很久以前的；后台导入一周菜单也照这两个数） */
-const EDIT_BACK_DAYS = MENU_EDIT_BACK_DAYS;
-const EDIT_AHEAD_DAYS = MENU_EDIT_AHEAD_DAYS;
+/**
+ * 能编辑的日子：往前 7 天、往后 30 天（免得手滑改到很久以前的）。后台导入一周菜单（menu-import.ts）也照这两个数；
+ * 员工小程序的「改菜单」用例按原文核对这两行（staff-miniprogram/tests/menu-edit.test.ts），写法不要改
+ */
+export const EDIT_BACK_DAYS = 7;
+export const EDIT_AHEAD_DAYS = 30;
 
 const DishInput = z.object({
   id: z.string().regex(DISH_ID, '菜的编号不正确'),

@@ -178,10 +178,6 @@ export interface CanteenMenu {
 
 // ── 后台导入一周菜单（店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）──
 
-/** 后台导入能导哪几天：与手机上改菜单同一个范围（往前 7 天、往后 30 天，服务端 menus.ts 也照这两个数核对） */
-export const MENU_EDIT_BACK_DAYS = 7;
-export const MENU_EDIT_AHEAD_DAYS = 30;
-
 /** 预览里一份菜单要怎么处理：新建、换成表里的、和表里一样不用动、不导（超出能改的日子） */
 export type MenuImportStatus = 'create' | 'update' | 'same' | 'skip';
 
