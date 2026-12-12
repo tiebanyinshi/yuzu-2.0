@@ -145,10 +145,16 @@ function NetPrintDialog({ doc, docName, auto, onDone, onClose }: { doc: PrintDoc
     }
   };
 
-  // 自动打（杯贴页 ?auto=1）：本机记过的那台（或只有一台）读到了就打，只打一次；上次没收到结果的先不打，等人在对话框里处理
+  // 自动打（杯贴页 ?auto=1）：本机记过的那台（或只有一台）读到了就打，只打一次。
+  // 这张上次没收到结果的：这次的自动打作废（之后查回、原样重提或确认作废了也不自动再打一遍），要再打由人点「打印」（Codex 审查 87e7923）
   const fired = useRef(false);
   useEffect(() => {
-    if (!auto || fired.current || !current || pending || busy) return;
+    if (!auto || fired.current) return;
+    if (pending) {
+      fired.current = true;
+      return;
+    }
+    if (!current || busy) return;
     fired.current = true;
     void run(current);
   });

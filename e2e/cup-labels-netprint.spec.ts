@@ -1,7 +1,8 @@
 // 杯贴由服务器直连标签机（店主 2026-12-12，docs/HARDWARE.md 第 11.3 节）。模拟标签机在测试进程里开（本机端口），应用连过去：
 //   · 打印方式改成「服务器直连」，登记一台 ESC/POS 标签机（50 × 30）；接待一位客人点两杯水吧饮品；
 //   · 打开杯贴页带 ?auto=1（水吧 F7 开的就是它）：不调浏览器打印，直接打到这台电脑记过的标签机，提示已打出；
-//     模拟标签机收到两张（GS FF 两次）、有品名；地址栏去掉了 auto（刷新不再打一遍）。
+//     模拟标签机收到两张（GS FF 两次）、有品名；地址栏去掉了 auto（刷新不再打一遍）；
+//   · 这一单上次打印没收到结果（本机有待确认的记录）时 ?auto=1 不自动打：查回清掉记录以后也不再打一遍，要打由人点。
 // 写数据的只在门店电脑尺寸执行；测完停用设备、打印方式改回本机打印、撤销来访、饮品下架。
 
 import { randomUUID } from 'node:crypto';
@@ -111,13 +112,35 @@ test('杯贴页 ?auto=1：服务器直接打到本机记过的标签机，一杯
     await expect.poll(status, { timeout: 10_000 }).toBe('online');
     await page.evaluate((id) => localStorage.setItem('yuzu.netprint.label', String(id)), device.id);
 
+    // 这一单上次打印其实已经登记了、只是没收到结果（本机留着待确认的记录）：?auto=1 打开后对话框自动查回、清掉记录，
+    // 但这次的自动打已经作废，不能再打一整单（Codex 审查 87e7923）
+    const stale = randomUUID();
+    const doc = { type: 'cup_labels', orderNo };
+    await send(page, 'post', '/api/print/jobs', { clientKey: stale, deviceId: device.id, doc });
+    await expect.poll(() => printer.jobs.length).toBe(1);
+    await page.evaluate(
+      ({ key, deviceId, body }) =>
+        localStorage.setItem(
+          'yuzu.erpPending.v1',
+          JSON.stringify([
+            { key, type: 'doc_print', url: '/api/print/jobs', body: { clientKey: key, deviceId, doc: body }, summary: '杯贴', staffName: '林岚', createdAt: new Date().toISOString(), uncertain: true },
+          ]),
+        ),
+      { key: stale, deviceId: device.id, body: doc },
+    );
+    await page.goto(`/print/cup-labels/${encodeURIComponent(orderNo)}?auto=1`);
+    await expect(page.getByText('已查回：打印单据已登记')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('yuzu.erpPending.v1') ?? '')).not.toContain(stale);
+    await page.waitForTimeout(2_000);
+    expect(printer.jobs).toHaveLength(1);
+
     // 打印方式随会话下发：打开杯贴页时重新读到「服务器直连」
     await page.goto(`/print/cup-labels/${encodeURIComponent(orderNo)}?auto=1`);
     await expect(page.getByText(`${name}：已打出杯贴 ${orderNo}`)).toBeVisible({ timeout: 20_000 });
     await expect(page).not.toHaveURL(/auto=1/);
     await expect(page.getByTestId('cup-labels-netprint')).toBeVisible();
-    await expect.poll(() => printer.jobs.length).toBe(1);
-    const job = printer.jobs[0]!;
+    await expect.poll(() => printer.jobs.length).toBe(2);
+    const job = printer.jobs[1]!;
     let next = 0;
     for (let i = job.indexOf(Buffer.from([0x1d, 0x0c])); i >= 0; i = job.indexOf(Buffer.from([0x1d, 0x0c]), i + 1)) next += 1;
     expect(next).toBe(2);
