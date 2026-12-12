@@ -1,15 +1,18 @@
-// 菜单（只看）：一周一张表，厨师和负责人在手机上的「柚子饭堂 → 厨房」里发布；这里看得到草稿、发布状态和赞数。
+// 菜单：一周一张表，管菜单的同事在员工小程序「柚子饭堂 → 厨房」里编辑、发布；这里看得到草稿、发布状态和赞数，
+// 也能导入厨房发的一周菜单表（店主 2026-12-12，MenuImportDialog，docs/CANTEEN.md 第 7.1 节）。
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { DISH_TAG_EMOJI, DISH_TAG_LABELS, MEAL_EMOJI, MEAL_LABELS, type CanteenMenu } from '@shared/canteen';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeft, ChevronRight, FileUp } from 'lucide-react';
+import { DISH_TAG_EMOJI, DISH_TAG_LABELS, MEAL_EMOJI, MEAL_LABELS, type CanteenMenu, type MenuImportResult } from '@shared/canteen';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
+import { useToast } from '../../components/Toast';
 import { Badge, Button } from '../../components/ui';
 import { useOverview } from './CanteenPage';
+import { MenuImportDialog } from './MenuImportDialog';
 
 const add = (date: string, n: number) => {
   const d = new Date(`${date}T00:00:00Z`);
@@ -23,7 +26,22 @@ export function MenusTab() {
   // 从昨天起看一周：过了零点还在开的那一餐记在前一天，昨天的菜收到几个赞也看得到
   const start = add(session.calendarToday, -1);
   const [from, setFrom] = useState(start);
+  const [importing, setImporting] = useState(false);
+  const qc = useQueryClient();
+  const toast = useToast();
   const to = add(from, 6);
+  const imported = (r: MenuImportResult) => {
+    setImporting(false);
+    // 翻到导入的那一周，菜单重新取
+    setFrom(r.firstDate);
+    void qc.invalidateQueries({ queryKey: ['canteen', 'menus'] });
+    void qc.invalidateQueries({ queryKey: ['canteen', 'overview'] });
+    toast(
+      r.nothingToDo
+        ? { tone: 'success', title: '菜单已经是表里的样子', body: '之前那一次已经导进去了，这次没有要改的' }
+        : { tone: 'success', title: `导入好了：新建 ${r.counts.create} 份、换成表里的 ${r.counts.update} 份`, body: r.counts.skip ? `${r.counts.skip} 份超出能改的日子，没有导入` : undefined },
+    );
+  };
   const overview = useOverview();
   const q = useQuery({ queryKey: ['canteen', 'menus', from], queryFn: () => api.get<CanteenMenu[]>(`/api/erp/canteen/menus?from=${from}&to=${to}`) });
   const meals = (overview.data?.settings.meals ?? []).filter((m) => m.enabled).map((m) => m.meal);
@@ -40,8 +58,12 @@ export function MenusTab() {
         <Button variant="secondary" size="sm" icon={<ChevronRight className="size-4" />} onClick={() => setFrom(add(from, 7))}>
           下一周
         </Button>
-        <p className="ml-auto text-[12.5px] text-ink-3">菜单由管菜单的同事（岗位有「柚子饭堂：改菜单」，默认出品部）在员工小程序里编辑和发布，这里只看。</p>
+        <p className="ml-auto text-[12.5px] text-ink-3">菜单由管菜单的同事（岗位有「柚子饭堂：改菜单」，默认出品部）在员工小程序里编辑和发布；厨房发的一周菜单表可以在这里导入。</p>
+        <Button variant="primary" size="sm" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)} data-testid="canteen-menu-import">
+          导入一周菜单
+        </Button>
       </div>
+      <MenuImportDialog open={importing} onClose={() => setImporting(false)} onDone={imported} />
       <DataTable
         onPage
         tableClassName="min-w-[720px]"
@@ -68,6 +90,7 @@ export function MenusTab() {
                   {MEAL_EMOJI[m]} {MEAL_LABELS[m]}
                 </>
               ),
+              cellTestId: (d) => `canteen-menu-${d}-${m}`,
               cell: (d) => {
                 const menu = q.data?.find((x) => x.date === d && x.meal === m);
                 return !menu ? (

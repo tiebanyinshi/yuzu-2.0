@@ -13,9 +13,12 @@ import { parse } from '../../lib/validate';
 import type { CanteenSessionEmployee } from './types';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式应为 YYYY-MM-DD');
-/** 能编辑的日子：往前 7 天、往后 30 天（免得手滑改到很久以前的） */
-const EDIT_BACK_DAYS = 7;
-const EDIT_AHEAD_DAYS = 30;
+/**
+ * 能编辑的日子：往前 7 天、往后 30 天（免得手滑改到很久以前的）。后台导入一周菜单（menu-import.ts）也照这两个数；
+ * 员工小程序的「改菜单」用例按原文核对这两行（staff-miniprogram/tests/menu-edit.test.ts），写法不要改
+ */
+export const EDIT_BACK_DAYS = 7;
+export const EDIT_AHEAD_DAYS = 30;
 
 const DishInput = z.object({
   id: z.string().regex(DISH_ID, '菜的编号不正确'),
@@ -46,10 +49,11 @@ interface MenuRow {
   lastClientKey: string | null;
 }
 
+// 最后保存的人：手机上改的是饭卡上的名字，后台导入的（迁移 676，updated_by_staff）是系统账号的名字
 const MENU_SELECT = (db: Db) => db`
   SELECT m.id, to_char(m.menu_date, 'YYYY-MM-DD') AS date, m.meal, m.dishes, m.note, m.published, m.version, m.updated_at,
-         e.name AS updated_by_name, m.last_client_key
-  FROM canteen_menus m LEFT JOIN canteen_employees e ON e.id = m.updated_by`;
+         coalesce(e.name, s.display_name) AS updated_by_name, m.last_client_key
+  FROM canteen_menus m LEFT JOIN canteen_employees e ON e.id = m.updated_by LEFT JOIN staff s ON s.id = m.updated_by_staff`;
 
 /** 某段日子的菜单，带每道菜的赞数；viewer 给了就标出他点过赞的；drafts 为 false 时只要已发布的 */
 export async function listMenus(db: Db, rawFrom: unknown, rawTo: unknown, opts: { drafts: boolean; viewerId?: number }): Promise<CanteenMenu[]> {
@@ -126,7 +130,7 @@ export async function saveMenu(sql: Sql, editor: CanteenSessionEmployee, rawDate
     await tx`
       UPDATE canteen_menus SET dishes = ${tx.json(dishes as never)}, note = ${input.note}, published = ${input.published},
              published_at = CASE WHEN ${input.published} AND NOT published THEN now() WHEN NOT ${input.published} THEN NULL ELSE published_at END,
-             version = version + 1, last_client_key = ${input.clientKey}, updated_by = ${editor.id}, updated_at = now()
+             version = version + 1, last_client_key = ${input.clientKey}, updated_by = ${editor.id}, updated_by_staff = NULL, updated_at = now()
       WHERE id = ${cur.id}`;
     return withLikes(tx, cur.id, editor.id);
   });
