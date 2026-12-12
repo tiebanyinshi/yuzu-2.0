@@ -1,7 +1,8 @@
 // 房态功能优化（店主 2026-12-11《房态功能优化需求开发文档》10 条 + 追加 3 条，docs/CRM_ROOM_FLOW.md 第 32–37 节）里不连数据库的计算：
-// 房间排序（需求 8）、提醒时间（需求 2）、VIP 先后（需求 6）、待清均分（需求 7）、记录筛选（需求 9）、按导入的房间价格算房费（追加第 3 条）、规则的默认值。
+// 页签的先后（需求 8，店主 2026-12-12 改：要的是页签能排，不是卡片按房型 / 房态排）、提醒时间（需求 2）、VIP 先后（需求 6）、待清均分（需求 7）、记录筛选（需求 9）、按导入的房间价格算房费（追加第 3 条）、规则的默认值。
 import { describe, expect, it } from 'vitest';
-import { arrangeRooms, ROOM_SORT_KEYS } from '../src/shared/room-center';
+import { arrangeRooms, tabSortOrders } from '../src/shared/room-center';
+import { groupTabs, moveItem, tabOrderIds } from '../src/client/features/frontline/roomDeskMerge';
 import {
   awaitIsLate,
   awaitOrder,
@@ -91,20 +92,61 @@ describe('需求 7 待清房均分', () => {
   });
 });
 
-describe('需求 8 房间排序', () => {
-  // 看板按房号给（服务端已排好）；页面在当前筛出来的房间上换排序，只改显示顺序
-  const r = (code: string, type: string, status: 'free' | 'in_use' | 'dirty') => ({ code, type, status, guests: [] });
-  const list = [r('S110', 'SPA 房', 'in_use'), r('S201', '按摩房', 'dirty'), r('S302', 'SPA 房', 'free')];
-  const codes = (key: (typeof ROOM_SORT_KEYS)[number], order: 'asc' | 'desc') => arrangeRooms(list, { key, order, overnightOnly: false, typeName: (x) => x.type }).map((x) => x.code);
-  it('按房号、房型名称、状态，升序降序；同一样的按房号；原来的顺序不动', () => {
-    expect(ROOM_SORT_KEYS).toEqual(['code', 'type', 'status']);
-    expect(codes('code', 'asc')).toEqual(['S110', 'S201', 'S302']);
-    expect(codes('code', 'desc')).toEqual(['S302', 'S201', 'S110']);
-    // 房型名称按拼音（按摩房 an 在 SPA 前面），同一房型按房号
-    expect(codes('type', 'asc')).toEqual(['S201', 'S110', 'S302']);
-    expect(codes('type', 'desc')).toEqual(['S110', 'S302', 'S201']);
-    expect(codes('status', 'asc')).not.toEqual(codes('status', 'desc'));
-    expect(list.map((x) => x.code)).toEqual(['S110', 'S201', 'S302']);
+describe('需求 8 页签的先后（店主 2026-12-12）', () => {
+  it('卡片只剩房号从小到大 / 从大到小（按房型、按房态排去掉了）', () => {
+    const list = [
+      { code: 'S110', guests: [] },
+      { code: 'S201', guests: [] },
+      { code: 'S302', guests: [] },
+    ];
+    expect(arrangeRooms(list, { order: 'asc', overnightOnly: false }).map((x) => x.code)).toEqual(['S110', 'S201', 'S302']);
+    expect(arrangeRooms(list, { order: 'desc', overnightOnly: false }).map((x) => x.code)).toEqual(['S302', 'S201', 'S110']);
+  });
+
+  // 一家店的房型：1 按摩中式、2 足浴、3 按摩泰式（与 1 同一个大类）、4 休闲娱乐的派对房（不在这一页）、5 SPA
+  const all = [
+    { id: 1, sortOrder: 10 },
+    { id: 2, sortOrder: 20 },
+    { id: 3, sortOrder: 30 },
+    { id: 4, sortOrder: 40 },
+    { id: 5, sortOrder: 50 },
+  ];
+  it('这一页的房型按新先后填进它们原来占的位置，别的房型（另一页的、停用的）位置不动；没变的不改', () => {
+    // SPA 排到最前，再按摩（中式、泰式挨着），再足浴；派对房还在第 4 个位置
+    // 改到的只有 SPA（50 → 10）、按摩中式（10 → 20）、足浴（20 → 50）；按摩泰式、派对房的排序没变
+    expect(Object.fromEntries(tabSortOrders(all, [5, 1, 3, 2])!)).toEqual({ 5: 10, 1: 20, 2: 50 });
+    const next = tabSortOrders(all, [5, 1, 3, 2])!;
+    const sorted = all.map((c) => ({ id: c.id, sortOrder: next.get(c.id) ?? c.sortOrder })).sort((a, b) => a.sortOrder - b.sortOrder);
+    expect(sorted.map((c) => c.id)).toEqual([5, 1, 3, 4, 2]);
+    expect(tabSortOrders(all, [1, 2, 3, 5])!.size).toBe(0);
+  });
+  it('排序乱的（一样的数、空着的 0）按「排序、编号」读，整份重新编号 10、20、30', () => {
+    const messy = [
+      { id: 7, sortOrder: 0 },
+      { id: 3, sortOrder: 0 },
+      { id: 9, sortOrder: 5 },
+    ];
+    expect(Object.fromEntries(tabSortOrders(messy, [9, 3, 7])!)).toEqual({ 9: 10, 3: 20, 7: 30 });
+    expect(Object.fromEntries(tabSortOrders(messy, [3, 7, 9])!)).toEqual({ 3: 10, 7: 20, 9: 30 });
+  });
+  it('重复的、店里没有的房型不认', () => {
+    expect(tabSortOrders(all, [1, 1, 2])).toBeNull();
+    expect(tabSortOrders(all, [1, 99])).toBeNull();
+  });
+  it('页签挪动与交给服务端的房型：大类里的几个房型照原来的先后挨着，一个房型的页签是它自己', () => {
+    const c = (id: number, name: string, group: string) => ({ key: `c${id}`, id, name, group, counts: { total: 1 } });
+    const cats = [c(1, '按摩中式房', '按摩区'), c(2, '足浴房', '足浴区'), c(3, '按摩泰式房', '按摩区'), c(5, 'SPA 房', 'SPA 区')];
+    const tabs = groupTabs(cats);
+    // 只有一个房型的大类，页签就是那个房型
+    expect(tabs.map((t) => t.name)).toEqual(['按摩区', '足浴房', 'SPA 房']);
+    expect(tabOrderIds(tabs, cats)).toEqual([1, 3, 2, 5]);
+    const moved = moveItem(tabs, 2, 0);
+    expect(moved.map((t) => t.name)).toEqual(['SPA 房', '按摩区', '足浴房']);
+    expect(tabOrderIds(moved, cats)).toEqual([5, 1, 3, 2]);
+    expect(moveItem(tabs, 0, 1).map((t) => t.name)).toEqual(['足浴房', '按摩区', 'SPA 房']);
+    // 越界的照原样
+    expect(moveItem(tabs, 0, -1).map((t) => t.name)).toEqual(['按摩区', '足浴房', 'SPA 房']);
+    expect(moveItem(tabs, 2, 3).map((t) => t.name)).toEqual(['按摩区', '足浴房', 'SPA 房']);
   });
 });
 

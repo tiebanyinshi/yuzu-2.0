@@ -92,11 +92,11 @@ test.describe('8.2.37 房态中心改造', () => {
     await expect(page).toHaveURL(/zone=/);
     await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
     await expect(page.getByTestId(`room-${B2}`)).toHaveCount(0);
-    await zoneBar.getByRole('button', { name: /^未分区/ }).click();
-    await expect(page.getByTestId(`room-${B2}`)).toBeVisible();
-    await expect(page.getByTestId(`room-${B1}`)).toHaveCount(0);
+    // 店主 2026-12-12：「未分区」这个筛选不要了；「全部」看回所有床位
+    await expect(zoneBar.getByRole('button', { name: /^未分区/ })).toHaveCount(0);
     await zoneBar.getByRole('button', { name: /^全部/ }).click();
     await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
+    await expect(page.getByTestId(`room-${B2}`)).toBeVisible();
 
     // 后台：床位二改编号——和床位一的编码重复拦下；换一个能保存，房态中心按新编号显示
     await page.goto('/admin/spaces/room-rules');

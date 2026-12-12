@@ -4,6 +4,7 @@
  * ?tab=（房型的键，或 hotel / party = 第一个客房 / 派对房页签）、?status=、?overnight=1、?zone=（分区编号或 none）；
  * 页面上改了筛选也写回地址（刷新、转发照样是这几样），房间消费不写。
  * 第三批：平面图视图（?view=map，R-17）也记在地址上；房号从大到小排（R-18）照旧版记在这台设备上（与旧版同一个键）。
+ * 店主 2026-12-12：房态功能优化需求 8 做成的「房号 / 房型 / 房态」排序键去掉，要的是页签能排先后（「排页签」，RoomTabOrder.tsx）。
  * CRM 房态 P02 需求 11（店主 2026-12-08）：按部门分开，房型页签、状态小块、数量都只算这个部门的，不交叉显示。
  * 第二份文档需求 3（店主 2026-12-09）：两个部门各是侧栏上的一个入口——「康美养生」（/crm/room-center）、休闲娱乐的房间（/crm/leisure/rooms），
  * 页面里不再切；另一个部门的房间（敲房号、提醒点进来的）右边照样看详情，格子不动。
@@ -15,23 +16,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SetURLSearchParams } from 'react-router';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
-import {
-  arrangeRooms,
-  ROOM_SORT_KEY_LABELS,
-  ROOM_SORT_KEYS,
-  ROOM_STATUS_LABELS,
-  ROOM_STATUSES,
-  roomOrderLabel,
-  type RoomCard as Room,
-  type RoomCenterBoard,
-  type RoomOrder,
-  type RoomSortKey,
-  type RoomStatus,
-} from '@shared/room-center';
+import { arrangeRooms, ROOM_ORDER_LABELS, ROOM_STATUS_LABELS, ROOM_STATUSES, type RoomCard as Room, type RoomCenterBoard, type RoomOrder, type RoomStatus } from '@shared/room-center';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
-import { ALL_TABS, filtersFromUrl, filtersToUrl, groupTabs, readRoomOrder, readRoomSortKey, resolveTab, saveRoomOrder, saveRoomSortKey, tabKeys, type RoomView } from './roomDeskMerge';
+import { ALL_TABS, filtersFromUrl, filtersToUrl, groupTabs, readRoomOrder, resolveTab, saveRoomOrder, tabKeys, type RoomView } from './roomDeskMerge';
+import { RoomTabOrder } from './RoomTabOrder';
 import { isLobbyBed, overdueOf, zoneBedsOf } from './roomDeskModel';
 
 /** 房间消费的几档（照 demo）；输「500-1000」「>500」「<300」另加一档。金额是分 */
@@ -103,7 +93,6 @@ export function useRoomFilters(c: {
   const [zone, setZone] = useState<number | 'none' | null>(null);
   const [view, setView] = useState<RoomView>(first.view);
   const [order, setOrderState] = useState<RoomOrder>(readRoomOrder);
-  const [sortKey, setSortKeyState] = useState<RoomSortKey>(readRoomSortKey);
   /** 房型页签、大厅区域要看板才认得：看板第一次取到时照地址摆好；摆好以前不往地址里写（免得把地址上的筛选先抹掉） */
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -133,11 +122,6 @@ export function useRoomFilters(c: {
   /** 选中的页签所在的大类（选了大类里的一个房型，大类照样亮着） */
   const group = groups.find((g) => g.key === tab || g.members.some((m) => m.key === tab)) ?? null;
   const { gridNow } = c;
-  /** 按房型排（需求 8）：房型页签上的名字（看板的房型），没归到房型的写业态 */
-  const typeName = useMemo(() => {
-    const names = new Map((board?.categories ?? []).map((x) => [x.key, x.name]));
-    return (r: Room) => names.get(r.categoryKey) ?? r.businessType;
-  }, [board?.categories]);
   const shown = useMemo(
     () =>
       arrangeRooms(
@@ -149,9 +133,9 @@ export function useRoomFilters(c: {
             (!spend || inSpend(r, spend)) &&
             (zoneOn === null || (isLobbyBed(r) && (zoneOn === 'none' ? !r.hallZone : r.hallZone?.id === zoneOn))),
         ),
-        { order, overnightOnly: false, key: sortKey, typeName },
+        { order, overnightOnly: false },
       ),
-    [inTab, status, extra, spend, zoneOn, gridNow, order, sortKey, typeName],
+    [inTab, status, extra, spend, zoneOn, gridNow, order],
   );
   const overdueN = inTab.filter((r) => overdueOf(r, c.now)).length;
   const nightN = inTab.filter((r) => r.guests.some((g) => g.overnight)).length;
@@ -161,7 +145,6 @@ export function useRoomFilters(c: {
   return {
     view,
     order,
-    sortKey,
     dept,
     /** 这个部门的房间（「全部」页签的数量） */
     rooms,
@@ -195,11 +178,6 @@ export function useRoomFilters(c: {
     setOrder: (v: RoomOrder) => {
       setOrderState(v);
       saveRoomOrder(v);
-    },
-    /** 需求 8：按房号 / 房型 / 房态排（方向照「从小到大 / 从大到小」那个按钮） */
-    setSortKey: (v: RoomSortKey) => {
-      setSortKeyState(v);
-      saveRoomSortKey(v);
     },
     /** 按预约入住（R-20）：到房间卡片、第一个客房页签，筛选清掉 */
     goHotel: () => {
@@ -267,40 +245,22 @@ type Filters = ReturnType<typeof useRoomFilters>;
 const chip = (on: boolean) =>
   cn('tap relative flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-semibold', on ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2');
 
-/** 房间卡片 / 平面图（R-17）、房号排序（R-18）：房型页签那一行的右边 */
+/** 房间卡片 / 平面图（R-17）、房号从小到大 / 从大到小（R-18）：房型页签那一行的右边 */
 function ViewChips({ f }: { f: Filters }) {
   return (
     <div className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="room-view">
       {f.view === 'cards' && (
-        // 房态优化需求 8（店主 2026-12-11）：按房号、房型、房态排，升序 / 降序；只排这一页筛出来的卡片，记在这台设备上
-        <span className="flex items-center gap-1" role="group" aria-label="房间排序" data-testid="room-sort">
-          <span className="text-[12px] text-ink-3">排序</span>
-          <span className="flex rounded-full border border-line bg-paper-2 p-0.5">
-            {ROOM_SORT_KEYS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => f.setSortKey(k)}
-                aria-pressed={f.sortKey === k}
-                className={cn('tap relative h-7 rounded-full px-2.5 text-[12.5px] font-semibold', f.sortKey === k ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-3')}
-                data-testid={`room-sort-${k}`}
-              >
-                {ROOM_SORT_KEY_LABELS[k]}
-              </button>
-            ))}
-          </span>
-          <button
-            type="button"
-            onClick={() => f.setOrder(f.order === 'asc' ? 'desc' : 'asc')}
-            aria-pressed={f.order === 'desc'}
-            className={chip(f.order === 'desc')}
-            title="点一下反过来排；记在这台设备上"
-            data-testid="room-order-toggle"
-          >
-            {f.order === 'desc' ? <ArrowDownWideNarrow className="size-3.5" aria-hidden /> : <ArrowUpNarrowWide className="size-3.5" aria-hidden />}
-            {roomOrderLabel(f.sortKey, f.order)}
-          </button>
-        </span>
+        <button
+          type="button"
+          onClick={() => f.setOrder(f.order === 'asc' ? 'desc' : 'asc')}
+          aria-pressed={f.order === 'desc'}
+          className={chip(f.order === 'desc')}
+          title="点一下反过来排；记在这台设备上"
+          data-testid="room-order-toggle"
+        >
+          {f.order === 'desc' ? <ArrowDownWideNarrow className="size-3.5" aria-hidden /> : <ArrowUpNarrowWide className="size-3.5" aria-hidden />}
+          {ROOM_ORDER_LABELS[f.order]}
+        </button>
       )}
       {(['cards', 'map'] as const).map((v) => (
         <button key={v} type="button" onClick={() => f.setView(v)} aria-pressed={f.view === v} className={chip(f.view === v)} data-testid={`room-view-${v}`}>
@@ -348,6 +308,7 @@ export function RoomFilterBars({ f, board, showMoney }: { f: Filters; board: Roo
         <span className="text-[12px] text-ink-3">
           <Kbd>Tab</Kbd> 换房型
         </span>
+        <RoomTabOrder groups={f.groups} cats={f.cats} dept={f.dept} />
         <ViewChips f={f} />
       </div>
       {f.group && f.group.members.length > 0 && (
@@ -418,8 +379,8 @@ export function RoomFilterBars({ f, board, showMoney }: { f: Filters; board: Roo
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-1.5" data-testid="room-zones">
           <span className="text-[12px] text-ink-3">休息大厅分区</span>
           {[
+            // 店主 2026-12-12：「未分区」这个筛选不要（旧链接 ?zone=none 照旧认）
             { id: null as number | 'none' | null, name: '全部', n: hallBeds.length },
-            { id: 'none' as const, name: '未分区', n: hallBeds.filter((r) => !r.hallZone).length },
             ...board.hallZones.map((z) => ({ id: z.id, name: z.name, n: hallBeds.filter((r) => r.hallZone?.id === z.id).length })),
           ].map((z) => (
             <button key={String(z.id)} type="button" onClick={() => f.setZone(z.id)} aria-pressed={zone === z.id} className={chip(zone === z.id)}>

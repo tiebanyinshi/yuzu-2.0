@@ -6,7 +6,8 @@
 //   · 备注里「头疗:S328—S336」这样写的：那几间归「头疗房」，放进这一类（SPA 房这一类里分 SPA 房和头疗房）；「单人间：…」记几人间（轰趴房的「4人位」同样）；
 //   · 房间：已经在这一类里另一个房型的（按摩中式房）不动；别的归这一类的房型——没有的新建（楼层先看备注里「2楼：V999」、再按房号推、再看同类房间），
 //     归在别处、停用着的改归、启用；
-//   · 以新表为准导入的（迁移 984 replace_rooms）：表里写到的这几类里、表里没有的房间停用（T301…）；客房、大厅类、有人用着的不停用、写明原因；
+//   · 以新表为准导入的（迁移 984 replace_rooms）：表里写到的这几类里、表里没有的房间停用（T301…）；大厅类、有人用着的不停用、写明原因；
+//     客房的由后面客房那一步按表停（room-catalog-sync.ts，店主 2026-12-12）；
 //     没写到的类（休息大厅……）不动。不是以新表为准的只加不减；房型上的收费参考等五样不改。
 // 写法、加锁与房型台账导入的「覆盖房型」共用（room-types.ts 的 planRows / writeRoomTypeRows，docs/LOCKING.md 第 5 节）：
 // 空间台账的咨询锁 → 房型的咨询锁 → 要改、要停用的空间（id 升序，排他）→ 拿到锁以后再核对占用。每次写一条房型台账导入记录与审计。
@@ -208,7 +209,9 @@ async function catalogRows(db: Db) {
     : [];
   const remove = leftover.filter((r) => REMOVABLE.includes(state.typeOf(r)!.source));
   const kept = leftover.filter((r) => !REMOVABLE.includes(state.typeOf(r)!.source));
-  if (kept.length) notes.push({ name: state.typeOf(kept[0]!)!.name, reason: `${kept.map((r) => r.code).join('、')} 不在表里：客房、休息大厅的房间不在这里停用，要停到「房态房型」里停` });
+  // 客房的房间（入住单管）由切换生效后的客房那一步按表停（room-catalog-sync.ts，店主 2026-12-12）；休息大厅的床位照旧不停
+  const keptBeds = kept.filter((r) => state.typeOf(r)!.source !== 'hotel');
+  if (keptBeds.length) notes.push({ name: state.typeOf(keptBeds[0]!)!.name, reason: `${keptBeds.map((r) => r.code).join('、')} 不在表里：休息大厅的床位不在这里停用，要停到「房态房型」里停` });
   // 备注里写了楼层、系统里却还没有那一层的新房间（「4楼：V777」而没建 4 楼）：原因照实写，不说「推不出楼层」
   const floorGap = (row: number): string | null => {
     const t = all[row - 1];

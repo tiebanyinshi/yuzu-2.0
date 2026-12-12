@@ -66,9 +66,21 @@ export function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClos
   );
 }
 
-/** 「房间价格」的房号写房型与房间：新建了哪些房型、房间，改归了哪些，哪些房型没写成与原因 */
+/** 房型与房间、休息大厅分区、客房有没有变（变了的话房态、空间台账跟着刷新） */
+export function roomSyncChanged(r: RoomTypeSyncResult): boolean {
+  const base = r.createdTypes.length + r.reactivatedTypes.length + r.groupedTypes.length + r.createdRooms.length + r.movedRooms.length + r.removedRooms.length;
+  const hall = r.hallZones ? r.hallZones.created.length + r.hallZones.beds : 0;
+  const hotel = r.hotel ? r.hotel.created.length + r.hotel.updated.length + r.hotel.removed.length + r.hotel.types.length : 0;
+  return base + hall + hotel > 0;
+}
+
+/** 「房间价格」的房号写房型与房间：新建了哪些房型、房间，改归了哪些，哪些房型没写成与原因；休息大厅按排分区、客房按表建（店主 2026-12-12） */
 export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose: () => void }) {
-  const changed = r.createdTypes.length + r.reactivatedTypes.length + r.groupedTypes.length + r.createdRooms.length + r.movedRooms.length + r.removedRooms.length > 0;
+  const hall = r.hallZones;
+  const hotel = r.hotel;
+  const hotelChanged = !!hotel && hotel.created.length + hotel.updated.length + hotel.removed.length + hotel.types.length > 0;
+  const hallChanged = !!hall && hall.created.length + hall.beds > 0;
+  const changed = roomSyncChanged(r);
   if (!changed && !r.blocked.length) return null;
   const parts = [
     r.createdTypes.length ? `新建 ${r.createdTypes.length} 个房型` : '',
@@ -76,6 +88,8 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
     r.createdRooms.length ? `新建 ${r.createdRooms.length} 间房` : '',
     r.movedRooms.length ? `${r.movedRooms.length} 间改归房型` : '',
     r.removedRooms.length ? `停用 ${r.removedRooms.length} 间` : '',
+    hallChanged ? `休息大厅 ${hall.beds} 张床位按排分区` : '',
+    hotelChanged ? `客房 ${hotel.created.length + hotel.updated.length} 间按表建好${hotel.removed.length ? `、停用 ${hotel.removed.length} 间` : ''}` : '',
   ].filter(Boolean);
   return (
     <SyncNotice
@@ -93,6 +107,21 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
       {r.removedRooms.length > 0 && <p className="num">表里没有、已停用的房间（以新表为准）：{compressRooms(r.removedRooms)}</p>}
       {changed && <p>{r.removedRooms.length ? '表里没写的房型大类不动' : '表里没写的房型、房间不动'}；楼层、显示名、几人间在空间台账「房态房型」里改。</p>}
       {r.noRooms.length > 0 && <p>备注里没写房号、没建房间的：{r.noRooms.join('、')}</p>}
+      {hallChanged && (
+        <p>
+          休息大厅按表里的排分区：{hall.created.length ? `新建分区 ${hall.created.join('、')}，` : ''}放进分区 {hall.beds} 张床位（房态「休息大厅」页签按分区筛；分区在「房态规则 →
+          休息大厅分区与床位」里改）
+        </p>
+      )}
+      {hotelChanged && (
+        <>
+          {hotel.types.length > 0 && <p>客房房型：{hotel.types.join('、')}</p>}
+          {hotel.created.length > 0 && <p className="num">新建的客房房间：{compressRooms(hotel.created)}</p>}
+          {hotel.updated.length > 0 && <p className="num">挂上空间、改房型或重新启用的客房房间：{compressRooms(hotel.updated)}</p>}
+          {hotel.removed.length > 0 && <p className="num">表里没有、已停用的客房（以新表为准）：{compressRooms(hotel.removed)}</p>}
+          <p>房态「客房」页签与后台「客房 → 房间」跟着表走；钟点房价在「客房 → 房型」里另设。</p>
+        </>
+      )}
     </SyncNotice>
   );
 }
