@@ -4,6 +4,7 @@
  * 排出轮钟派给谁（服务端照同样的先后派），给人在确认框里核对。服务端还会整批再核一遍，任何一行不过整批不出。
  * 第二份文档 P03（店主 2026-12-09，第 15 节）：一列一位客人（第几列就是原来的第几行）；选房、选项目都能敲字搜或按分类点，
  * 用不了的房间（有人用、预约撞上、维修、待清、这一批满了）列出来但点不了、写原因；项目可以选档（双价的专业 / 资深）；每列另有过夜。
+ * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：多人间有人在用、还没满的能接着安排（同房加人），选的时候再确认一次；康美养生的「开单」用同一套选房、选项目。
  */
 import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
@@ -29,6 +30,8 @@ export interface ArrangeRow {
   /** 技师框里敲了还没选定的字（店主 2026-12-10：点钟敲工号回车）；没选定就出单会拦下，不悄悄按轮排 */
   techText: string;
   roomKey: string | null;
+  /** 选的是有人在用的多人间、确认过同房加人（店主 2026-12-12）：出单时按同房加人提交 */
+  join: boolean;
   /** 第二份文档需求 8：过夜，默认不过夜 */
   overnight: boolean;
   /** 留夜确认单（店主 2026-12-11，选填）：过夜时拍的，已传成附件、还没挂；出单成功以后挂到这一位的登记单上 */
@@ -45,6 +48,7 @@ export const blankRow = (id: string): ArrangeRow => ({
   techId: null,
   techText: '',
   roomKey: null,
+  join: false,
   overnight: false,
   photos: [],
 });
@@ -63,6 +67,8 @@ export interface PlannedRow {
   /** 店主 2026-12-10：轮钟没人空时不拦，先开房候排（不挂账、不派钟，房间进「待排钟」，钟房补排技师后卡片上写技师） */
   awaitTech: boolean;
   room: RoomCard;
+  /** 进的是有人在用的多人间（确认过的同房加人）：提交带 join */
+  join: boolean;
   /** 提交时带的档次；价格跟技师等级时不带 */
   sendTier: PriceTier | undefined;
   /** 这一位的价钱；候排的是按默认档估的，补排技师时按技师定价挂账 */
@@ -108,36 +114,64 @@ export interface RoomPick {
   ok: boolean;
   why: string | null;
   mates: number;
+  /** 有人在用的多人间、还没满（店主 2026-12-12）：能选，选了先再确认一次，按同房加人安排 */
+  join: boolean;
+}
+
+/** 选房时另外要看的（康美养生的开单用）：这一单还要进几位（一次安排几位的），房间留给了排队等房的别人写原因 */
+export interface RoomPickOpts {
+  coming?: number;
+  held?: (r: RoomCard) => string | null;
 }
 
 /**
- * 选房列表：康美养生的技师房、床位都列出来（看得到房态），能选的是空着的、或这一批别的列排了还有位置的（同房）；
+ * 多人间（店主 2026-12-12「如果房间是多人间，还没安排满的话需要支持可以继续安排，但需要二次提醒确认」）：
+ * 技师房填了核定人数、两人以上的；休息大厅的床位一人一床、客房不排项目、没填核定人数的不算（要加人照旧选中那间按 F8 同房加人）
+ */
+export const isMultiRoom = (r: RoomCard) => r.kind === 'service' && r.spaceId !== null && !isLobbyBusinessType(r.businessType) && !!r.capacity && r.capacity > 1;
+
+/**
+ * 选房列表：康美养生的技师房、床位都列出来（看得到房态），能选的是空着的、或这一批别的列排了还有位置的（同房）、
+ * 或有人在用但还没满的多人间（同房加人，选的时候再确认一次）；
  * 不能选的写原因——有人用着的写「该房间已被手牌 … 占用」，预约撞上这一单时段的写几点的预约，维修、待清、这一批已满、项目不在这间做。
  * 与「一次性出单」时的核对、服务端的核对同一个口径（选的时候先拦，出单时再核一遍）
  */
-export function roomPicks(env: Pick<ArrangeEnv, 'rooms' | 'now' | 'capacityCheck' | 'defaultMinutes'>, item: ServiceItem | null, others: readonly (string | null)[]): RoomPick[] {
+export function roomPicks(env: Pick<ArrangeEnv, 'rooms' | 'now' | 'capacityCheck' | 'defaultMinutes'>, item: ServiceItem | null, others: readonly (string | null)[], o: RoomPickOpts = {}): RoomPick[] {
   return env.rooms
     .filter((r) => isServiceRoom(r) && r.department === 'kangmei')
     .map((room) => {
       const mates = others.filter((k) => k === room.key).length;
-      const why = roomBlock(room, item, mates, env);
-      return { room, ok: why === null, why, mates };
+      const why = roomBlock(room, item, mates, env, o);
+      return { room, ok: why === null, why, mates, join: why === null && room.status === 'in_use' };
     });
 }
 
-function roomBlock(r: RoomCard, item: ServiceItem | null, mates: number, env: Pick<ArrangeEnv, 'now' | 'capacityCheck' | 'defaultMinutes'>): string | null {
+function roomBlock(r: RoomCard, item: ServiceItem | null, mates: number, env: Pick<ArrangeEnv, 'now' | 'capacityCheck' | 'defaultMinutes'>, o: RoomPickOpts): string | null {
+  const coming = Math.max(1, o.coming ?? 1);
   if (item && !fitsItem(item, r)) return `「${item.name}」不在这间做`;
   if (r.status === 'maintenance') return `维修中${r.maintenance?.reason ? `：${r.maintenance.reason}` : ''}`;
   if (r.status === 'dirty') return '待清：打扫完成后才能用';
   if (r.status === 'in_use') {
     const tags = r.guests.map((g) => g.tagCode);
-    return tags.length ? `该房间已被手牌 ${tags.join('、')} 占用` : '有人在用';
-  }
-  if (!canHost(r)) return '现在不能安排';
+    const busy = tags.length ? `该房间已被手牌 ${tags.join('、')} 占用` : '有人在用';
+    // 多人间还没满的能接着安排（同房加人）；满了、不是多人间的照旧写谁占着
+    if (!isMultiRoom(r) || (env.capacityCheck && r.guests.length + mates + coming > r.capacity!)) return busy;
+  } else if (!canHost(r)) return '现在不能安排';
   if (mates > 0 && isLobbyBusinessType(r.businessType)) return '休息大厅的床位一位客人，这一批已经排了';
-  if (env.capacityCheck && r.capacity && r.capacity > 0 && mates + 1 > r.capacity) return `已满：核定 ${r.capacity} 人，这一批已经排了 ${mates} 位`;
+  if (r.status !== 'in_use' && env.capacityCheck && r.capacity && r.capacity > 0 && mates + coming > r.capacity) {
+    return mates > 0 ? `已满：核定 ${r.capacity} 人，这一批已经排了 ${mates} 位` : `放不下 ${coming} 位：核定 ${r.capacity} 人`;
+  }
   if (r.booking && bookingClash(r, env.now, item?.durationMinutes ?? env.defaultMinutes)) return `已预订 ${formatTime(r.booking.startsAt)}（${r.booking.bookingNo}），和这一单的时段重叠`;
-  return null;
+  return o.held?.(r) ?? null;
+}
+
+/** 选房卡片上、二次确认里写的：多人间里已经有谁、还能进几位（没开按核定人数拦、已经到了核定人数的写「已到核定 N 人」） */
+export function joinText(p: Pick<RoomPick, 'room' | 'mates'>): string {
+  const r = p.room;
+  const tags = r.guests.map((g) => g.tagCode);
+  const left = (r.capacity ?? 0) - r.guests.length - p.mates;
+  const who = tags.length ? `已有手牌 ${tags.join('、')}` : '有人在用';
+  return `${who}${p.mates > 0 ? `，这一批又排了 ${p.mates} 位` : ''} · ${left > 0 ? `还能进 ${left} 位` : `已到核定 ${r.capacity} 人`}`;
 }
 
 /** 选房的两种分类：房型（房态页签的 key）、区域（楼层）；null 是不限 */
@@ -162,7 +196,9 @@ export function roomByText(list: readonly RoomPick[], q: string, f: RoomFilter):
   const k = squash(q);
   const exact = k ? list.find((p) => squash(p.room.code) === k) : undefined;
   if (exact) return exact.ok ? { pick: exact, why: null } : { pick: null, why: `${roomName(exact.room)}：${exact.why}` };
-  const first = filterRoomPicks(list, q, f).find((p) => p.ok);
+  // 没敲全房号时先取空着的，有人在用的多人间（同房加人）排在后面
+  const shown = filterRoomPicks(list, q, f);
+  const first = shown.find((p) => p.ok && !p.join) ?? shown.find((p) => p.ok);
   return first ? { pick: first, why: null } : { pick: null, why: k ? `没有对得上「${q.trim()}」又能用的房间` : '这一类没有能用的房间' };
 }
 
@@ -200,7 +236,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
   const say = (row: number, text: string) => problems.push({ row, text });
   const filled = rows.filter((r) => r.tag.trim() || r.itemId !== null || r.techId !== null || r.techText.trim() || r.roomKey !== null);
   if (filled.length === 0) return { plan: [], problems: [{ row: 1, text: '至少填一位：刷手牌、选房间与项目' }] };
-  type Draft = { row: number; r: ArrangeRow; guest: RoomGuestLookup; item: ServiceItem; room: RoomCard; named: BoardTechnician | null };
+  type Draft = { row: number; r: ArrangeRow; guest: RoomGuestLookup; item: ServiceItem; room: RoomCard; named: BoardTechnician | null; join: boolean };
   const drafts: Draft[] = [];
   rows.forEach((r, i) => {
     const row = i + 1;
@@ -219,10 +255,21 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     const earlier = before.filter((x) => x.roomKey === room.key).length;
     if (!isServiceRoom(room) || room.department !== 'kangmei') return say(row, `${roomName(room)} 不是康美部的技师房，不能在这里安排`);
     if (!fitsItem(item, room)) return say(row, `「${item.name}」不在 ${roomName(room)} 做，请换一间`);
-    if (earlier === 0 && !canHost(room)) return say(row, `${roomName(room)} 现在不是空房（${room.status === 'dirty' ? '待清' : room.status === 'maintenance' ? '维修' : '有人在用'}），请换一间`);
+    // 店主 2026-12-12：有人在用的多人间、还没满的能接着安排（同房加人）——选房时确认过的才算，选的时候还空着、现在有人了的要重新点选确认
+    const inUse = room.status === 'in_use';
+    if (inUse && (!r.join || !isMultiRoom(room))) {
+      const tags = room.guests.map((g) => g.tagCode).join('、');
+      return say(
+        row,
+        isMultiRoom(room) ? `${roomName(room)} 现在有人在用${tags ? `（手牌 ${tags}）` : ''}：要同房加人，重新点选这间房确认；不然请换一间` : `${roomName(room)} 现在不是空房（有人在用），请换一间`,
+      );
+    }
+    if (!inUse && earlier === 0 && !canHost(room))
+      return say(row, `${roomName(room)} 现在不是空房（${room.status === 'dirty' ? '待清' : room.status === 'maintenance' ? '维修' : '有人在用'}），请换一间`);
     if (earlier > 0 && isLobbyBusinessType(room.businessType)) return say(row, `${roomName(room)} 是休息大厅的床位，一个床位一位客人`);
-    if (env.capacityCheck && room.capacity && room.capacity > 0 && earlier + 1 > room.capacity) {
-      return say(row, `已达房间人数上限：${roomName(room)} 核定 ${room.capacity} 人，这一批已经排了 ${earlier} 位`);
+    const here = inUse ? room.guests.length : 0;
+    if (env.capacityCheck && room.capacity && room.capacity > 0 && here + earlier + 1 > room.capacity) {
+      return say(row, `已达房间人数上限：${roomName(room)} 核定 ${room.capacity} 人，${here ? `已有 ${here} 位${earlier ? `，这一批又排了 ${earlier} 位` : ''}` : `这一批已经排了 ${earlier} 位`}`);
     }
     if (bookingClash(room, env.now, item.durationMinutes ?? env.defaultMinutes)) {
       return say(row, `${roomName(room)} 今天有预约（${room.booking!.bookingNo}），和这一单的时段重叠，请换一间`);
@@ -239,7 +286,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       const twice = drafts.find((d) => d.named?.id === named!.id);
       if (twice) return say(row, `${techLabel(named)}已经在第 ${twice.row} 位点了：一位技师同一时间只接一位`);
     }
-    drafts.push({ row, r, guest: g, item, room, named });
+    drafts.push({ row, r, guest: g, item, room, named, join: inUse });
   });
   if (problems.length > 0) return { plan: [], problems };
   // 轮钟：点了名的技师先拿走，其余按此刻的排位一个个派给空闲的（服务端照这个先后派）；
@@ -270,6 +317,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       callType: d.named ? 'designated' : 'rotation',
       awaitTech: !tech,
       room: d.room,
+      join: d.join,
       sendTier: price.sendTier,
       unit,
       overnight: d.r.overnight && !isLobbyBusinessType(d.room.businessType),

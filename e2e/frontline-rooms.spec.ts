@@ -1471,6 +1471,82 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
     }
   });
 
+  // 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）
+  test('开单点选：项目、房间两行点开弹窗（与敲字并存）；有人在用的双人间没满能选，点了再确认一次按同房加人开单；项目安排同样', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟，只在门店电脑尺寸跑一次');
+    const ids = await preparePair(page);
+    const itemId = await ensureItem(page, ITEM);
+    const [a, b] = [await checkin(page, 'E2E 点选 甲'), await checkin(page, 'E2E 点选 乙')];
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+      // 甲：选中一间空房刷手牌，项目一行点开弹窗，按分类点选
+      await typeEnter(page, PAIR[0]);
+      await typeEnter(page, a);
+      await expect(page.getByTestId('room-order-房间')).toContainText(PAIR[0]);
+      await page.getByTestId('room-order-项目-pick').click();
+      await expect(page.getByTestId('arrange-item-picker')).toBeVisible();
+      await page.getByTestId(`arrange-item-option-${itemId}`).click();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      await typeEnter(page, `#${TECH.techNo}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('已派钟');
+      // 乙：这间有人了，这一单不带房间；房间一行点开选房：双人间写已有甲、还能进 1 位，能点，点了先问一次（返回不改）
+      await typeEnter(page, b);
+      await expect(page.getByTestId('room-order')).toContainText(b);
+      await page.getByTestId('room-order-房间-pick').click();
+      await expect(page.getByTestId(`arrange-room-join-${PAIR[0]}`)).toContainText(`已有手牌 ${a} · 还能进 1 位`);
+      await page.getByTestId(`arrange-room-option-${PAIR[0]}`).click();
+      await expect(page.getByTestId('arrange-room-join-ask')).toContainText(`手牌 ${b}`);
+      await page.getByTestId('arrange-room-join-back').click();
+      await expect(page.getByTestId('arrange-room-join-ask')).toHaveCount(0);
+      await expect(page.getByTestId('arrange-room-picker')).toBeVisible();
+      await page.getByTestId(`arrange-room-option-${PAIR[0]}`).click();
+      await page.getByTestId('arrange-room-join-confirm').click();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      await expect(page.getByTestId('room-order-房间')).toContainText(`同房加人（已有手牌 ${a}）`);
+      // 项目照旧能敲字
+      await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      await typeEnter(page, `#${TECH2.techNo}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`已派钟：${TECH2.techNo} 号`);
+      expect((await cardBySpace(page, ids[0]!)).guests.map((g) => g.tagCode).sort()).toEqual([a, b].sort());
+      await clearRoom(page, ids[0]!);
+
+      // 项目安排：甲先进另一间，再给乙选这间——写已有甲，点了确认同房加人，核对框写「同房加人」
+      await page.goto('/crm/room-arrange');
+      await expect(page.getByTestId('arrange-columns')).toBeVisible();
+      const one = async (tag: string, join: boolean) => {
+        await page.getByTestId('arrange-tag-1').fill(tag);
+        await page.getByTestId('arrange-tag-1').press('Enter');
+        await expect(page.getByTestId('arrange-guest-1')).toContainText('E2E 点选');
+        await page.getByTestId('arrange-room-1').click();
+        await page.getByTestId(`arrange-room-option-${PAIR[1]}`).click();
+        if (join) {
+          await expect(page.getByTestId('arrange-room-join-ask')).toContainText(`已有手牌 ${a}`);
+          await page.getByTestId('arrange-room-join-confirm').click();
+          await expect(page.getByTestId('arrange-room-1')).toContainText('同房加人');
+        }
+        await page.getByTestId('arrange-item-1').click();
+        await page.getByTestId(`arrange-item-option-${itemId}`).click();
+        await page.getByTestId('arrange-submit').click();
+        if (join) await expect(page.getByTestId('arrange-review-1')).toContainText('同房加人');
+        await page.getByTestId('arrange-confirm').click();
+        await expect(page.getByTestId('arrange-done')).toBeVisible();
+      };
+      await one(a, false);
+      await one(b, true);
+      expect((await cardBySpace(page, ids[1]!)).guests.map((g) => g.tagCode).sort()).toEqual([a, b].sort());
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
+    }
+  });
+
   test('详情里每一单下面有换房、换技师、换项目（第二份文档需求 6）：换房直接只换这一位、钟不变；换技师、换项目打开原来的那一步；动作栏有 hx 换项目；过夜开关（需求 8）', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、换房，只在门店电脑尺寸跑一次');
     const ids = await preparePair(page);

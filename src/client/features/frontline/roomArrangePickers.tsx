@@ -4,9 +4,11 @@
  * 选房列出康美养生的全部技师房、床位，用不了的置灰并写原因（「该房间已被手牌 … 占用」等），点不了；
  * 选项目按分类分组，写时长与价格（双价的专业价、资深价各一个按钮，点哪个按哪个计费），上面回显已选、可以移除。
  * 弹窗关了筛选条件还在（下一位客人多半选同一类）；点一下就选好关上，Esc / 「返回」不改。
+ * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选（写着已有谁、还能进几位），点了再确认一次「同房加人」；
+ * 康美养生的「开单」（这一单的项目、房间两行）也用这两个弹窗。
  */
-import { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Users, X } from 'lucide-react';
 import { itemCategoryTabs, type PriceTier } from '@shared/catalog';
 import { formatYuan } from '@shared/money';
 import type { TechnicianRules } from '@shared/technicians';
@@ -16,7 +18,7 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Input } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
-import { filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, roomByText, roomFacets, type RoomFilter, type RoomPick } from './roomArrangeModel';
+import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type RoomFilter, type RoomPick } from './roomArrangeModel';
 import { capacityText } from './roomDeskCrm';
 import { isDual, roomName, tierAsked, tierLabel } from './roomDeskModel';
 
@@ -25,6 +27,7 @@ const chip = (on: boolean) => cn('tap relative h-8 shrink-0 rounded-full px-3 te
 export function RoomPickerDialog({
   open,
   title,
+  who,
   picks,
   categories,
   value,
@@ -33,112 +36,163 @@ export function RoomPickerDialog({
 }: {
   open: boolean;
   title: string;
+  /** 二次确认里写的「把谁安排进这间」：第几位、手牌几号 */
+  who: string;
   picks: RoomPick[];
   categories: readonly { key: string; name: string }[];
   value: string | null;
-  onPick: (key: string) => void;
+  /** 选好了：同房加人（pick.join）的是再确认过的 */
+  onPick: (pick: RoomPick) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState('');
   const [f, setF] = useState<RoomFilter>(NO_ROOM_FILTER);
   const [miss, setMiss] = useState<string | null>(null);
+  /** 点了有人在用的多人间：先问一次要不要同房加人 */
+  const [asking, setAsking] = useState<RoomPick | null>(null);
+  // 选房弹窗关了（选好了、返回、外面关的）：没确认的那一问不留到下一次
+  useEffect(() => {
+    if (!open) setAsking(null);
+  }, [open]);
   const facets = useMemo(() => roomFacets(picks, categories), [picks, categories]);
   const shown = filterRoomPicks(picks, q, f);
-  const choose = (p: RoomPick) => {
-    if (!p.ok) return;
+  const finish = (p: RoomPick) => {
     setQ('');
     setMiss(null);
-    onPick(p.room.key);
+    setAsking(null);
+    onPick(p);
+  };
+  const choose = (p: RoomPick) => {
+    if (!p.ok) return;
+    if (p.join) return setAsking(p);
+    finish(p);
   };
   return (
-    <Dialog open={open} onClose={onClose} title={title} description="敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因" width="max-w-3xl" footer={<Button onClick={onClose}>返回</Button>}>
-      <div data-testid="arrange-room-picker">
-        <Input
-          autoFocus
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setMiss(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || composing(e)) return;
-            e.preventDefault();
-            const r = roomByText(picks, q, f);
-            if (r.pick) choose(r.pick);
-            else setMiss(r.why);
-          }}
-          placeholder="敲房号或房间名，回车选"
-          aria-label="搜房间"
-          enterKeyHint="done"
-          className="mb-2"
-          data-testid="arrange-room-search"
-        />
-        {miss && (
-          <p className="mb-2 text-[13px] font-medium text-clay" role="alert" data-testid="arrange-room-miss">
-            {miss}
+    <>
+      <Dialog
+        open={open}
+        onClose={onClose}
+        title={title}
+        description="敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次"
+        width="max-w-3xl"
+        footer={<Button onClick={onClose}>返回</Button>}
+      >
+        <div data-testid="arrange-room-picker">
+          <Input
+            autoFocus
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setMiss(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || composing(e)) return;
+              e.preventDefault();
+              const r = roomByText(picks, q, f);
+              if (r.pick) choose(r.pick);
+              else setMiss(r.why);
+            }}
+            placeholder="敲房号或房间名，回车选"
+            aria-label="搜房间"
+            enterKeyHint="done"
+            className="mb-2"
+            data-testid="arrange-room-search"
+          />
+          {miss && (
+            <p className="mb-2 text-[13px] font-medium text-clay" role="alert" data-testid="arrange-room-miss">
+              {miss}
+            </p>
+          )}
+          {!q.trim() && (
+            <div className="mb-3 space-y-1.5">
+              <FacetRow
+                label="房型"
+                all={f.type === null}
+                onAll={() => setF({ ...f, type: null })}
+                items={facets.types}
+                on={(k) => f.type === k}
+                onPick={(k) => setF({ ...f, type: k })}
+                testId="arrange-room-types"
+              />
+              {facets.floors.length > 0 && (
+                <FacetRow
+                  label="区域"
+                  all={f.floor === null}
+                  onAll={() => setF({ ...f, floor: null })}
+                  items={facets.floors}
+                  on={(k) => f.floor === k}
+                  onPick={(k) => setF({ ...f, floor: k })}
+                  testId="arrange-room-floors"
+                />
+              )}
+            </div>
+          )}
+          {shown.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">没有对得上的房间</p>
+          ) : (
+            <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {shown.map((p) => (
+                <li key={p.room.key}>
+                  <button
+                    type="button"
+                    disabled={!p.ok}
+                    aria-pressed={value === p.room.key}
+                    onClick={() => choose(p)}
+                    title={p.why ?? undefined}
+                    className={cn(
+                      'tap relative flex h-full w-full flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150',
+                      p.ok ? 'border-line bg-card hover:border-pine hover:shadow-sm' : 'cursor-not-allowed border-dashed border-line bg-paper-2 text-ink-3',
+                      value === p.room.key && 'border-pine bg-pine-soft ring-2 ring-pine/30',
+                    )}
+                    data-testid={`arrange-room-option-${p.room.code}`}
+                  >
+                    <span className={cn('num text-[15px] font-semibold', p.ok ? 'text-ink' : 'text-ink-3')}>{roomName(p.room)}</span>
+                    <span className="text-[12px] text-ink-3">
+                      {p.room.businessType}
+                      {capacityText(p.room) ? ` · ${capacityText(p.room)}` : ''}
+                      {p.mates > 0 && !p.join ? ` · 这一批已排 ${p.mates} 位` : ''}
+                    </span>
+                    {p.join && (
+                      <span className="flex items-start gap-1 text-[12px] font-medium text-yuzu-deep" data-testid={`arrange-room-join-${p.room.code}`}>
+                        <Users className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        <span>同房加人 · {joinText(p)}</span>
+                      </span>
+                    )}
+                    {p.why && (
+                      <span className="text-[12px] font-medium text-clay" data-testid={`arrange-room-why-${p.room.code}`}>
+                        {p.why}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Dialog>
+      <Dialog
+        open={open && asking !== null}
+        onClose={() => setAsking(null)}
+        title={asking ? `同房加人 · ${roomName(asking.room)}` : '同房加人'}
+        description="这间房有人在用，确认以后按同房加人安排（多人间还没满）"
+        footer={
+          <>
+            <Button onClick={() => setAsking(null)} data-testid="arrange-room-join-back">
+              返回换一间
+            </Button>
+            <Button variant="primary" onClick={() => asking && finish(asking)} data-autofocus data-testid="arrange-room-join-confirm">
+              确认同房加人
+            </Button>
+          </>
+        }
+      >
+        {asking && (
+          <p className="text-[14px] text-ink" data-testid="arrange-room-join-ask">
+            {roomName(asking.room)}（{capacityText(asking.room) ?? asking.room.businessType}）{joinText(asking)}。确认把{who}安排进这间、和房里的客人同房？
           </p>
         )}
-        {!q.trim() && (
-          <div className="mb-3 space-y-1.5">
-            <FacetRow
-              label="房型"
-              all={f.type === null}
-              onAll={() => setF({ ...f, type: null })}
-              items={facets.types}
-              on={(k) => f.type === k}
-              onPick={(k) => setF({ ...f, type: k })}
-              testId="arrange-room-types"
-            />
-            {facets.floors.length > 0 && (
-              <FacetRow
-                label="区域"
-                all={f.floor === null}
-                onAll={() => setF({ ...f, floor: null })}
-                items={facets.floors}
-                on={(k) => f.floor === k}
-                onPick={(k) => setF({ ...f, floor: k })}
-                testId="arrange-room-floors"
-              />
-            )}
-          </div>
-        )}
-        {shown.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">没有对得上的房间</p>
-        ) : (
-          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {shown.map((p) => (
-              <li key={p.room.key}>
-                <button
-                  type="button"
-                  disabled={!p.ok}
-                  aria-pressed={value === p.room.key}
-                  onClick={() => choose(p)}
-                  title={p.why ?? undefined}
-                  className={cn(
-                    'tap relative flex h-full w-full flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150',
-                    p.ok ? 'border-line bg-card hover:border-pine hover:shadow-sm' : 'cursor-not-allowed border-dashed border-line bg-paper-2 text-ink-3',
-                    value === p.room.key && 'border-pine bg-pine-soft ring-2 ring-pine/30',
-                  )}
-                  data-testid={`arrange-room-option-${p.room.code}`}
-                >
-                  <span className={cn('num text-[15px] font-semibold', p.ok ? 'text-ink' : 'text-ink-3')}>{roomName(p.room)}</span>
-                  <span className="text-[12px] text-ink-3">
-                    {p.room.businessType}
-                    {capacityText(p.room) ? ` · ${capacityText(p.room)}` : ''}
-                    {p.mates > 0 ? ` · 这一批已排 ${p.mates} 位` : ''}
-                  </span>
-                  {p.why && (
-                    <span className="text-[12px] font-medium text-clay" data-testid={`arrange-room-why-${p.room.code}`}>
-                      {p.why}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </Dialog>
+      </Dialog>
+    </>
   );
 }
 
@@ -357,4 +411,51 @@ export function pickedText(item: ServiceItem, tier: PriceTier | null, rules: Tec
   const t = tier ?? (isDual(item) ? 'professional' : item.prices[0]!.tier);
   const p = item.prices.find((x) => x.tier === t);
   return [mins, `${tierLabel(item, t)} ${p ? formatYuan(p.price) : ''}`.trim(), !tier && isDual(item) ? '点了技师按他的等级' : null].filter(Boolean).join(' · ');
+}
+
+/** 康美养生「开单」的这一单（roomDeskArrange 的 pick）：项目、房间两行点开的弹窗要的东西 */
+export interface OrderPick {
+  what: 'item' | 'room' | null;
+  /** 弹窗标题里写的是哪位客人（手牌几号） */
+  title: string;
+  close: () => void;
+  rooms: () => RoomPick[];
+  categories: readonly { key: string; name: string }[];
+  roomKey: string | null;
+  chooseRoom: (p: RoomPick) => void;
+  items: readonly ServiceItem[];
+  rules: TechnicianRules | undefined;
+  value: { item: ServiceItem; tier: PriceTier | null } | null;
+  roomWhy: (item: ServiceItem) => string | null;
+  chooseItem: (item: ServiceItem, tier: PriceTier | null) => void;
+  clearItem: () => void;
+}
+
+/** 店主 2026-12-12：康美养生「开单」点选项目、房间（与「项目安排」同一套弹窗；敲字照旧） */
+export function OrderPickDialogs({ pick }: { pick: OrderPick }) {
+  return (
+    <>
+      <RoomPickerDialog
+        open={pick.what === 'room'}
+        title={`${pick.title} · 选房间`}
+        who={pick.title}
+        picks={pick.what === 'room' ? pick.rooms() : []}
+        categories={pick.categories}
+        value={pick.roomKey}
+        onPick={pick.chooseRoom}
+        onClose={pick.close}
+      />
+      <ItemPickerDialog
+        open={pick.what === 'item'}
+        title={`${pick.title} · 选项目`}
+        items={pick.items}
+        rules={pick.rules}
+        value={pick.value}
+        roomWhy={pick.roomWhy}
+        onPick={pick.chooseItem}
+        onClear={pick.clearItem}
+        onClose={pick.close}
+      />
+    </>
+  );
 }

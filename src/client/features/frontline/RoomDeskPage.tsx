@@ -63,6 +63,7 @@ import { useDesk1211 } from './roomDesk1211';
 import { awaitIsLate } from '@shared/room-center-1211';
 import { useRoomExtras } from './roomDeskExtras';
 import { newOrder, useArrange, type Order } from './roomDeskArrange';
+import { OrderPickDialogs } from './roomArrangePickers';
 import { attachNightSlip, NightSlipDraft } from './NightSlip';
 import { seatsLeft } from './roomDeskCrm';
 import { WaitPendings, WaitsBar } from './RoomDeskWaits';
@@ -233,6 +234,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     fail,
     refresh,
     cleared: () => setText(''),
+    focusInput: () => inputRef.current?.focus(),
     dispatched: (r, o) => setBatch(o.seat < o.party ? { roomKey: r.key, itemId: o.itemId, tier: o.tier, party: o.party, seat: o.seat + 1 } : null),
   });
   const { order, setOrder, item, op, waitOp } = arrange;
@@ -1269,6 +1271,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 <span className="min-w-0 truncate">{op.busy ? '正在派钟…' : mainText}</span>
                 {!need && <Kbd className="shrink-0">Enter</Kbd>}
               </Button>
+              {/* 店主 2026-12-12：项目、房间两行点开的选项目、选房弹窗 */}
+              {arrange.pick && <OrderPickDialogs pick={arrange.pick} />}
             </OrderBox>
           ) : sel ? (
             <>
