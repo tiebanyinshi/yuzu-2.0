@@ -3,23 +3,29 @@
  * 需求 3 房里几位 / 核定几位、需求 5 自动排房怎么挑「最合适的一间」、需求 7 这一单的「上一步」走到哪一步。
  */
 import type { BoardTechnician } from '@shared/clockroom';
-import type { RoomCard as Room, RoomSessionView } from '@shared/room-center';
+import { isLobbyBusinessType, type RoomCard as Room, type RoomSessionView } from '@shared/room-center';
 
 /** 还能进几位：房里的客人（登记了的、钟房直接派进来的都算，与服务端的核对同一个数）对核定人数；没填核定人数（容量）的为 null，不限 */
 export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity && r.capacity > 0 ? Math.max(0, r.capacity - r.guests.length) : null);
 
 /**
- * 卡片标题行的「4 人间」：以核定人数为准，在用的也写（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 30 节；原来第二份文档需求 8 在用的只写「N 位」）。
- * 没填核定人数的为 null（卡片上写「未设人数」）
+ * 卡片写不写人数（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 40 节）：休息大厅的床位一人一床、客房按间住，都不写「几人间」「未设人数」、不写来了几位；
+ * 其余的房照旧写
  */
-export const capacityText = (r: Pick<Room, 'capacity'>) => (r.capacity && r.capacity > 0 ? `${r.capacity} 人间` : null);
+export const showsHeadcount = (r: Partial<Pick<Room, 'kind' | 'businessType'>>) => r.kind !== 'hotel' && !(r.kind === 'hall' && isLobbyBusinessType(r.businessType ?? ''));
 
 /**
- * 在用的人数小标识（卡片右下角，店主 2026-12-11）：「1/2」= 来了 1 位、2 人间；没填核定人数的写「1 位」。不在用、没人的为 null。
+ * 卡片标题行的「4 人间」：以核定人数为准，在用的也写（店主 2026-12-11，docs/CRM_ROOM_FLOW.md 第 30 节；原来第二份文档需求 8 在用的只写「N 位」）。
+ * 没填核定人数的为 null（卡片上写「未设人数」）；休息大厅的床位、客房为 null（showsHeadcount，店主 2026-12-12「床位都是一个人一个床位」「客房可以不用显示房间人数」）
+ */
+export const capacityText = (r: Pick<Room, 'capacity'> & Partial<Pick<Room, 'kind' | 'businessType'>>) => (r.capacity && r.capacity > 0 && showsHeadcount(r) ? `${r.capacity} 人间` : null);
+
+/**
+ * 在用的人数小标识（卡片右下角，店主 2026-12-11）：「1/2」= 来了 1 位、2 人间；没填核定人数的写「1 位」。不在用、没人的为 null；休息大厅的床位、客房为 null。
  * 满了（几位 = 核定人数）卡片上标红，用 seatsLeft 判断
  */
-export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'>) => {
-  if (r.status !== 'in_use' || r.guests.length === 0) return null;
+export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'> & Partial<Pick<Room, 'kind' | 'businessType'>>) => {
+  if (r.status !== 'in_use' || r.guests.length === 0 || !showsHeadcount(r)) return null;
   return r.capacity && r.capacity > 0 ? `${r.guests.length}/${r.capacity}` : `${r.guests.length} 位`;
 };
 

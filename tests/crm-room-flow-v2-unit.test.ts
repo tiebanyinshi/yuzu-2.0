@@ -7,7 +7,8 @@ import { categoryProblem, type RoomCard as Room, type RoomGuestLookup, type Room
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
 import { blankRow, filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, planArrange, roomByText, roomFacets, roomPicks, type ArrangeEnv } from '../src/client/features/frontline/roomArrangeModel';
-import { capacityText, doneTechNos, occupancyText, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
+import { capacityText, doneTechNos, occupancyText, showsHeadcount, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
+import { hotelBlocks } from '../src/client/features/frontline/roomDeskModel';
 import { ALL_TABS, filtersFromUrl, groupTabs, resolveTab, tabElsewhere, tabKeys } from '../src/client/features/frontline/roomDeskMerge';
 import { categoryDepartmentOf, DEFAULT_ROOM_CENTER_RULES, departmentOfModule, roomDepartmentOf } from '../src/shared/room-center-rules';
 
@@ -46,6 +47,30 @@ describe('需求 8 人数（店主 2026-12-11 改：在用的右下角写「1/2�
     expect(capacityText(r('free', 2, 0))).toBe('2 人间');
     expect(capacityText(r('in_use', 2, 1))).toBe('2 人间');
     expect(capacityText(r('free', null, 0))).toBeNull();
+  });
+
+  it('休息大厅的床位、客房不写人数（店主 2026-12-12）：没有「几人间」「未设人数」，也没有「1/2」；轰趴房等大厅类照写', () => {
+    const r = (kind: Room['kind'], businessType: string, status: Room['status'], capacity: number | null, n: number) =>
+      ({ kind, businessType, status, capacity, guests: Array.from({ length: n }, () => ({})) }) as unknown as Room;
+    expect(showsHeadcount(r('hall', '休息大厅', 'free', 1, 0))).toBe(false);
+    expect(capacityText(r('hall', '休息大厅', 'free', 1, 0))).toBeNull();
+    expect(occupancyText(r('hall', '休息大厅', 'in_use', 1, 1))).toBeNull();
+    expect(showsHeadcount(r('hotel', '客房', 'free', 2, 0))).toBe(false);
+    expect(capacityText(r('hotel', '客房', 'free', 2, 0))).toBeNull();
+    expect(occupancyText(r('hotel', '客房', 'in_use', 2, 1))).toBeNull();
+    expect(showsHeadcount(r('service', 'SPA', 'free', null, 0))).toBe(true);
+    expect(capacityText(r('hall', '轰趴房', 'free', 5, 0))).toBe('5 人间');
+    expect(occupancyText(r('service', 'SPA', 'in_use', 2, 1))).toBe('1/2');
+  });
+});
+
+describe('客房暂时不安排项目（店主 2026-12-12）', () => {
+  it('客房只认退房、标待清、维修、改房态、点单、消费明细这些键；加钟、加项目、换技师、上下钟、同房加人、候排、补单、撤房都不认；别的房照旧', () => {
+    const hotel = { kind: 'hotel' } as Room;
+    const spa = { kind: 'service' } as Room;
+    for (const key of ['F6', 'F10', 'F11', 'ft', 'ch', 'xf', 'dy', 'dd', 'dj', 'cd', 'zx', 'ls', 'cx']) expect(hotelBlocks(hotel, key), key).toBe(false);
+    for (const key of ['F2', 'F3', 'F4', 'hx', 'F5', 'F7', 'F8', 'F9', 'tx', 'tc', 'qs', 'bd', 'cf', 'dt']) expect(hotelBlocks(hotel, key), key).toBe(true);
+    for (const key of ['F2', 'F3', 'F8', 'bd']) expect(hotelBlocks(spa, key)).toBe(false);
   });
 });
 
