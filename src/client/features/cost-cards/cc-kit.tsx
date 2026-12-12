@@ -41,6 +41,13 @@ const ICONS = {
       <path d="M4.5 19.5h15" />
     </>
   ),
+  upload: (
+    <>
+      <path d="M12 16V5" />
+      <path d="m7.5 9.5 4.5-4.5 4.5 4.5" />
+      <path d="M4.5 19.5h15" />
+    </>
+  ),
   print: (
     <>
       <path d="M7 9V4h10v5" />

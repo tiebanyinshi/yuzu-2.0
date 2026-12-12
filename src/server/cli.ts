@@ -921,22 +921,18 @@ async function main() {
             throw e;
           }
           console.log(`文件：${meta.fileName}（${(meta.bytes / 1024).toFixed(0)} KB，摘要 ${meta.sha256.slice(0, 12)}）`);
-          const preview = await previewCostCardImport(sql, raw, dept);
+          const preview = await previewCostCardImport(sql, raw, dept, meta.sha256);
           for (const line of costImportReport(preview)) console.log(line);
           if (preview.plan.errors.length) throw new Error('✗ 表里有上面这几处不对，没有写入。');
           if (!args.includes('--apply')) {
             console.log('\n以上是预览，没有写入。核对无误后加 --apply 写入（真实业务数据，门店环境须店主同意）。');
             break;
           }
-          try {
-            const r = await applyCostCardImport({ sql, config }, raw, { operatorId: actor.id, dept, fileName: meta.fileName, sha256: meta.sha256 });
-            console.log(
-              `✓ 已导入：新建原料 ${r.itemsCreated} 样（沿用已有 ${r.itemsReused} 样）；快捷成本卡新建 ${r.quicksCreated} 张、换成新卡 ${r.quicksReplaced} 张、没变跳过 ${r.quicksSame} 张。在 ERP「供应链 → 成本卡 → 我要建单」上方看。`,
-            );
-          } catch (e) {
-            if (e instanceof CostImportParseError) throw new Error(`✗ ${e.message}`);
-            throw e;
-          }
+          // 表里有一处不对、整份不写时抛的错，由 main() 打印原因
+          const r = await applyCostCardImport({ sql, config }, raw, { operatorId: actor.id, dept, fileName: meta.fileName, sha256: meta.sha256 });
+          console.log(
+            `✓ 已导入（导入记录 ${r.id}）：新建原料 ${r.itemsCreated} 样（沿用已有 ${r.itemsReused} 样）；快捷成本卡新建 ${r.quicksCreated} 张、换成新卡 ${r.quicksReplaced} 张、没变跳过 ${r.quicksSame} 张。在 ERP「供应链 → 成本卡 → 我要建单」上方看。`,
+          );
           break;
         }
         case 'import-legacy': {

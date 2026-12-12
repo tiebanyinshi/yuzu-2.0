@@ -6,8 +6,11 @@
 //   · 外联部只看到「填单换价」「价格浮动」两页（样稿里供应链看到的板块）；
 //   · 第三次开发（店主 2026-12-10）：顶栏没有账号按钮；建单时设快捷成本卡，下次点它带出原料；历史记录里修改卡（原卡作废、新卡接替），
 //     快捷成本卡跟着换；「转交成本卡」去掉了。
+//   · 导入成本卡表（店主 2026-12-12，第 12.2 节）：顶栏按钮 → 选 .xlsx 自动预览 → 确认导入 → 快捷成本卡里搜得到；同一份再导全是没变跳过；
+//     老版 .xls 提示另存；外联部看不到按钮。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Request } from '@playwright/test';
+import { buildWorkbook } from '../src/server/lib/xlsx';
 import { afterPasswordChange, passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -36,6 +39,29 @@ async function draft(page: Page, itemName: string, cardName: string) {
   await page.getByTestId('cc-board-dining').click();
   await page.getByTestId('cc-shelf-item').filter({ hasText: itemName }).click();
   await page.getByTestId('cc-name').fill(cardName);
+}
+
+/** 一份门店样式的成本卡表：西厨房两张卡（原料、品名带这一次的时间，可重复执行） */
+function costBook(): Buffer {
+  const header = ['材料名称', '规格', '单位', '购入价钱', '使用量', '单位', '成本价钱'];
+  const card = (title: string, lines: (string | number)[][], total: number) => [[title], header, ...lines, ['', '', '', '', '总成本', '', total], []];
+  return buildWorkbook([
+    {
+      name: '西厨房零点成本卡',
+      widths: [12, 8, 6, 8, 8, 6, 8],
+      rows: [
+        ...card(
+          `导入炒蛋${stamp}`,
+          [
+            [`导入黄油${stamp}`, 1000, 'g', 60, 50, 'g', 3],
+            [`导入鸡蛋${stamp}`, 10, '枚', 26, 2, '枚', 5.2],
+          ],
+          8.2,
+        ),
+        ...card(`导入单面煎${stamp}`, [[`导入鸡蛋${stamp}`, 10, '枚', 26, 2, '枚', 5.2]], 5.2),
+      ].map((cells) => ({ cells })),
+    },
+  ]);
 }
 
 test.describe('成本卡', () => {
@@ -221,6 +247,47 @@ test.describe('成本卡', () => {
     await expect(chip).toHaveCount(0);
   });
 
+  test('导入成本卡表：预览 → 确认导入 → 快捷成本卡里搜得到；再导一次全是没变跳过；老版 .xls 提示另存', async ({ page }) => {
+    await login(page);
+    await page.goto('/erp/cost-cards');
+    const file = { name: `成本卡${stamp}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: costBook() };
+
+    await page.getByTestId('cc-import-open').click();
+    const dialog = page.getByTestId('cc-import');
+    await expect(dialog.getByTestId('cc-import-dept')).toHaveValue('kitchen');
+    await expect(dialog.getByTestId('cc-import-apply')).toBeDisabled();
+    // 老版 .xls：不上传，直接说怎么办
+    await dialog
+      .getByTestId('cc-import-file')
+      .setInputFiles({ name: '成本卡.xls', mimeType: 'application/vnd.ms-excel', buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]) });
+    await expect(dialog.getByTestId('cc-import-error')).toContainText('另存为');
+
+    await dialog.getByTestId('cc-import-file').setInputFiles(file);
+    await expect(dialog.getByTestId('cc-import-cards')).toHaveText('2 张');
+    await expect(dialog.getByTestId('cc-import-items')).toHaveText('2 样');
+    await expect(dialog.getByTestId('cc-import-quicks')).toContainText('新建 2');
+    await expect(dialog.getByTestId('cc-import-error')).toHaveCount(0);
+    await dialog.getByTestId('cc-import-apply').click();
+    await expect(dialog.getByTestId('cc-import-done')).toContainText('2 张');
+    await dialog.getByTestId('cc-import-go').click();
+
+    // 我要建单：快捷成本卡里搜得到，点了带出原料
+    const search = page.getByTestId('cc-quick-search');
+    await search.fill(`导入炒蛋${stamp}`);
+    await expect(page.getByTestId('cc-quick-chip')).toHaveCount(1);
+    await expect(page.getByTestId('cc-quick-chip')).toContainText('2 样');
+    await search.fill('');
+
+    // 同一份再导一次：全是没变跳过，什么都不多建
+    await page.getByTestId('cc-import-open').click();
+    await dialog.getByTestId('cc-import-file').setInputFiles(file);
+    await expect(dialog.getByTestId('cc-import-quicks')).toContainText('没变跳过 2');
+    await expect(dialog.getByTestId('cc-import-items')).toHaveText('2 样');
+    await expect(dialog.getByTestId('cc-import-replaced')).toHaveCount(0);
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+
   test('外联部只看到填单换价与价格浮动', async ({ page, browser }) => {
     await login(page);
     const username = `ccwl${stamp}`;
@@ -245,6 +312,8 @@ test.describe('成本卡', () => {
     await expect(other.locator('[data-testid^="cc-tab-"]')).toHaveCount(2);
     await expect(other.getByTestId('cc-tab-price')).toBeVisible();
     await expect(other.getByTestId('cc-tab-hist')).toBeVisible();
+    // 导入成本卡表只有「成本卡：全部」看得到（CC37）
+    await expect(other.getByTestId('cc-import-open')).toHaveCount(0);
     await context.close();
   });
 

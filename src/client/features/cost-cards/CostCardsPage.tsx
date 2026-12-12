@@ -6,6 +6,7 @@
 // 写入都带操作编号，先存本机再发（lib/erpPending）：没收到结果时页面上方「结果待确认」里查回、原样重提或确认作废，不会多建一张、多出一单。
 // 第三次开发（店主 2026-12-10，docs/COST_CARDS.md 第 11 节）：去掉右上角的账号按钮与几行重复的说明；只管板块的人只看本部门的卡（顶栏写部门）；
 // 建单时可以设快捷成本卡；历史记录里能修改卡；「转交成本卡」去掉了（出单表发给财务照旧）。
+// 2026-12-12：管理者（「成本卡：全部」）顶栏多一个「导入成本卡表」（ImportModal.tsx，docs/COST_CARDS.md 第 12.2 节）。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
@@ -25,6 +26,7 @@ import { byOwner, CcContext, ccKey, emptyDraft, type CcCtx, type CcView, type Dr
 import { boardCls, CcHost, Ic, useFmt, type IconName } from './cc-kit';
 import { CalcView } from './CalcView';
 import { HistoryView } from './HistoryView';
+import { ImportButton } from './ImportModal';
 import { PriceHistView, PriceView } from './PriceViews';
 import { TodayView } from './TodayView';
 import './cost-cards.css';
@@ -39,6 +41,7 @@ const PENDING_TYPES: readonly ErpOpType[] = [
   'cost_item_price',
   'cost_item_delete',
   'cost_card_send',
+  'cost_card_import',
 ];
 
 const TABS: Record<CcView, { label: string; icon: IconName }> = {
@@ -240,6 +243,8 @@ function CostCardsApp({ boards, all, canPrice }: { boards: CostBoard[]; all: boo
                 <span className="num">{versionText(session.version, session.commit)}</span>
               </span>
               <div className="topbar-right">
+                {/* 导入成本卡表（店主 2026-12-12，docs/COST_CARDS.md 第 12.2 节）：只有「成本卡：全部」 */}
+                {all ? <ImportButton /> : null}
                 <button type="button" className="btn ghost sm exit-btn" title="退出成本卡系统，回到 ERP" onClick={() => navigate('/erp')}>
                   <Ic n="logout" w={2} />
                   退出

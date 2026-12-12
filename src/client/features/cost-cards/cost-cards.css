@@ -20,6 +20,8 @@
   --accent-soft: #e6f3f0;
   --accent-soft-2: #f0f8f6;
   --gold: #b8862f;
+  --gold-soft: #fbf0d9;
+  --gold-ink: #8d6520;
   --up: #c9483a;
   --up-soft: #fdeeec;
   --down: #158055;
@@ -3354,5 +3356,220 @@
   .cc-app .cc-quick-search input,
   .cc-app .cc-quick-search input:focus {
     width: 100%;
+  }
+}
+/* 导入成本卡表（店主 2026-12-12，docs/COST_CARDS.md 第 12.2 节）：顶栏按钮与弹窗里的预览报告 */
+.cc-app .cc-imp-form .field .cc-imp-lb {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+  letter-spacing: 0.2px;
+}
+.cc-app .cc-imp-who {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  background: var(--accent-soft-2);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.cc-app .field label.cc-imp-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 0;
+  transition:
+    border-color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease;
+}
+.cc-app .field label.cc-imp-file:hover,
+.cc-app .field label.cc-imp-file:focus-within {
+  border-color: var(--accent);
+  background: var(--accent-soft-2);
+}
+.cc-app .field label.cc-imp-file.busy {
+  cursor: progress;
+  color: var(--ink-3);
+}
+.cc-app .cc-imp-file svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+.cc-app .cc-imp-file .t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-app .cc-imp-file .s {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.cc-app .cc-imp-report {
+  margin-top: 16px;
+}
+.cc-app .cc-imp-report .result-total i {
+  min-width: 0;
+}
+.cc-app .cc-imp-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.cc-app .cc-imp-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.cc-app .cc-imp-stats .k {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.cc-app .cc-imp-stats .v {
+  font-size: 18px;
+  font-weight: 720;
+  color: var(--ink);
+}
+.cc-app .cc-imp-stats .s {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.cc-app .cc-imp-stats .s b {
+  color: var(--ink);
+}
+.cc-app .cc-imp-up,
+.cc-app .cc-imp-stats .s b.cc-imp-up {
+  color: var(--gold-ink);
+  font-weight: 700;
+}
+.cc-app .cc-imp-alert {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--up-soft);
+  color: var(--up);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cc-app .cc-imp-alert.warn {
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+}
+.cc-app .cc-imp-alert > svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+.cc-app .cc-imp-alert ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+}
+.cc-app .cc-imp-sec.warn summary {
+  color: var(--gold-ink);
+  background: var(--gold-soft);
+}
+.cc-app .cc-imp-body {
+  max-height: 260px;
+}
+.cc-app .cc-imp-names,
+.cc-app .cc-imp-tip {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.cc-app .cc-imp-tip {
+  padding-bottom: 0;
+  color: var(--ink-3);
+}
+.cc-app .cc-imp-list {
+  margin: 0;
+  padding: 6px 14px 10px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.cc-app .cc-imp-list li {
+  padding: 3px 0;
+}
+.cc-app .cc-imp-list li + li {
+  border-top: 1px solid var(--line-2);
+}
+.cc-app .cc-imp-src {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.cc-app .cc-imp-why {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.cc-app .dtable td.cc-imp-why {
+  display: table-cell;
+}
+.cc-app .cc-imp-table td:first-child {
+  color: var(--ink);
+}
+.cc-app .cc-imp-blocked {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: right;
+}
+@media (max-width: 760px) {
+  /* 手机上顶栏放不下五个字：只留图标（读屏照读「导入成本卡表」） */
+  .cc-app .cc-imp-open span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .cc-app .cc-imp-open {
+    position: relative;
+    padding: 0 10px;
+  }
+  .cc-app .cc-imp-stats {
+    grid-template-columns: 1fr;
+  }
+  .cc-app .field label.cc-imp-file {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .cc-app .cc-imp-file .t {
+    flex: 1 1 0;
+  }
+  .cc-app .cc-imp-file .s {
+    flex-basis: 100%;
+    margin-left: 28px;
   }
 }

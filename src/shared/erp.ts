@@ -513,6 +513,8 @@ export const ERP_OP_TYPES = [
   // 成本卡第三次开发（迁移 886）：修改卡（原卡作废、改好的接替）、移除快捷成本卡
   'cost_card_revise',
   'cost_card_quick',
+  // 成本卡导入的后台页面入口（迁移 888）：上传厨房的成本卡表导成原料与快捷成本卡
+  'cost_card_import',
   // 8.0.21 开票申请（前台、财务申请；动的是给客人开的发票）
   'invoice_request',
   // 8.0.21 网银流水导入
@@ -671,6 +673,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   cost_card_send: '成本卡转交',
   cost_card_revise: '修改成本卡',
   cost_card_quick: '移除快捷成本卡',
+  cost_card_import: '导入成本卡表',
   invoice_request: '开票申请',
   bank_import: '网银流水导入',
   payment_batch: '批量付款',

@@ -113,6 +113,8 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   cost_card_void: 'id',
   cost_item_delete: 'id',
   cost_card_send: 'id',
+  // 导入成本卡表（迁移 888）：返回那一次导入记录
+  cost_card_import: 'id',
   // 手牌批量添加：返回那一次生成的编号（重提成功也要刷新手牌池）
   hand_tag_generate: 'opId',
   // OA-14 建群：返回那个会话的编号
