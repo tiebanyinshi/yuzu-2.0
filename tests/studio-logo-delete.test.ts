@@ -1,7 +1,7 @@
 // 品牌部工作台优化需求（店主 2026-12-12 转来，docs/EMENU_STUDIO_1212.md）：
 //   1. 左上角汤崎字标换成品牌部给的原图，一比一比例、不变形；
 //   2. 右边属性栏的「删除」删掉选中的全部元素，任何元素都能删（卡片模板里是藏起来；必需的功能块也是藏起来，版权行、待确认提示藏了照样起作用）。
-// 纯函数与素材核对，不要数据库；平板上看得到的样子在 e2e/emenu-studio-1212.spec.ts。
+// 纯函数与素材核对，不要数据库；平板上看得到的样子在 e2e/emenu-studio-logo-delete.spec.ts。
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';

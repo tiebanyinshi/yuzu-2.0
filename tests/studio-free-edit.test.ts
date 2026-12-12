@@ -39,7 +39,7 @@ const errorsOf = (d: StudioDoc) => validateStudioDoc(d).map((i) => i.message);
 const layoutWarnings = (d: StudioDoc) => checkStudioDoc(d).filter((i) => i.target);
 
 describe('元素的登记（需求一）', () => {
-  // 原来菜名、价格、加号藏不掉（FE7）；店主 2026-12-12《品牌部工作台优化需求》第 2 条起任何元素都能删（藏起来），见下面「核对」与 studio-1212.test.ts
+  // 原来菜名、价格、加号藏不掉（FE7）；店主 2026-12-12《品牌部工作台优化需求》第 2 条起任何元素都能删（藏起来），见下面「核对」与 studio-logo-delete.test.ts
   it('一道菜的文字拆成菜名、英文名、介绍、货币符号、价格、单位、加号七个', () => {
     expect(EMENU_PARTS.text!.map((p) => p.key)).toEqual(['name', 'en', 'desc', 'cur', 'price', 'unit', 'plus']);
     expect(EMENU_PARTS.row!.map((p) => p.key)).toEqual(['name', 'en', 'attrs', 'cur', 'price', 'unit', 'plus']);
