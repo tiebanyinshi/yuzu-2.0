@@ -46,6 +46,12 @@ export function matchSpace(raw: string, spaces: Space[]): Space | null {
  * 只有「基础价 + 加钟」的计费（有 extraPrice）才有加钟：柚子 chargeUsage 只在这时记「加钟」那一行；
  * 按单位计费的（每 30 分钟 ¥29 那种）账单上只有一行，不算加钟，返回 0。
  */
+/**
+ * 台位卡片第二行与「选中的这一台」的名称：只写台的类型（「PS5游戏机」），不写「PS5游戏机1号」、楼层（店主 2026-12-12「显示的房间信息太多余了，
+ * 只需要写『PS5游戏机』即可」，docs/CRM_ROOM_FLOW.md 第 40 节）；没写类型的用台的名字（与台号一样的不写）
+ */
+export const stationTypeText = (s: Pick<Space, 'code' | 'businessType' | 'displayName'>) => s.businessType || (s.displayName && s.displayName !== s.code ? s.displayName : '');
+
 export function extraSteps(minutes: number, p: Pick<Pricing, 'minMinutes' | 'stepMinutes' | 'extraPrice'>): number {
   if (p.extraPrice == null) return 0;
   return minutes > p.minMinutes ? Math.ceil((minutes - p.minMinutes) / p.stepMinutes) : 0;
