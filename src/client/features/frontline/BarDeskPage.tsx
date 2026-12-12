@@ -172,6 +172,8 @@ function BarDesk() {
   const [cupBump, setCupBump] = useState(0);
   const cups = useCupPrintStatus(canSee && !!session.dining, pickBump + cupBump);
   const cupPending = usePendingCupTickets(session.staff.id);
+  const missedCups = !!cups?.tickets.length;
+  const cupCard = <CupLabelCard status={cups} onChanged={() => setCupBump((n) => n + 1)} />;
 
   const [outlet, setOutletState] = useState<BarOutlet>(loadOutlet);
   const [stationPref, setStationPref] = useState<StationPref>(loadStations);
@@ -1205,6 +1207,8 @@ function BarDesk() {
         </section>
         <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(240px,29cqw,360px)] lg:shrink-0 lg:overflow-y-auto" data-testid="bar-side">
           <RecentCard recent={recent} testId="bar-recent" empty="还没有操作；空格推进一单、Del 撤单、下单以后，这里写清做了什么。" />
+          {/* 有没打出来的杯贴：提到「刚刚」下面（水吧、果吧都显示），不压在叫号屏预览底下 */}
+          {missedCups && cupCard}
           {mode === 'idle' &&
             sel &&
             !sheet &&
@@ -1215,7 +1219,7 @@ function BarDesk() {
             ))}
           {mode === 'order' && ord.target && <GuestDrinks who={whoOf(ord.target)} list={guestList} labelOf={labelOf} />}
           {outlet === 'water' && <PickupPreview board={pickups ?? undefined} />}
-          {(outlet === 'water' || !!cups?.tickets.length) && <CupLabelCard status={cups} onChanged={() => setCupBump((n) => n + 1)} />}
+          {outlet === 'water' && !missedCups && cupCard}
           {outlet === 'fruit' && <SideNote>果吧不发取餐号、不打杯贴、不送首杯（柚子只给水吧）；做好了送到客人那里，送到了按空格记已取</SideNote>}
           {busy && <SideNote>正在提交…</SideNote>}
         </aside>

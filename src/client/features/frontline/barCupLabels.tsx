@@ -134,7 +134,7 @@ export function CupLabelCard({ status, onChanged }: { status: CupLabelStatus | n
               </p>
               <p className="text-[12px] text-clay" data-testid="bar-cup-ticket-state">
                 {t.detail}
-                {t.prints > 1 && ` · 已打过 ${t.prints} 次`}
+                {t.prints > 1 && ` · 试过 ${t.prints} 次`}
               </p>
               <div className="mt-1.5 flex gap-2">
                 <Button
