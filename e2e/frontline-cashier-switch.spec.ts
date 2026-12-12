@@ -83,8 +83,8 @@ test('收银台：在同组里换手牌，左栏不闪成在店手牌、勾选�
     if (step === '点左栏') await page.getByTestId(`team-tag-${other}`).click();
     else await page.keyboard.press('Tab');
     await expect(page.locator('[data-testid^="team-tag-"][aria-pressed="true"]')).not.toHaveAttribute('data-testid', `team-tag-${before}`);
-    // 新焦点那张取回来以后再看一会儿（原来勾选是取回来那一下跳的）
-    await page.waitForTimeout(600);
+    // 等新焦点那张的完整详情取回来再看（原来勾选是取回来那一下跳的）：先顶上的那份不带操作记录，页签上不写条数，取回来才写
+    await expect(page.getByTestId('mid-tab-trail').locator('.num')).toBeVisible();
     const seen = await frames(page);
     expect(
       seen.filter((f) => f.head !== '本次结账' || f.queue > 0),
