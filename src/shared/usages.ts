@@ -124,7 +124,7 @@ export interface UsageDetail {
   fee: { amount: number; chargedMinutes: number; openFee: number } | null;
   /** 页面估算用的计费（此刻的价目；没设计费或项目停用了为空） */
   pricing?: { itemName: string; hourPrice: number; minMinutes: number; stepMinutes: number; openFee: number; extraPrice?: number | null } | null;
-  /** 价目表「轰趴房」写了这间的房号（店主 2026-12-11）：结束时按这几档算房费，在 pricing 之前（docs/CRM_ROOM_FLOW.md 第 43 节） */
+  /** 价目表「轰趴房」写了这间的房号（店主 2026-12-11）：结束时按这几档算房费，在 pricing 之前（docs/CRM_ROOM_FLOW.md 第 44 节） */
   catalog?: PartyRoomPriceView | null;
 }
 
