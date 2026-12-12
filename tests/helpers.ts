@@ -667,6 +667,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '984_price_replace_rooms.sql',
   '985_room_desk_1211.sql',
   '986_room_desk_1211_validate.sql',
+  '987_space_delete.sql',
+  '988_space_delete_validate.sql',
   '990_room_terminal.sql',
   '991_room_terminal_validate.sql',
 ];

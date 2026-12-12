@@ -116,7 +116,7 @@ export async function spaceLedger(db: Db): Promise<SpaceLedger> {
            s.verify_status, s.verified_at, vb.display_name AS verified_by_name, s.verify_note, s.source_label, s.note, s.active, s.import_id,
            s.version, s.created_at, s.updated_at
     FROM spaces s JOIN floors f ON f.id = s.floor_id LEFT JOIN staff vb ON vb.id = s.verified_by
-    WHERE s.store_id = ${currentStoreId()}
+    WHERE s.store_id = ${currentStoreId()} AND s.deleted_at IS NULL
     ORDER BY f.sort_order, s.code`;
   const aliases = await db<(SpaceAlias & { spaceId: number })[]>`
     SELECT a.id, a.space_id, a.alias, a.kind, a.active, a.created_at, cb.display_name AS created_by_name, a.retired_at, rb.display_name AS retired_by_name
@@ -337,8 +337,12 @@ async function createSpace(deps: Deps, raw: unknown, ctx: OpContext) {
   await deps.sql.begin(async (tx) => {
     await lockLedger(tx);
     const floor = await checkPlace(tx, s.floorId, s.zoneId);
-    const [dup] = await tx<{ active: boolean }[]>`SELECT active FROM spaces WHERE code = ${s.code} AND store_id = ${currentStoreId()}`;
-    if (dup) throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 已在台账里${dup.active ? '' : '（已停用；编码不能重复使用，可以启用原来的）'}`);
+    const [dup] = await tx<{ active: boolean; deleted: boolean }[]>`SELECT active, deleted_at IS NOT NULL AS deleted FROM spaces WHERE code = ${s.code} AND store_id = ${currentStoreId()}`;
+    if (dup) {
+      // 删掉的空间（迁移 987）编码照旧占着：历史单据按它显示原房号；导入房型台账写到这个房号时按原来那间恢复
+      const why = dup.deleted ? '（是删掉的空间；编码不能重复使用，在「导入」里导入房型台账写到这个房号会恢复原来那间）' : dup.active ? '' : '（已停用；编码不能重复使用，可以启用原来的）';
+      throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 已在台账里${why}`);
+    }
     // 8.2.37：休息大厅的床位号全店唯一，新建空间的编码也不能撞上已有的床位号
     const [bed] = await tx<{ code: string }[]>`SELECT code FROM spaces WHERE bed_no = ${s.code} AND store_id = ${currentStoreId()}`;
     if (bed) throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 已是床位 ${bed.code} 的床位号，请换一个`);

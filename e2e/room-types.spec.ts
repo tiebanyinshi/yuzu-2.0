@@ -58,10 +58,11 @@ test.describe('空间台账：房型台账写入', () => {
     // 没确认新房型不能写
     await expect(page.getByTestId('room-type-apply')).toBeDisabled();
 
-    // 只用导入的房型（清空原有，原名「更替所有房型」）：二次确认的文字，勾选才能确认；取消
+    // 以新表为准（表里没有的删掉；原名「只用导入的房型」「更替所有房型」，店主 2026-12-12 改成直接删）：二次确认的文字、会删几个，勾选才能确认；取消
     await page.getByTestId(`room-type-confirm-${name}`).getByText('该房型系统中不存在，是否确定创建？').click();
-    await page.getByRole('radio', { name: '只用导入的房型（清空原有）' }).click();
-    await expect(page.getByTestId('room-type-replace-summary')).toContainText('将删除（停用）现有全部');
+    await page.getByRole('radio', { name: '以新表为准（表里没有的删掉）' }).click();
+    await expect(page.getByTestId('room-type-replace-summary')).toContainText('将删除现有全部');
+    await expect(page.getByTestId('room-type-replace-removes')).toContainText(/表里没有、会删掉的：\d+ 个房型、\d+ 间/);
     await page.getByTestId('room-type-apply').click();
     const dialog = page.getByTestId('room-type-replace-dialog');
     await expect(dialog).toContainText(/将删除现有全部 \d+ 个房型 \/ \d+ 个房间，替换为导入的 1 个房型/);
@@ -69,7 +70,7 @@ test.describe('空间台账：房型台账写入', () => {
     await page.getByRole('button', { name: '取消' }).click();
 
     // 覆盖：写入
-    await page.getByRole('radio', { name: '覆盖房型' }).click();
+    await page.getByRole('radio', { name: '覆盖房型（表里没有的不动）' }).click();
     await expect(page.getByTestId('room-type-overlay-summary')).toContainText('更新 0 / 新建 1 / 未变 0');
     await page.getByTestId('room-type-apply').click();
     await expect(page.getByText('更新 0 / 新建 1 / 未变 0').first()).toBeVisible();
