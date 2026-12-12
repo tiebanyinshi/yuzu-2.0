@@ -22,6 +22,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { activePriceCatalog, floorHintsOf, roomLabelsOf } from './price-catalog/index';
 import { isLobbyBusinessType } from '@shared/room-center';
 import { busyRooms, floorByDigit, loadState, planRows, writeRoomTypeRows, type Plan, type PlanOpts, type State } from './room-types';
+import { isDiningRoomEntry } from './dining-catalog-sync';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
 
@@ -61,7 +62,8 @@ interface Target {
 /** 生效中的价目表「房间价格」→ 要写的房型（每个房型一行，几人间相同的房间一组）与要停用的房间 */
 async function catalogRows(db: Db) {
   const { set, entries } = await activePriceCatalog(db);
-  const list = entries.filter((e) => e.sheet === 'room');
+  // 餐饮包房建在餐饮的桌台上（dining-catalog-sync.ts，店主 2026-12-12），不建房态页的房间
+  const list = entries.filter((e) => e.sheet === 'room' && !isDiningRoomEntry(e));
   const withRooms = list.filter((e) => e.roomNumbers.length > 0);
   const [flags] = set ? await db<{ replaceRooms: boolean }[]>`SELECT replace_rooms FROM price_catalog_sets WHERE id = ${set.id}` : [];
   const state = await loadState(db);

@@ -76,6 +76,9 @@ import {
   askTag,
   awaitingOf,
   canHost,
+  HOTEL_KEYS_HINT,
+  HOTEL_NO_ITEMS,
+  hotelBlocks,
   createDigitHold,
   isServiceRoom,
   openSessionsOf,
@@ -724,13 +727,17 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
 
   /** 这间房的状态用不上这个键时，说一句能用哪几个 */
   const stateHint = (r: Room) =>
-    r.status === 'free' || r.status === 'booked'
-      ? `刷手牌安排项目，F8 ${r.kind === 'hall' ? '安排休息' : '指定这间'}，F10 标待清，F11 维修`
-      : r.status === 'dirty'
-        ? '回车清洁完成，F11 报修'
-        : r.status === 'maintenance'
-          ? '回车恢复使用，F11 改维修信息'
-          : '回车打开客人的操作；钟都做完了按 F10 马上转待清';
+    r.kind === 'hotel'
+      ? r.status === 'in_use'
+        ? '退房按 F6，点单输 dd'
+        : HOTEL_KEYS_HINT
+      : r.status === 'free' || r.status === 'booked'
+        ? `刷手牌安排项目，F8 ${r.kind === 'hall' ? '安排休息' : '指定这间'}，F10 标待清，F11 维修`
+        : r.status === 'dirty'
+          ? '回车清洁完成，F11 报修'
+          : r.status === 'maintenance'
+            ? '回车恢复使用，F11 改维修信息'
+            : '回车打开客人的操作；钟都做完了按 F10 马上转待清';
   /** 点单的餐饮：带着手牌、房号去新版点单页（几位客人先问挂到谁） */
   const goDining = async (r: Room) => {
     const picked =
@@ -761,6 +768,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     }
     if (cmd === 'wf') return dispatcher && session.technicians ? loose.command() : no('没有房间的钟要「钟房派钟」权限');
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
+    if (hotelBlocks(sel, cmd)) return no(HOTEL_NO_ITEMS, stateHint(sel));
     if (cmd === 'dd') return extras.roomOrder(sel);
     if (cmd === 'zx') return extras.goods(sel);
     if (cmd === 'bd') return extras.backfill(sel);
@@ -931,6 +939,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         if (order) return arrange.fkey(e.key);
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
         if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
+        if (hotelBlocks(sel, e.key)) return no(HOTEL_NO_ITEMS, stateHint(sel));
         if (sel.status !== 'in_use' && ['F2', 'F3', 'F4', 'F6', 'F7'].includes(e.key)) return no(`${roomName(sel)}现在${ROOM_STATUS_LABELS[sel.status]}`, stateHint(sel));
         if (e.key === 'F2') return void ops.extend(sel);
         if (e.key === 'F3') return void ops.addItem(sel);
@@ -1106,7 +1115,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         ...(sel.kind === 'hall' && isServiceRoom(sel)
           ? [{ key: 'dt', name: '大厅开单', on: canHost(sel) && dispatcher && can('frontdesk.operate'), why: '空着的大厅床位才能开单', run: () => void runCommand('dt') }]
           : []),
-      ]
+      ].filter((a) => !hotelBlocks(sel, a.key))
     : [];
 
   return (

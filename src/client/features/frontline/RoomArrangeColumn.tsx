@@ -21,7 +21,7 @@ import { NightSlipDraft } from './NightSlip';
 import { techByText, techHits, type ArrangeRow } from './roomArrangeModel';
 import { pickedText } from './roomArrangePickers';
 import { canDo, isDual, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
-import { notIdleText } from './roomDeskCrm';
+import { capacityText, notIdleText } from './roomDeskCrm';
 
 export interface ArrangeColumnProps {
   n: number;
@@ -144,7 +144,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                 <span className="num block truncate font-semibold">{roomName(room)}</span>
                 <span className="block truncate text-[12px] text-ink-3">
                   {room.businessType}
-                  {room.capacity ? ` · ${room.capacity} 人间` : ''}
+                  {capacityText(room) ? ` · ${capacityText(room)}` : ''}
                 </span>
               </span>
             ) : (

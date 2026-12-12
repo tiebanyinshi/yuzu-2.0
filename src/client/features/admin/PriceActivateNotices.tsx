@@ -66,12 +66,15 @@ export function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClos
   );
 }
 
-/** 房型与房间、休息大厅分区、客房有没有变（变了的话房态、空间台账跟着刷新） */
+/** 餐饮包房建成桌台的那一步有没有写东西（已有不改的不算） */
+const diningChanged = (d: RoomTypeSyncResult['dining']) => !!d && d.zones.length + d.types.length + d.created.length + d.removed.length > 0;
+
+/** 房型与房间、休息大厅分区、客房、餐饮包房有没有变（变了的话房态、空间台账跟着刷新） */
 export function roomSyncChanged(r: RoomTypeSyncResult): boolean {
   const base = r.createdTypes.length + r.reactivatedTypes.length + r.groupedTypes.length + r.createdRooms.length + r.movedRooms.length + r.removedRooms.length;
   const hall = r.hallZones ? r.hallZones.created.length + r.hallZones.beds : 0;
   const hotel = r.hotel ? r.hotel.created.length + r.hotel.updated.length + r.hotel.removed.length + r.hotel.types.length : 0;
-  return base + hall + hotel > 0;
+  return base + hall + hotel > 0 || diningChanged(r.dining);
 }
 
 /** 「房间价格」的房号写房型与房间：新建了哪些房型、房间，改归了哪些，哪些房型没写成与原因；休息大厅按排分区、客房按表建（店主 2026-12-12） */
@@ -80,8 +83,9 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
   const hotel = r.hotel;
   const hotelChanged = !!hotel && hotel.created.length + hotel.updated.length + hotel.removed.length + hotel.types.length > 0;
   const hallChanged = !!hall && hall.created.length + hall.beds > 0;
+  const dining = r.dining;
   const changed = roomSyncChanged(r);
-  if (!changed && !r.blocked.length) return null;
+  if (!changed && !r.blocked.length && !dining) return null;
   const parts = [
     r.createdTypes.length ? `新建 ${r.createdTypes.length} 个房型` : '',
     r.reactivatedTypes.length ? `重新启用 ${r.reactivatedTypes.length} 个房型` : '',
@@ -90,12 +94,13 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
     r.removedRooms.length ? `停用 ${r.removedRooms.length} 间` : '',
     hallChanged ? `休息大厅 ${hall.beds} 张床位按排分区` : '',
     hotelChanged ? `客房 ${hotel.created.length + hotel.updated.length} 间按表建好${hotel.removed.length ? `、停用 ${hotel.removed.length} 间` : ''}` : '',
+    dining?.created.length ? `餐饮包房 ${dining.created.length} 间建成桌台` : '',
   ].filter(Boolean);
   return (
     <SyncNotice
       testId="price-catalog-rooms"
       warn={r.blocked.length > 0}
-      title={changed ? `房型与房间跟着「房间价格」的房号建好了：${parts.join('、')}` : '「房间价格」里有几个房型没按房号建'}
+      title={changed ? `房型与房间跟着「房间价格」的房号建好了：${parts.join('、')}` : r.blocked.length ? '「房间价格」里有几个房型没按房号建' : '「房间价格」的餐饮包房都已经在餐饮的桌台上'}
       onClose={onClose}
       blocked={r.blocked}
     >
@@ -121,6 +126,17 @@ export function RoomSyncNotice({ r, onClose }: { r: RoomTypeSyncResult; onClose:
           {hotel.removed.length > 0 && <p className="num">表里没有、已停用的客房（以新表为准）：{compressRooms(hotel.removed)}</p>}
           <p>房态「客房」页签与后台「客房 → 房间」跟着表走；钟点房价在「客房 → 房型」里另设。</p>
         </>
+      )}
+      {dining && (
+        <div data-testid="price-catalog-dining">
+          <p>餐饮包房放在餐饮的「桌台」页（店主 2026-12-12），不在房态页：</p>
+          {dining.zones.length > 0 && <p>新加的分区：{dining.zones.join('、')}</p>}
+          {dining.types.length > 0 && <p>新建的包房房型：{dining.types.join('、')}</p>}
+          {dining.created.length > 0 && <p className="num">新建的包房桌台：{compressRooms(dining.created)}</p>}
+          {dining.kept.length > 0 && <p className="num">已有、没改的桌台：{compressRooms(dining.kept)}</p>}
+          {dining.removed.length > 0 && <p className="num">房态页上停用的同号房间（以新表为准）：{compressRooms(dining.removed)}</p>}
+          <p>位价（几元一位）是包房的套餐，在菜单里建；低消、中消在「餐饮设置 → 包房房型」里改，座位、分区在「餐饮设置 → 桌台」里改；超时费、次日退房桌台上不记。</p>
+        </div>
       )}
     </SyncNotice>
   );

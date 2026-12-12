@@ -24,6 +24,7 @@ import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
 import { bookingFits, type ResumeAt } from './roomDeskMerge';
+import { capacityText } from './roomDeskCrm';
 import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -220,7 +221,7 @@ export function RoomDetailBox({
           {overdue ? '下钟超时' : mOver ? '维修超时' : ROOM_STATUS_LABELS[room.status]}
         </span>
       </div>
-      <p className="text-[12px] text-ink-3">{[room.businessType, room.floor ? `${room.floor} 楼` : '', room.capacity ? `${room.capacity} 人间` : ''].filter(Boolean).join(' · ')}</p>
+      <p className="text-[12px] text-ink-3">{[room.businessType, room.floor ? `${room.floor} 楼` : '', capacityText(room) ?? ''].filter(Boolean).join(' · ')}</p>
       <ul className="mt-1.5 grid gap-1 text-[12.5px] text-ink-2">
         {room.status === 'dirty' && (
           <li className={cn(dirtyMin >= DIRTY_LATE_MINUTES && 'font-semibold text-clay')}>

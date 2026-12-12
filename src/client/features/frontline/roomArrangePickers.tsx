@@ -17,6 +17,7 @@ import { Button, Input } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 import { filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, roomByText, roomFacets, type RoomFilter, type RoomPick } from './roomArrangeModel';
+import { capacityText } from './roomDeskCrm';
 import { isDual, roomName, tierAsked, tierLabel } from './roomDeskModel';
 
 const chip = (on: boolean) => cn('tap relative h-8 shrink-0 rounded-full px-3 text-[13px] font-semibold transition-colors', on ? 'bg-pine text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3');
@@ -123,7 +124,7 @@ export function RoomPickerDialog({
                   <span className={cn('num text-[15px] font-semibold', p.ok ? 'text-ink' : 'text-ink-3')}>{roomName(p.room)}</span>
                   <span className="text-[12px] text-ink-3">
                     {p.room.businessType}
-                    {p.room.capacity ? ` · ${p.room.capacity} 人间` : ''}
+                    {capacityText(p.room) ? ` · ${capacityText(p.room)}` : ''}
                     {p.mates > 0 ? ` · 这一批已排 ${p.mates} 位` : ''}
                   </span>
                   {p.why && (

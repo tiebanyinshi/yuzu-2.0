@@ -53,6 +53,7 @@ import { parse } from '../../lib/validate';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
 import { syncLeisureTables } from '../leisure';
 import { syncRoomTypesFromCatalog } from '../room-types-price';
+import { syncDiningRoomsFromCatalog } from '../dining-catalog-sync';
 import { syncHallZonesFromCatalog, syncHotelRoomsFromCatalog } from '../room-catalog-sync';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
 import { ENTRY_COLUMNS, entriesOf, entryOf, priceCatalogOverview, rowOf } from './read';
@@ -545,6 +546,13 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
     } catch (e) {
       req.log.error({ err: e }, 'price catalog activate: hotel rooms sync failed');
       rooms.blocked.push({ name: '客房', reason: `客房房间没按表建（${why(e)}）：请到「客房 → 房间」里加` });
+    }
+    // 店主 2026-12-12：餐饮包房建在餐饮的桌台上（不再建成房态页的房间）
+    try {
+      await syncDiningRoomsFromCatalog(deps, ctx, rooms);
+    } catch (e) {
+      req.log.error({ err: e }, 'price catalog activate: dining rooms sync failed');
+      rooms.blocked.push({ name: '餐饮包房', reason: `包房没按表建成桌台（${why(e)}）：请到「餐饮设置 → 桌台」里加` });
     }
     return { ...overview, leisure, rooms };
   });

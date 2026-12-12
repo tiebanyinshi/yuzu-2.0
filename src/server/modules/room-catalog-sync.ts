@@ -170,7 +170,7 @@ export function hotelPlanOf(e: Pick<PriceCatalogEntry, 'name' | 'roomNumbers' | 
 }
 
 /** 这些空间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟；与房型台账「以新表为准」停用前的核对同一套） */
-async function busySpaceIds(db: Db, deps: Deps, ids: number[]): Promise<Set<number>> {
+export async function busySpaceIds(db: Db, deps: Deps, ids: number[]): Promise<Set<number>> {
   if (!ids.length) return new Set();
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
   const facts = await loadRoomFacts(db, await businessDate(db, deps, new Date(now!.now)), ids);

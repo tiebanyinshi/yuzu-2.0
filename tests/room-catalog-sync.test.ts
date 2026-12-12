@@ -9,6 +9,7 @@ import type { RoomTypeSyncResult } from '../src/shared/room-types';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { roomCodesNoFour } from '../src/server/modules/price-catalog/parse';
 import { cnNumber, hallRowsOf, hotelPlanOf, syncHallZonesFromCatalog, syncHotelRoomsFromCatalog } from '../src/server/modules/room-catalog-sync';
+import { seatsOfNote, syncDiningRoomsFromCatalog } from '../src/server/modules/dining-catalog-sync';
 import { api, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
 
@@ -192,5 +193,78 @@ describe('切换生效：休息大厅按排分区、客房按表建（以新表�
     await syncHallZonesFromCatalog(deps(), actor, append);
     expect(append.hallZones).toEqual({ created: [], beds: 1 });
     expect(await zoneOf()).toMatchObject({ Y201: '旧分区', Y202: '第二排' });
+  });
+});
+
+// 店主 2026-12-12「为什么表格里的餐包没有给创建导入的时候……或者餐包的信息可以加在餐饮这个区域」（docs/CRM_ROOM_FLOW.md 第 40 节，RF49）：
+// 原来按房态页的房间建，备注写在 4 楼、系统里没有 4 楼时整行不建；现在建在餐饮的桌台上。用店主表里餐饮包房那一行的原文（测试库只有 1–3 楼）。
+describe('切换生效：餐饮包房建成餐饮的桌台', () => {
+  const actor = { actor: { id: 0, username: 'owner', displayName: '测试店主', role: 'owner' as const, duties: [], mustChangePassword: false } };
+  const blank = (): RoomTypeSyncResult => ({ types: [], createdTypes: [], reactivatedTypes: [], groupedTypes: [], createdRooms: [], movedRooms: [], removedRooms: [], blocked: [], noRooms: [] });
+
+  it('座位数取备注里的「均12位」', () => {
+    expect(seatsOfNote('2楼：V999、V888 4楼：V777、V666、V555（均12位）')).toBe(12);
+    expect(seatsOfNote('均 8 人')).toBe(8);
+    expect(seatsOfNote('V999、V888')).toBeNull();
+  });
+
+  it('五间建成「餐饮包房」分区的桌台（12 座、挂包房房型、低消 6888），已有的 V555 不改；房态页上原来建的 V999 停用（以新表为准），不再建房态页的房间；再做一遍不写', async () => {
+    actor.actor.id = ctx.ownerId;
+    const [l2] = await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE code = 'L2'`;
+    // 原来按房态页建过的 V999（业态「餐饮包房」）、餐饮里已有的桌台 V555
+    await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, created_by) VALUES ('V999', ${l2!.id}, '餐饮包房', 'V999', ${ctx.ownerId})`;
+    await ctx.sql`INSERT INTO dining_tables (name, area, seats, created_by) VALUES ('V555', '旧区', 6, ${ctx.ownerId})`;
+
+    const sheet = priceSheet('房间价格', [
+      ['房型', '总数', '收费参考', '费用备注', '区域', 'CRM模块', '房间备注', '其他备注'],
+      [
+        '餐饮包房',
+        '5间',
+        '688元/位（只限餐饮）\n988元/位（只限餐饮）\n1288元/位（只限餐饮）\n低销：6888元起（含餐饮、酒水、棋牌、茶艺、KTV)，\n次日11：00退房，超出按照588元/小时收费。',
+        '或者套餐低消',
+        '餐饮包房',
+        '房态中心',
+        '2楼：V999、V888 4楼：V777、V666、V555（均12位）',
+        '开瓶费另收',
+      ],
+    ]);
+    const body = { fileName: 'rooms.xlsx', xlsxBase64: buildWorkbook([sheet]).toString('base64'), sheet: 'room' };
+    const p = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', body)).body;
+    expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
+    const imp = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, previewDigest: p.digest, opKey: randomUUID() });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+    expect(imp.body.replaceRooms).toBe(true);
+    const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：餐饮包房' });
+    expect(act.status, JSON.stringify(act.body)).toBe(200);
+    const r = act.body.rooms!;
+
+    expect(r.dining).toEqual({ zones: ['餐饮包房'], types: [expect.stringContaining('餐饮包房（低消')], created: ['V999', 'V888', 'V777', 'V666'], kept: ['V555'], removed: ['V999'] });
+    // 没有 4 楼也不再拦（原来整行不建）；房态页不建房间
+    expect(r.blocked.filter((b) => /餐饮包房/.test(b.name))).toEqual([]);
+    expect(r.createdRooms).toEqual([]);
+    const tables = await ctx.sql<{ name: string; area: string; seats: number; type: string | null; minSpend: number | null; active: boolean }[]>`
+      SELECT t.name, t.area, t.seats, rt.name AS type, rt.min_spend, t.active FROM dining_tables t LEFT JOIN dining_room_types rt ON rt.id = t.room_type_id
+      WHERE t.name LIKE 'V%' ORDER BY t.sort_order, t.id`;
+    expect(tables.map((t) => [t.name, t.area, t.seats, t.type, t.minSpend === null ? null : Number(t.minSpend), t.active])).toEqual([
+      ['V555', '旧区', 6, null, null, true],
+      ['V999', '餐饮包房', 12, '餐饮包房', 688800, true],
+      ['V888', '餐饮包房', 12, '餐饮包房', 688800, true],
+      ['V777', '餐饮包房', 12, '餐饮包房', 688800, true],
+      ['V666', '餐饮包房', 12, '餐饮包房', 688800, true],
+    ]);
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM dining_zones WHERE name = '餐饮包房'`)[0]!.n).toBe(1);
+    expect(await ctx.sql`SELECT code, active FROM spaces WHERE code LIKE 'V%' ORDER BY code`).toEqual([{ code: 'V999', active: false }]);
+    // 桌台页看得到
+    const board = await api<{ tables: { name: string }[] }>(ctx.app, ctx.owner, 'GET', '/api/dining/tables');
+    expect(board.status, JSON.stringify(board.body)).toBe(200);
+    expect(board.body.tables.map((t) => t.name)).toEqual(expect.arrayContaining(['V999', 'V888', 'V777', 'V666', 'V555']));
+
+    // 再做一遍：都已经在了，什么都不写
+    const audits = (await ctx.sql`SELECT count(*)::int AS n FROM audit_logs WHERE target_id = 'catalog'`)[0]!.n;
+    const again = blank();
+    await syncDiningRoomsFromCatalog({ sql: ctx.sql, config: ctx.config }, actor, again);
+    expect(again.dining).toEqual({ zones: [], types: [], created: [], kept: ['V999', 'V888', 'V777', 'V666', 'V555'], removed: [] });
+    expect(again.blocked).toEqual([]);
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM audit_logs WHERE target_id = 'catalog'`)[0]!.n).toBe(audits);
   });
 });

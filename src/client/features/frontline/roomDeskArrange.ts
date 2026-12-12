@@ -35,13 +35,14 @@ import { foundPosted, roomUrl } from './roomQueries';
 import { bindNightSlips } from './NightSlip';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
-import { bookingClash, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, seatsLeft, stepNow, type OrderStep } from './roomDeskCrm';
+import { bookingClash, capacityText, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, seatsLeft, stepNow, type OrderStep } from './roomDeskCrm';
 import {
   askNote,
   askTier,
   byTechNo,
   canDo,
   canHost,
+  HOTEL_NO_ITEMS,
   cantServe,
   dispatchable,
   dualTierOf,
@@ -257,7 +258,7 @@ export function useArrange(c: ArrangeCtx) {
       initial: best.code,
       options: list.slice(0, 9).map((r, i) => ({
         label: roomName(r),
-        sub: [i === 0 ? `推荐：${rankReason(r, party, how)}` : '', r.businessType, r.capacity ? `${r.capacity} 人间` : '', ROOM_STATUS_LABELS[r.status]].filter(Boolean).join(' · '),
+        sub: [i === 0 ? `推荐：${rankReason(r, party, how)}` : '', r.businessType, capacityText(r) ?? '', ROOM_STATUS_LABELS[r.status]].filter(Boolean).join(' · '),
         value: r.key,
       })),
       placeholder: '房号',
@@ -265,6 +266,7 @@ export function useArrange(c: ArrangeCtx) {
     if (!v) return;
     const typed = rooms.find((r) => r.key === v) ?? rooms.find((r) => r.code.toUpperCase() === v.trim().toUpperCase());
     if (!typed) return no(`没有房间「${v}」`);
+    if (typed.kind === 'hotel') return no(`${roomName(typed)}是客房，${HOTEL_NO_ITEMS}`, '换一间空着的技师房或床位');
     if (!canHost(typed)) return no(`${roomName(typed)}现在是「${ROOM_STATUS_LABELS[typed.status]}」，不能安排`, typed.status === 'dirty' ? '先清洁完成再用' : '换一间空着的技师房或床位');
     if (typed.booking && bookingClash(typed, nowMs, minutes)) {
       return no(
