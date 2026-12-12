@@ -205,4 +205,16 @@ node dist/server/cli.js import-devices --quote                # 预览按采购�
 - **后台型号预设**：后台「设备」新登记时「按型号填」可选爱普生 TM-T83III、得力 GE231、芯烨 XP-C260M / XP-246B、爱普生 TM-L100，自动填种类、接法、纸宽、标签语言与尺寸（`DEVICE_MODEL_PRESETS`，`src/shared/devices.ts`），IP 与端口照填。
 - **测试**：`tests/usb-relay.test.ts`（真的起中继，用服务端的打印与心跳代码连过去：打印内容逐字节一致、心跳不打印、交队列失败记中断、中途断开与超时不打印、一次一个、白名单外不打印）；`e2e/local-print.spec.ts`（标签纸设置与一张一页）。
 
+### 11.3 服务器直连：杯贴打到标签机（店主 2026-12-12）
+
+门店 Mac mini 上接的 GE231 没有 Mac 驱动，浏览器打不出杯贴（macOS 自带的驱动只有 DYMO、斑马等，不认 ESC/POS）。打印方式是「服务器直连」时，杯贴也走服务器：
+
+- **入口**：杯贴打印页（`/print/cup-labels/<单号>`，水吧 F7、厨房屏「杯贴」）在「打印」旁边多一个「打到标签机」，列出后台登记的、配好 IP 与端口的**标签打印机**（`GET /api/print/printers?kind=label_printer`，带标签宽高与指令）；这台电脑另记一台（`localStorage` 的 `yuzu.netprint.label`）。带 `?auto=1`（F7）时直接打到记过的那台（只有一台就是那台），打成了一秒后关窗口；上次没收到结果的先在对话框里查回或确认作废。打印方式是本机打印、没有「打印单据到小票机」权限或没登记标签机时，照旧浏览器打印。
+- **服务端**：`POST /api/print/jobs` 的单据多一种 `{ type: 'cup_labels', orderNo }`，权限同浏览器的杯贴页（厨房屏或点单）再加「打印单据到小票机」；打印任务种类 `cup_label`（迁移 `674`、`675`），只能打到标签打印机，别的单据只能打到小票打印机。版式在 `src/server/devices/cup-labels.ts`：一杯一张，取餐号（没有写手牌、桌号）与第几杯、品名、做法与备注、时刻与单号，按登记的标签宽高取舍（203 dpi、一行 30 点）。
+  - **ESC/POS**（GE231）：每张 `ESC @`、`FS &`、行距 30 点，打完发 `GS FF` 走到下一张标签开头；**打印机要设成间隙纸并学过纸**，不然 `GS FF` 不起作用、几张连着打（GE231 自检页 `MEDIA TYPE: CONTINUITY` 是连续纸，**待真机确认**怎么改）。
+  - **TSPL**（芯烨 XP-246B 等）：每张 `SIZE` / `GAP 2 mm` / `CLS` / `TEXT "TSS24.BF2"` / `PRINT 1,1`。
+  - 两种都不切纸、不补走纸（`finishSlip` 不给杯贴补）；离线、缺纸时与别的单据一样排队、恢复后补打（最多等「小票机断网时最多等几分钟」）。
+- **Mac mini 上怎么接**：`lpadmin` 建一个 CUPS 队列（macOS 不能建 raw 队列，随便挂一个自带驱动占位，例如 `-m drv:///sample.drv/zebraep2.ppd`，发的时候 `-o raw` 原样交给打印机），开中继（11.2 的 `device-usb-relay`，或 Node 22.18 以上直接跑 `src/server/devices/usb-relay.ts` 的 `startUsbRelay` + `cupsSink`），后台登记种类「标签打印机」、标签语言 ESC/POS、尺寸填标签纸的，IP 填 `host.docker.internal`（应用跑在同一台的 Docker 里）或这台的局域网 IP。
+- **测试**：`tests/cup-labels.test.ts`（版面：一杯一张、`GS FF`、不切纸、TSPL 的 SIZE 与坐标、长品名截断、矮标签不倍高）；`tests/cup-labels-print.test.ts`（模拟标签机：打出、重提不重打、打错种类拒绝、权限、离线排队补打、本机打印拒绝）。
+
 **还没在真机上做过的**（开发环境没有 Windows 与这两台打印机）：Windows 中继脚本没在真的 PowerShell 上跑过；GE231 在服务器直连（ESC/POS 文本）时测试标签会不会跨两张标签；TM-T83III 的厂家驱动是否原样放行 RAW 数据（不出纸时把这台打印机的驱动换成「Generic / Text Only」再试）。到店第一次配置时按上面逐项试，结果记进 `PENDING_DECISIONS.md`「硬件连接」。

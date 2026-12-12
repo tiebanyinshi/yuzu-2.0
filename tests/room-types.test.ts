@@ -317,12 +317,14 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     const act = await api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: imp.body.id, opKey: randomUUID(), countReason: '用例：只有房间价格' });
     expect(act.status, JSON.stringify(act.body)).toBe(200);
     const r = act.body.rooms!;
-    expect(r.createdTypes.sort()).toEqual(['合成spa房', '餐饮包房'].sort());
+    // 餐饮包房建在餐饮的桌台上（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 40 节），不建房态页的房型与房间
+    expect(r.createdTypes).toEqual(['合成spa房']);
+    expect(r.dining?.created).toEqual(['W999', 'W888', 'W777']);
     // 上面「只用导入的房型」停用了默认的「SPA 房」：价目表写了它的房号，重新启用（不算新建）
     expect(r.reactivatedTypes).toEqual(['SPA 房']);
-    expect(r.createdRooms.sort()).toEqual(['K301', 'K302', 'K303', 'K305', 'K202', 'K310', 'W777', 'W888', 'W999'].sort());
+    expect(r.createdRooms.sort()).toEqual(['K301', 'K302', 'K303', 'K305', 'K202', 'K310'].sort());
     expect(r.movedRooms).toEqual(['K306']);
-    expect(r.types.sort()).toEqual(['合成spa房', '合成足疗房', '餐饮包房', 'SPA 房'].sort());
+    expect(r.types.sort()).toEqual(['合成spa房', '合成足疗房', 'SPA 房'].sort());
     expect(r.noRooms).toEqual(['合成茶室']);
     expect(r.blocked.map((b) => b.name).sort()).toEqual(['合成包间', '合成客房'].sort());
     const blockedOf = (name: string) => r.blocked.find((b) => b.name === name)!.reason;
@@ -340,15 +342,13 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
       ['K301', 'L3', 'SPA', '合成spa房', ''],
       ['K306', 'L3', 'SPA', '合成spa房', ''],
       ['K310', 'L3', 'SPA', 'SPA 房', ''],
-      ['W777', 'L1', '餐饮包房', '餐饮包房', ''],
-      ['W999', 'L2', '餐饮包房', '餐饮包房', ''],
     ]);
     const [foot] = await ctx.sql<{ feeRef: string }[]>`SELECT fee_ref FROM room_categories WHERE name = '合成足疗房'`;
     expect(foot!.feeRef).toBe('99/1H起开');
     expect(await roomsOf('合成spa房')).toEqual(['K301', 'K302', 'K303', 'K305', 'K306']);
     const [rec] = await ctx.sql<{ fileName: string; createdRooms: number; updatedRooms: number; skippedTypes: string[] }[]>`
       SELECT file_name, created_rooms, updated_rooms, skipped_types FROM room_type_imports ORDER BY id DESC LIMIT 1`;
-    expect(rec).toMatchObject({ createdRooms: 9, updatedRooms: 1, skippedTypes: ['合成客房', '合成包间'] });
+    expect(rec).toMatchObject({ createdRooms: 6, updatedRooms: 1, skippedTypes: ['合成客房', '合成包间'] });
     expect((await ctx.sql`SELECT count(*)::int AS n FROM room_categories WHERE lower(name) = 'spa房'`)[0]!.n).toBe(0);
     expect(rec!.fileName).toContain('切换生效');
 

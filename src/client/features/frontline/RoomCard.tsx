@@ -10,10 +10,10 @@
 // 技师写「S401 待上钟」→ 上钟后「S401 已上钟 N 分钟」；需求 8 在用的人数只写「N 位」。
 // 店主 2026-12-10（v8.4.63 试用截图：卡片上看不到房号）：房号放在「几人间」左边，加粗、字号大一点；房态标签挪到卡片右下角。
 // 店主 2026-12-11（v8.4.95 截图）：标题行以核定人数为准写「N 人间」，在用的也写；在用的右下角房态标签旁加人数小标识「1/2」；
-// 没填核定人数的写「未设人数」（休息大厅的床位不写）。docs/CRM_ROOM_FLOW.md 第 30 节。
+// 没填核定人数的写「未设人数」（休息大厅的床位、客房不写人数，第 40 节）。docs/CRM_ROOM_FLOW.md 第 30 节。
 
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
-import { elapsedText, isLobbyBusinessType, type RoomCard as Room } from '@shared/room-center';
+import { elapsedText, type RoomCard as Room } from '@shared/room-center';
 import type { StaySummary } from '@shared/rooms';
 import { partyRoomFee } from '@shared/party-room-price';
 import { usageEstimate } from '@shared/usages';
@@ -24,7 +24,7 @@ import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
 import { roomName } from './roomDeskModel';
-import { capacityText, doneTechNos, occupancyText, seatsLeft, techStatusOf } from './roomDeskCrm';
+import { capacityText, doneTechNos, occupancyText, seatsLeft, showsHeadcount, techStatusOf } from './roomDeskCrm';
 
 /** 到某个时刻还有几分钟（超了为负） */
 const minutesLeft = (plannedEnd: string, now: number) => Math.ceil((new Date(plannedEnd).getTime() - now) / 60_000);
@@ -304,13 +304,13 @@ export function RoomCard({
           <span className="num shrink-0 text-[16px] leading-6 font-bold text-ink" data-testid="rc-code">
             {room.code}
           </span>
-          {/* 店主 2026-12-11：以核定人数为准，在用的也写「N 人间」（来了几位在右下角）；没填的写「未设人数」，休息大厅的床位不写 */}
+          {/* 店主 2026-12-11：以核定人数为准，在用的也写「N 人间」（来了几位在右下角）；没填的写「未设人数」；休息大厅的床位、客房都不写（店主 2026-12-12） */}
           {capacityText(room) ? (
             <span className="num shrink-0 text-[13px] text-ink-2" data-testid="rc-capacity">
               {capacityText(room)}
             </span>
           ) : (
-            !isLobbyBusinessType(room.businessType) && (
+            showsHeadcount(room) && (
               <span className="shrink-0 text-[12px] text-ink-3" title="到后台「空间台账 → 房态房型」点这个房型的「房间名字与人数」填几人间" data-testid="rc-capacity" data-unset="true">
                 未设人数
               </span>

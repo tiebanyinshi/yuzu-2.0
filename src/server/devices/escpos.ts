@@ -89,6 +89,11 @@ export class EscPos {
     this.out.push(0x1b, 0x45, on ? 1 : 0);
     return this;
   }
+  /** 行距（ESC 3 n，单位点；杯贴按行数排版用） */
+  lineSpacing(dots: number) {
+    this.out.push(0x1b, 0x33, Math.min(255, Math.max(0, Math.round(dots))));
+    return this;
+  }
   text(s: string) {
     this.out.push(...encodeGb18030(s));
     return this;
@@ -255,7 +260,7 @@ export function parseTsplStatus(reply: Buffer): DeviceErrorCode | null {
 
 /**
  * 把收到的 ESC/POS（或 TSPL）字节还原成文字（模拟打印机、测试核对用）：去掉控制指令，按 GB18030 解码。
- * 认识的指令：ESC @、ESC a n、ESC E n、ESC d n、GS ! n、GS V m [n]、GS ( k（二维码，整段跳过；内容用 decodePrintedQrCodes 取）、FS &、FS ! n、DLE EOT n。
+ * 认识的指令：ESC @、ESC a n、ESC E n、ESC d n、ESC 3 n、GS ! n、GS V m [n]、GS ( k（二维码，整段跳过；内容用 decodePrintedQrCodes 取）、FS &、FS ! n、DLE EOT n。
  */
 export function decodePrintedText(buf: Buffer): string {
   const text: number[] = [];
@@ -264,7 +269,7 @@ export function decodePrintedText(buf: Buffer): string {
     if (b === 0x1b) {
       const c = buf[i + 1];
       if (c === 0x40) i += 1;
-      else if (c === 0x61 || c === 0x45 || c === 0x64 || c === 0x21) i += 2;
+      else if (c === 0x61 || c === 0x45 || c === 0x64 || c === 0x21 || c === 0x33) i += 2;
       else i += 1;
       continue;
     }

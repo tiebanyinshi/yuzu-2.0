@@ -113,6 +113,17 @@ export const isLobbyBed = (r: Pick<RoomCard, 'kind' | 'businessType'>) => r.kind
  * 只在选了一个房型页签（allTabs = 「全部」页签时没有）、里面有休息大厅床位时有；没有床位的页签不出分区那一行、不按分区筛
  */
 export const zoneBedsOf = <R extends Pick<RoomCard, 'kind' | 'businessType'>>(inTab: readonly R[], allTabs: boolean): R[] => (allTabs ? [] : inTab.filter(isLobbyBed));
+/**
+ * 客房暂时不安排项目（店主 2026-12-12「暂时我们客房是不允许安排项目的」，docs/CRM_ROOM_FLOW.md 第 40 节）：
+ * 选中客房时只列、只认这几个键——退房（F6）、标待清（F10）、维修（F11）、改 / 撤回房态、消费明细、打消费单、点单、点单记录、撤点单、零售杂项、客房详情、房态记录；
+ * 加钟、加项目、换技师、换项目、上下钟、换房、同房加人、候排、提成人、补单、撤房这些不列，按了也只说一句（服务端本来就不让往客房排项目）
+ */
+export const HOTEL_ACTION_KEYS: ReadonlySet<string> = new Set(['F6', 'F10', 'F11', 'ft', 'ch', 'xf', 'dy', 'dd', 'dj', 'cd', 'zx', 'ls', 'cx']);
+/** 这间是客房、这个键在客房上不用 */
+export const hotelBlocks = (r: Pick<RoomCard, 'kind'>, key: string) => r.kind === 'hotel' && !HOTEL_ACTION_KEYS.has(key);
+export const HOTEL_NO_ITEMS = '客房暂时不能安排项目';
+export const HOTEL_KEYS_HINT = '客房能办：回车入住，F6 退房，F10 标待清，F11 维修，dd 点单';
+
 /** 能安排项目、而且现在空着的（已预订的也能排，照柚子现在的规矩） */
 export const canHost = (r: RoomCard) => isServiceRoom(r) && (r.status === 'free' || r.status === 'booked');
 

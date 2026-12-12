@@ -4,6 +4,7 @@
 // v0.7.28 ⑥ 业务单据打到小票机（docs/SCHEDULE_FINISH.md 第 7 节，N7）：结账单、退款单、交班表、日结单（80mm 汇总）
 // 在只读快照里排好 ESC/POS 内容（不加业务锁），建成打印任务交给按台的队列；能不能打看「打印单据到小票机」与能不能看那张单据
 // （与浏览器打印同一套）。打印机离线、故障时进「等打印机恢复」，恢复后自动补打（devices.ts 的断网打印队列）。
+// 杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.3 节）同一条路打到标签打印机：一杯一张，按那台登记的标签宽高与指令排好。
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -11,15 +12,17 @@ import { businessDateOf, ISO_DATE } from '@shared/business-date';
 import { isDocJobKind, PRINT_PAYLOAD_MAX_BYTES, type DeviceJob, type DeviceJobKind } from '@shared/devices';
 import { INSTANCE_LABELS } from '@shared/instance';
 import { can } from '@shared/permissions';
-import type { CheckoutPrint, CheckoutPrintLine, PrintDoc, PrintPrinter } from '@shared/print';
+import { PRINT_PRINTER_KINDS, printerKindOf, type CheckoutPrint, type CheckoutPrintLine, type PrintDoc, type PrintPrinter, type PrintPrinterKind } from '@shared/print';
 import { invoiceQrUrl, type CheckoutInvoiceQr } from '@shared/sales-invoices';
 import { guard } from '../auth/guard';
 import { readSnapshot, type Db } from '../db';
+import { buildCupLabels } from '../devices/cup-labels';
 import { buildCheckoutSlip, buildRefundSlip, buildSettlementSlip, buildShiftSlip, type SlipMeta } from '../devices/slips';
 import { ctxOf, type Deps } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { cancelJob, createDocJob, getStoreJob, listJobs } from './devices';
+import { cupLabels } from './dining-v8230';
 import { getCheckout } from './frontdesk/checkout';
 import { loadFrontdeskRules } from './frontdesk';
 import { checkoutInvoiceable } from './sales-invoices';
@@ -105,16 +108,26 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
 
 // ───────────────────────── 业务单据打到小票机（v0.7.28） ─────────────────────────
 
-/** 「打到小票机」能选的打印机：启用的、配好了地址的小票打印机（按区域、编号），带这台排队、等恢复的张数 */
-export async function listPrinters(db: Db): Promise<PrintPrinter[]> {
-  const rows = await db<(Omit<PrintPrinter, 'paperWidth'> & { options: { paperWidth?: 58 | 80 } })[]>`
+/** 设备登记的打印设置（devices.options） */
+interface PrinterOptions {
+  paperWidth?: 58 | 80;
+  labelLanguage?: 'tspl' | 'escpos';
+  labelWidthMm?: number;
+  labelHeightMm?: number;
+}
+/** 标签打印机的标签：没填的按登记时的默认（TSPL、40 × 30 毫米，devices.ts） */
+const labelOf = (o: PrinterOptions) => ({ widthMm: o.labelWidthMm ?? 40, heightMm: o.labelHeightMm ?? 30, language: o.labelLanguage === 'escpos' ? ('escpos' as const) : ('tspl' as const) });
+
+/** 「打到小票机 / 标签机」能选的打印机：启用的、配好了地址的小票打印机或标签打印机（按区域、编号），带这台排队、等恢复的张数 */
+export async function listPrinters(db: Db, kind: PrintPrinterKind = 'printer'): Promise<PrintPrinter[]> {
+  const rows = await db<(Omit<PrintPrinter, 'paperWidth' | 'label'> & { options: PrinterOptions })[]>`
     SELECT d.id, d.code, d.name, d.area, d.status, d.status_code, d.options,
            (SELECT count(*)::int FROM device_jobs j WHERE j.device_id = d.id AND j.status IN ('queued', 'sending', 'waiting')) AS waiting
     FROM devices d
-    WHERE d.enabled AND d.kind = 'printer' AND d.connection IN ('network', 'print_server') AND d.host IS NOT NULL AND d.port IS NOT NULL
+    WHERE d.enabled AND d.kind = ${kind} AND d.connection IN ('network', 'print_server') AND d.host IS NOT NULL AND d.port IS NOT NULL
       AND d.store_id = ${currentStoreId()}
     ORDER BY d.area, d.code`;
-  return rows.map(({ options, ...r }) => ({ ...r, paperWidth: options.paperWidth === 58 ? 58 : 80 }));
+  return rows.map(({ options, ...r }) => ({ ...r, paperWidth: options.paperWidth === 58 ? 58 : 80, ...(kind === 'label_printer' ? { label: labelOf(options) } : {}) }));
 }
 
 const PrintDocInput = z.discriminatedUnion(
@@ -124,6 +137,7 @@ const PrintDocInput = z.discriminatedUnion(
     z.object({ type: z.literal('refund'), id: z.number().int().positive() }),
     z.object({ type: z.literal('shift'), id: z.number().int().positive() }),
     z.object({ type: z.literal('settlement'), date: z.string().regex(ISO_DATE, '营业日格式应为 YYYY-MM-DD') }),
+    z.object({ type: z.literal('cup_labels'), orderNo: z.string().trim().min(1, '缺少点单号').max(40, '点单号太长') }),
   ],
   '请选择要打的单据',
 );
@@ -133,13 +147,22 @@ const PrintJobInput = z.object({
   doc: PrintDocInput,
 });
 
-const KIND_OF: Record<PrintDoc['type'], DeviceJobKind> = { checkout: 'checkout_slip', refund: 'refund_slip', shift: 'shift_slip', settlement: 'settlement_slip' };
+const KIND_OF: Record<PrintDoc['type'], DeviceJobKind> = {
+  checkout: 'checkout_slip',
+  refund: 'refund_slip',
+  shift: 'shift_slip',
+  settlement: 'settlement_slip',
+  cup_labels: 'cup_label',
+};
+const PrintersQuery = z.object({ kind: z.enum(PRINT_PRINTER_KINDS, '打印机种类不对').default('printer') });
 
 /**
  * 核对能看这张单据（与浏览器打印同一套权限），在只读快照里排好内容。
- * 结账单、退款单：前台查询；交班表：只能打自己的，能看历史营业日的岗位能打别人的；日结单：按能看的营业日。
+ * 结账单、退款单：前台查询；交班表：只能打自己的，能看历史营业日的岗位能打别人的；日结单：按能看的营业日；
+ * 杯贴：与浏览器的杯贴页同一套（厨房屏或点单），按那台标签机登记的标签宽高与指令排。
  */
-async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, paperWidth: 58 | 80) {
+async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, options: PrinterOptions) {
+  const paperWidth = options.paperWidth === 58 ? 58 : 80;
   const { sql, config } = deps;
   const settings = await loadSettings(sql);
   const meta: SlipMeta = {
@@ -182,6 +205,13 @@ async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, paperWi
       const st = await readSnapshot(sql, (tx) => computeSettlement(tx, target, today));
       return { ref: target, label: `日结单 ${target}`, payload: buildSettlementSlip(st, meta) };
     }
+    case 'cup_labels': {
+      if (!can(req.actor, 'dining.kitchen') && !can(req.actor, 'dining.order')) throw forbidden();
+      const d = await readSnapshot(sql, (tx) => cupLabels(tx, doc.orderNo));
+      const label = labelOf(options);
+      const payload = buildCupLabels(d, { labelLanguage: label.language, labelWidthMm: label.widthMm, labelHeightMm: label.heightMm, timeZone: config.timezone });
+      return { ref: d.orderNo, label: `杯贴 ${d.orderNo}（${d.labels.length} 张）`, payload };
+    }
   }
 }
 
@@ -193,14 +223,16 @@ export function registerPrintRoutes(app: FastifyInstance, deps: Deps) {
     return readSnapshot(deps.sql, (tx) => checkoutForPrint(tx, id));
   });
 
-  app.get('/api/print/printers', { preHandler: guard('print.network') }, async () => listPrinters(deps.sql));
+  app.get('/api/print/printers', { preHandler: guard('print.network') }, async (req) => listPrinters(deps.sql, parse(PrintersQuery, req.query).kind));
 
   // 打一张单据：先核对、排好内容（只读，不加锁），再建打印任务（操作编号的咨询锁 → 打印机一行）
   app.post('/api/print/jobs', { preHandler: guard('print.network') }, async (req) => {
     const input = parse(PrintJobInput, req.body);
-    const [printer] = await deps.sql<{ options: { paperWidth?: 58 | 80 } }[]>`SELECT options FROM devices WHERE id = ${input.deviceId} AND store_id = ${currentStoreId()}`;
+    const [printer] = await deps.sql<{ kind: string; options: PrinterOptions }[]>`SELECT kind, options FROM devices WHERE id = ${input.deviceId} AND store_id = ${currentStoreId()}`;
     if (!printer) throw notFound('打印机不存在');
-    const r = await renderDoc(deps, req, input.doc, printer.options.paperWidth === 58 ? 58 : 80);
+    // 杯贴只打到标签打印机，别的单据只打到小票打印机（建任务时锁住设备一行再核对一次，createDocJob）
+    if (printer.kind !== printerKindOf(input.doc.type)) throw unprocessable('DEVICE_UNSUPPORTED', input.doc.type === 'cup_labels' ? '杯贴只能打到标签打印机' : '单据只能打到小票打印机');
+    const r = await renderDoc(deps, req, input.doc, printer.options);
     if (r.payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这张单据太长，打不到小票机上，请用浏览器打印');
     return createDocJob(deps, { clientKey: input.clientKey, deviceId: input.deviceId, kind: KIND_OF[input.doc.type], docRef: r.ref, docLabel: r.label, payload: r.payload }, ctxOf(req), log);
   });

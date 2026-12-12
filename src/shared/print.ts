@@ -38,13 +38,26 @@ export interface CheckoutPrint extends Omit<CheckoutDetail, 'bills' | 'payments'
 
 // ── 业务单据打到小票机（v0.7.28 ⑥，docs/SCHEDULE_FINISH.md 第 7 节，N7）──
 
-/** 要打的单据：结账单、退款单、交班表（按编号），日结单（按营业日；80mm 汇总，完整的 A4 日结单照旧用浏览器打印） */
-export type PrintDoc = { type: 'checkout'; id: number } | { type: 'refund'; id: number } | { type: 'shift'; id: number } | { type: 'settlement'; date: string };
-export const PRINT_DOC_TYPES = ['checkout', 'refund', 'shift', 'settlement'] as const;
+/**
+ * 要打的单据：结账单、退款单、交班表（按编号），日结单（按营业日；80mm 汇总，完整的 A4 日结单照旧用浏览器打印）；
+ * 杯贴（按点单号，店主 2026-12-12）打到标签打印机，一杯一张
+ */
+export type PrintDoc =
+  | { type: 'checkout'; id: number }
+  | { type: 'refund'; id: number }
+  | { type: 'shift'; id: number }
+  | { type: 'settlement'; date: string }
+  | { type: 'cup_labels'; orderNo: string };
+export const PRINT_DOC_TYPES = ['checkout', 'refund', 'shift', 'settlement', 'cup_labels'] as const;
 export type PrintDocType = (typeof PRINT_DOC_TYPES)[number];
-export const PRINT_DOC_LABELS: Record<PrintDocType, string> = { checkout: '结账单', refund: '退款单', shift: '交班表', settlement: '日结单' };
+export const PRINT_DOC_LABELS: Record<PrintDocType, string> = { checkout: '结账单', refund: '退款单', shift: '交班表', settlement: '日结单', cup_labels: '杯贴' };
+/** 这种单据打到哪种打印机：杯贴打到标签打印机，别的打到小票打印机 */
+export const printerKindOf = (type: PrintDocType): PrintPrinterKind => (type === 'cup_labels' ? 'label_printer' : 'printer');
 
-/** 「打到小票机」能选的打印机：启用的、配好了地址的小票打印机 */
+export const PRINT_PRINTER_KINDS = ['printer', 'label_printer'] as const;
+export type PrintPrinterKind = (typeof PRINT_PRINTER_KINDS)[number];
+
+/** 「打到小票机 / 标签机」能选的打印机：启用的、配好了地址的小票打印机（或标签打印机） */
 export interface PrintPrinter {
   id: number;
   code: string;
@@ -53,6 +66,8 @@ export interface PrintPrinter {
   status: 'unknown' | 'online' | 'offline' | 'error';
   statusCode: string | null;
   paperWidth: 58 | 80;
+  /** 标签打印机才有：后台登记的标签宽高（毫米）与指令 */
+  label?: { widthMm: number; heightMm: number; language: 'tspl' | 'escpos' };
   /** 这台排队、等恢复的单子有几张 */
   waiting: number;
 }
