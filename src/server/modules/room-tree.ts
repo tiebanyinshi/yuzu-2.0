@@ -6,14 +6,15 @@
 //   · 房间归哪个房型：PUT /api/admin/room-categories/spaces/:id/category —— 按房号直接指定（迁移 910 的 room_category_id），null 改回按业态归；
 //     来源与业态对不上的拒绝（技师服务类的房间只能归技师服务的房型……），台位不归房型。
 //   · 大类改名 / 解散：PUT /api/admin/room-categories/groups —— 一个大类里的几个房型一起改，带着看到的版本号，少了多了、刚被改过都拒绝。
+//   · 页签的先后（店主 2026-12-12）：PUT /api/admin/room-categories/order —— 房态页上拖好页签，按新的先后改这几个房型的「排序」（tabSortOrders），全店一样。
 //   · 哪些业态是台位：PUT /api/admin/room-categories/table-types —— 写进「开单即占用」规则的 leisureTypes（休闲娱乐页「台位」只列这些），
 //     不在开单即占用里的顺手加进去（计费照旧在「客房 → 派对房等」里设）；还在房型里的业态不能设成台位（一种业态只能是房间或台位）。
-// 加锁（docs/LOCKING.md 第 5 节）：改房号 台账锁 → 空间一行；归房型 台账锁 → 房型锁 → 空间一行；大类 房型锁 → 那几个房型（id 升序）；
+// 加锁（docs/LOCKING.md 第 5 节）：改房号 台账锁 → 空间一行；归房型 台账锁 → 房型锁 → 空间一行；大类、页签先后 房型锁 → 那几个房型（id 升序）；
 // 台位业态 规则锁 → 房型锁（只读核对房型与直接指定的房间）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { categoryProblem, MAX_CATEGORY_GROUP, MAX_CATEGORY_NAME, type RoomCategoriesAdmin } from '@shared/room-center';
+import { categoryProblem, MAX_CATEGORY_GROUP, MAX_CATEGORY_NAME, tabSortOrders, type RoomCategoriesAdmin } from '@shared/room-center';
 import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, type SpaceLedger } from '@shared/spaces';
 import type { UsageRules } from '@shared/usages';
 import { isUniqueViolation } from '../db';
@@ -198,6 +199,53 @@ export async function renameCategoryGroup(deps: Deps, raw: unknown, ctx: OpConte
   return roomCategoriesAdmin(deps.sql);
 }
 
+// ───────────────────────── 页签的先后 ─────────────────────────
+
+const TabOrderInput = z.object({
+  /** 这一页页签上的房型，按新的先后（大类里的几个房型挨着） */
+  ids: z.array(z.number('房型不正确').int('房型不正确').positive('房型不正确'), '缺少页签，请刷新后重试').min(1, '缺少页签，请刷新后重试').max(200),
+});
+
+/**
+ * 房态页签的先后（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 38 节）：照页签的新先后改房型的「排序」，别的房型位置不动（tabSortOrders）。
+ * 只改排序，不看版本号（先后是整份给的，后到的为准）；改到的房型版本号加 1，开着修改框的人再存会被拦下、刷新后再改。
+ * 少了的房型（刚被删了）拒绝；先后没变的什么都不写
+ */
+export async function saveTabOrder(deps: Deps, raw: unknown, ctx: OpContext): Promise<RoomCategoriesAdmin> {
+  const { ids } = parse(TabOrderInput, raw);
+  if (new Set(ids).size !== ids.length) throw unprocessable('TAB_ORDER_DUPLICATE', '页签里有重复的房型，请刷新后再排');
+  const store = currentStoreId();
+  await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockCategories(tx);
+    const all = await tx<{ id: number; name: string; sortOrder: number }[]>`SELECT id, name, sort_order FROM room_categories WHERE store_id = ${store}`;
+    const rows = all.map((c) => ({ ...c, id: Number(c.id) }));
+    const next = tabSortOrders(rows, ids);
+    if (!next) throw conflict('CATEGORY_STALE', '页签里的房型刚被别人改过（删了或换了），请刷新后再排');
+    if (next.size === 0) return;
+    const changed = [...next.keys()].sort((a, b) => a - b);
+    await tx`SELECT id FROM room_categories WHERE id IN ${tx(changed)} ORDER BY id FOR UPDATE`;
+    const at = ctx.at ?? new Date();
+    for (const id of changed) {
+      await tx`UPDATE room_categories SET sort_order = ${next.get(id)!}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at} WHERE id = ${id}`;
+    }
+    const names = new Map(rows.map((c) => [c.id, c.name]));
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'room_category',
+      targetType: 'room_category',
+      detail: {
+        change: 'tab_order',
+        summary: `调整房态页签的先后：${ids.map((id) => names.get(id)).join('、')}`,
+        ids,
+        sortOrders: Object.fromEntries(changed.map((id) => [id, { from: rows.find((c) => c.id === id)!.sortOrder, to: next.get(id)! }])),
+      },
+      ip: ctx.ip,
+    });
+  });
+  return roomCategoriesAdmin(deps.sql);
+}
+
 // ───────────────────────── 哪些业态是台位 ─────────────────────────
 
 const TableTypesInput = z.object({
@@ -237,5 +285,6 @@ export function registerRoomTreeRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/spaces/:id/recode', { preHandler: admin }, async (req) => recodeSpace(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.put('/api/admin/room-categories/spaces/:id/category', { preHandler: admin }, async (req) => assignSpaceCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.put('/api/admin/room-categories/groups', { preHandler: admin }, async (req) => renameCategoryGroup(deps, req.body, ctxOf(req)));
+  app.put('/api/admin/room-categories/order', { preHandler: admin }, async (req) => saveTabOrder(deps, req.body, ctxOf(req)));
   app.put('/api/admin/room-categories/table-types', { preHandler: guard('settings.manage') }, async (req) => saveTableTypes(deps, req.body, ctxOf(req)));
 }

@@ -252,3 +252,45 @@ describe('大类改名、解散', () => {
     expect((gone.body as RoomCategoriesAdmin).categories.filter((c) => c.id === a.id || c.id === b.id).map((c) => c.groupName)).toEqual(['', '']);
   });
 });
+
+describe('页签的先后（店主 2026-12-12：需求 8 的排序是房态页签的先后）', () => {
+  const order = (ids: number[], who = ctx.owner) => api(ctx.app, who, 'PUT', '/api/admin/room-categories/order', { ids });
+  const sorted = (d: RoomCategoriesAdmin) => [...d.categories].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+
+  it('照页签的新先后改那几个房型的「排序」，大类里的挨着；别的房型位置不动；改到的版本号加 1；先后没变不写；看板跟着排', async () => {
+    const x1 = await newCategory({ name: 'G甲房', source: 'party', businessTypes: ['G甲'], groupName: 'G大类', sortOrder: 9100 });
+    const y = await newCategory({ name: 'G乙房', source: 'party', businessTypes: ['G乙'], sortOrder: 9200 });
+    const x2 = await newCategory({ name: 'G丙房', source: 'party', businessTypes: ['G丙'], groupName: 'G大类', sortOrder: 9300 });
+    const before = sorted(await admin()).map((c) => c.id);
+
+    const r = await order([y.id, x1.id, x2.id]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const after = r.body as RoomCategoriesAdmin;
+    const ids = sorted(after).map((c) => c.id);
+    expect(ids.filter((i) => [x1.id, y.id, x2.id].includes(i))).toEqual([y.id, x1.id, x2.id]);
+    // 别的房型照原来的先后；排序整份是 10、20、30……
+    expect(ids.filter((i) => ![x1.id, y.id, x2.id].includes(i))).toEqual(before.filter((i) => ![x1.id, y.id, x2.id].includes(i)));
+    expect(sorted(after).map((c) => c.sortOrder)).toEqual(sorted(after).map((_, i) => (i + 1) * 10));
+    const now = (id: number) => after.categories.find((c) => c.id === id)!;
+    expect(now(y.id).version).toBe(y.version + 1);
+    // 看板（房态页）的页签照新的先后：G乙房在 G甲房前面
+    const keys = (await board()).categories.map((c) => c.key);
+    expect(keys.indexOf(`c${y.id}`)).toBeLessThan(keys.indexOf(`c${x1.id}`));
+
+    // 同一份再存一次：什么都不改（版本号不动）
+    const again = (await order([y.id, x1.id, x2.id])).body as RoomCategoriesAdmin;
+    expect(again.categories.find((c) => c.id === y.id)!.version).toBe(now(y.id).version);
+  });
+
+  it('前台没有这个权限；重复的、店里没有的房型拒绝', async () => {
+    const y = await category('G乙房');
+    expect((await order([y.id], ctx.clerk)).status).toBe(403);
+    const dup = await order([y.id, y.id]);
+    expect(dup.status).toBe(422);
+    expect(dup.body.error.code).toBe('TAB_ORDER_DUPLICATE');
+    const gone = await order([y.id, 99_999_999]);
+    expect(gone.status).toBe(409);
+    expect(gone.body.error.code).toBe('CATEGORY_STALE');
+    expect((await order([])).status).toBe(400);
+  });
+});
