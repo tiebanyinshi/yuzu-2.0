@@ -4046,3 +4046,4 @@ BM1–BM5 将由下面的「菜单配置」取代（MC1、MC2、MC19）：第 4 
 | JN3 | 低质量 = 机器分低于 70，或四道判断题（触发准、步骤对、只写步骤、值得留）有一道不过且会让会话做错事；处理是改写、降级、替换、删除、新增五种 | 「把低质量skill替换掉」 | `docs/SKILLS.md` 第 4、5 节 | 已定（标准是默认做法，店主可改） |
 | JN4 | 换进来的第三方 skill 只有 `.md` 的，周检会话整份读完、写好 `SOURCE.md` 就能换；带脚本、二进制、钩子的还要店主在台账回一句同意（沿用 ZL5「先审再进」） | （默认做法） | `docs/SKILLS.md` 第 5 节 | 待店主确认（默认做法） |
 | JN5 | 第三方原样副本一律不自动触发（`disable-model-invocation: true`），只经 `yuzu-ui` 或点名时读：第一轮体检发现 6 个副本的触发描述比 `yuzu-ui` 还宽，会带进 `UI_CRAFT.md` 写了「不采纳」的做法 | （默认做法） | `docs/SKILLS.md` 第 3 节；6 个副本的 `SOURCE.md` | 待店主确认（默认做法） |
+| JN6 | 每次要向店主提问时照「grill me」的问法：查得到的先查，按决策树一次只问一个、每问带推荐答案，追问到能写成规则，答案记进本文；没人在线的会话不提问、按推荐做并标「待确认」。装成项目 skill `yuzu-grill`（照 Matt Pocock 的 grill-me 的做法自己写，没有收原文），`AGENTS.md` 加一行指路 | 「grill me 这个skill 安装没有，是安装在哪里比较合适，我希望是我们每次对话 你需要提问的环节，都调用此项skill」 | `.claude/skills/yuzu-grill/SKILL.md`；`AGENTS.md`「按任务去哪看」；`docs/SKILLS.md` 第 2 节 | 已定 |
