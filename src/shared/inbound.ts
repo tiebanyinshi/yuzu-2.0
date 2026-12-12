@@ -111,3 +111,82 @@ export interface InTransitList {
   since: string | null;
   lines: InTransitLine[];
 }
+
+// ── 几张采购单一起收货（店主 2026-12-12，docs/INBOUND.md 第 7 节） ──
+
+/** 一次收货最多关联几张采购单（同一供应商） */
+export const RECEIPT_BATCH_MAX_POS = 10;
+
+/** 核对用的采购单：只要每行订了多少、已收多少 */
+export interface ReceiptCheckPo {
+  id: number;
+  docNo: string;
+  lines: { id: number; materialId: number; materialName: string; baseQtyMilli: number; receivedMilli: number; inventoryUnit: string }[];
+}
+
+/** 页面上的一行：第几行（从 1 数）、对应哪一行采购单行（另加的为空）、合格实收（没填好为空） */
+export interface ReceiptCheckLine {
+  row: number;
+  materialId: number;
+  poLineId: number | null;
+  acceptedMilli: number | null;
+}
+
+/**
+ * 收货明细与关联的采购单对不上的地方（IB16）：
+ *   · missing：采购单里还没到齐的一行没在明细里（删掉了，或还没带出）；
+ *   · short：收的比采购单还差的少（部分到货）；
+ *   · over：收的比采购单还差的多（称重物料在容差内多收）；
+ *   · extra：采购单以外另加的物品。
+ * 先列另加的、再列没收的、最后列数量不同的；没关联采购单的不核对。
+ */
+export type ReceiptDiff =
+  | { kind: 'extra'; row: number; materialId: number }
+  | { kind: 'missing'; poId: number; poNo: string; poLineId: number; materialId: number; name: string; outstandingMilli: number; unit: string }
+  | { kind: 'short' | 'over'; row: number; poNo: string; name: string; acceptedMilli: number; outstandingMilli: number; unit: string };
+
+export function receiptDiffs(pos: readonly ReceiptCheckPo[], lines: readonly ReceiptCheckLine[]): ReceiptDiff[] {
+  if (pos.length === 0) return [];
+  const used = new Set(lines.map((l) => l.poLineId).filter((x): x is number => x !== null));
+  const byLine = new Map(pos.flatMap((po) => po.lines.map((pl) => [pl.id, { po, pl }] as const)));
+  const extra: ReceiptDiff[] = [];
+  const qty: ReceiptDiff[] = [];
+  for (const l of lines) {
+    if (l.poLineId === null) {
+      extra.push({ kind: 'extra', row: l.row, materialId: l.materialId });
+      continue;
+    }
+    const hit = byLine.get(l.poLineId);
+    if (!hit || l.acceptedMilli === null) continue;
+    const outstanding = Math.max(0, hit.pl.baseQtyMilli - hit.pl.receivedMilli);
+    if (l.acceptedMilli === outstanding) continue;
+    qty.push({
+      kind: l.acceptedMilli < outstanding ? 'short' : 'over',
+      row: l.row,
+      poNo: hit.po.docNo,
+      name: hit.pl.materialName,
+      acceptedMilli: l.acceptedMilli,
+      outstandingMilli: outstanding,
+      unit: hit.pl.inventoryUnit,
+    });
+  }
+  const missing: ReceiptDiff[] = pos.flatMap((po) =>
+    po.lines
+      .filter((pl) => pl.baseQtyMilli > pl.receivedMilli && !used.has(pl.id))
+      .map((pl) => ({
+        kind: 'missing' as const,
+        poId: po.id,
+        poNo: po.docNo,
+        poLineId: pl.id,
+        materialId: pl.materialId,
+        name: pl.materialName,
+        outstandingMilli: pl.baseQtyMilli - pl.receivedMilli,
+        unit: pl.inventoryUnit,
+      })),
+  );
+  return [...extra, ...missing, ...qty];
+}
+
+/** 对不上的地方的「样子」：哪几处、哪一种（不含数量）。变了要重新勾「已核对」，只改数量不用 */
+export const receiptDiffKey = (diffs: readonly ReceiptDiff[]) =>
+  diffs.map((d) => (d.kind === 'missing' ? `m${d.poLineId}` : d.kind === 'extra' ? `e${d.row}:${d.materialId}` : `${d.kind[0]}${d.row}`)).join('|');
