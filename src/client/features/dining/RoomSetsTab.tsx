@@ -28,6 +28,8 @@ import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
 import { useDiningOutlets } from './queries';
 
 /** 按金额从低到高，同价按名字（RS7） */
+/** 人数的两格：与别处的输入框一样的边框，固定宽（99 以内两位数） */
+const GUESTS_BOX = 'h-11 w-20 rounded-md border border-line-strong bg-card text-[15px]';
 const byPrice = (a: DishRow, b: DishRow) => a.price - b.price || a.name.localeCompare(b.name, 'zh-Hans-CN');
 
 export function RoomSetsTab() {
@@ -296,9 +298,9 @@ function RoomSetEditor({
         </Field>
         <Field label="适合人数" hint="只是标注：点的时候这桌人数不在范围里只提示">
           <div className="flex items-center gap-2" data-testid="room-set-guests">
-            <QtyInput value={f.min} max={MAX_ROOM_SET_GUESTS} onChange={(n) => set({ min: n })} onHint={setHint} label="最少人数" testId="room-set-min" />
+            <QtyInput value={f.min} max={MAX_ROOM_SET_GUESTS} onChange={(n) => set({ min: n })} onHint={setHint} label="最少人数" className={GUESTS_BOX} testId="room-set-min" />
             <span className="text-ink-3">～</span>
-            <QtyInput value={f.max} max={MAX_ROOM_SET_GUESTS} onChange={(n) => set({ max: n })} onHint={setHint} label="最多人数" testId="room-set-max" />
+            <QtyInput value={f.max} max={MAX_ROOM_SET_GUESTS} onChange={(n) => set({ max: n })} onHint={setHint} label="最多人数" className={GUESTS_BOX} testId="room-set-max" />
             <span className="text-[14px] text-ink-2">人</span>
           </div>
           {hint && <p className="mt-1 text-[12.5px] text-clay">{hint}</p>}
