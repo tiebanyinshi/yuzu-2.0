@@ -92,6 +92,7 @@ node dist/server/cli.js import-devices --quote          # 预览按需求文档�
 node dist/server/cli.js import-benefits --quote        # 预览导入本店权益清单（v0.7.24，59 项，导入为草稿，编号已有的跳过）；--apply 才写入（门店环境须店主同意）
 node dist/server/cli.js import-member-history <流水.csv> --operator <店主账号>   # 预览导入旧 EBC 逐笔流水（v0.7.28，只读、不进正式账，会员详情「旧系统流水」里看）；--apply 才写入（真实业务数据，门店环境须店主同意）
 node dist/server/cli.js import-count-cards <旧次卡.csv> --operator <店主账号> [--batch 批次备注]   # 预览导入旧系统次卡（v0.7.28）；--apply 才写入（真实业务数据，门店环境须店主同意）
+node dist/server/cli.js import-cost-cards <成本卡.xlsx> --operator <店主账号> [--dept kitchen]   # 2026-12-12 预览把厨房成本卡表导成餐饮板块的原料与出品部的快捷成本卡（不算进哪一天的成本，docs/COST_CARDS.md 第 12 节）；--apply 才写入（门店环境须店主同意）
 node dist/server/cli.js staff-retire --operator <总裁账号> --keep <微信审核账号>   # 8.2.41 预览停用旧账号（留下总裁、技术支持部、--keep 的与 --before 以后建的，专用账号要加 --include-special）；--apply 才停用（正式服须店主同意，docs/V8241_ACCOUNTS.md 第 6 节）
 ```
 

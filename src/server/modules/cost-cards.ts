@@ -524,8 +524,8 @@ async function priceLines(tx: Db, board: CostBoard, name: string, input: readonl
   return { lines: lines.map((l) => ({ ...l, cents: Number(l.cents) })), total: Number(total) };
 }
 
-/** 插入一张卡与它的原料行（建卡、修改共用），返回卡的 id */
-async function insertCard(
+/** 插入一张卡与它的原料行（建卡、修改、导入共用），返回卡的 id */
+export async function insertCard(
   tx: Db,
   card: { cardNo: string; board: CostBoard; name: string; date: string; total: number; clientKey: string; requestHash: string; createdBy: number; dept: string | null },
   lines: readonly { itemId: number; qtyMilli: number; priceCents: number; cents: number }[],
@@ -548,7 +548,7 @@ async function insertCard(
  * 设为快捷成本卡：同一板块、同一部门、同一品名在用的那一张换成这张卡，没有就新建一张（唯一索引兜底并发）。
  * 部门照卡（修改出来的卡照原卡），所以本部门的人下次都点得到
  */
-async function markQuick(tx: Db, card: { id: number; board: CostBoard; dept: string | null; name: string }, ctx: OpContext) {
+export async function markQuick(tx: Db, card: { id: number; board: CostBoard; dept: string | null; name: string }, ctx: { actor: Pick<Actor, 'id'>; ip?: string }) {
   const [q] = await tx<{ id: number; created: boolean }[]>`
     INSERT INTO cost_card_quicks AS q (board, dept, name, card_id, created_by, updated_by)
     VALUES (${card.board}, ${card.dept}, ${card.name}, ${card.id}, ${ctx.actor.id}, ${ctx.actor.id})
