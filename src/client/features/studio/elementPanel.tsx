@@ -338,13 +338,15 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
       )}
       <div className="space-y-1.5">
         <PanelTitle>开关</PanelTitle>
-        {pd.hide ? (
-          <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
-            <input type="checkbox" checked={!!ov?.hidden} onChange={(e) => flags({ hidden: e.target.checked })} data-testid="studio-part-hidden" />
-            藏起来（两档一起）
-          </label>
-        ) : (
-          <p className="text-[12px] text-ink-3">{key === 'plus' ? '加号客人要点得到，不能藏、不能删。' : `${pd.label}客人要看得到，不能藏、不能删。`}</p>
+        {/* 每个元素都能藏（删除）：店主 2026-12-12《品牌部工作台优化需求》第 2 条，菜名、价格、加号也一样 */}
+        <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+          <input type="checkbox" checked={!!ov?.hidden} onChange={(e) => flags({ hidden: e.target.checked })} data-testid="studio-part-hidden" />
+          藏起来（两档一起；相当于删除，可以恢复）
+        </label>
+        {ov?.hidden && (key === 'plus' || key === 'price') && (
+          <p className="text-[12px] leading-snug text-clay" data-testid="studio-part-hidden-warn">
+            {key === 'plus' ? '加号藏起来了：客人在这里点不到加号（点菜名、图进详情照样能加）。' : '价格藏起来了：客人在这里看不到价。'}
+          </p>
         )}
         <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
           <input type="checkbox" checked={!!ov?.locked} onChange={(e) => flags({ locked: e.target.checked })} data-testid="studio-part-locked" />
@@ -515,9 +517,7 @@ export function SlotExtras({ tpl, doc, def, big, onChange }: { tpl: TplEditor; d
             </button>
           </div>
         )}
-        <p className="text-[12px] leading-snug text-ink-3">
-          复制：版式里的块与菜一一对应，不能复制（要多一道菜在后台换一种版式）。删除：{isHead ? '顶栏的几块客人随时要用，不能删。' : '用上面的「藏起来」（可以恢复）。'}
-        </p>
+        <p className="text-[12px] leading-snug text-ink-3">复制：版式里的块与菜一一对应，不能复制（要多一道菜在后台换一种版式）。删除：用上面的「藏起来」或最上面的「删除」（可以恢复）。</p>
       </div>
     </>
   );

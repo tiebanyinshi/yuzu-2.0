@@ -289,9 +289,9 @@ describe('8.1.6：顶栏（docs/EMENU.md 第 15.8 节，QZ8、QZ9）', () => {
     expect(validateStudioDoc(withHeader({ order: { design: { w: 30, h: 20 } } })).map((i) => i.message)).toContain('「订单」只能等比缩放');
     expect(validateStudioDoc(withHeader({ lang: { design: { w: 8, h: 8 } } })).map((i) => i.message)).toContain('「中英切换」最小缩到一半、最大放到两倍半');
     expect(validateStudioDoc(withHeader({ cats: { design: { w: 100 } } })).map((i) => i.message)).toContain('「分类」至少要 120 宽（放得下分类页签）');
-    // 分类那一块只改宽；顶栏里的块不能藏
+    // 分类那一块只改宽；顶栏里的块 2026-12-12 起也能藏（任何元素都能删，原来藏不掉）
     expect(validateStudioDoc(withHeader({ cats: { design: { h: 30 } } })).map((i) => i.message)).toContain('「分类」不能改高');
-    expect(validateStudioDoc(withHeader({ tag: { hidden: true } })).length).toBeGreaterThan(0);
+    expect(validateStudioDoc(withHeader({ tag: { hidden: true } }))).toEqual([]);
     expect(validateStudioDoc(withHeader({ bell: { design: { x: 10 } } })).map((i) => i.message)).toEqual(['版式「header」里没有「bell」这一块']);
   });
 

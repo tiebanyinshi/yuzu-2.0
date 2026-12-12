@@ -30,25 +30,26 @@ import {
 
 /**
  * 一块里面的一个元素。text：有字号、行高、字重、字距、对齐、颜色；move：能单独挪（挪它不推动旁边的）；
- * hide：能藏（菜名、价格、加号藏不掉：客人要看得到价、点得到）；width：能改宽（换行的宽度），也能「固定高」
+ * width：能改宽（换行的宽度），也能「固定高」。
+ * 每个元素都能删（藏起来，可以恢复）：店主 2026-12-12 转来《品牌部工作台优化需求》第 2 条「任何元素都可以删除」，
+ * 菜名、价格、加号也一样（原来 FE7 / WT4 藏不掉；docs/EMENU_STUDIO_1212.md 第 3 节）
  */
 export interface EmenuPartDef {
   key: string;
   label: string;
   text: boolean;
   move: boolean;
-  hide: boolean;
   width: boolean;
 }
 
-const part = (key: string, label: string, o: Partial<Omit<EmenuPartDef, 'key' | 'label'>> = {}): EmenuPartDef => ({ key, label, text: true, move: true, hide: false, width: false, ...o });
+const part = (key: string, label: string, o: Partial<Omit<EmenuPartDef, 'key' | 'label'>> = {}): EmenuPartDef => ({ key, label, text: true, move: true, width: false, ...o });
 const DISH_PARTS: readonly EmenuPartDef[] = [
   part('name', '菜名', { width: true }),
-  part('en', '英文名', { hide: true, width: true }),
-  part('desc', '介绍', { hide: true, width: true }),
-  part('cur', '货币符号', { hide: true }),
+  part('en', '英文名', { width: true }),
+  part('desc', '介绍', { width: true }),
+  part('cur', '货币符号'),
   part('price', '价格'),
-  part('unit', '单位', { hide: true }),
+  part('unit', '单位'),
   part('plus', '加号', { text: false }),
 ];
 
@@ -56,12 +57,12 @@ const DISH_PARTS: readonly EmenuPartDef[] = [
 export const EMENU_PARTS: Partial<Record<EmenuSlotKind, readonly EmenuPartDef[]>> = {
   text: DISH_PARTS,
   // 文字陈列的一行：介绍换成属性行（辣度、过敏原这一类）
-  row: [...DISH_PARTS.slice(0, 2), part('attrs', '属性', { hide: true, width: true }), ...DISH_PARTS.slice(3)],
+  row: [...DISH_PARTS.slice(0, 2), part('attrs', '属性', { width: true }), ...DISH_PARTS.slice(3)],
   // 只有一段字的块：字的样子在这里改，位置跟着整块（挪整块）
-  coverTitle: [part('main', '大标题', { move: false }), part('sub', '副标题', { move: false, hide: true })],
-  title: [part('zh', '中文', { move: false }), part('en', '英文', { move: false, hide: true })],
+  coverTitle: [part('main', '大标题', { move: false }), part('sub', '副标题', { move: false })],
+  title: [part('zh', '中文', { move: false }), part('en', '英文', { move: false })],
   intro: [part('text', '介绍', { move: false })],
-  cats: [part('main', '分类名', { move: false }), part('sub', '分类副名', { move: false, hide: true })],
+  cats: [part('main', '分类名', { move: false }), part('sub', '分类副名', { move: false })],
   tag: [part('text', '手牌字', { move: false })],
 };
 

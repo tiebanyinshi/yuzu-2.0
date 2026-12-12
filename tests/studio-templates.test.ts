@@ -152,7 +152,8 @@ describe('卡片模板：格式与核对', () => {
     expect(bad({ cover: { photo: { extra: 1 } } })).toBe(true); // 多写的键被去掉（与别处的格式一样）
   });
 
-  it('核对拦下：没有的版式、块，藏菜名价格，文字加圆角，竖排小标题只改宽（不等比）、文字改高，原样一档写下沿，上下沿一起写', () => {
+  // 「藏菜名价格」原来拦下；店主 2026-12-12《品牌部工作台优化需求》第 2 条起任何元素都能删（藏起来），不再是错（发布前黄的提醒，见 studio-logo-delete.test.ts）
+  it('核对拦下：没有的版式、块，文字加圆角，竖排小标题只改宽（不等比）、文字改高，原样一档写下沿，上下沿一起写；藏菜名价格不拦', () => {
     const d = { ...doc0(), templates: {} } as StudioDoc;
     const t = d.templates!;
     t.nope = { photo: {} };
@@ -164,7 +165,6 @@ describe('卡片模板：格式与核对', () => {
       expect.arrayContaining([
         expect.stringContaining('没有「nope」这种版式'),
         expect.stringContaining('没有「nope」这一块'),
-        expect.stringContaining('不能藏起来'),
         expect.stringContaining('没有圆角这一项'),
         expect.stringContaining('原样一档没有「下沿」这一项'),
         // 8.4.x 起竖排小标题能整块等比缩放（需求 3(6)），只改宽、不跟着改高是不按比例
@@ -174,6 +174,7 @@ describe('卡片模板：格式与核对', () => {
         expect.stringContaining('第 1 道的文字」没有「下沿」这一项'),
       ]),
     );
+    expect(errs.some((m) => m.includes('不能藏起来'))).toBe(false);
   });
 
   it('手机界面没有卡片模板', () => {
