@@ -4,7 +4,7 @@
  * 原来组的标识（teamKey）跟着当前选中的手牌算：按 Tab 切到扫码加进来的别组手牌时，标识变了，加进来的手牌、勾选、
  * 整单减免、券都被当成「换了一组」清掉。现在：焦点切到这次结账里已有的手牌（含加进来的）时，组还是原来那一组。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { VisitDetail } from '@shared/frontdesk';
 import type { Mate } from './cashierDeskModel';
 
@@ -47,6 +47,46 @@ export function useAnchoredTeam(v: VisitDetail | null, open: boolean, extra: { k
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const mates = useMemo(() => (v && open ? r.mates : []), [v, open, r.teamKey, own, anchor, extra]);
   return { teamKey: r.teamKey, mates };
+}
+
+/**
+ * 换组以后滴过的只留这一组里的（和焦点那张）。焦点那张还在取（teamKey 还是空的）时不算换组，原样留着：
+ * 原来在同组里换到还没取过的那张，中间那一下组是空的，先滴的那张被清掉，勾选跟着跳（店主 2026-12-12「选中乱跳」）
+ */
+export function keepScanned(scanned: readonly number[], o: { selectedId: number | null; teamKey: string; mates: readonly Mate[] }): readonly number[] {
+  if (!o.teamKey && o.selectedId) return scanned;
+  const next = scanned.filter((id) => id === o.selectedId || o.mates.some((m) => m.visitId === id));
+  return next.length === scanned.length ? scanned : next;
+}
+
+/**
+ * CX10：滴过（敲牌号、刷卡、扫码打开）的手牌。在组里换焦点不算滴：Tab、点左栏的牌、点中栏别的手牌都走 focus
+ * （原来点左栏、中栏的牌算滴，点一下看看就把那张勾成「结账离场」）
+ */
+export function useScannedTags(selectedId: number | null, teamKey: string, mates: readonly Mate[], select: (id: number | null) => void) {
+  const [scanned, setScanned] = useState<readonly number[]>([]);
+  const moved = useRef(false);
+  useEffect(() => {
+    if (selectedId && !moved.current) setScanned((s) => (s.includes(selectedId) ? s : [...s, selectedId]));
+    moved.current = false;
+  }, [selectedId]);
+  const idle = !selectedId;
+  useEffect(() => {
+    setScanned((s) => keepScanned(s, { selectedId, teamKey, mates }));
+    // 只在换组、关掉手牌时收拾；同组里换焦点、名单变了不动
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teamKey, idle]);
+  return {
+    scanned,
+    /** 问过「加入本单」的几张都算滴过 */
+    markScanned: (ids: readonly number[]) => setScanned((s) => [...s, ...ids.filter((id) => !s.includes(id))]),
+    /** 在组里换焦点（不算滴） */
+    focus: (id: number) => {
+      if (id === selectedId) return;
+      moved.current = true;
+      select(id);
+    },
+  };
 }
 
 /**

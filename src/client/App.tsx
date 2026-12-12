@@ -1,5 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
+import { createBrowserRouter, Navigate, Outlet, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
+// 带 ReactDOM.flushSync 的那一个：跳转时传 flushSync 才生效（收银台换手牌，同一下的状态一起画，不闪一帧）；别的跳转照旧
+import { RouterProvider } from 'react-router/dom';
 import {
   FRONTLINE_PAGES,
   FRONTLINE_PATHS,
