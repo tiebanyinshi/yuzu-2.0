@@ -386,7 +386,9 @@ describe('顶栏的位置与间距（8.1.6，QZ8、QZ9）', () => {
     const cats = spot('cats', 'big');
     expect(cats.x + cats.w / 2).toBe(441);
     expect(cats.w).toBe(498);
-    expect(spot('logo', 'design').w).toBeCloseTo(22.3 * 0.7 * (79.809 / 15.441), 6);
+    // 2026-12-12 起字标是品牌部给的原图 827 × 155（docs/EMENU_STUDIO_1212.md 第 2 节；原来的矢量 79.809 × 15.441）
+    expect(spot('logo', 'design').w).toBeCloseTo(22.3 * 0.7 * (827 / 155), 6);
+    expect(spot('logo', 'design').h).toBeCloseTo(22.3 * 0.7, 6);
   });
 
   // 原样一档默认的六块（手牌里的字比最小宽多出一点：量到 89.4）

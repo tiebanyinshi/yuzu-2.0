@@ -39,9 +39,9 @@ const errorsOf = (d: StudioDoc) => validateStudioDoc(d).map((i) => i.message);
 const layoutWarnings = (d: StudioDoc) => checkStudioDoc(d).filter((i) => i.target);
 
 describe('元素的登记（需求一）', () => {
-  it('一道菜的文字拆成菜名、英文名、介绍、货币符号、价格、单位、加号七个；菜名、价格、加号藏不掉', () => {
+  // 原来菜名、价格、加号藏不掉（FE7）；店主 2026-12-12《品牌部工作台优化需求》第 2 条起任何元素都能删（藏起来），见下面「核对」与 studio-1212.test.ts
+  it('一道菜的文字拆成菜名、英文名、介绍、货币符号、价格、单位、加号七个', () => {
     expect(EMENU_PARTS.text!.map((p) => p.key)).toEqual(['name', 'en', 'desc', 'cur', 'price', 'unit', 'plus']);
-    expect(EMENU_PARTS.text!.filter((p) => !p.hide).map((p) => p.key)).toEqual(['name', 'price', 'plus']);
     expect(EMENU_PARTS.row!.map((p) => p.key)).toEqual(['name', 'en', 'attrs', 'cur', 'price', 'unit', 'plus']);
   });
 });
@@ -157,9 +157,9 @@ describe('层级（需求二）', () => {
 });
 
 describe('核对：元素、单页、裁切只给能改的', () => {
-  it('菜名藏不掉；介绍块里的字跟着整块挪；文字块没有裁切；页的版式要有', () => {
+  it('菜名也能藏（2026-12-12 起任何元素都能删）；介绍块里的字跟着整块挪；文字块没有裁切；页的版式要有', () => {
     const withText = (o: NonNullable<StudioDoc['templates']>[string][string]): StudioDoc => ({ ...doc0(), templates: { cover: { text: o } } });
-    expect(errorsOf(withText(setPartFlags({}, 'name', { hidden: true })))).toEqual(['「菜名、介绍、价格」的「菜名」不能藏起来（客人要看得到、点得到）']);
+    expect(errorsOf(withText(setPartFlags({}, 'name', { hidden: true })))).toEqual([]);
     expect(errorsOf(withText(setPartFlags({}, 'en', { hidden: true })))).toEqual([]);
     expect(errorsOf(withText({ parts: { zz: {} } }))).toEqual(['「菜名、介绍、价格」里没有「zz」这个元素']);
     expect(errorsOf(withText({ focus: { x: 20, y: 20 } }))).toEqual(['「菜名、介绍、价格」不是图片，没有裁切这一项']);
