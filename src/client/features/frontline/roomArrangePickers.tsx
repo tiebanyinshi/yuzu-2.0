@@ -7,6 +7,7 @@
  * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选（写着已有谁、还能进几位），点了再确认一次「同房加人」；
  * 康美养生的「开单」（这一单的项目、房间两行）也用这两个弹窗。
  * 店主 2026-12-12（第 43 节）：选房弹窗上面一个「自动排房」，点一下按人数与空闲房间挑最合适的一间（推荐的那间卡片上标「推荐」），不敲字直接回车也是它。
+ * 店主 2026-12-12（第 45 节）：「自动排房」前面一排房型勾选（AutoRoomTypes，「项目安排」底部也用）：头疗项目勾头疗房，只排进勾的那几类；没动过按项目自动勾。
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Users, WandSparkles, X } from 'lucide-react';
@@ -19,11 +20,67 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Input } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
-import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type RoomAuto, type RoomFilter, type RoomPick } from './roomArrangeModel';
+import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type AutoTypeChoice, type RoomAuto, type RoomFilter, type RoomPick } from './roomArrangeModel';
 import { capacityText } from './roomDeskCrm';
 import { isDual, roomName, tierAsked, tierLabel } from './roomDeskModel';
 
 const chip = (on: boolean) => cn('tap relative h-8 shrink-0 rounded-full px-3 text-[13px] font-semibold transition-colors', on ? 'bg-pine text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3');
+
+/** 自动排房排进哪几类房（店主 2026-12-12）：能勾的房型、打勾的、是不是还按项目勾着；改了勾选、回到按项目 */
+export interface AutoTypesBox {
+  choices: readonly AutoTypeChoice[];
+  checked: ReadonlySet<string>;
+  /** 还没动过：打勾的是按项目对上的房型 */
+  byItem: boolean;
+  onChange: (next: string[]) => void;
+  onReset: () => void;
+}
+
+/**
+ * 「自动排房」前面的房型勾选（店主 2026-12-12「前面可以先加勾选内容再点击自动排房，比如头疗项目，我勾选头疗房再去给我自动排头疗的房间」）：
+ * 一类一个勾选框，写空着几间；没动过时按项目自动勾（头疗项目勾头疗房），勾了就只排进勾的那几类，都不勾不限房型。
+ * 选房弹窗与「项目安排」底部共用
+ */
+export function AutoRoomTypes({ box, testId, className }: { box: AutoTypesBox; testId: string; className?: string }) {
+  if (box.choices.length === 0) return null;
+  const hint = box.checked.size === 0 ? '都没勾：不限房型' : box.byItem ? '按项目勾的，可以改' : '只排进勾的房型';
+  return (
+    <div role="group" aria-label="自动排房排进哪类房" className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5', className)} data-testid={testId}>
+      <span className="shrink-0 text-[12px] font-semibold text-ink-3">排进</span>
+      {box.choices.map((c) => {
+        const on = box.checked.has(c.key);
+        return (
+          <label
+            key={c.key}
+            title={`空着能排 ${c.free} 间 · 共 ${c.total} 间`}
+            className={cn(
+              'tap relative inline-flex h-8 shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-full border px-2.5 text-[13px] font-semibold transition-colors select-none',
+              on ? 'border-pine bg-pine-soft text-pine' : 'border-line bg-card text-ink-2 hover:border-pine',
+            )}
+            data-testid={`${testId}-${c.key}`}
+          >
+            <input
+              type="checkbox"
+              className="size-4 accent-[var(--color-pine)]"
+              checked={on}
+              onChange={(e) => box.onChange([...box.checked].filter((k) => k !== c.key).concat(e.target.checked ? [c.key] : []))}
+            />
+            {c.name}
+            <span className={cn('num text-[12px] font-normal', c.free > 0 ? 'text-ink-3' : 'text-clay')}>空 {c.free}</span>
+          </label>
+        );
+      })}
+      <span className="text-[12px] text-ink-3" data-testid={`${testId}-hint`}>
+        {hint}
+      </span>
+      {!box.byItem && (
+        <Button size="sm" variant="quiet" onClick={box.onReset} data-testid={`${testId}-reset`}>
+          按项目重勾
+        </Button>
+      )}
+    </div>
+  );
+}
 
 export function RoomPickerDialog({
   open,
@@ -33,6 +90,7 @@ export function RoomPickerDialog({
   categories,
   value,
   auto,
+  autoTypes,
   onPick,
   onClose,
 }: {
@@ -45,6 +103,8 @@ export function RoomPickerDialog({
   value: string | null;
   /** 自动排房（店主 2026-12-12）：不给就不显示那个按钮 */
   auto?: RoomAuto | null;
+  /** 自动排房前面的房型勾选（店主 2026-12-12）：不给就不显示 */
+  autoTypes?: AutoTypesBox | null;
   /** 选好了：同房加人（pick.join）的是再确认过的；byAuto：点的是「自动排房」（或不敲字回车） */
   onPick: (pick: RoomPick, byAuto: boolean) => void;
   onClose: () => void;
@@ -78,32 +138,35 @@ export function RoomPickerDialog({
         open={open}
         onClose={onClose}
         title={title}
-        description={`${auto ? '点「自动排房」按人数挑最合适的空房，' : ''}敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次`}
+        description={`${auto ? (autoTypes ? '勾上房型（没动过按项目勾），点「自动排房」在勾的房型里按人数挑最合适的空房；' : '点「自动排房」按人数挑最合适的空房，') : ''}敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次`}
         width="max-w-3xl"
         footer={<Button onClick={onClose}>返回</Button>}
       >
         <div data-testid="arrange-room-picker">
           {auto && (
-            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-paper-2 px-3 py-2">
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<WandSparkles className="size-4" aria-hidden />}
-                disabled={!autoPick}
-                onClick={() => autoPick && finish(autoPick, true)}
-                data-testid="arrange-room-auto"
-              >
-                自动排房
-              </Button>
-              <span className={cn('min-w-0 flex-1 text-[12.5px]', autoPick ? 'text-ink-2' : 'font-medium text-clay')} data-testid="arrange-room-auto-text">
-                {autoPick ? (
-                  <>
-                    推荐 <span className="num font-semibold text-ink">{roomName(autoPick.room)}</span> · {auto.reason}
-                  </>
-                ) : (
-                  auto.reason
-                )}
-              </span>
+            <div className="mb-3 space-y-2 rounded-lg bg-paper-2 px-3 py-2">
+              {autoTypes && <AutoRoomTypes box={autoTypes} testId="arrange-room-auto-types" />}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<WandSparkles className="size-4" aria-hidden />}
+                  disabled={!autoPick}
+                  onClick={() => autoPick && finish(autoPick, true)}
+                  data-testid="arrange-room-auto"
+                >
+                  自动排房
+                </Button>
+                <span className={cn('min-w-0 flex-1 text-[12.5px]', autoPick ? 'text-ink-2' : 'font-medium text-clay')} data-testid="arrange-room-auto-text">
+                  {autoPick ? (
+                    <>
+                      推荐 <span className="num font-semibold text-ink">{roomName(autoPick.room)}</span> · {auto.reason}
+                    </>
+                  ) : (
+                    auto.reason
+                  )}
+                </span>
+              </div>
             </div>
           )}
           <Input
@@ -461,6 +524,8 @@ export interface OrderPick {
   roomKey: string | null;
   /** 自动排房推荐的那一间（与 F8、回车自动排房同一个口径） */
   auto: () => RoomAuto;
+  /** 自动排房前面的房型勾选（店主 2026-12-12） */
+  types: () => AutoTypesBox;
   chooseRoom: (p: RoomPick, byAuto: boolean) => void;
   items: readonly ServiceItem[];
   rules: TechnicianRules | undefined;
@@ -482,6 +547,7 @@ export function OrderPickDialogs({ pick }: { pick: OrderPick }) {
         categories={pick.categories}
         value={pick.roomKey}
         auto={pick.what === 'room' ? pick.auto() : null}
+        autoTypes={pick.what === 'room' ? pick.types() : null}
         onPick={pick.chooseRoom}
         onClose={pick.close}
       />
