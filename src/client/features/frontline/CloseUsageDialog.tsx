@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, CircleStop } from 'lucide-react';
 import type { FloorMapSpace, FloorMapUsage } from '@shared/floormap';
 import { spaceLabel } from '@shared/spaces';
+import { partyRoomFee, partyRoomPartsText, partyRoomPriceText } from '@shared/party-room-price';
 import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
@@ -35,6 +36,7 @@ function CloseUsageDialog({ usage, space, mode, onClose, onDone }: { usage: Floo
     pick: (found) => (found.type === type ? found.usage : null),
   });
   const minutes = usageMinutes({ openedAt: usage.openedAt, closedAt: null }, Date.now());
+  const catalogFee = usage.catalog ? partyRoomFee(usage.catalog.tiers, minutes, usage.catalog.graceMinutes) : null;
   const ok = mode === 'end' || reason.trim().length >= 2;
 
   const finish = (u: UsageDetail) => {
@@ -80,7 +82,14 @@ function CloseUsageDialog({ usage, space, mode, onClose, onDone }: { usage: Floo
       <PendingPanel op={op} onResolved={finish} />
       <div className="space-y-3" data-testid="usage-close">
         {mode === 'end' ? (
-          usage.pricing ? (
+          catalogFee && usage.catalog ? (
+            <Notice tone="info" title={`结束时按价目表挂房费：到现在约 ${formatYuan(catalogFee.amount)}`}>
+              <p data-testid="usage-close-fee">
+                价目表「{usage.catalog.name}」：{partyRoomPriceText(usage.catalog, formatYuan)}。现在落在 {partyRoomPartsText(catalogFee.parts, formatYuan)}
+                （盖得住的几档里收最便宜的一档，待确认）；用了多久按确认结束那一刻算，挂到手牌 {usage.tagCode} 的账单上。
+              </p>
+            </Notice>
+          ) : usage.pricing ? (
             <Notice tone="info" title={`结束时按时长挂房费：到现在约 ${formatYuan(usageEstimate(minutes, usage.pricing))}`}>
               <p data-testid="usage-close-fee">
                 {usage.pricing.itemName}：{pricingText(usage.pricing, formatYuan)}。按确认结束那一刻计时，挂到手牌 {usage.tagCode} 的账单上。
@@ -130,6 +139,7 @@ function CloseUsageFor({ usage: d, mode, onClose, onDone }: { usage: UsageDetail
     openedAt: d.openedAt,
     openedByName: d.openedByName,
     pricing: d.pricing ?? null,
+    catalog: d.catalog ?? null,
   };
   const space = { id: d.spaceId, code: d.spaceCode, displayName: d.spaceName, businessType: d.businessType, capacity: null };
   return <CloseUsageDialog usage={usage} space={space} mode={mode} onClose={onClose} onDone={onDone} />;
