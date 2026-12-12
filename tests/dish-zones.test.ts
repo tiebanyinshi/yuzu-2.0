@@ -229,7 +229,7 @@ describe('门店模板导入', () => {
     ]);
     const p = await preview(file);
     expect(p).toMatchObject({ lenient: true, rowCount: 12, createCount: 10, updateCount: 0, draftCount: 7, newZones: ['天台'] });
-    expect(p.issues.map((i) => `${i.row}:${i.message}`)).toEqual(['5:与第 4 行重名', expect.stringMatching(/^12:售卖餐段「下午茶」不认识/)]);
+    expect(p.issues.map((i) => `${i.row}:${i.message}`)).toEqual(['5:与第 4 行重名（同一道菜分规格卖的，「规格」每行都写上、不要写重）', expect.stringMatching(/^12:售卖餐段「下午茶」不认识/)]);
     expect(p.newGroups).toEqual([
       { name: '甜品', outlet: 'restaurant', fixed: false, rows: 1 },
       { name: '鲜泡茶', outlet: 'water', fixed: false, rows: 1 },
@@ -439,6 +439,126 @@ describe('门店模板导入成草稿', () => {
     const old = await api<DishImportPreview>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/import/preview', { fileName: '菜品.csv', csv });
     expect(old.body.lenient).toBeUndefined();
     expect(old.body.issues.map((i) => i.message)).toEqual([expect.stringContaining('是导入的草稿 · 缺价格')]);
+  });
+});
+
+describe('门店模板导入：同名几道、价目表管价、按规格并成一道（店主 2026-12-12）', () => {
+  it('同名的几道一起改；价目表管价的价格那一格不用、别的照改；同名不同规格的几行并成一道，点单时必选规格、贵的加差价', async () => {
+    // 全品类价目表按餐段各建一道同名的菜：这里建两道再把第二道改成同名（价目表落库就是这样）
+    const made: number[] = [];
+    for (const [name, price] of [
+      ['拼饭甲', 3000],
+      ['拼饭乙', 3000],
+      ['对接烧鹅', 6800],
+    ] as const) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+        clientKey: randomUUID(),
+        name,
+        category: '餐饮',
+        slot: 'restaurant:餐饮',
+        stationId: station['中厨'],
+        prices: { standard: price },
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      made.push(r.body.dish.id);
+    }
+    await ctx.sql`UPDATE service_items SET name = '双拼饭' WHERE id IN ${ctx.sql([made[0]!, made[1]!])}`;
+    await ctx.sql`INSERT INTO price_catalog_links (entry_key, item_id, created_by) VALUES (${`dish|1|测试|对接烧鹅-${randomUUID()}`}, ${made[2]!}, ${ctx.ownerId})`;
+
+    const file = storeFile([
+      storeRow({ 菜品名称: '双拼饭', 分类: '餐饮', 规格: '份', 价格: 30, 关联消费分区: '露台', 售卖餐段: '午餐' }),
+      storeRow({ 菜品名称: '对接烧鹅', 分类: '餐饮', 规格: '份', 价格: 72, 售卖餐段: '午餐、晚餐' }),
+      storeRow({ 菜品名称: '珍珠奶茶', 分类: '手作饮料', 规格: '小杯', 价格: 15, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '珍珠奶茶', 分类: '手作饮料', 规格: '大杯', 价格: 18, 出品档口: '水吧' }),
+    ]);
+    const p = await preview(file);
+    expect(p.issues).toEqual([]);
+    expect(p.rowCount).toBe(4);
+    expect(p.ignoredColumns ?? []).not.toContain('规格');
+    expect([p.createCount, p.updateCount, p.priceChangeCount]).toEqual([1, 3, 0]);
+    const twins = p.changes.filter((c) => c.name === '双拼饭');
+    expect(twins.map((c) => c.notes?.[0])).toEqual([`同名的菜有 2 道，一起照这一行改（这一道编号 ${made[0]}）`, `同名的菜有 2 道，一起照这一行改（这一道编号 ${made[1]}）`]);
+    expect(twins.every((c) => c.row === 2 && c.action === 'update')).toBe(true);
+    const goose = p.changes.find((c) => c.name === '对接烧鹅')!;
+    expect(goose.fields.join('；')).toContain('售卖餐段');
+    expect(goose.fields.join('；')).not.toContain('¥72');
+    expect(goose.notes).toEqual([expect.stringContaining('价格由「全品类价目表」管，表里的价格没用上（标准 ¥68.00 → ¥72.00')]);
+    const tea = p.changes.find((c) => c.name === '珍珠奶茶')!;
+    expect(tea).toMatchObject({ row: 4, action: 'create' });
+    expect(tea.fields[0]).toContain('¥15.00');
+    expect(tea.fields[0]).toContain('做法 规格（必选）：小杯、大杯+3');
+    expect(tea.notes).toEqual(['第 4、5 行按规格并成一道，点单时选小杯 / 大杯；别的格子按第 4 行']);
+    expect(tea.draft).toBeUndefined();
+
+    expect((await apply(file, p.planHash)).status).toBe(200);
+    const board1 = await board();
+    const terrace = await zoneId('露台');
+    for (const id of [made[0]!, made[1]!]) expect(board1.dishes.find((d) => d.id === id)).toMatchObject({ name: '双拼饭', zoneIds: [terrace], salePeriods: ['lunch'] });
+    expect(board1.dishes.find((d) => d.id === made[2]!)).toMatchObject({ price: 6800, salePeriods: ['lunch', 'dinner'] });
+    const milk = board1.dishes.find((d) => d.name === '珍珠奶茶')!;
+    expect(milk).toMatchObject({ price: 1500, active: true, outlet: 'water', group: '手作饮料' });
+    expect(milk.methodGroups).toEqual([{ name: '规格', required: true }]);
+    expect(milk.methodOptions).toEqual([
+      { name: '小杯', group: '规格', price: 0 },
+      { name: '大杯', group: '规格', price: 300 },
+    ]);
+
+    // 原样再导：没有要改的；价目表管价那一行的说明照样列出来（不挡导入）
+    const q = await preview(file);
+    expect([q.createCount, q.updateCount, q.changes.length]).toEqual([0, 0, 0]);
+    expect(q.remarks).toEqual([{ row: 3, message: expect.stringContaining('「对接烧鹅」价格由「全品类价目表」管') }]);
+
+    // 点单：不选规格不能下；选了大杯按 ¥15 + ¥3 收
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name: 'D9', area: '大厅', seats: 4 });
+    expect(t.status, JSON.stringify(t.body)).toBe(200);
+    const session = await open(t.body.tables.find((x: { name: string }) => x.name === 'D9').id);
+    const none = await tableOrder(session, [{ itemId: milk.id, quantity: 1 }], 1500);
+    expect(none.status).toBe(422);
+    expect(code(none)).toBe('DISH_METHOD_REQUIRED');
+    const big = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${session}/orders`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: milk.id, quantity: 1, methods: ['大杯'] }],
+      expectedTotal: 1800,
+    });
+    expect(big.status, JSON.stringify(big.body)).toBe(200);
+    expect(big.body.amount).toBe(1800);
+  });
+
+  it('规格没写、写重的照旧算同名写两行跳过，提示怎么写规格；已有的菜按规格并成一道时原来的做法留着', async () => {
+    const dup = storeFile([
+      storeRow({ 菜品名称: '规格试饮', 分类: '手作饮料', 规格: '杯', 价格: 12, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '规格试饮', 分类: '手作饮料', 规格: '杯', 价格: 14, 出品档口: '水吧' }),
+    ]);
+    const p = await preview(dup);
+    expect(p.issues).toEqual([{ row: 3, message: '与第 2 行重名（同一道菜分规格卖的，「规格」每行都写上、不要写重）' }]);
+    expect(p.ignoredColumns).toEqual(['规格']);
+
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+      clientKey: randomUUID(),
+      name: '芒果西米露',
+      category: '饮品',
+      slot: 'water:手作饮料',
+      stationId: station['水吧'],
+      prices: { standard: 3800 },
+      methods: [{ name: '少冰', group: '冰量', price: 0 }],
+      methodGroups: [{ name: '冰量', required: false }],
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const file = storeFile([storeRow({ 菜品名称: '芒果西米露', 分类: '手作饮料', 规格: '中杯', 价格: 38 }), storeRow({ 菜品名称: '芒果西米露', 分类: '手作饮料', 规格: '大杯', 价格: 45 })]);
+    const q = await preview(file);
+    expect(q.issues).toEqual([]);
+    expect([q.createCount, q.updateCount, q.priceChangeCount]).toEqual([0, 1, 0]);
+    expect((await apply(file, q.planHash)).status).toBe(200);
+    const after = await dishOf('芒果西米露');
+    expect(after.methodGroups).toEqual([
+      { name: '规格', required: true },
+      { name: '冰量', required: false },
+    ]);
+    expect(after.methodOptions).toEqual([
+      { name: '中杯', group: '规格', price: 0 },
+      { name: '大杯', group: '规格', price: 700 },
+      { name: '少冰', group: '冰量', price: 0 },
+    ]);
   });
 });
 

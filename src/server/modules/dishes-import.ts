@@ -18,6 +18,10 @@
 //     写错的售卖状态、售卖餐段不用，照别的格子建，预览上那一行写明；
 //   · 「分类」写了还没有的小类、「关联消费分区」写了还没有的分区，导入时建（店主「预览时自动建」）：没写明哪一处的小类按名字猜
 //     （带茶、咖啡、饮的放水吧），预览上能改；建小类要「餐饮设置」的权限，建分区要「餐饮设置」或「管理价目」的权限，没有的那几行成草稿。
+// 门店模板再放宽三处（店主 2026-12-12，docs/PENDING_DECISIONS.md MC28–MC30）：
+//   · 系统里同名的菜有几道（全品类价目表按餐段各建一道）：一起照这一行改，每道各读一份；
+//   · 价格由全品类价目表管的菜：表里的价格那一格不用、别的照改，预览上写明（没有要改的行列在 remarks）；
+//   · 同名、规格各不一样的几行并成一道：规格成必选的做法组「规格」，菜价是最便宜的规格，别的按差价加价。
 //
 // 加锁（docs/LOCKING.md 第 1 节）：操作编号的咨询锁 →「菜品维护」咨询锁 →（门店模板）规则设置的咨询锁、门店的「分区」咨询锁（建小类、分区用；
 // 规则保存、分区保存都不会反过来锁菜品）→ 全部价目项目（id 升序，FOR NO KEY UPDATE，与价目表导入同一个顺序）
@@ -47,8 +51,10 @@ import {
   DISH_OUTLET_PERMISSIONS,
   DISH_SHEET_CLEAR,
   DISH_SKU_COLUMN,
+  DISH_SPEC_GROUP,
   DISH_STORE_COLUMN_MAP,
   DISH_STORE_SLOT_COLUMN,
+  DISH_STORE_SPEC_COLUMN,
   DISH_STORE_TEMPLATE_FILE,
   DISH_STORE_TEMPLATE_HEADERS,
   DISH_STORE_TEMPLATE_REQUIRED,
@@ -98,6 +104,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { attachment } from '../lib/csv';
+import { formatYuan } from '@shared/money';
 import { readSheet, type Sheet } from '../lib/sheet-read';
 import { setTxTimeouts } from '../lib/tx';
 import { lockSettings } from '../lib/rule-settings';
@@ -111,6 +118,7 @@ import { loadDishZoneLimits, storeZones } from './dish-zones';
 import { lockZones } from './dining-zones';
 import { clearDishDraft, effectiveDraft, loadDishDrafts, writeDishDrafts } from './dish-drafts';
 import { sourcesBySkuCode, type SkuHit } from './product-sku-codes';
+import { priceLinkedItemIds } from './price-catalog';
 import { changeDishPriceTx, createDishTx, isDishState, lockDishLedger, readItems, runDishOp, setDishActiveTx, slotOfState, updateDishTx, type DishFieldsData, type ItemState } from './dishes';
 
 const FileInput = z
@@ -170,6 +178,12 @@ interface RowPlan {
   stationMiss?: string;
   /** 门店模板的新菜：分类一格写的字（小类定不下来时按它猜放餐厅还是水吧） */
   slotHint?: string;
+  /** 门店模板：按名称对上了好几道同名的菜，除了 target 以外的几道（一起照这一行改，各自再读一份） */
+  twins?: ItemState[];
+  /** 门店模板：同名的菜一共几道（一起照这一行改；预览上有改动的那几道写明） */
+  sameName?: number;
+  /** 门店模板：按规格并成一道的说明（预览上有改动的写明） */
+  specNote?: string;
 }
 
 /** 缺一样（门店模板的新菜）：记下缺什么，有话说的写一句 */
@@ -330,8 +344,34 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     const i = colIndex.get(name);
     return i === undefined ? '' : (r.cells[i] ?? '').trim();
   };
-  // 门店模板里系统不认的列：填了内容的在预览上列出来（不导入）
-  const ignoredColumns = store ? keys.filter((k, i) => k && k !== DISH_STORE_SLOT_COLUMN && !storeMap[k] && sheet.rows.some((r) => (r.cells[i] ?? '').trim() !== '')) : [];
+  // 门店模板的「规格」（店主 2026-12-12「珍珠奶茶这种当成一种饮品，点单之后显示大杯和小杯选规格」）：同一个菜名写了几行、规格都写了且各不一样的，
+  // 并成一道菜——规格成这道菜一个必选的做法组「规格」（点单时选一个），菜价是最便宜的那个规格，别的规格按差价加价；
+  // 别的格子按第一行。只有一行的菜，规格照旧不导（「份」「杯」）；规格没写、写重了的照旧按同名写两行跳过
+  type Row = Sheet['rows'][number];
+  const specCol = store ? keys.indexOf(DISH_STORE_SPEC_COLUMN) : -1;
+  const specOf = (r: Row) => (specCol < 0 ? '' : (r.cells[specCol] ?? '').replace(/\s+/g, ''));
+  /** 并成一道的：第一行 → 这一组的几行（含第一行） */
+  const specRows = new Map<Row, Row[]>();
+  if (specCol >= 0) {
+    const byRowName = new Map<string, Row[]>();
+    for (const r of sheet.rows) {
+      const n = norm(cell(r, '名称'));
+      if (n) byRowName.set(n, [...(byRowName.get(n) ?? []), r]);
+    }
+    for (const group of byRowName.values()) {
+      const specs = group.map(specOf);
+      if (group.length < 2 || specs.some((s) => !s) || new Set(specs.map(norm)).size !== specs.length) continue;
+      // 写了不同的 SKU 编码的是几道不同的菜，不并
+      if (new Set(group.map((r) => cell(r, DISH_SKU_COLUMN).toUpperCase())).size > 1) continue;
+      specRows.set(group[0]!, group);
+    }
+  }
+  const mergedRows = new Set([...specRows.values()].flatMap((g) => g.slice(1)));
+  const rows = sheet.rows.filter((r) => !mergedRows.has(r));
+  // 门店模板里系统不认的列：填了内容的在预览上列出来（不导入；有并成一道的，「规格」算用上了）
+  const ignoredColumns = store
+    ? keys.filter((k, i) => k && k !== DISH_STORE_SLOT_COLUMN && !storeMap[k] && !(k === DISH_STORE_SPEC_COLUMN && specRows.size > 0) && sheet.rows.some((r) => (r.cells[i] ?? '').trim() !== ''))
+    : [];
 
   // 门店模板会建小类、分区：先取规则设置与「分区」的咨询锁（在锁菜品之前；规则保存、分区保存都不会反过来锁菜品）
   if (store) {
@@ -340,6 +380,8 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
   }
   // 全部价目项目按 id 升序锁住（与价目表导入同一个顺序；这一步以后的单道核对不会再等锁）
   const allIds = (await tx<{ id: number }[]>`SELECT id FROM service_items ORDER BY id FOR NO KEY UPDATE`).map((r) => r.id);
+  // 门店模板：价格由「全品类价目表」管的菜（锁住价目项目以后读，对接、取消对接也先锁价目项目）
+  const priceLinked = store ? await priceLinkedItemIds(tx) : new Set<number>();
   const items = await readItems(tx, allIds);
   // 8.1.39：小类按后台设的名单（门店模板建了新小类以后重读）
   let outlets = await loadDiningOutlets(tx);
@@ -398,7 +440,8 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
   // ── 第 0 步：逐行读成「想要的样子」 ──
   const seenTarget = new Map<number, number>();
   const seenNew = new Map<string, number>();
-  const plans: RowPlan[] = sheet.rows.map((r) => {
+  /** 读一行：twin 给了的是同名的另一道（门店模板按名称对上好几道时，每一道各读一份） */
+  const readRow = (r: Sheet['rows'][number], twin?: ItemState): RowPlan => {
     const p: RowPlan = { row: r.row, name: cell(r, '名称'), target: null, problems: [], fields: [], created: false, priceChanged: false, draft: [], notes: [] };
     const bad = (message: string) => p.problems.push(message);
     if (!p.name) bad('名称为空');
@@ -408,7 +451,7 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     const skuText = cell(r, DISH_SKU_COLUMN).toUpperCase();
     const idText = cell(r, '编号');
     let bySku: ItemState | null = null;
-    if (skuText) {
+    if (skuText && !twin) {
       const hit = itemBySku.get(skuText);
       const it = hit ? items.get(Number(hit.sourceKey)) : undefined;
       if (!hit) bad(`SKU 编码 ${skuText} 在商品库里找不到（新菜的 SKU 编码请留空）`);
@@ -418,7 +461,10 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
         if (hit.skuCode !== skuText) p.notes.push(`SKU 编码 ${skuText} 是以前的编码，现在是 ${hit.skuCode}`);
       }
     }
-    if (idText) {
+    if (twin) {
+      p.target = twin;
+      p.sameName = (byName.get(norm(p.name)) ?? []).filter(isDishState).length;
+    } else if (idText) {
       const it = /^[0-9]+$/.test(idText) ? items.get(Number(idText)) : undefined;
       if (!it || !isDishState(it)) bad(`编号 ${idText} 不是菜品（新菜的编号请留空）`);
       else if (bySku && bySku.id !== it.id) bad(`SKU 编码 ${skuText} 是「${bySku.name}」，编号 ${idText} 是「${it.name}」，不是同一道菜`);
@@ -429,16 +475,25 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       const same = byName.get(norm(p.name)) ?? [];
       const dishes = same.filter(isDishState);
       if (dishes.length === 1) p.target = dishes[0]!;
-      else if (dishes.length > 1) bad(`有 ${dishes.length} 道菜都叫「${p.name}」，请在「编号」一列写明是哪一道`);
+      else if (dishes.length > 1 && store) {
+        // 门店模板（店主 2026-12-12）：全品类价目表的零点菜品按「2楼零点 / 早餐 / 午餐 / 晚餐」各建一道，同名的有好几道；
+        // 门店的菜单一道菜写一行、没有「编号」一列，几道一起照这一行改（价格由价目表管的照旧不改，见第 1 步）
+        const sorted = [...dishes].sort((a, b) => a.id - b.id);
+        p.target = sorted[0]!;
+        p.twins = sorted.slice(1);
+        p.sameName = sorted.length;
+      } else if (dishes.length > 1) bad(`有 ${dishes.length} 道菜都叫「${p.name}」，请在「编号」一列写明是哪一道`);
       else if (same.length > 0) bad(`价目里已有「${p.name}」，但它不是菜品（没挂出品档口或需要技师）；要当菜品卖，先在后台「餐饮」里给它挂上出品档口`);
     }
+    // 门店模板：同一道菜分规格卖的，「规格」一格每行写上、写得不一样，就并成一道（见上）
+    const specHint = store ? '（同一道菜分规格卖的，「规格」每行都写上、不要写重）' : '';
     if (p.target) {
       const before = seenTarget.get(p.target.id);
-      if (before !== undefined) bad(`与第 ${before} 行是同一道菜`);
+      if (before !== undefined) bad(`与第 ${before} 行是同一道菜${specHint}`);
       else seenTarget.set(p.target.id, r.row);
     } else if (p.name && p.problems.length === 0) {
       const before = seenNew.get(norm(p.name));
-      if (before !== undefined) bad(`与第 ${before} 行重名`);
+      if (before !== undefined) bad(`与第 ${before} 行重名${specHint}`);
       else seenNew.set(norm(p.name), r.row);
     }
     // 这一行是哪道菜都没认出来（名称为空、编号不对、重名……）：后面只看写了的格子对不对，不再按新菜要求必填的几项
@@ -494,10 +549,48 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       p.stationMiss = '';
     } else if (isNew && !store) bad('新菜要写档口');
 
-    // 价格：空着不改，「无」去掉这一档
+    // 规格并成一道（见上）：菜价按最便宜的那个规格，规格成必选的做法组「规格」、贵的按差价加价；这道菜原来的别的做法留着
+    const specGroup = specRows.get(r);
+    let specBase: number | null = null;
+    if (specGroup && known && p.problems.length === 0) {
+      const list = specGroup.map((g) => {
+        const text = cell(g, DISH_TIER_COLUMNS.standard);
+        return { row: g.row, name: specOf(g), text, price: text ? parseSheetPrice(text) : null };
+      });
+      const rowsText = list.map((s) => s.row).join('、');
+      const wrongName = list.find((s) => s.name.length > MAX_DISH_METHOD_LENGTH || /[+＋:：、；;，,]/.test(s.name));
+      const priced = list.flatMap((s) => (s.price === null ? [] : [s.price]));
+      const base = priced.length ? Math.min(...priced) : null;
+      const opts: DishMethodOption[] = list.map((s) => ({ name: s.name, group: DISH_SPEC_GROUP, price: base === null || s.price === null ? 0 : s.price - base }));
+      const now = p.target ? kidsOf(p.target.id).methods : { options: [], groups: [] };
+      const keepOptions = now.options.filter((o) => o.group !== DISH_SPEC_GROUP);
+      const keepGroups = now.groups.filter((g) => g.name !== DISH_SPEC_GROUP);
+      const clash = opts.find((o) => keepOptions.some((k) => k.name === o.name));
+      const pricey = opts.find((o) => o.price > MAX_DISH_METHOD_PRICE);
+      if (wrongName) bad(`第 ${rowsText} 行按规格并成一道：规格「${wrongName.name}」当不了点单时选的规格（最多 ${MAX_DISH_METHOD_LENGTH} 个字，不带加号、冒号、顿号）`);
+      else if (clash) bad(`第 ${rowsText} 行按规格并成一道：规格「${clash.name}」和这道菜已有的做法重名`);
+      else if (pricey) bad(`第 ${rowsText} 行按规格并成一道：规格「${pricey.name}」比最便宜的贵出 ${formatYuan(pricey.price)}，点单时最多加价 ${formatYuan(MAX_DISH_METHOD_PRICE)}`);
+      else if (opts.length + keepOptions.length > MAX_DISH_METHODS) bad(`第 ${rowsText} 行按规格并成一道：规格和做法加起来最多 ${MAX_DISH_METHODS} 种`);
+      else if (keepGroups.length + 1 > MAX_DISH_METHOD_GROUPS) bad(`第 ${rowsText} 行按规格并成一道：做法最多分 ${MAX_DISH_METHOD_GROUPS} 组，这道菜已经满了`);
+      else {
+        p.methods = { options: [...opts, ...keepOptions], groups: [{ name: DISH_SPEC_GROUP, required: true }, ...keepGroups] };
+        specBase = base;
+        p.specNote = `第 ${rowsText} 行按规格并成一道，点单时选${list.map((s) => s.name).join(' / ')}；别的格子按第 ${r.row} 行`;
+        for (const s of list) if (s.price === null && base !== null) p.notes.push(`规格「${s.name}」${s.text ? `的价格「${s.text}」不是金额` : '没写价格'}，先不加价`);
+      }
+    }
+
+    // 价格：空着不改，「无」去掉这一档（并成一道的标准价是最便宜的那个规格；规格都没写价的当没写）
     let prices: TierPrice[] = p.target ? [...p.target.prices] : [];
     let priceTouched = false;
     for (const tier of PRICE_TIERS) {
+      if (specGroup && tier === 'standard') {
+        // 并成一道的：标准价直接用最便宜的那个规格（分）；规格都没写价的当这一格没写
+        if (specBase === null) continue;
+        priceTouched = true;
+        prices = [...prices.filter((x) => x.tier !== tier), { tier, price: specBase }];
+        continue;
+      }
       const text = cell(r, DISH_TIER_COLUMNS[tier]);
       if (!text) continue;
       priceTouched = true;
@@ -573,7 +666,14 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       else p.salePeriods = parsed.periods;
     }
     return p;
-  });
+  };
+  const plans: RowPlan[] = [];
+  for (const r of rows) {
+    const p = readRow(r);
+    plans.push(p);
+    // 同名的另几道各读一份（这一行认不出、有问题的整行跳过，另几道也不读）
+    if (!p.problems.length) for (const t of p.twins ?? []) plans.push(readRow(r, t));
+  }
 
   // ── 门店模板：建还没有的小类、分区，把新菜缺的几样补成草稿 ──
   const newGroups: DishImportNewGroup[] = [];
@@ -718,7 +818,13 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       methodsTextOf(next) !== methodsTextOf(base) ||
       zonesChanged ||
       periodsChanged;
-    const diff = p.prices ? priceDiff(cur.prices, p.prices) : [];
+    let diff = p.prices ? priceDiff(cur.prices, p.prices) : [];
+    // 门店模板：价格由「全品类价目表」管的菜（店主 2026-11-24 价目只认价目表），表里的价格那一格不用、别的照改，预览上写明（店主 2026-12-12）
+    if (store && diff.length && priceLinked.has(cur.id)) {
+      p.notes.push(`价格由「全品类价目表」管，表里的价格没用上（${diff.map(priceChangeText).join('，')}；要改价到 后台 → 价目与套餐 → 全品类价目表）`);
+      diff = [];
+      delete p.prices;
+    }
     // 草稿：这一行写了小类、出品档口、分区的，那几样算补齐；还缺东西的不上架（门店模板这一格不用，原来的表照旧被拒绝）
     const supplied: DishDraftField[] = [...(p.slot ? (['小类'] as const) : []), ...(p.stationId !== undefined ? (['出品档口'] as const) : []), ...(p.zoneIds !== undefined ? (['分区'] as const) : [])];
     const storedDraft = drafts.get(cur.id) ?? [];
@@ -805,6 +911,10 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
   }
 
   const issues: DishImportIssue[] = plans.flatMap((p) => p.problems.map((message) => ({ row: p.row, message })));
+  // 门店模板：没有要改的那几行，有格子没用上的（价格由价目表管、写错的状态……）也列出来
+  const remarks: DishImportIssue[] = plans
+    .filter((p) => p.problems.length === 0 && p.fields.length === 0 && p.notes.length > 0)
+    .flatMap((p) => p.notes.map((note) => ({ row: p.row, message: `「${p.name}」${note}` })));
   const changes: DishImportChange[] = plans
     .filter((p) => p.problems.length === 0 && p.fields.length > 0)
     .map((p) => ({
@@ -813,7 +923,9 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       action: p.created ? ('create' as const) : ('update' as const),
       fields: p.fields,
       ...(p.created && p.draft.length ? { draft: p.draft } : {}),
-      ...(p.notes.length ? { notes: p.notes } : {}),
+      ...(p.notes.length || p.sameName || p.specNote
+        ? { notes: [...(p.sameName ? [`同名的菜有 ${p.sameName} 道，一起照这一行改（这一道编号 ${p.itemId}）`] : []), ...(p.specNote ? [p.specNote] : []), ...p.notes] }
+        : {}),
     }));
   const createCount = changes.filter((c) => c.action === 'create').length;
   const updateCount = changes.length - createCount;
@@ -824,7 +936,7 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     .sort((a, b) => a - b)
     .map((id) => `${id}:${items.get(id)!.rev}`);
   return {
-    rowCount: plans.length,
+    rowCount: sheet.rows.length,
     createCount,
     updateCount,
     unchangedCount: plans.filter((p) => p.problems.length === 0 && p.fields.length === 0).length,
@@ -832,9 +944,10 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
     issues,
     changes,
     ...(ignoredColumns.length ? { ignoredColumns } : {}),
+    ...(remarks.length ? { remarks } : {}),
     // 门店模板：跳过的行、建的小类与分区也算进摘要（预览以后它们变了，生效被拒绝、请重新预览）
     ...(store ? { lenient: true, draftCount: changes.filter((c) => c.draft).length, newGroups, newZones } : {}),
-    planHash: hashRequest({ changes, rowCount: plans.length, revs, ...(store ? { issues, newGroups, newZones } : {}) }),
+    planHash: hashRequest({ changes, rowCount: sheet.rows.length, revs, ...(store ? { issues, newGroups, newZones } : {}) }),
   };
 }
 

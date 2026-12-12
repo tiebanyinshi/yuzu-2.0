@@ -24,3 +24,9 @@ export async function assertNotPriceLinked(db: Db | Tx, itemIds: number[], opts:
     throw conflict('PRICE_LINKED', `「${hit.name}」的${opts.what ?? '价格'}由「全品类价目表」管：请到 后台 → 价目与套餐 → 全品类价目表 里改，或先取消对接`);
   }
 }
+
+/** 对接了「全品类价目表」的收银项目（价格以价目表为准；门店模板导入菜品时这几道的价格那一格不用）。调用方已经锁住收银项目 */
+export async function priceLinkedItemIds(db: Db | Tx, storeId: number = DEFAULT_STORE_ID): Promise<Set<number>> {
+  const rows = await db<{ itemId: number }[]>`SELECT item_id FROM price_catalog_links WHERE store_id = ${storeId}`;
+  return new Set(rows.map((r) => Number(r.itemId)));
+}
