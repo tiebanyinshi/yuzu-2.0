@@ -35,7 +35,7 @@ export const CASHIER_KEY_GROUPS: { title: string; rows: KeyRow[] }[] = [
     rows: [
       { keys: 'Enter', does: '买单 → 收这一笔 → 看汇总 → 结清' },
       { keys: '↑ ↓', does: '换收款方式' },
-      { keys: '⇧空格', does: '买单不离场（先付到现在）' },
+      { keys: '⇧空格', does: '买单不离场（这次收齐，人留下）' },
       { keys: 'F8', does: '预付当前消费' },
       { keys: 'Esc', does: '一层层退；结清汇总里按是回去改收款' },
     ],

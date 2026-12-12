@@ -21,7 +21,7 @@ export type MateStream = {
   /** 在组里换焦点（不算滴，CX10） */
   select: (id: number) => void;
   payIds: number[];
-  /** 留下 · 先付到现在的几张（CX10–CX12）：区块头写这一种，不写「这次不管」 */
+  /** 买单不离场的几张（CX10–CX12）：区块头写这一种，不写「这次不管」 */
   stayIds?: number[];
   dueShown: number | null;
   recharge?: (memberId: number) => void;
@@ -117,7 +117,7 @@ function BlockHead({
         </span>
       )}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
-      {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：留下 · 先付到现在 / 这次不管） */}
+      {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：买单不离场 / 这次不管） */}
       {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">{MATE_CHOICE_LABELS.stay}</span>}
       {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">{MATE_CHOICE_LABELS.skip}</span>}
       <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
