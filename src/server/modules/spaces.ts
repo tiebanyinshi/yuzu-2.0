@@ -1192,12 +1192,15 @@ export async function spacesCsv(db: Db): Promise<string> {
 /** 空间台账与客房挂接的自检（cli check 与备份核验共用） */
 export async function spaceChecks(db: Db): Promise<{ label: string; ok: boolean; detail: string }[]> {
   // ① 编码唯一（大小写不敏感）、区域与空间在同一层、在用的空间不在停用的楼层
-  const ledgerDiff = await db<{ ref: string }[]>`
-    SELECT 'code ' || lower(code) AS ref FROM spaces GROUP BY store_id, lower(code) HAVING count(*) > 1
-    UNION ALL
-    SELECT s.code FROM spaces s JOIN zones z ON z.id = s.zone_id WHERE z.floor_id <> s.floor_id
-    UNION ALL
-    SELECT s.code FROM spaces s JOIN floors f ON f.id = s.floor_id WHERE s.active AND NOT f.active
+  // 列举最多 5 处作例子，数量用 count(*) OVER () 报准确总数（LIMIT 在窗口函数之后才截断）
+  const ledgerDiff = await db<{ ref: string; total: number }[]>`
+    SELECT ref, count(*) OVER ()::int AS total FROM (
+      SELECT 'code ' || lower(code) AS ref FROM spaces GROUP BY store_id, lower(code) HAVING count(*) > 1
+      UNION ALL
+      SELECT s.code FROM spaces s JOIN zones z ON z.id = s.zone_id WHERE z.floor_id <> s.floor_id
+      UNION ALL
+      SELECT s.code FROM spaces s JOIN floors f ON f.id = s.floor_id WHERE s.active AND NOT f.active
+    ) d
     LIMIT 5`;
   const [ledger] = await db<{ spaces: number; active: number; unverified: number; zones: number }[]>`
     SELECT count(*)::int AS spaces, count(*) FILTER (WHERE active)::int AS active,
@@ -1205,15 +1208,15 @@ export async function spaceChecks(db: Db): Promise<{ label: string; ok: boolean;
            (SELECT count(*) FROM zones WHERE active)::int AS zones
     FROM spaces`;
   // ② 挂接的客房：空间是「客房」业态、在用，房号 = 空间编码；一个空间只挂一间（唯一索引兜底）
-  const linkDiff = await db<{ ref: string }[]>`
-    SELECT r.room_no AS ref FROM rooms r JOIN spaces s ON s.id = r.space_id
+  const linkDiff = await db<{ ref: string; total: number }[]>`
+    SELECT r.room_no AS ref, count(*) OVER ()::int AS total FROM rooms r JOIN spaces s ON s.id = r.space_id
     WHERE s.business_type <> ${ROOM_BUSINESS_TYPE} OR NOT s.active OR r.room_no <> s.code
     LIMIT 5`;
   const [links] = await db<{ linked: number; unlinked: number }[]>`
     SELECT count(*) FILTER (WHERE space_id IS NOT NULL)::int AS linked, count(*) FILTER (WHERE space_id IS NULL AND active)::int AS unlinked FROM rooms`;
   // ③ 钟单记的房间（v0.7.16）：还没结束的钟单（客人在店）记的房间是在用的技师服务类空间
-  const sessionDiff = await db<{ ref: string }[]>`
-    SELECT s.session_no || ' ' || sp.code AS ref FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN spaces sp ON sp.id = s.space_id
+  const sessionDiff = await db<{ ref: string; total: number }[]>`
+    SELECT s.session_no || ' ' || sp.code AS ref, count(*) OVER ()::int AS total FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN spaces sp ON sp.id = s.space_id
     WHERE s.status IN ('waiting', 'serving') AND v.status = 'open' AND (NOT sp.active OR sp.business_type NOT IN ${db([...TECHNICIAN_BUSINESS_TYPES])})
     LIMIT 5`;
   const [sessionRooms] = await db<{ open: number; total: number }[]>`
@@ -1224,21 +1227,21 @@ export async function spaceChecks(db: Db): Promise<{ label: string; ok: boolean;
       label: '空间台账编码唯一、区域与楼层一致',
       ok: ledgerDiff.length === 0,
       detail: ledgerDiff.length
-        ? `${ledgerDiff.length} 处编码重复或楼层、区域不符（如 ${ledgerDiff.map((d) => d.ref).join('、')}）`
+        ? `${ledgerDiff[0]!.total} 处编码重复或楼层、区域不符（如 ${ledgerDiff.map((d) => d.ref).join('、')}）`
         : `空间 ${ledger!.spaces} 个（在用 ${ledger!.active} 个，其中没核对的 ${ledger!.unverified} 个），在用的区域 ${ledger!.zones} 个；编码不重复，空间与区域都在同一层`,
     },
     {
       label: '客房房间与空间台账挂接一致',
       ok: linkDiff.length === 0,
       detail: linkDiff.length
-        ? `${linkDiff.length} 间房的挂接不符（空间不是在用的「客房」或房号不是空间编码，如 ${linkDiff.map((d) => d.ref).join('、')}）`
+        ? `${linkDiff[0]!.total} 间房的挂接不符（空间不是在用的「客房」或房号不是空间编码，如 ${linkDiff.map((d) => d.ref).join('、')}）`
         : `挂接了空间的房间 ${links!.linked} 间，房号都是空间编码、空间都是在用的「客房」${links!.unlinked ? `；还没挂接的启用房间 ${links!.unlinked} 间` : ''}`,
     },
     {
       label: '钟单记的房间是在用的技师服务类空间',
       ok: sessionDiff.length === 0,
       detail: sessionDiff.length
-        ? `${sessionDiff.length} 张没结束的钟单记的房间已停用或不是技师服务类业态（如 ${sessionDiff.map((d) => d.ref).join('、')}）`
+        ? `${sessionDiff[0]!.total} 张没结束的钟单记的房间已停用或不是技师服务类业态（如 ${sessionDiff.map((d) => d.ref).join('、')}）`
         : `记了房间的钟单 ${sessionRooms!.total} 张（客人在店、没结束的 ${sessionRooms!.open} 张），房间都是在用的技师服务类空间`,
     },
   ];
