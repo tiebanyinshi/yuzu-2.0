@@ -28,6 +28,17 @@ export interface CupLabelPrintOptions {
   timeZone: string;
 }
 
+/** 标签打印机登记的标签（devices.options）：没填的按登记时的默认（TSPL、40 × 30 毫米，devices.ts）。打到标签机（print.ts）与下单自动出杯贴共用 */
+export function labelSpecOf(o: { labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number }) {
+  return { widthMm: o.labelWidthMm ?? 40, heightMm: o.labelHeightMm ?? 30, language: o.labelLanguage === 'escpos' ? ('escpos' as const) : ('tspl' as const) };
+}
+
+/** 按那台标签机登记的标签排杯贴的设置 */
+export function cupLabelOptionsOf(o: { labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number }, timeZone: string): CupLabelPrintOptions {
+  const l = labelSpecOf(o);
+  return { labelLanguage: l.language, labelWidthMm: l.widthMm, labelHeightMm: l.heightMm, timeZone };
+}
+
 export interface CupLabelLine {
   text: string;
   /** 同一行右边的字（第几杯） */

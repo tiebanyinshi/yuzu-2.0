@@ -415,6 +415,10 @@ export type AuditAction =
   /** 餐厅第 1 批：厨房单人点补打、点「不用打了」（docs/DINING_BUFFET_ROOM.md 第 4 节） */
   | 'kitchen_ticket_reprint'
   | 'kitchen_ticket_dismissed'
+  /** 水吧下单自动出杯贴（店主 2026-12-12）：后台选杯贴标签机、人点补打、点「不用打了」 */
+  | 'cup_label_printer_saved'
+  | 'cup_label_reprint'
+  | 'cup_label_dismissed'
   // 8.0.20 布草洗涤：品类的新建与修改、开单、作废
   | 'linen_item'
   | 'linen_doc'

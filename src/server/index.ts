@@ -10,6 +10,7 @@ import { syncProductLibraryAtStartup } from './modules/product-library';
 import { runMinuteJobs, type JobLog } from './jobs';
 import { checkDevicesOnce, recoverJobs, resumeWaitingJobs } from './modules/devices';
 import { dispatchKitchenTickets } from './modules/kitchen-print';
+import { dispatchCupLabels } from './modules/cup-label-print';
 import { ensureMembershipLive } from './modules/membership';
 import { HEARTBEAT_INTERVAL_MS } from '@shared/devices';
 import { holdAppPresence } from './presence';
@@ -123,6 +124,8 @@ async function main() {
     deviceCheck = checkDevicesOnce({ sql })
       // 餐厅第 1 批（docs/DINING_BUFFET_ROOM.md 第 4 节）：心跳看到的状态（缺纸）先用来派发厨房单、缺纸回补，再让恢复在线的打印机补打
       .then(() => dispatchKitchenTickets({ sql, config }, { log: deviceLog }))
+      // 水吧下单自动出杯贴（店主 2026-12-12）：还没交出去的杯贴交给这家店选的标签机
+      .then(() => dispatchCupLabels({ sql, config }, { log: deviceLog }))
       .then(() => resumeWaitingJobs({ sql, config }, { log: deviceLog }))
       .then(() => undefined)
       .catch((error) => app.log.error({ err: error }, '设备心跳失败，2 秒后重试'))
