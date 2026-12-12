@@ -89,7 +89,8 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
     expect(blank.status, JSON.stringify(blank.body)).toBe(201);
     expect(blank.body.doc.lines.map((l: { shelf: string }) => l.shelf)).toEqual([shelfA, '']);
     const n = await docCount();
-    const wrongWh = await directReceipt([line(mats[0]!), line(mats[1]!, { warehouseId: deptWarehouseId })]);
+    // 表头选了入库仓库、某行写了别的仓：拒收（表头不选、逐行选仓的按仓拆成几张，店主 2026-12-12，tests/receipt-batch.test.ts）
+    const wrongWh = await directReceipt([line(mats[0]!), line(mats[1]!, { warehouseId: CENTRAL_WAREHOUSE_ID })], { warehouseId: deptWarehouseId });
     expect(wrongWh.status).toBe(422);
     expect(wrongWh.body.error.code).toBe('RECEIPT_LINE_INVALID');
     expect(wrongWh.body.error.details.rows).toEqual([2]);
@@ -208,7 +209,10 @@ describe('P03 批量入库与逐行校验', () => {
     expect(await docCount()).toBe(n);
     expect(await Promise.all(five.map((m) => stock(m.id)))).toEqual(before);
 
-    const wrongCode = await directReceipt(five.map((m, i) => line(m, { barcode: i === 1 ? mats[5]!.barcode : m.barcode, ...(i === 4 ? { warehouseId: deptWarehouseId } : {}) })));
+    const wrongCode = await directReceipt(
+      five.map((m, i) => line(m, { barcode: i === 1 ? mats[5]!.barcode : m.barcode, ...(i === 4 ? { warehouseId: CENTRAL_WAREHOUSE_ID } : {}) })),
+      { warehouseId: deptWarehouseId },
+    );
     expect(wrongCode.body.error.details.rows).toEqual([2, 5]);
     expect(wrongCode.body.error.message).toContain('与物料档案不一致');
     expect(wrongCode.body.error.message).toContain('第 5 行仓库与这张单进的仓不一致');

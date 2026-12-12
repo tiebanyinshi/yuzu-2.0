@@ -297,6 +297,22 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
               {doc.noPo && <span className="ml-1 text-[12px] text-ink-3">（补单）</span>}
             </Info>
           )}
+          {/* 同一次验收一起生成的另几张（2026-12-12：几张采购单一起收、逐行选仓，按采购单 × 仓拆单） */}
+          {doc.receiptGroup && doc.receiptGroup.length > 0 && (
+            <Info label="同一次验收的另几张" wide>
+              <span className="flex flex-wrap gap-x-3 gap-y-1" data-testid="doc-receipt-group">
+                {doc.receiptGroup.map((g) => (
+                  <Link key={g.id} to={`/inventory/docs?doc=${g.id}`} className="text-pine hover:underline">
+                    <span className="num font-semibold">{g.docNo}</span>
+                    <span className="text-[12px] text-ink-3">
+                      {' '}
+                      · {g.purchaseOrderNo ? `采购单 ${g.purchaseOrderNo}` : '库管入库'} · {g.warehouseName ?? '总仓'}
+                    </span>
+                  </Link>
+                ))}
+              </span>
+            </Info>
+          )}
           {doc.procurement?.issueSource && <IssueSourceInfo source={doc.procurement.issueSource} />}
           {doc.note && (
             <Info label={doc.docType === 'direct_use' ? '用途' : doc.docType === 'damage' || doc.docType === 'supplier_return' ? '原因' : '备注'} wide>
