@@ -23,7 +23,7 @@ const SKIP_PREFIXES = ['miniprogram/', 'brand/', 'node_modules/', 'dist/'];
 // 第三方 skill 的原样副本（带 SOURCE.md 的目录，docs/SKILLS.md）里的链接指向上游没收的文件，不查；项目自己的 yuzu-* skill 照查。
 // 原来是手写的 8 个名字（2026-12-04 的 5 套 UI skill）；2026-12-12 起按 SOURCE.md 认，周检换掉或新收一套不用回来改这里，来历由第 6 项把关。
 /** 故意写着不存在的文档名的文件（用例里造的路径） */
-const REF_FIXTURES = new Set(['tests/line-scope.test.ts', 'tests/check-docs.test.ts']);
+const REF_FIXTURES = new Set(['tests/line-scope.test.ts', 'tests/check-docs.test.ts', 'tests/check-skills.test.ts']);
 
 export const INDEX_START = '<!-- docs-index:start（由 npm run check:docs -- --fix 生成，不要手改） -->';
 export const INDEX_END = '<!-- docs-index:end -->';

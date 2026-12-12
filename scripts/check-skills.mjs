@@ -74,7 +74,7 @@ export function parseFrontmatter(text) {
   return { fields, bodyStart: end + 1 };
 }
 
-/** 文字里写到的仓库路径（`docs/x.md`、scripts/x.mjs 这类）。后面紧跟 < * { $ 的是模板或通配（`docs/HANDOFF_*.md`），不算 */
+/** 文字里写到的仓库路径（docs、scripts 等目录下的文件或目录）。后面紧跟 < * { $ 的是模板或通配（`docs/HANDOFF_*.md`），不算 */
 export function repoPaths(text) {
   const out = new Set();
   const re = new RegExp(`(?<![\\w./-])((?:${PATH_ROOTS.map((p) => p.replace(/[.]/g, '\\.')).join('|')})[\\w./-]*)`, 'g');
@@ -91,7 +91,13 @@ export function repoPaths(text) {
 
 /** 文字里写到的 `npm run <名字>` */
 export function npmScripts(text) {
-  return [...new Set([...String(text).matchAll(/\bnpm run ([\w:.-]+)/g)].map((m) => m[1].replace(/[.:]+$/, '')))].sort();
+  const out = new Set();
+  for (const m of String(text).matchAll(/\bnpm run ([\w:.-]+)/g)) {
+    const next = text[m.index + m[0].length];
+    if (next && /[<*{$]/.test(next)) continue; // `npm run check:*` 这类通配不算
+    out.add(m[1].replace(/[.:]+$/, ''));
+  }
+  return [...out].sort();
 }
 
 /** 文字里用反引号写到的 yuzu-* skill 名 */
@@ -218,7 +224,7 @@ export function skillProblems(files, read, pkgScripts) {
 
 /**
  * 软指标：每个 skill 一份 { dir, kind, autoInvoke, lines, warnings: [文字] }。
- * history(path) 返回 { since: 这个 skill 上次修改的提交时间（秒）或 null（浅克隆截断，没法算）, changedAfter(file, since) => 次数 }；不给就不算「过期」这一项。
+ * history(path) 返回 { since: 这个 skill 上次修改的提交时间（秒）或 null（浅克隆截断，没法算）, isNew: 还没提交过, changedAfter(file, since) => 次数 }；不给就不算「过期」这一项。
  */
 export function skillReport(files, read, { history = null } = {}) {
   const present = [...new Set(files)];
@@ -247,7 +253,9 @@ export function skillReport(files, read, { history = null } = {}) {
       }
       if (history) {
         const h = history(s.path);
-        if (h.since === null) warnings.push('上次修改的时间读不到（浅克隆）：git fetch --shallow-since="60 days ago" origin main 后再算「引用的文件后来改过」');
+        if (h.isNew) {
+          // 还没提交过的新 skill：没有「之后又改过」可言
+        } else if (h.since === null) warnings.push('上次修改的时间读不到（浅克隆）：git fetch --shallow-since="60 days ago" origin main 后再算「引用的文件后来改过」');
         else {
           const refs = repoPaths(s.text).filter((p) => present.includes(p) && HOWTO_ROOTS.some((r) => p.startsWith(r)) && !ALWAYS_GROWING.has(p));
           const changed = refs.map((p) => ({ p, n: h.changedAfter(p, h.since) })).filter((x) => x.n > 0);
@@ -261,6 +269,15 @@ export function skillReport(files, read, { history = null } = {}) {
     }
     return { dir: s.dir, kind: s.kind, autoInvoke: s.autoInvoke, lines: s.lines, warnings };
   });
+}
+
+/**
+ * 机器分（docs/SKILLS.md 第 4 节）：硬条件有一条没过就是 0；否则 100 起，每条软指标扣 10，扣到 0 为止。
+ * 只是周检挑「低质量候选」的起点：低于 70 的一定看，最后判不判低质量还要过第 4 节的四道判断题。
+ */
+export function machineScore(hardCount, warningCount) {
+  if (hardCount > 0) return 0;
+  return Math.max(0, 100 - 10 * warningCount);
 }
 
 // ───────────────────────── 命令行 ─────────────────────────
@@ -286,7 +303,7 @@ function gitHistory() {
   return (path) => {
     const [sha, ts] = (git(['log', '-1', '--format=%H %ct', '--', path]) || ' ').split(' ');
     const since = !sha || shallow.has(sha) ? null : Number(ts);
-    return { since, changedAfter: (file, t) => Number(git(['rev-list', '--count', `--since=${t + 1}`, 'HEAD', '--', file]) || 0) };
+    return { since, isNew: !sha, changedAfter: (file, t) => Number(git(['rev-list', '--count', `--since=${t + 1}`, 'HEAD', '--', file]) || 0) };
   };
 }
 
@@ -307,26 +324,28 @@ function main() {
   };
   const pkgScripts = Object.keys(JSON.parse(read('package.json') ?? '{}').scripts ?? {});
   const problems = skillProblems(files, read, pkgScripts);
-  const report = skillReport(files, read, { history: gitHistory() });
+  const report = skillReport(files, read, { history: gitHistory() }).map((s) => {
+    const hard = problems.filter((p) => p.startsWith(`${SKILLS_DIR}${s.dir}/`));
+    return { ...s, hard, score: machineScore(hard.length, s.warnings.length) };
+  });
+  const kindName = (k) => (k === 'project' ? '项目' : k === 'vendored' ? '原样副本' : '来历不清');
   if (asJson) {
     console.log(JSON.stringify({ problems, skills: report }, null, 2));
   } else if (asMarkdown) {
-    const out = ['| skill | 类别 | 自动触发 | 行数 | 硬条件 | 软指标 |', '| --- | --- | --- | --- | --- | --- |'];
+    const out = ['| skill | 类别 | 自动触发 | 行数 | 机器分 | 硬条件 | 软指标 |', '| --- | --- | --- | --- | --- | --- | --- |'];
     for (const s of report) {
-      const hard = problems.filter((p) => p.startsWith(`${SKILLS_DIR}${s.dir}/`));
       out.push(
-        `| \`${s.dir}\` | ${s.kind === 'project' ? '项目' : s.kind === 'vendored' ? '原样副本' : '来历不清'} | ${s.autoInvoke ? '是' : '否'} | ${s.lines} | ${hard.length ? `${MARK.fail} ${hard.length}` : MARK.ok} | ${s.warnings.length ? s.warnings.map((w) => `${MARK.warn} ${w}`).join('<br>') : MARK.ok} |`,
+        `| \`${s.dir}\` | ${kindName(s.kind)} | ${s.autoInvoke ? '是' : '否'} | ${s.lines} | ${s.score} | ${s.hard.length ? `${MARK.fail} ${s.hard.length}` : MARK.ok} | ${s.warnings.length ? s.warnings.map((w) => `${MARK.warn} ${w}`).join('<br>') : MARK.ok} |`,
       );
     }
     if (problems.length) out.push('', '硬条件没过：', ...problems.map((p) => `- ${MARK.fail} ${p}`));
     console.log(out.join('\n'));
   } else {
     for (const s of report) {
-      const hard = problems.filter((p) => p.startsWith(`${SKILLS_DIR}${s.dir}/`));
       console.log(
-        `${hard.length ? MARK.fail : s.warnings.length ? MARK.warn : MARK.ok} ${s.dir}（${s.kind === 'project' ? '项目' : s.kind === 'vendored' ? '原样副本' : '来历不清'}，${s.autoInvoke ? '自动触发' : '只在点名时用'}，${s.lines} 行）`,
+        `${s.hard.length ? MARK.fail : s.warnings.length ? MARK.warn : MARK.ok} ${s.dir}（${kindName(s.kind)}，${s.autoInvoke ? '自动触发' : '只在点名时用'}，${s.lines} 行，机器分 ${s.score}）`,
       );
-      for (const p of hard) console.log(`    ${MARK.fail} ${p.slice(p.indexOf('：') + 1)}`);
+      for (const p of s.hard) console.log(`    ${MARK.fail} ${p.slice(p.indexOf('：') + 1)}`);
       for (const w of s.warnings) console.log(`    ${MARK.warn} ${w}`);
     }
     const loose = problems.filter((p) => !report.some((s) => p.startsWith(`${SKILLS_DIR}${s.dir}/`)));

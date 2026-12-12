@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import * as skillsCheck from '../scripts/check-skills.mjs';
 
 type Report = { dir: string; kind: string; autoInvoke: boolean; lines: number; warnings: string[] }[];
-type History = (path: string) => { since: number | null; changedAfter: (file: string, since: number) => number };
-const { parseFrontmatter, repoPaths, npmScripts, skillNames, skillDirs, vendoredSkillDirs, similarity, skillProblems, skillReport, SKILL_LINES_SOFT_MAX } = skillsCheck as {
+type History = (path: string) => { since: number | null; isNew?: boolean; changedAfter: (file: string, since: number) => number };
+const { parseFrontmatter, repoPaths, npmScripts, skillNames, skillDirs, vendoredSkillDirs, similarity, skillProblems, skillReport, machineScore, SKILL_LINES_SOFT_MAX } = skillsCheck as {
   parseFrontmatter: (text: string) => { fields: Record<string, string>; bodyStart: number } | null;
   repoPaths: (text: string) => string[];
   npmScripts: (text: string) => string[];
@@ -15,6 +15,7 @@ const { parseFrontmatter, repoPaths, npmScripts, skillNames, skillDirs, vendored
   similarity: (a: string, b: string) => number;
   skillProblems: (files: string[], read: (p: string) => string | null, pkgScripts: string[]) => string[];
   skillReport: (files: string[], read: (p: string) => string | null, opts?: { history?: History | null }) => Report;
+  machineScore: (hardCount: number, warningCount: number) => number;
   SKILL_LINES_SOFT_MAX: number;
 };
 
@@ -69,7 +70,7 @@ describe('skill 体检 · 解析', () => {
   });
 
   it('npm 命令与 skill 名', () => {
-    expect(npmScripts('先 `npm run lint && npm run check:gov -- --update`，再 npm run verify。')).toEqual(['check:gov', 'lint', 'verify']);
+    expect(npmScripts('先 `npm run lint && npm run check:gov -- --update`，再 npm run verify；`npm run check:*` 这类通配不算。')).toEqual(['check:gov', 'lint', 'verify']);
     expect(skillNames('照 `yuzu-review` 做，`yuzu-ui` 也行；yuzu-x 不带反引号不算')).toEqual(['yuzu-review', 'yuzu-ui']);
   });
 
@@ -170,6 +171,19 @@ describe('skill 体检 · 软指标', () => {
       'yuzu-demo',
     ).warnings;
     expect(shallow[0]).toContain('浅克隆');
+    expect(
+      of(
+        reportOf(files, () => ({ since: null, isNew: true, changedAfter: () => 9 })),
+        'yuzu-demo',
+      ).warnings,
+    ).toEqual([]);
+  });
+
+  it('机器分：硬条件有一条没过就是 0；否则每条软指标扣 10，扣到 0 为止', () => {
+    expect(machineScore(0, 0)).toBe(100);
+    expect(machineScore(0, 3)).toBe(70);
+    expect(machineScore(0, 12)).toBe(0);
+    expect(machineScore(1, 0)).toBe(0);
   });
 
   it('第三方副本的 SOURCE.md 没记完整提交号：报 ！', () => {
