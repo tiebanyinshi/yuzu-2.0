@@ -26,7 +26,6 @@ import {
   resolveSlot,
   setDishState,
   setSlotSpot,
-  slotHideable,
   slotResizable,
   slotSpot,
   syncedSpotEdit,
@@ -51,7 +50,7 @@ const roundSize = (z: { w: number; h: number }) => ({ w: round1(z.w), h: round1(
 
 type TplLayout = EmenuLayout | typeof EMENU_HEADER_LAYOUT;
 const HEAD_LABEL = '顶栏';
-const HEAD_HINT = '平板每一屏最上面那一条：字标、分类、中英切换、搜索、订单、手牌。客人随时要用，只能挪、改大小，不能删。';
+const HEAD_HINT = '平板每一屏最上面那一条：字标、分类、中英切换、搜索、订单、手牌。能挪、改大小，也能删（藏起来，可以恢复）；客人要用的删了，发布前检查会提醒。';
 const layoutLabel = (l: TplLayout) => (l === EMENU_HEADER_LAYOUT ? HEAD_LABEL : EMENU_LAYOUT_INFO[l].label);
 const layoutHint = (l: TplLayout) => (l === EMENU_HEADER_LAYOUT ? HEAD_HINT : EMENU_LAYOUT_INFO[l].hint);
 
@@ -429,7 +428,7 @@ export function SlotPanel({
     photo: '照片位：可以挪、改宽高（图按比例铺满、多出来的裁掉），可以定裁切焦点、放大、藏起来。',
     logo: '汤崎横排字标：可以挪、等比改大小——拉四角或上下边，或输宽、高（另一边按比例跟着，字形不变形）。',
     cats: '分类页签排开的范围：可以挪、改宽。分类多时页签在这个范围里排开，放不下时整排缩小一点。',
-    icon: '可以挪、等比改大小（点按的范围跟着变）。客人随时要用，不能删、不能藏。',
+    icon: '可以挪、等比改大小（点按的范围跟着变）。也能删（藏起来）：藏了客人在平板上就点不到它。',
     tag: '手牌色块：可以挪、等比改大小。原样一档左边贴住、字长了往右长；放大一档右边贴住、往左长。',
   };
   return (
@@ -504,28 +503,20 @@ export function SlotPanel({
         </div>
         {p.bottom !== undefined && <p className="text-[12px] leading-relaxed text-ink-3">这一块在放大一档里下沿贴线、往上长（介绍长了往上多出来，不压到下面的图）；挪的是下沿。</p>}
       </div>
-      {!isHead && (slotHideable(def) || def.kind === 'photo') && (
-        <div className="space-y-2">
-          <PanelTitle>样子</PanelTitle>
-          {slotHideable(def) && (
-            <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
-              <input
-                type="checkbox"
-                checked={s.hidden}
-                onChange={(e) => onChange((d) => editSlot(d, tpl.scope, def.key, (x) => ({ ...x, hidden: e.target.checked })))}
-                data-testid="studio-slot-hidden"
-              />
-              藏起来（{onPage ? '只这一页' : '用这种版式的每一页'}不显示，两档一起；相当于删除，可以恢复）
-            </label>
-          )}
-          {/* 8.1.8（品牌部，PENDING_DECISIONS.md PB3）：照片一律直角、大小不变，不再给改圆角 */}
-          {def.kind === 'photo' && (
-            <p className="text-[12px] leading-snug text-ink-3" data-testid="studio-slot-square">
-              照片一律直角（品牌规定）：四个角都是直角，大小照上面的宽、高。
-            </p>
-          )}
-        </div>
-      )}
+      {/* 每一块都能藏（删除）：店主 2026-12-12《品牌部工作台优化需求》第 2 条，一道菜的文字整块、顶栏的几块也一样 */}
+      <div className="space-y-2">
+        <PanelTitle>样子</PanelTitle>
+        <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+          <input type="checkbox" checked={s.hidden} onChange={(e) => onChange((d) => editSlot(d, tpl.scope, def.key, (x) => ({ ...x, hidden: e.target.checked })))} data-testid="studio-slot-hidden" />
+          藏起来（{isHead ? '每一页的顶栏都' : onPage ? '只这一页' : '用这种版式的每一页'}不显示，两档一起；相当于删除，可以恢复）
+        </label>
+        {/* 8.1.8（品牌部，PENDING_DECISIONS.md PB3）：照片一律直角、大小不变，不再给改圆角 */}
+        {def.kind === 'photo' && (
+          <p className="text-[12px] leading-snug text-ink-3" data-testid="studio-slot-square">
+            照片一律直角（品牌规定）：四个角都是直角，大小照上面的宽、高。
+          </p>
+        )}
+      </div>
       <SlotExtras tpl={tpl} doc={doc} def={def} big={big} onChange={onChange} />
       {gapsPanel}
       <div className="flex flex-wrap gap-2">

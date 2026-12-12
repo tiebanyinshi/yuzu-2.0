@@ -66,6 +66,7 @@
 - [`DISHES_V8117.md`](DISHES_V8117.md)：8.1.17 菜品补完：做法分组与加价、选规格、退主菜带加料、平板选做法、排序与删除、套餐出品与换菜
 - [`EMENU.md`](EMENU.md)：点餐系统 · 平板电子菜单（8.0.10）
 - [`EMENU_STUDIO_1211.md`](EMENU_STUDIO_1211.md)：工作台多选对齐、删除与撤回、返回上一版；后台删菜、页面预览与裁切（8.4.x）
+- [`EMENU_STUDIO_1212.md`](EMENU_STUDIO_1212.md)：工作台优化：左上角字标换品牌部原图、任何元素都能删（8.4.x）
 - [`ERP.md`](ERP.md)：ERP 独立工作区（含 SCM）
 - [`ERP_PURCHASING.md`](ERP_PURCHASING.md)：ERP 采购五项（v0.7.29）· 设计稿
 - [`ERP_ROUND2.md`](ERP_ROUND2.md)：供应链二次整改：草稿箱、部门表格导入、集采模板最终版

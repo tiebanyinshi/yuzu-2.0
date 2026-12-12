@@ -228,11 +228,11 @@ export function LayersPanel({
   pages?: Pick<ImageOps, 'page' | 'pageLabel'>;
 }) {
   const nodes = screenOf(doc, screen).nodes;
+  // 必需的块也能藏（2026-12-12，任何元素都能删）：藏着时发布前检查拦下，版权行、待确认提示除外（藏起来照样起作用）
   const toggle = (id: string, key: 'hidden' | 'locked') =>
     onChange((d) => {
       const f = findNode(d, screen, id);
       if (!f) return d;
-      if (key === 'hidden' && f.node.type === 'block' && surface.blocks[f.node.block]?.required && !f.node.hidden) return d;
       return updateFlag(d, screen, id, key);
     });
   const rows: ReactNode[] = [];
@@ -278,8 +278,7 @@ export function LayersPanel({
           )}
           <button
             type="button"
-            title={n.hidden ? '显示' : required ? '必需的块不能隐藏' : '隐藏'}
-            disabled={required && !n.hidden}
+            title={n.hidden ? '显示' : required ? '隐藏（平板要用的功能块：藏着时发布前检查会提醒）' : '隐藏'}
             className="shrink-0 rounded p-0.5 text-ink-3 opacity-70 hover:bg-paper-3 disabled:opacity-30"
             onClick={(e) => {
               e.stopPropagation();
@@ -1395,15 +1394,15 @@ export function PropsPanel({
             <Copy className="size-3.5" /> 复制一份
           </button>
         )}
+        {/* 必需的功能块（2026-12-12，任何元素都能删）：删除就是藏起来，图层里点眼睛显示回来 */}
         <button
           type="button"
-          disabled={!!block?.required}
-          title={block?.required ? '必需的块不能删，可以挪' : undefined}
+          title={block?.required ? '平板要用的功能块：删除就是藏起来，在左边「图层」里点眼睛能显示回来' : undefined}
           className="tap relative flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-line text-[12.5px] text-clay hover:border-clay disabled:opacity-40"
           onClick={onDelete}
           data-testid="studio-delete"
         >
-          <Trash2 className="size-3.5" /> {block?.required ? '必需的块不能删' : '删掉这一块'}
+          <Trash2 className="size-3.5" /> {block?.required ? '删掉（藏起来）' : '删掉这一块'}
         </button>
       </div>
     </div>

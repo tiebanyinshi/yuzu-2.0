@@ -232,8 +232,12 @@ export const EMENU_HEADER_MID = 55.45;
 export const EMENU_HEADER_BIG = 1.3;
 /** 中英切换图标的边长（与手牌色块一样高） */
 export const EMENU_LANG_ICON = 22.3;
-/** 横排字标的宽高比（viewBox 79.809 × 15.441）、高是切换图标的几倍 */
-export const EMENU_LOGO_RATIO = 79.809 / 15.441;
+/**
+ * 横排字标的宽高比、高是切换图标的几倍。2026-12-12 起字标换成品牌部给的原图 827 × 155（《品牌部工作台优化需求》第 1 条，
+ * docs/EMENU_STUDIO_1212.md 第 2 节）；原来的矢量是 79.809 × 15.441（EMENU_LOGO_RATIO_V1：旧版面里拉过大小的字标读出来时照高重算宽，format.ts）
+ */
+export const EMENU_LOGO_RATIO = 827 / 155;
+export const EMENU_LOGO_RATIO_V1 = 79.809 / 15.441;
 export const EMENU_LOGO_TO_ICON = 0.7;
 /** 手牌色块原来的最小宽（里面的字长了往外长） */
 export const EMENU_TAG_W = 85.8;
@@ -487,8 +491,6 @@ export function resetLayoutTemplate(doc: StudioDoc, layout: string): StudioDoc {
   return next;
 }
 
-/** 能藏起来的块：照片、特写图、小标题、介绍（菜名、价格、加号所在的文字块不能藏：藏了客人点不了） */
-export const slotHideable = (def: EmenuSlotDef) => def.kind === 'photo' || def.kind === 'title' || def.kind === 'intro' || def.kind === 'coverTitle';
 /** 能改宽的块：照片、文字、介绍；能等比缩放的（宽高一起）：顶栏的字标、图标、手牌，菜单页的行、竖排小标题、封面大标题（8.4.x 起） */
 export const slotResizable = (def: EmenuSlotDef): { w: boolean; h: boolean } => {
   // 顶栏（8.1.6）：字标、图标、手牌等比缩放（宽高一起），分类那一块只改宽

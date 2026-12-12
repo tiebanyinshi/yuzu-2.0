@@ -250,11 +250,12 @@ test.describe('8.4.x 工作台元素自由编辑', () => {
       const w0 = Number(await logoW.inputValue());
       const h0 = Number(await logoH.inputValue());
       const ratio = w0 / h0;
+      // 2026-12-12 起字标是品牌部给的原图（遮罩画的一块，不再是 svg；docs/EMENU_STUDIO_1212.md 第 2 节），量它画出来的宽高比
       const svgRatio = () =>
         page
           .getByTestId('studio-template-canvas')
           .getByTestId('emenu-logo')
-          .locator('svg')
+          .locator('[data-logo="row"]')
           .evaluate((e) => e.getBoundingClientRect().width / e.getBoundingClientRect().height);
       const handle = (await page.getByTestId('studio-slot-handle-s').boundingBox())!;
       const lk = (await page.getByTestId('studio-template-layer').boundingBox())!.width / 1024;

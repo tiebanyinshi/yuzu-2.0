@@ -1,7 +1,7 @@
 // 品牌部《电子菜单工作台需求汇总》（店主 2026-12-11，docs/EMENU_STUDIO_1211.md 第 7 节验收）的浏览器验收：只在「门店电脑」这一组执行。
 //   店主排一个专用分类（一页「两菜 · 并排」，两道菜都有图）→
 //   工作台：选第 1 道的菜名，Ctrl 点第 2 道的菜名，右边「对齐」左对齐：第 2 道的菜名对到第 1 道的，第 1 道不动；「撤回」回去；
-//          英文名「删除」藏起来、「撤回」回来，菜名删不了；「更多 → 返回上一版」打得开（验收 1、3、4）→
+//          英文名「删除」藏起来、「撤回」回来，菜名也能删（2026-12-12 起任何元素都能删，docs/EMENU_STUDIO_1212.md）；「更多 → 返回上一版」打得开（验收 1、3、4）→
 //   后台「分类与版面」：这一页「预览」照平板画、能放大缩小；点左边预览里第 1 道的图，右边换成裁切，挪焦点「保存」，右边回到原来的样子、存进这一页（验收 6、7）→
 //   「菜品图文」删第 2 道：从这一页撤下，第 1 道的裁切留着（验收 5）。
 // 会写工作台的草稿（用完放回内置的默认版面，不发布）；专用分类用完停用。只在独立演示库。可重复执行（删掉的菜下一轮照价目项目重新建）。
@@ -130,7 +130,7 @@ test.describe('2026-12-11 工作台多选对齐与后台删菜、预览、裁切
       await page.getByTestId('studio-edit-undo').click();
       await expect.poll(async () => Math.abs((await partBox('b.text/name')).x - b0.x)).toBeLessThan(1);
 
-      // 英文名「删除」= 藏起来，「撤回」回来；菜名删不了
+      // 英文名「删除」= 藏起来，「撤回」回来；菜名也能删（2026-12-12 起，原来删不了）
       await page.getByTestId('studio-slot-item-a.text').click();
       await page.getByTestId('studio-part-item-en').click();
       await expect(canvas.locator('[data-studio-part="a.text/en"]')).toBeVisible();
@@ -141,7 +141,7 @@ test.describe('2026-12-11 工作台多选对齐与后台删菜、预览、裁切
       // 藏起来时选中的那个没了，撤回以后重新选
       await page.getByTestId('studio-slot-item-a.text').click();
       await page.getByTestId('studio-part-item-name').click();
-      await expect(page.getByTestId('studio-edit-delete')).toBeDisabled();
+      await expect(page.getByTestId('studio-edit-delete')).toBeEnabled();
 
       // 验收 4：「更多 → 返回上一版」打得开，写清现在用的、上一版是哪一版（演示库没发布过时写没有上一版）
       await page.getByTestId('studio-more').click();

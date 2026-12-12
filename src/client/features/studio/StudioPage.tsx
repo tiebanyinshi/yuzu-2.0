@@ -42,7 +42,7 @@ import { emenuEditorBlocks, flatPages } from './emenuBlocks';
 import { dropPages, fixPageImages } from './menuSync';
 import { MenuSyncBar, useMenuSync } from './MenuSyncBar';
 import { MoreMenu, ToolButton, useTargetDevice, Wide, ZoomControls } from './toolbar';
-import { EditActions } from './editActions';
+import { deleteTemplatePicks, EditActions } from './editActions';
 import { PreviousVersionDialog } from './previousVersion';
 import { useDocHistory } from './history';
 import {
@@ -64,6 +64,7 @@ import {
   makeText,
   moveLayer,
   newId,
+  nodeLabel,
   removeNodes,
   round1,
   screenOf,
@@ -362,19 +363,34 @@ export function StudioPage() {
     onPageHidden: () => toast({ tone: 'info', title: '那一页不在画布现在看的时段里', body: '上面「时段」换成「全部分类」再点一次。' }),
     blocked: !!dialog,
   });
+  // 删掉选中的（Delete 键、右边「删除」）。必需的功能块（版权行、待确认提示、菜单页、顶栏……）不真删，是藏起来
+  // （店主 2026-12-12《品牌部工作台优化需求》第 2 条「任何元素都能删」，docs/EMENU_STUDIO_1212.md 第 4 节）：图层里点眼睛显示回来
   const deleteSelection = useCallback(() => {
-    const removable = selection.filter((id) => {
+    const removable: string[] = [];
+    const hide: Record<string, Partial<StudioNode>> = {};
+    let component = false;
+    for (const id of selection) {
       const f = findNode(latest.current, screen, id);
+      if (!f) continue;
       // 改组件时最外面那一块就是组件本身：删组件到「插入 → 组件」里删
-      if (f && isComponentScreen(screen) && !f.parent) return false;
-      return f && !(f.node.type === 'block' && def.blocks[f.node.block]?.required);
-    });
-    if (removable.length < selection.length)
-      toast({ tone: 'info', title: isComponentScreen(screen) ? '组件本身不能在这里删（到「插入 → 组件」里删没人用的）' : '必需的功能块不能删（可以挪、改样子）' });
-    if (!removable.length) return;
-    change((d) => removeNodes(d, screen, removable));
+      if (isComponentScreen(screen) && !f.parent) component = true;
+      else if (f.node.type === 'block' && def.blocks[f.node.block]?.required) hide[id] = { hidden: true };
+      else removable.push(id);
+    }
+    if (component) toast({ tone: 'info', title: '组件本身不能在这里删（到「插入 → 组件」里删没人用的）' });
+    const hidden = Object.keys(hide);
+    if (hidden.length) {
+      // 名字照左边图层里写的（起了名字的用名字）
+      const names = hidden.map((id) => {
+        const n = findNode(latest.current, screen, id)?.node;
+        return n ? nodeLabel(n, def) : '';
+      });
+      toast({ tone: 'info', title: `「${names.join('」「')}」藏起来了`, body: '这是平板要用的功能块：删除就是藏起来，在左边「图层」里点眼睛能显示回来。' });
+    }
+    if (!removable.length && !hidden.length) return;
+    change((d) => updateNodes(removable.length ? removeNodes(d, screen, removable) : d, screen, hide));
     setSelection([]);
-  }, [selection, screen, change, def.blocks, toast]);
+  }, [selection, screen, change, def, toast]);
   /** 复制一份（⌘/Ctrl+D、右边「复制一份」）：放在原来的旁边，选中新的 */
   const duplicateSelection = useCallback(() => {
     const r = duplicateNodes(latest.current, screen, selection, def);
@@ -495,8 +511,12 @@ export function StudioPage() {
         e.preventDefault();
         void save();
       } else if (tplMode) {
-        // 改卡片模板时：方向键挪选中的一块，Esc 取消选中；别的快捷键（插入、复制、删除）不管
-        if (e.key.startsWith('Arrow') && tpl.slot) {
+        // 改卡片模板时：方向键挪选中的一块，Esc 取消选中，Delete 删掉（藏起来）选中的全部（2026-12-12，与右边「删除」一样）；
+        // 别的快捷键（插入、复制）不管
+        if ((e.key === 'Delete' || e.key === 'Backspace') && tpl.slot && !tpl.state) {
+          e.preventDefault();
+          deleteTemplatePicks(latest.current, tpl, change);
+        } else if (e.key.startsWith('Arrow') && tpl.slot) {
           e.preventDefault();
           const step = e.shiftKey ? 10 : 1;
           tpl.nudge(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
@@ -550,7 +570,7 @@ export function StudioPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, history, save, selection, screen, def, phone, deleteSelection, nudge, insert, tplMode, tpl, componentOps]);
+  }, [dialog, history, save, selection, screen, def, phone, deleteSelection, nudge, insert, tplMode, tpl, componentOps, change]);
 
   // 选中的不在这一屏了（撤销、删掉、换屏）：去掉
   useEffect(() => {
