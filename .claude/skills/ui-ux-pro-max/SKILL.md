@@ -1,9 +1,10 @@
 ---
 name: ui-ux-pro-max
+disable-model-invocation: true
 description: "UI/UX design intelligence for web, mobile, and desktop. This skill should be used when designing, building, reviewing, or fixing interfaces, including pages, components, design systems, accessibility, interaction, responsive layout, typography, color, charts, and stack-specific UI implementation. Searchable local data: 80 searchable styles (51 active), 194 product palettes and reasoning profiles, 74 font pairings, 141 UX guidelines, 105 icons, 20 GSAP presets, 25 chart types, and 23 stacks."
 ---
 
-<!-- 柚子 yuzu 本仓库的副本（MIT，见 SOURCE.md）：没收 preview.py、google-fonts.csv 与 React / Tailwind 以外的技术栈数据（缺的文件脚本只报找不到）。在本仓库里 search.py 只做只读检索，不用 --persist、--tokens、--preview（会往仓库写文件或引外部字体）。冲突时以 docs/UI_CRAFT.md、docs/DESIGN.md 为准。 -->
+<!-- 柚子 yuzu 本仓库的副本（MIT，见 SOURCE.md）：frontmatter 加了 disable-model-invocation（2026-12-12，docs/SKILLS.md），只在点名或经 yuzu-ui 指过来时用；没收 preview.py、google-fonts.csv 与 React / Tailwind 以外的技术栈数据（缺的文件脚本只报找不到）。在本仓库里 search.py 只做只读检索，不用 --persist、--tokens、--preview（会往仓库写文件或引外部字体）。冲突时以 docs/UI_CRAFT.md、docs/DESIGN.md 为准。 -->
 
 # UI/UX Pro Max - Design Intelligence
 

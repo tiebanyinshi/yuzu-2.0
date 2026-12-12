@@ -15,6 +15,7 @@
   - 删掉第 82–90 行（Pin、Hooks、Doctor、Foundations：都靠二进制，Hooks 会改 Claude 设置）；
   - 命令表只留本副本有参考文件的 16 个；`critique` 改指 `critique-rubric.md`（单上下文、无检测器）；
   - 新增开头一节「This copy has no engine」：遇到 `scripts/impeccable …` 命令一律跳过，不下载、不上传、不派子代理，以仓库自己的设计文档为准。
+  - 2026-12-12（skill 周检第一轮，`docs/SKILLS.md`）：frontmatter 加了 `disable-model-invocation: true`，不再自动触发，只在点名 `/impeccable` 或经 `yuzu-ui` 指过来时读；正文没动。来由：它的 description 比项目自己的 `yuzu-ui` 还宽，会抢先触发、带进与 `docs/UI_CRAFT.md`「不采纳」冲突的做法。文件开头的修改说明已补一句。
 
 ## 没收什么、为什么
 

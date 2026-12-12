@@ -1,6 +1,6 @@
 ---
 name: yuzu-govern
-description: 柚子 yuzu 的工程巡检：发版前或被问到「代码、文档、测试有没有越积越乱」时用。跑文档检查、治理基线、lint、秒级用例，读结果，报告哪些数字变了、哪些该收紧基线、哪些文档过期；只读，除非用户明说要改。不用于写功能、修缺陷、审某一次改动。
+description: 柚子 yuzu 的工程巡检：发版前或被问到「代码、文档、测试有没有越积越乱」时用。跑文档检查、治理基线、lint、秒级用例，读结果，报告哪些数字变了、哪些该收紧基线、哪些文档过期；只读，除非用户明说要改。不用于写功能、修缺陷、审某一次改动，也不用于 skill 本身的体检（用 `yuzu-skills`）。
 ---
 
 # yuzu 工程巡检
@@ -14,6 +14,8 @@ description: 柚子 yuzu 的工程巡检：发版前或被问到「代码、文�
    ```bash
    npm run lint && npm run check:docs && npm run check:gov && npm run test:unit
    ```
+
+   `check:docs` 第 6 项连带查 skill 的硬条件；skill 的软指标（过期、重叠、偏长）不在巡检里看，归每周的 skill 周检（`yuzu-skills`）。
 
 2. 读 `npm run check:gov` 的输出：
    - 有「比基线少了」的提示：告诉用户可以跑 `npm run check:gov -- --update` 收紧（只会调低），问过再跑。

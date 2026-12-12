@@ -1,5 +1,6 @@
 ---
 name: impeccable
+disable-model-invocation: true
 description: "Use to critique, audit, polish, harden or adapt an existing operational web UI (app screens, dashboards, admin, forms, tables), using this repository's own design docs as the visual authority. Reference-only copy: the Impeccable engine, hooks and live browser tools are not installed."
 license: Apache 2.0
 ---
@@ -7,7 +8,8 @@ license: Apache 2.0
 <!--
 Modified copy of pbakaus/impeccable .claude/skills/impeccable/SKILL.md (v4.13.1), see SOURCE.md.
 Changes: engine/launcher setup, hooks, pin, doctor, foundations, live/generate, critique storage and
-new-work routing removed; command table cut to the reference files shipped here. Other text is upstream's.
+new-work routing removed; command table cut to the reference files shipped here; frontmatter
+gained disable-model-invocation: true (2026-12-12, yuzu docs/SKILLS.md). Other text is upstream's.
 -->
 
 ## This copy has no engine (read first)
