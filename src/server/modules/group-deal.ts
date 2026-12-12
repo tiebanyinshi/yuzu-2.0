@@ -11,6 +11,7 @@ import { dealMasterBlocker, dealSettleNote, dealShortfall, dealVisitPlan, type D
 import { storedQuota, type GroupQuotaLine } from '@shared/group-reception';
 import type { PriceTier } from '@shared/catalog';
 import { splitPassFromTicket } from '@shared/play-pass';
+import { cardPassAmounts, type PickCard } from '@shared/ticket-pick';
 import type { Db, Tx } from '../db';
 import { conflict } from '../lib/errors';
 import { loadPlayPass } from './play-pass-data';
@@ -258,8 +259,11 @@ export function dealAmountsOf(plan: DealPlan, visitId: number): { add: number; c
   return { add: (v?.deal ?? 0) + (s?.amount ?? 0), covered: v?.coveredTotal ?? 0 };
 }
 
-/** 并进门票的畅玩券（每张票一笔，分；同团员分账 team-leave.ts） */
-export const passAmountsOf = (cards: readonly { pass?: { amount: number } | null }[] | undefined): number[] => (cards ?? []).map((c) => c.pass?.amount ?? 0).filter((n) => n > 0);
+/**
+ * 并进门票的畅玩券，一张一笔（分）：一张票里分几次单独买、多出来的每张单列（`cardPassAmounts`，与团员分账 team-leave.ts 同一个拆法），
+ * 清单配 1 份畅玩卷的套餐只抵第一张、多出来的照价收（2026-12-11 P1 修了以后 pass.amount 含多出来的，整笔当一张会被套餐全抵掉）
+ */
+export const passAmountsOf = (cards: readonly Pick<PickCard, 'pass'>[] | undefined): number[] => (cards ?? []).flatMap((c) => cardPassAmounts(c));
 
 /** 这次结账（核对）里的套餐团：保底差额、提醒、不能结的原因（TD8：主手牌不在这次里；TD10：套餐内的打过折、登了团购券） */
 export function dealGroupViews(plan: DealPlan, visitIds: readonly number[]): GroupDealView[] {

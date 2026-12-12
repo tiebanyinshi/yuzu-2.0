@@ -500,5 +500,24 @@ describe('单独买的畅玩券、转单、团队（2026-12-11）', () => {
       ['畅玩卷（随门票）', 'self', 9900],
     ]);
     expect(s2.selfAmount).toBe(9900);
+
+    // 清单配 1 份畅玩卷、团员又分两次单独买了两份（这张票配一张、多出来一张）：套餐只抵一张，多出来的那张团员照价付。
+    // 拦的是：结账与核对（group-deal.ts passAmountsOf）把并进门票的 198 当成一张，整笔被套餐抵掉、多出来那张白送（#444 审查 P1）
+    const extra = await team('PP-3', true);
+    await buyPass(extra.id, new Date(Date.now() + 3_600_000));
+    await buyPass(extra.id, new Date(Date.now() + 2 * 3_600_000));
+    const p3 = await previewCheckout(deps, [extra.id], later);
+    const v3 = p3.visits[0]!;
+    expect(v3.ticket!.pick).toMatchObject({ cards: [{ pass: { amount: 2 * 9900, extra: { count: 1, amount: 9900 } } }] });
+    expect(v3.deal).toMatchObject({ price: 16800 + 9900, coveredTotal: 16800 + 9900 });
+    expect(v3.amount - (v3.lineDiscount ?? 0)).toBe(16800 + 9900 + 9900);
+    const s3 = (await splitAt(extra.id, later))!;
+    expect(s3.lines.filter((l) => l.lineId === null).map((l) => [l.name, l.payer, l.amount])).toEqual([
+      ['团队套餐（1 份）', 'master', 16800 + 9900],
+      [expect.stringContaining('门票'), 'master', 0],
+      ['畅玩卷（随门票）（套餐内）', 'master', 0],
+      ['畅玩卷（随门票）', 'self', 9900],
+    ]);
+    expect(s3.selfAmount).toBe(9900);
   });
 });
