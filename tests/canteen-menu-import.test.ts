@@ -239,6 +239,20 @@ describe('导入一周菜单', () => {
     expect(supper.issues.map((i) => i.message)).toEqual(['「设置」里没开夜宵：导进去以后员工小程序和这里的菜单页都看不到，要用先在「设置」里打开']);
   });
 
+  it('表里某一餐的菜名都太长（一道都没收下）：那一餐不动原来的，不会换成空菜单', async () => {
+    const wk = addDays(monday, 14);
+    const body = (lunch: string) => file(`,周一,周二\n午餐,${lunch},青菜\n`, { firstDate: wk });
+    expect((await importWeek(body('红烧肉'))).counts.create).toBe(2);
+    const long = '超长的菜名一二三四五六七八九十一二三四五六七八';
+    const p = await preview(body(long));
+    expect(p.items.map((i) => [i.date, i.status])).toEqual([[addDays(wk, 1), 'same']]);
+    expect(p.issues.map((i) => i.message)).toEqual([`${Number(wk.slice(5, 7))}月${Number(wk.slice(8))}日（周一）午餐「${long}」超过 20 个字，没有导入这道`]);
+    const r = await admin<MenuImportResult>('/api/erp/canteen/menus/import', { ...body(long), planHash: p.planHash });
+    expect(r.body.nothingToDo).toBe(true);
+    const [mon] = await listMenus(ctx.sql, wk, wk, { drafts: true });
+    expect([mon!.dishes.map((d) => d.name), mon!.version]).toEqual([['红烧肉'], 1]);
+  });
+
   it('文件不对、认不出哪一周：422 写明怎么改', async () => {
     const bad = await admin('/api/erp/canteen/menus/import/preview', { fileName: 'a.xls', xlsxBase64: Buffer.from('not excel').toString('base64'), publish: true });
     expect([bad.status, bad.body.error.code]).toEqual([422, 'IMPORT_FILE_INVALID']);

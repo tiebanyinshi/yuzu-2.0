@@ -173,7 +173,7 @@ describe('餐次、菜、备注', () => {
     expect(w.issues).toEqual([{ row: 2, message: '不知道是哪一餐（左边写上「午餐」「晚餐」），这一行没有导入' }]);
   });
 
-  it('菜名超过 20 个字、一餐超过 30 道：跳过并写明', () => {
+  it('菜名超过 20 个字、一餐超过 30 道：跳过并写明；一道都没收下的那一餐不算（不会把原来的换成空的）', () => {
     const long = '超长的菜名一二三四五六七八九十一二三四五六七八';
     const rows = [
       ['', '周一', '周二'],
@@ -181,7 +181,8 @@ describe('餐次、菜、备注', () => {
     ];
     for (let i = 0; i < 31; i++) rows.push(['', '', `第${i}道`]);
     const w = parseMenuGrid(grid(rows), opts)!;
-    expect(w.menus.find((m) => m.date === '2026-12-14')!.dishes).toEqual([]);
+    // 周一午餐只有一道、太长：这一餐不进计划（PR #479 审查 P1：原来留下一份空的，导入时会把已有的菜单换成空的）
+    expect(w.menus.find((m) => m.date === '2026-12-14')).toBeUndefined();
     expect(w.menus.find((m) => m.date === '2026-12-15')!.dishes).toHaveLength(30);
     // 周二一列：b 加上第 0–30 道共 32 道，留前 30 道
     expect(w.issues.map((i) => i.message)).toEqual([

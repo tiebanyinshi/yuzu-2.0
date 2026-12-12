@@ -254,14 +254,15 @@ export function parseMenuGrid(grid: Grid, opts: { fileName: string; today: strin
         const name = clean(part);
         if (!name || EMPTY_DISH.test(name)) continue;
         const key = `${days[i]}|${meal}`;
-        let m = menus.get(key);
-        if (!m) menus.set(key, (m = { date: days[i]!, meal: meal!, dishes: [] }));
+        const m = menus.get(key);
         const where = `${dayText(days[i]!)}${MEAL_LABELS[meal!]}`;
+        // 有一道收下了才算这一餐：一道都没收下的（菜名都太长）不进计划，不会把原来那一份换成空的（PR #479 审查 P1）
         if ([...name].length > MENU_LIMITS.name) {
           issues.push({ row: r.row, message: `${where}「${name}」超过 ${MENU_LIMITS.name} 个字，没有导入这道` });
-        } else if (m.dishes.length >= MENU_LIMITS.dishes) {
+        } else if ((m?.dishes.length ?? 0) >= MENU_LIMITS.dishes) {
           issues.push({ row: r.row, message: `${where}超过 ${MENU_LIMITS.dishes} 道菜，「${name}」没有导入` });
-        } else m.dishes.push({ name, category });
+        } else if (m) m.dishes.push({ name, category });
+        else menus.set(key, { date: days[i]!, meal: meal!, dishes: [{ name, category }] });
       }
     });
   }

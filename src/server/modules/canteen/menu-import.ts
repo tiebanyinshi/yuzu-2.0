@@ -118,6 +118,10 @@ function planOf(week: MenuWeek, existing: Map<string, Existing>, likes: Map<numb
     if (offset < -MENU_EDIT_BACK_DAYS || offset > MENU_EDIT_AHEAD_DAYS) {
       status = 'skip';
       reason = `只能导入往前 ${MENU_EDIT_BACK_DAYS} 天到往后 ${MENU_EDIT_AHEAD_DAYS} 天的菜单`;
+    } else if (!names.length) {
+      // 认表时已经不收空的一餐，这里再挡一道：不新建空菜单、不把原来那一份换成空的（同手机上保存的 MENU_EMPTY）
+      status = 'skip';
+      reason = '这一餐没有能导入的菜';
     } else if (!cur) status = 'create';
     else if (
       sameList(
