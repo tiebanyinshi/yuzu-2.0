@@ -425,6 +425,11 @@ export interface MenuDish {
    * 两餐之间的空档 offSale 为真
    */
   salePeriods?: SalePeriod[];
+  /**
+   * 餐饮菜单与包房套餐第 1 批（店主 2026-12-12 RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：限了分区（楼层）的菜才带，这家店的分区编号；
+   * 点单页按桌所在分区或本机楼层只列这一层的菜。只有点单页的菜单（GET /api/dining/menu）带
+   */
+  zoneIds?: number[];
   /** 8.3.46（沽清接口清单第 1 项）：今天最后一次改沽清（谁、几点、改成多少）；只有厨房看板（GET /api/kitchen）带，今天没改过的为 null */
   limitChange?: DishLimitChange | null;
 }
@@ -444,6 +449,11 @@ export interface DiningMenu {
   dishes: MenuDish[];
   /** 自己点的多少分钟内能自己退（前台规则「店员自行更正时限」；8.0.8 退菜弹窗显示属于哪一档用） */
   selfVoidMinutes: number;
+  /**
+   * 餐饮菜单与包房套餐第 1 批（RS1、RS2）：这家店的分区（楼层），按后台排的顺序；点单页的「本机楼层」从在用的里选，
+   * 停用的也在（停用以前开的台照旧在那个分区，照它列菜）
+   */
+  zones?: { id: number; name: string; active: boolean }[];
 }
 
 /** 点单页按手牌找在店客人（服务员不一定有前台权限，只给点单需要的信息） */

@@ -63,6 +63,7 @@ import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { comboPartsOf, withDishOptions } from './dish-options';
+import { loadDishZoneLimits, storeZones } from './dish-zones';
 import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
@@ -533,11 +534,16 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
   const today = await businessDate(db as Tx, deps, now);
   const { selfVoidMinutes } = await loadFrontdeskRules(db);
   // 点单页的菜单带上做法、加料、套餐内容（8.1.15 菜品管理；厨房屏 5 秒取一次的沽清列表不带）
+  const dishes = await withDishOptions(db, await kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), today);
+  // 餐饮菜单与包房套餐第 1 批（RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：分区就是楼层；限了分区的菜带上分区编号，点单页按楼层只列这一层的
+  const zones = await storeZones(db);
+  const limits = await loadDishZoneLimits(db, zones);
   return {
     rules: await loadDiningRules(db),
     businessDate: today,
-    dishes: await withDishOptions(db, await kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), today),
+    dishes: limits.size ? dishes.map((d) => (limits.has(d.id) ? { ...d, zoneIds: limits.get(d.id)! } : d)) : dishes,
     selfVoidMinutes,
+    zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
   };
 }
 
