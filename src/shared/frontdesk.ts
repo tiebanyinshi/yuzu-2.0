@@ -497,6 +497,10 @@ export interface GroupMate {
   checkedInAt: string;
   /** 收银台改版 CX49：由哪张来访代付（只认在店的）；没有为 null，升级前的服务端没有这一项 */
   payByVisitId?: number | null;
+  /** CX79（店主 2026-12-12）：团队的主手牌；升级前的服务端没有这一项 */
+  master?: boolean;
+  /** CX79：已办团员离场（团员离场、负责人先离场），等主手牌最后一起结；升级前的服务端没有这一项 */
+  teamLeft?: boolean;
 }
 
 export interface VisitHistoryEvent {

@@ -452,6 +452,53 @@ export interface TeamSplit {
   exposure?: TeamExposure | null;
 }
 
+/**
+ * 收银台按勾选结账（店主 2026-12-12 CX78、CX80，`docs/CASHIER_REVAMP.md` 第 12.7 节）：勾的几张团员一起离场的核对
+ * （GET /api/frontdesk/team-leave-plan?ids=…，服务端离场时在锁里同一个算法再算一遍）。一张时与 team-split 同一个数
+ */
+export interface TeamLeavePlan {
+  /** 按勾的先后，每张的分账（口径同 team-split） */
+  splits: TeamSplit[];
+  /**
+   * 这次每张要收的（分），与 splits 同序。一般就是各张的 needPrepay；主手牌已先走、部分自付的团，每张照单张的口径按全团还差的封顶，
+   * 几张合起来也只补到全团还差的（前一张收了，后一张就少补）
+   */
+  pays: number[];
+  /** pays 合计：这次一共收多少 */
+  needPrepay: number;
+  /** 转给主手牌、自己付的合计（分） */
+  masterAmount: number;
+  selfAmount: number;
+  /** 不能一起离场的原因（每张的写明牌号；整笔的：跨团、勾了主手牌、勾的是最后还在店的几位） */
+  blockers: string[];
+}
+
+/**
+ * CX78、CX79：按勾的几张定 F12 走哪条——团员离场（leave）还是照常结账（pay）。plan 为 null（有一张不在团里）照常结账；
+ * 跨团、勾了主手牌、勾的里面有已经离场的、勾的就是团里最后还在店的几位，都照常结账（主手牌最后结、整团一起结由结账那边拦）
+ */
+export function leaveRouteOf(plan: Pick<TeamLeavePlan, 'splits'> | null): 'leave' | 'pay' {
+  const splits = plan?.splits ?? [];
+  if (splits.length === 0) return 'pay';
+  if (new Set(splits.map((s) => s.groupId)).size > 1) return 'pay';
+  if (splits.some((s) => s.master || s.leftAt)) return 'pay';
+  const ids = new Set(splits.map((s) => s.visitId));
+  return splits[0]!.members.some((m) => !m.left && !ids.has(m.visitId)) ? 'leave' : 'pay';
+}
+
+/**
+ * CX80：主手牌已先走、部分自付的团，几张一起离场时每张这次补多少——各张自付还差的（selfNeeds），按先后从全团还差的（gap）里扣，
+ * 扣完的后面几张就不用补（与一张一张办、前一张收完后一张重算是同一个数）
+ */
+export function capByTeamGap(selfNeeds: readonly number[], gap: number): number[] {
+  let left = Math.max(0, gap);
+  return selfNeeds.map((n) => {
+    const p = Math.min(Math.max(0, n), left);
+    left -= p;
+    return p;
+  });
+}
+
 /** CX23：主手牌先走的定金估算（分） */
 export interface TeamPrepayEstimate {
   /** 全团此刻应收（在店的都算，口径同结账） */
