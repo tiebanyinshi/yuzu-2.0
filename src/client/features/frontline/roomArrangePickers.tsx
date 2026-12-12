@@ -138,7 +138,7 @@ export function RoomPickerDialog({
         open={open}
         onClose={onClose}
         title={title}
-        description={`${auto ? '点「自动排房」按人数挑最合适的空房，' : ''}敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次`}
+        description={`${auto ? (autoTypes ? '勾上房型（没动过按项目勾），点「自动排房」在勾的房型里按人数挑最合适的空房；' : '点「自动排房」按人数挑最合适的空房，') : ''}敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次`}
         width="max-w-3xl"
         footer={<Button onClick={onClose}>返回</Button>}
       >
