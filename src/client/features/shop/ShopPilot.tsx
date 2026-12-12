@@ -448,7 +448,9 @@ export function ResubmitPanel({
   const fixItems = openFixItems(r);
   const [mode, setMode] = useState<MallResubmitMode>(!reorder && fixItems.length ? 'fix' : 'rewrite');
   const [fixValues, setFixValues] = useState<Record<number, FixValue>>(() => initialFixValues(r, fixItems));
-  const [items, setItems] = useState(() => r.lines.map((l) => ({ line: l, keep: true, qty: formatQty(l.qtyMilli).replace(/,/g, ''), custom: l.skuCode ? null : customItemFrom(l) })));
+  const [items, setItems] = useState(() =>
+    r.lines.map((l) => ({ line: l, keep: true, qty: formatQty(l.qtyMilli).replace(/,/g, ''), custom: l.skuCode || l.materialId !== null ? null : customItemFrom(l) })),
+  );
   const kept = items.filter((x) => x.keep);
   const problem =
     mode === 'fix'
@@ -608,7 +610,11 @@ export function ResubmitPanel({
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-[14px] font-bold text-ink">
                     第 {x.line.lineNo} 行 · {x.line.name}
-                    {x.line.skuCode && <span className="ml-1.5 text-[12px] font-normal text-ink-3">商城选品（只能改数量）</span>}
+                    {x.line.skuCode ? (
+                      <span className="ml-1.5 text-[12px] font-normal text-ink-3">商城选品（只能改数量）</span>
+                    ) : (
+                      x.line.materialId !== null && <span className="ml-1.5 text-[12px] font-normal text-ink-3">按物品下单（只能改数量）</span>
+                    )}
                   </p>
                   <label className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
                     <input type="checkbox" className="size-4 accent-pine" checked={!x.keep} onChange={(e) => setItems(items.map((y, j) => (j === i ? { ...y, keep: !e.target.checked } : y)))} />

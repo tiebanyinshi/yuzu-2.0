@@ -214,9 +214,54 @@ export interface ShopCartLine {
   qtyMilli: number;
 }
 
+/**
+ * 按物品下单的一行（店主 2026-12-12 ES38）：物品资料里有、这家门店现在没有能下单的报价的物品，不走自主申请，
+ * 不指定供应商、没有价，按物品的采购单位提；提交后先核库（有货领用、没货提议平替、都没有再转采购）
+ */
+export interface ShopMaterialCartLine {
+  materialId: number;
+  qtyMilli: number;
+}
+
 export interface ShopCart {
   storeId: number | null;
   lines: ShopCartLine[];
+  /** 按物品下单的行（ES38）；本机存的旧清单没有这一项，读出来按空的算（normalizeShopCart） */
+  materialLines: ShopMaterialCartLine[];
+}
+
+/** 本机存的清单读出来：旧版本存的没有 materialLines，格式不对的当空清单 */
+export function normalizeShopCart(raw: unknown): ShopCart {
+  const empty: ShopCart = { storeId: null, lines: [], materialLines: [] };
+  if (!raw || typeof raw !== 'object') return empty;
+  const r = raw as Partial<ShopCart>;
+  const storeId = typeof r.storeId === 'number' ? r.storeId : null;
+  const lines = Array.isArray(r.lines) ? r.lines.filter((l) => l && Number.isSafeInteger(l.skuId) && Number.isSafeInteger(l.priceVersion) && Number.isSafeInteger(l.qtyMilli)) : [];
+  const materialLines = Array.isArray(r.materialLines) ? r.materialLines.filter((l) => l && Number.isSafeInteger(l.materialId) && Number.isSafeInteger(l.qtyMilli) && l.qtyMilli > 0) : [];
+  return { storeId, lines, materialLines };
+}
+
+/** 清单一共几行（选了报价的 + 按物品下单的） */
+export const shopCartCount = (cart: ShopCart) => cart.lines.length + cart.materialLines.length;
+
+/**
+ * 按物品下单加进清单（纯函数，ES38）：同一样物品已经按物品加过的数量合在一起；按报价加过的不再另加（返回 has_offer_line，
+ * 请到清单里改那一行）；清单是另一家门店的先清空再加（与选报价一样，清单按门店算）
+ */
+export function addMaterialCartLine(
+  cart: ShopCart,
+  material: { id: number; skuIds: readonly number[] },
+  qtyMilli: number,
+  storeId: number,
+): { kind: 'has_offer_line' } | { kind: 'added' | 'merged'; cart: ShopCart; qtyMilli: number } {
+  const same = cart.storeId === null || cart.storeId === storeId;
+  const base: ShopCart = same ? cart : { storeId, lines: [], materialLines: [] };
+  const skuSet = new Set(material.skuIds);
+  if (base.lines.some((l) => skuSet.has(l.skuId))) return { kind: 'has_offer_line' };
+  const has = base.materialLines.find((l) => l.materialId === material.id);
+  const total = Math.min(SHOP_MAX_QTY_MILLI, (has?.qtyMilli ?? 0) + qtyMilli);
+  const materialLines = has ? base.materialLines.map((l) => (l.materialId === material.id ? { ...l, qtyMilli: total } : l)) : [...base.materialLines, { materialId: material.id, qtyMilli: total }];
+  return { kind: has ? 'merged' : 'added', cart: { storeId, lines: base.lines, materialLines }, qtyMilli: total };
 }
 
 export type ShopCompareSort = 'total' | 'unit' | 'lead';
@@ -285,10 +330,14 @@ export function applyCompareCartSelection(
   qtyMilli: number,
   storeId: number,
   allowResetOtherStore = false,
+  /** 这样物品：清单里按物品下单的那一行（ES38）选了报价以后换成这家，不留两行 */
+  materialId: number | null = null,
 ): { kind: 'cross_store' } | { kind: 'added' | 'updated' | 'replaced'; cart: ShopCart; replacedSkuId?: number } {
-  const otherStore = cart.lines.length > 0 && cart.storeId !== null && cart.storeId !== storeId;
+  const otherStore = shopCartCount(cart) > 0 && cart.storeId !== null && cart.storeId !== storeId;
   if (otherStore && !allowResetOtherStore) return { kind: 'cross_store' };
   const baseLines = otherStore ? [] : cart.lines;
+  const hadMaterialLine = !otherStore && materialId !== null && cart.materialLines.some((l) => l.materialId === materialId);
+  const materialLines = otherStore ? [] : cart.materialLines.filter((l) => l.materialId !== materialId);
   const matSet = new Set(materialSkuIds);
   const existingIdx = baseLines.findIndex((l) => matSet.has(l.skuId));
   const nextLine: ShopCartLine = { skuId: offer.skuId, priceVersion: offer.priceVersion, qtyMilli };
@@ -301,13 +350,13 @@ export function applyCompareCartSelection(
     }
     return {
       kind: prev.skuId === offer.skuId ? 'updated' : 'replaced',
-      cart: { storeId, lines },
+      cart: { storeId, lines, materialLines },
       replacedSkuId: prev.skuId === offer.skuId ? undefined : prev.skuId,
     };
   }
   return {
-    kind: 'added',
-    cart: { storeId, lines: [...baseLines, nextLine] },
+    kind: hadMaterialLine ? 'replaced' : 'added',
+    cart: { storeId, lines: [...baseLines, nextLine], materialLines },
   };
 }
 
@@ -406,11 +455,13 @@ export function catalogCardSummary(item: ShopItem): ShopCardMeta {
   };
 }
 
-export type ShopCartIssueKind = 'store' | 'missing' | 'blocked' | 'price_changed' | 'below_moq';
+export type ShopCartIssueKind = 'store' | 'missing' | 'blocked' | 'price_changed' | 'below_moq' | 'duplicate';
 
 export interface ShopCartIssue {
   key: string;
   skuId: number | null;
+  /** 按物品下单的行（ES38）出的问题：定位用 */
+  materialId?: number;
   kind: ShopCartIssueKind;
   label: string;
   detail: string;
@@ -442,10 +493,22 @@ export interface ShopCartSupplierGroup {
   subtotalCents: number;
 }
 
+/** 按物品下单的一行（ES38）：没有供应商、没有价，提交后先核库 */
+export interface ShopCartMaterialRow {
+  line: ShopMaterialCartLine;
+  item: ShopItem | null;
+  unit: string;
+  problemKind: 'missing' | 'duplicate' | null;
+  problem: string | null;
+}
+
 export interface ShopCartSummary {
   sameStore: boolean;
   groups: ShopCartSupplierGroup[];
+  /** 按物品下单的行（ES38）：单列一组「先核库，供应商与价格由采购定」，不算进金额 */
+  materialRows: ShopCartMaterialRow[];
   issues: ShopCartIssue[];
+  /** 选了报价的行与按物品下单的行一共几行 */
   lineCount: number;
   goodsCents: number;
   freightCents: number;
@@ -546,6 +609,24 @@ export function groupShopCart(catalog: ShopCatalog, cart: ShopCart): ShopCartSum
     group.subtotalCents += totalCents;
   }
 
+  // 按物品下单的行（ES38）：物品停用了（目录里没有了）、同一样物品又按报价加了一行的要先处理
+  const offerMaterials = new Set(cart.lines.flatMap((l) => catalog.items.filter((i) => i.offers.some((o) => o.skuId === l.skuId)).map((i) => i.material.id)));
+  const materialRows: ShopCartMaterialRow[] = cart.materialLines.map((line) => {
+    const item = catalog.items.find((i) => i.material.id === line.materialId) ?? null;
+    let problemKind: ShopCartMaterialRow['problemKind'] = null;
+    let problem: string | null = null;
+    if (!item) {
+      problemKind = 'missing';
+      problem = '这样物品已经停用或不在商城里了';
+    } else if (offerMaterials.has(line.materialId)) {
+      problemKind = 'duplicate';
+      problem = '这样物品又按供应商报价加了一行：删掉一行，数量合在留下的那行';
+    }
+    if (problemKind && problem)
+      issues.push({ key: `${problemKind}-m${line.materialId}`, skuId: null, materialId: line.materialId, kind: problemKind, label: item?.material.name ?? `物品 ${line.materialId}`, detail: problem });
+    return { line, item, unit: item?.material.unit ?? '', problemKind, problem };
+  });
+
   const groups = [...groupMap.values()];
   const goodsCents = groups.reduce((s, g) => s + g.goodsCents, 0);
   const freightCents = groups.reduce((s, g) => s + g.freightCents, 0);
@@ -554,8 +635,9 @@ export function groupShopCart(catalog: ShopCatalog, cart: ShopCart): ShopCartSum
   return {
     sameStore,
     groups,
+    materialRows,
     issues,
-    lineCount: cart.lines.length,
+    lineCount: shopCartCount(cart),
     goodsCents,
     freightCents,
     totalCents,

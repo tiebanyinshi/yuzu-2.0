@@ -1,5 +1,5 @@
 // 采购商城（8.1.32，docs/MALL_V8132.md）：店主建两家供应商的报价并审核上架 → 在商城里比价、加清单、提交 → 我的采购需求看到这张单；
-// 自主申请；SKU 维护页（店主 2026-12-10 起在信息管理，/erp/shop/skus 跳过去）；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
+// 自主申请；没有报价的物品按物品下单（ES38）；SKU 维护页（店主 2026-12-10 起在信息管理，/erp/shop/skus 跳过去）；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -119,11 +119,12 @@ test.describe('采购商城', () => {
     for (const id of skuIds) await page.request.post(`/api/erp/shop/skus/${id}/disable`, { data: {} });
   });
 
-  // 店主 2026-12-11 ES37：物品资料里的物品都进商城，没有报价的写「暂无报价」，自主申请带好名称与规格（docs/ERP_SUPPLY_1209.md 第 19 节）
-  test('没有报价的物品（ES37）：商城里搜得到、写「暂无报价」→ 商品页说明 → 自主申请带好名称、规格与单位', async ({ page }) => {
+  // 店主 2026-12-11 ES37：物品资料里的物品都进商城，没有报价的写「暂无报价」（docs/ERP_SUPPLY_1209.md 第 19 节）；
+  // 店主 2026-12-12 ES38：已录入的物品没有报价、没有库存也直接下单，不用自主申请，提交后先核库（第 20 节）
+  test('没有报价的物品（ES37 / ES38）：商城里搜得到、写「暂无报价」→ 卡片上直接加清单 → 商品页按物品下单改数量 → 清单单列、提交后待核库', async ({ page }) => {
     await login(page);
     const stamp = Date.now().toString(36).slice(-6).toUpperCase();
-    const code = `ES37${stamp}`;
+    const code = `ES38${stamp}`;
     const name = `E2E 没报价 ${stamp}`;
     const r = await page.request.post('/api/inventory/materials', {
       data: { code, name, category: 'E2E/没报价', specification: '500g/袋', inventoryUnit: '袋', purchaseUnit: '袋', purchaseFactorMilli: 1000 },
@@ -135,17 +136,21 @@ test.describe('采购商城', () => {
     const card = page.getByTestId(`shop-item-${id}`);
     await expect(card).toContainText('暂无报价');
     await expect(page.getByTestId(`shop-card-meta-${id}`)).toHaveText('还没有供应商报价');
-    await expect(page.getByTestId(`shop-custom-link-${id}`)).toBeVisible();
-    // 商品页：写明没有报价，给自主申请；店主能维护报价，多一个「去加报价」
+    // 卡片上直接加 1 袋（不再是自主申请）
+    await page.getByTestId(`shop-add-material-${id}`).click();
+    // 商品页：写明没有报价，给「按物品下单」；店主能维护报价，多一个「去加报价」
     await card.click();
     await expect(page.getByTestId('shop-item-no-quote')).toBeVisible();
     await expect(page.getByTestId('shop-item-add-quote')).toBeVisible();
-    await page.getByTestId('shop-item-custom').click();
-    // 带进来的物品填好以后，地址里的 material 拿掉
-    await expect(page).toHaveURL(/\/erp\/shop\/custom$/);
-    await expect(page.locator('#sc-name')).toHaveValue(name);
-    await expect(page.locator('#sc-details')).toHaveValue(`规格：500g/袋；SKU 编码：${code}`);
-    await expect(page.locator('#sc-unit')).toHaveValue('袋');
+    await page.getByTestId('shop-item-order').click();
+    await page.getByTestId('shop-material-qty').fill('2');
+    await page.getByTestId('shop-add-material').click();
+    // 清单：按物品下单单列一组，数量合在一起（1 + 2 = 3 袋），价格待定
+    await page.goto('/erp/shop/cart');
+    const row = page.getByTestId(`shop-cart-material-${id}`);
+    await expect(row).toContainText(name);
+    await expect(row).toContainText('价格待定');
+    await expect(page.getByTestId(`shop-cart-material-qty-${id}`)).toHaveValue('3');
   });
 
   test('SKU 批量导入（8.3.60）：选 CSV → 预览分能建、有问题 → 写入建成草稿，列表里看得到', async ({ page }) => {

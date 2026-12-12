@@ -83,8 +83,8 @@ export async function reorderMallRequest(deps: Deps, requestId: number, raw: unk
       note: old.note,
       qtyMilli: x.qtyMilli,
     };
-    // 选品的行：照原单（只改数量）
-    if (old.mallSkuCode) {
+    // 选品的行与按物品下单的行（ES38）：照原单（只改数量）；物品停用了的建单时 validateLines 拦下
+    if (old.mallSkuCode || old.materialId !== null) {
       return {
         ...base,
         name: old.name,
