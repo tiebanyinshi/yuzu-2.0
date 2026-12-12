@@ -540,6 +540,8 @@ export async function mallRequest(deps: Deps, actor: Actor, requestId: number): 
       reorder: canReorderRequest(r) && r.source === 'mall' && (r.requester.id === actor.id || actor.role === 'owner'),
       // 与 selectQuote 同一个判断（Codex 审查）：提单人、这个部门的人、提交时记着的主管或部门现在的主管（不在本部门的主管也算）、店主
       confirmPlan: ['submitted', 'approved'].includes(r.status) && (await canConfirmPlan(deps.sql, actor, requestId)),
+      // ES38：部门在商城里答复库管提议的平替（与 ERP 需求单详情同一个判断，接口照旧 POST /api/erp/requests/:id/lines/:lineId/substitute）
+      answerSubstitute: r.canAnswerSubstitute,
     },
     lines: r.lines.map((l) => ({
       id: l.id,
@@ -562,6 +564,8 @@ export async function mallRequest(deps: Deps, actor: Actor, requestId: number): 
       imageIds: l.images.map((i) => Number(i.id)),
       customKind: l.mall?.customKind ?? null,
       customSpec: l.mall?.customSpec ?? null,
+      stock: l.stock,
+      centralStock: l.centralStock,
       progress: {
         state: l.progress.state,
         poNo: l.progress.po?.docNo ?? null,

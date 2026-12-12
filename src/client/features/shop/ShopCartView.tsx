@@ -1,12 +1,13 @@
 // 采购商城 · 采购清单（FR-06 批次 C）：按供应商分组展示与组内小计、起订量达成进度、行内改数量（复用 MilliQtyInput）、
 // 批量清空确认、顶部问题汇总与逐条定位；复用 groupShopCart / lineGrossCents 保证与比价页 0 分误差。
+// 按物品下单的行（店主 2026-12-12 ES38）单列一组：不指定供应商、没有价，提交后先核库（有货领用、没货推荐平替、都没有再采购）。
 
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { AlertTriangle, CheckCircle2, Minus, Plus, Store as StoreIcon, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Minus, PackageSearch, Plus, Store as StoreIcon, Trash2 } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
-import { formatTaxRate, groupShopCart, SHOP_MAX_QTY_MILLI, type ShopCart, type ShopCatalog } from '@shared/shop';
+import { formatTaxRate, groupShopCart, SHOP_MAX_QTY_MILLI, shopCartCount, type ShopCart, type ShopCatalog } from '@shared/shop';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Dialog } from '../../components/Overlay';
@@ -21,8 +22,10 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
   const [clearOpen, setClearOpen] = useState(false);
   const [focusedSkuId, setFocusedSkuId] = useState<number | null>(null);
   const [hints, setHints] = useState<Record<number, string | null>>({});
+  const [focusedMaterialId, setFocusedMaterialId] = useState<number | null>(null);
+  const [materialHints, setMaterialHints] = useState<Record<number, string | null>>({});
 
-  if (!cart.lines.length) {
+  if (!shopCartCount(cart)) {
     return (
       <Card className="p-4">
         <EmptyState
@@ -77,6 +80,26 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
     const el = document.querySelector(`[data-testid="shop-cart-line-${skuId}"]`);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
+  // 按物品下单的行（ES38）：改数量（没有起订量，至少 0.001）、移除、定位
+  const updateMaterialQty = (materialId: number, nextMilli: number) => {
+    const safe = Math.max(1, Math.min(SHOP_MAX_QTY_MILLI, Math.round(nextMilli)));
+    setCart({ ...cart, materialLines: cart.materialLines.map((l) => (l.materialId === materialId ? { ...l, qtyMilli: safe } : l)) });
+  };
+  const stepMaterialQty = (materialId: number, currentMilli: number, deltaUnits: number) => {
+    const next = currentMilli + deltaUnits * 1000;
+    if (next > SHOP_MAX_QTY_MILLI) {
+      updateMaterialQty(materialId, SHOP_MAX_QTY_MILLI);
+      setMaterialHints((h) => ({ ...h, [materialId]: `数量最多 ${formatQty(SHOP_MAX_QTY_MILLI)}，已按上限算` }));
+      return;
+    }
+    updateMaterialQty(materialId, next <= 0 ? Math.min(currentMilli, 1000) : next);
+    setMaterialHints((h) => ({ ...h, [materialId]: null }));
+  };
+  const locateMaterial = (materialId: number) => {
+    setFocusedMaterialId(materialId);
+    const el = document.querySelector(`[data-testid="shop-cart-material-${materialId}"]`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const hasIssues = summary.issues.length > 0;
   const disabledReason = !summary.sameStore
@@ -104,6 +127,16 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
                     onClick={() => locateLine(issue.skuId)}
                     className="tap relative text-[12.5px] font-semibold text-pine hover:underline"
                     data-testid={`shop-cart-locate-${issue.skuId}`}
+                  >
+                    定位此行 →
+                  </button>
+                )}
+                {issue.materialId !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => locateMaterial(issue.materialId!)}
+                    className="tap relative text-[12.5px] font-semibold text-pine hover:underline"
+                    data-testid={`shop-cart-locate-m${issue.materialId}`}
                   >
                     定位此行 →
                   </button>
@@ -241,6 +274,100 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
               </div>
             </Card>
           ))}
+          {summary.materialRows.length > 0 && (
+            <Card className="overflow-hidden" data-testid="shop-cart-group-material">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-yuzu-tint/50 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <PackageSearch className="size-4 text-pine" aria-hidden />
+                  <span className="text-[14px] font-bold text-ink">按物品下单 · 先核库</span>
+                  <Badge tone="neutral">{summary.materialRows.length} 行</Badge>
+                </div>
+                <span className="text-[12.5px] text-ink-2">仓库有的直接领用，没货的推荐平替；都没有再由采购定供应商与价格</span>
+              </div>
+              <div className="divide-y divide-line">
+                {summary.materialRows.map((r) => (
+                  <div
+                    key={r.line.materialId}
+                    className={cn('space-y-2.5 p-4 transition-colors', focusedMaterialId === r.line.materialId && 'bg-yuzu-tint/40')}
+                    data-testid={`shop-cart-material-${r.line.materialId}`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      {r.item && <ProductImage imageIds={r.item.material.imageIds} name={r.item.material.name} category={r.item.material.category} className="size-16 shrink-0" rounded="rounded-xl" />}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="truncate text-[14.5px] font-bold text-ink">{r.item?.material.name ?? `物品 ${r.line.materialId}`}</p>
+                        {r.item && (
+                          <p className="text-[12.5px] text-ink-3">
+                            {r.item.material.code}
+                            {r.item.material.specification ? ` · ${r.item.material.specification}` : ''} · 不指定供应商，价格待采购定
+                          </p>
+                        )}
+                        {r.item && r.item.purchasable > 0 && !r.problem && (
+                          <p className="text-[12.5px] text-ink-2">
+                            现在有 {r.item.purchasable} 家报价能选：
+                            <Link to={`${BASE}/compare/${r.item.material.id}?from=list&storeId=${c.storeId}`} className="ml-1 font-semibold text-pine hover:underline">
+                              去比价选供应商 →
+                            </Link>
+                          </p>
+                        )}
+                        {r.problem && <p className="text-[12.5px] font-semibold text-clay">{r.problem}</p>}
+                        {materialHints[r.line.materialId] && (
+                          <p className="text-[12.5px] font-medium text-clay" role="alert">
+                            {materialHints[r.line.materialId]}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            aria-label="减少数量"
+                            disabled={r.line.qtyMilli <= 1000}
+                            onClick={() => stepMaterialQty(r.line.materialId, r.line.qtyMilli, -1)}
+                            data-testid={`shop-cart-material-minus-${r.line.materialId}`}
+                          >
+                            <Minus className="size-3.5" />
+                          </Button>
+                          <MilliQtyInput
+                            valueMilli={r.line.qtyMilli}
+                            minMilli={1}
+                            maxMilli={SHOP_MAX_QTY_MILLI}
+                            decimals={3}
+                            onChange={(nextMilli) => updateMaterialQty(r.line.materialId, nextMilli)}
+                            onHint={(msg) => setMaterialHints((h) => ({ ...h, [r.line.materialId]: msg }))}
+                            label={`${r.item?.material.name ?? '物品'} 数量`}
+                            className="h-8 w-24 text-[13.5px]"
+                            testId={`shop-cart-material-qty-${r.line.materialId}`}
+                          />
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            aria-label="增加数量"
+                            onClick={() => stepMaterialQty(r.line.materialId, r.line.qtyMilli, 1)}
+                            data-testid={`shop-cart-material-plus-${r.line.materialId}`}
+                          >
+                            <Plus className="size-3.5" />
+                          </Button>
+                          {r.unit && <span className="text-[12.5px] text-ink-3">{r.unit}</span>}
+                        </div>
+                        <span className="w-28 text-right text-[13px] font-semibold text-ink-3">价格待定</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setCart({ ...cart, materialLines: cart.materialLines.filter((l) => l.materialId !== r.line.materialId) })}
+                        data-testid={`shop-cart-material-remove-${r.line.materialId}`}
+                      >
+                        移除
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
         </div>
 
         {/* 右侧汇总与操作栏 */}
@@ -257,6 +384,12 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
               {summary.groups.length} 家 · {summary.lineCount} 行
             </span>
           </p>
+          {summary.materialRows.length > 0 && (
+            <p className="flex justify-between text-[13px]" data-testid="shop-cart-material-count">
+              <span className="text-ink-3">按物品下单（价格待定）</span>
+              <span>{summary.materialRows.length} 行</span>
+            </p>
+          )}
           <p className="flex justify-between text-[13px]">
             <span className="text-ink-3">货款含税小计</span>
             <span>{formatYuan(summary.goodsCents)}</span>
@@ -271,7 +404,9 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
               {formatYuan(summary.totalCents)}
             </span>
           </p>
-          <p className="text-[12.5px] text-ink-3">预估金额不作为合同或付款依据；采购执行时可能按供应商拆成几张采购单。</p>
+          <p className="text-[12.5px] text-ink-3">
+            预估金额不作为合同或付款依据；采购执行时可能按供应商拆成几张采购单。{summary.materialRows.length > 0 && '按物品下单的行没有价，不算在预计总额里。'}
+          </p>
           {disabledReason && (
             <p className="text-[12.5px] font-semibold text-clay" data-testid="shop-cart-block-reason">
               {disabledReason}
@@ -300,7 +435,7 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
             <Button
               variant="danger"
               onClick={() => {
-                setCart({ storeId: null, lines: [] });
+                setCart({ storeId: null, lines: [], materialLines: [] });
                 setClearOpen(false);
               }}
               data-testid="shop-cart-clear-confirm"
@@ -310,7 +445,7 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
           </>
         }
       >
-        <p className="text-[13px] text-ink-2">确认移除清单里的全部 {cart.lines.length} 行商品？此操作不可撤销。</p>
+        <p className="text-[13px] text-ink-2">确认移除清单里的全部 {shopCartCount(cart)} 行商品？此操作不可撤销。</p>
       </Dialog>
     </div>
   );

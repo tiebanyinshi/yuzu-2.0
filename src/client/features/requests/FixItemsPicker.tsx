@@ -8,8 +8,10 @@ import { Button, Input, Select } from '../../components/ui';
 
 type Line = PurchaseRequest['lines'][number];
 
-/** 一行能标的项：选品的行（有 SKU）部门只能改数量，只列「数量」；非定制的行不列定制要求（与服务端同一个规则） */
-const lineFields = (l: Line): readonly MallFixField[] => mallFixFieldsForLine({ sku: !!l.mall?.skuCode, custom: l.mall?.customKind === 'custom' });
+/** 选品的行（有 SKU）与按物品下单的行（挂着物品，ES38）：部门只能改数量 */
+const picked = (l: Line) => !!l.mall?.skuCode || l.materialId !== null;
+/** 一行能标的项：选品、按物品下单的行只列「数量」；非定制的行不列定制要求（与服务端同一个规则） */
+const lineFields = (l: Line): readonly MallFixField[] => mallFixFieldsForLine({ sku: picked(l), custom: l.mall?.customKind === 'custom' });
 
 export const fixItemsProblem = (items: MallFixItemInput[]) =>
   !items.length ? '商城的需求单退回时要逐项标「本次必补」（至少一项）' : items.some((i) => !i.requirement.trim()) ? '每一项必补都要写清楚补什么' : null;
@@ -69,7 +71,7 @@ export function FixItemsPicker({ request, items, onChange }: { request: Purchase
           onChange([
             ...items,
             first
-              ? { lineId: first.id, field: first.mall?.skuCode ? 'qty' : first.mall?.customKind === 'custom' ? 'spec.size' : 'details', requirement: '' }
+              ? { lineId: first.id, field: picked(first) ? 'qty' : first.mall?.customKind === 'custom' ? 'spec.size' : 'details', requirement: '' }
               : { lineId: null, field: 'note', requirement: '' },
           ])
         }

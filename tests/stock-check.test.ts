@@ -101,7 +101,7 @@ describe('什么时候核库（CK13）', () => {
     expect(r.stockCheckSince).not.toBeNull();
     expect(requestStatusLabel(r)).toBe('待核库');
     // 200 包 = 10 箱
-    expect(r.lines[0]!.centralStock).toEqual({ stockMilli: q(200), inventoryUnit: '包', purchaseUnit: '箱', factorMilli: q(20), convertible: true, lineQtyMilli: q(10) });
+    expect(r.lines[0]!.centralStock).toEqual({ stockMilli: q(200), inventoryUnit: '包', purchaseUnit: '箱', factorMilli: q(20), convertible: true, lineQtyMilli: q(10), category: '' });
 
     expect((await submit([{ materialId: mats.A.id, name: mats.A.name, qtyMilli: q(2), unit: '箱' }], { priority: 'urgent' })).stockCheck).toBe('skipped');
     expect((await submit([{ materialId: mats.C.id, name: mats.C.name, qtyMilli: q(1), unit: '包' }])).stockCheck).toBe('skipped');

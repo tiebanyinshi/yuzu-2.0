@@ -15,6 +15,9 @@ import {
   lineGrossCents,
   resolveCompareQtyMilli,
   SHOP_MAX_QTY_MILLI,
+  addMaterialCartLine,
+  normalizeShopCart,
+  shopCartCount,
   type ShopCart,
   type ShopCatalog,
   type ShopOffer,
@@ -204,15 +207,15 @@ describe('比价页排序、筛选与原位替换清单（批次 B）', () => {
 
   it('选这家加清单、原位替换供应商（只留 1 行且运费只计一次）、跨门店不静默覆写', () => {
     const matSkus = [101, 102, 103];
-    const empty: ShopCart = { storeId: null, lines: [] };
+    const empty: ShopCart = { storeId: null, lines: [], materialLines: [] };
     // 1) 加入新物料
     const added = applyCompareCartSelection(empty, { skuId: 101, priceVersion: 1 }, matSkus, 10_000, 1);
     expect(added.kind).toBe('added');
     if (added.kind === 'cross_store') throw new Error('unexpected');
-    expect(added.cart).toEqual({ storeId: 1, lines: [{ skuId: 101, priceVersion: 1, qtyMilli: 10_000 }] });
+    expect(added.cart).toEqual({ storeId: 1, lines: [{ skuId: 101, priceVersion: 1, qtyMilli: 10_000 }], materialLines: [] });
 
     // 2) 插入另一个物料 201 在前面，再替换 101 → 102：应原位替换，保留顺序且该物料仅 1 行
-    const withOther: ShopCart = { storeId: 1, lines: [{ skuId: 201, priceVersion: 1, qtyMilli: 5000 }, ...added.cart.lines] };
+    const withOther: ShopCart = { storeId: 1, lines: [{ skuId: 201, priceVersion: 1, qtyMilli: 5000 }, ...added.cart.lines], materialLines: [] };
     expect(findMaterialCartLine(withOther, 1, matSkus)?.skuId).toBe(101);
     const replaced = applyCompareCartSelection(withOther, { skuId: 102, priceVersion: 2 }, matSkus, 12_000, 1);
     expect(replaced.kind).toBe('replaced');
@@ -229,7 +232,7 @@ describe('比价页排序、筛选与原位替换清单（批次 B）', () => {
     const reset = applyCompareCartSelection(replaced.cart, { skuId: 103, priceVersion: 1 }, matSkus, 10_000, 2, true);
     expect(reset.kind).toBe('added');
     if (reset.kind === 'cross_store') throw new Error('unexpected');
-    expect(reset.cart).toEqual({ storeId: 2, lines: [{ skuId: 103, priceVersion: 1, qtyMilli: 10_000 }] });
+    expect(reset.cart).toEqual({ storeId: 2, lines: [{ skuId: 103, priceVersion: 1, qtyMilli: 10_000 }], materialLines: [] });
   });
 });
 
@@ -252,6 +255,7 @@ describe('清单按供应商分组、起订量进度与商品卡摘要（批次 
         { skuId: 402, priceVersion: 1, qtyMilli: 60_000 }, // 价格版本旧（V1 vs V2）且低于起订量
         { skuId: 403, priceVersion: 1, qtyMilli: 10_000 }, // 10/10 达标
       ],
+      materialLines: [],
     };
     const sum = groupShopCart(cat, cart);
     expect(sum.sameStore).toBe(true);
@@ -306,5 +310,97 @@ describe('没有报价的物品：自主申请预先填好', () => {
     expect(long.unit).toBeNull();
     expect(long.expectedCategory).toBe('');
     expect(customPrefillOf({ ...m, unit: ' ' }).unit).toBeNull();
+  });
+});
+
+describe('按物品下单进清单（ES38）', () => {
+  const towel = { id: 16, skuIds: [101, 102] };
+  const empty: ShopCart = { storeId: null, lines: [], materialLines: [] };
+
+  it('本机存的旧清单没有 materialLines 照样读；格式不对的行丢掉', () => {
+    expect(normalizeShopCart({ storeId: 1, lines: [{ skuId: 1, priceVersion: 1, qtyMilli: 1000 }] })).toEqual({
+      storeId: 1,
+      lines: [{ skuId: 1, priceVersion: 1, qtyMilli: 1000 }],
+      materialLines: [],
+    });
+    expect(normalizeShopCart(null)).toEqual(empty);
+    expect(normalizeShopCart('乱码')).toEqual(empty);
+    const bad = normalizeShopCart({
+      storeId: 2,
+      lines: [{ skuId: 'x' }],
+      materialLines: [
+        { materialId: 3, qtyMilli: 2000 },
+        { materialId: 4, qtyMilli: 0 },
+        { materialId: 1.5, qtyMilli: 1000 },
+      ],
+    });
+    expect(bad).toEqual({ storeId: 2, lines: [], materialLines: [{ materialId: 3, qtyMilli: 2000 }] });
+    expect(shopCartCount({ storeId: 1, lines: [{ skuId: 1, priceVersion: 1, qtyMilli: 1 }], materialLines: [{ materialId: 3, qtyMilli: 1 }] })).toBe(2);
+  });
+
+  it('加一行；同一样物品再加合在一起（不超过提交上限）；按报价加过的不另加；清单是别家门店的先清空', () => {
+    const a = addMaterialCartLine(empty, towel, 2000, 1);
+    expect(a).toEqual({ kind: 'added', qtyMilli: 2000, cart: { storeId: 1, lines: [], materialLines: [{ materialId: 16, qtyMilli: 2000 }] } });
+    if (a.kind === 'has_offer_line') throw new Error('unexpected');
+    const b = addMaterialCartLine(a.cart, towel, 3000, 1);
+    expect(b).toMatchObject({ kind: 'merged', qtyMilli: 5000, cart: { materialLines: [{ materialId: 16, qtyMilli: 5000 }] } });
+    if (b.kind === 'has_offer_line') throw new Error('unexpected');
+    expect(addMaterialCartLine(b.cart, towel, SHOP_MAX_QTY_MILLI, 1)).toMatchObject({ qtyMilli: SHOP_MAX_QTY_MILLI });
+
+    const withOffer: ShopCart = { storeId: 1, lines: [{ skuId: 102, priceVersion: 1, qtyMilli: 1000 }], materialLines: [] };
+    expect(addMaterialCartLine(withOffer, towel, 1000, 1)).toEqual({ kind: 'has_offer_line' });
+
+    const other = addMaterialCartLine(withOffer, towel, 1000, 2);
+    expect(other).toEqual({ kind: 'added', qtyMilli: 1000, cart: { storeId: 2, lines: [], materialLines: [{ materialId: 16, qtyMilli: 1000 }] } });
+  });
+
+  it('比价页选了这家：按物品下单的那一行换成报价（算替换，不留两行），别的物品的行不动', () => {
+    const cart: ShopCart = {
+      storeId: 1,
+      lines: [],
+      materialLines: [
+        { materialId: 16, qtyMilli: 3000 },
+        { materialId: 20, qtyMilli: 1000 },
+      ],
+    };
+    const r = applyCompareCartSelection(cart, { skuId: 101, priceVersion: 1 }, towel.skuIds, 10_000, 1, false, 16);
+    expect(r).toEqual({
+      kind: 'replaced',
+      cart: { storeId: 1, lines: [{ skuId: 101, priceVersion: 1, qtyMilli: 10_000 }], materialLines: [{ materialId: 20, qtyMilli: 1000 }] },
+    });
+    // 只有按物品下单的行、清单是别家门店的：照样问一声，不静默清空
+    expect(applyCompareCartSelection({ storeId: 2, lines: [], materialLines: [{ materialId: 20, qtyMilli: 1000 }] }, { skuId: 101, priceVersion: 1 }, towel.skuIds, 10_000, 1)).toEqual({
+      kind: 'cross_store',
+    });
+  });
+
+  it('清单分组：按物品下单的行单列、不算金额；物品没了、又按报价加了一行的列进问题', () => {
+    const offer = makeOffer({ skuId: 101, priceCents: 1000, taxRateBp: 0, moqMilli: 1000 });
+    const cat: ShopCatalog = {
+      ...makeCatalog([]),
+      items: [
+        { material: { id: 16, code: 'M016', name: '加大浴巾', category: '布草', specification: '', unit: '条', note: '', imageIds: [] }, offers: [offer], fromGrossCents: 1000, purchasable: 1 },
+        { material: { id: 30, code: 'M030', name: '抽纸', category: '纸品', specification: '', unit: '箱', note: '', imageIds: [] }, offers: [], fromGrossCents: null, purchasable: 0 },
+      ],
+    };
+    const ok = groupShopCart(cat, { storeId: 1, lines: [{ skuId: 101, priceVersion: 1, qtyMilli: 2000 }], materialLines: [{ materialId: 30, qtyMilli: 4000 }] });
+    expect(ok.lineCount).toBe(2);
+    expect(ok.totalCents).toBe(lineGrossCents(1000, 0, 2000, 0));
+    expect(ok.materialRows).toEqual([{ line: { materialId: 30, qtyMilli: 4000 }, item: cat.items[1], unit: '箱', problemKind: null, problem: null }]);
+    expect(ok.issues).toEqual([]);
+
+    const bad = groupShopCart(cat, {
+      storeId: 1,
+      lines: [{ skuId: 101, priceVersion: 1, qtyMilli: 2000 }],
+      materialLines: [
+        { materialId: 16, qtyMilli: 1000 },
+        { materialId: 99, qtyMilli: 1000 },
+      ],
+    });
+    expect(bad.materialRows.map((r) => r.problemKind)).toEqual(['duplicate', 'missing']);
+    expect(bad.issues.map((i) => [i.kind, i.materialId, i.label])).toEqual([
+      ['duplicate', 16, '加大浴巾'],
+      ['missing', 99, '物品 99'],
+    ]);
   });
 });
