@@ -249,7 +249,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
                 </StatusChip>
               ) : nothing ? (
                 <StatusChip tone="neutral" testId="dish-import-state">
-                  没有要改的
+                  {preview.issues.length > 0 ? '没有能导的：没变的已经是这样，跳过的行见下面' : '没有要改的：表里的菜已经都是这样了'}
                 </StatusChip>
               ) : (
                 <StatusChip tone="pine" icon={<CircleCheck />} testId="dish-import-state">
@@ -258,7 +258,7 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
               )}
             </div>
             {preview.ignoredColumns && preview.ignoredColumns.length > 0 && (
-              <Notice tone="info" title={`这几列有内容，但系统里没有对应的设置，没导入：${preview.ignoredColumns.join('、')}`} data-testid="dish-import-ignored" />
+              <Notice tone="info" title={`这几列系统里没有对应的设置，不导入（不影响别的列）：${preview.ignoredColumns.join('、')}`} data-testid="dish-import-ignored" />
             )}
             {(preview.newGroups ?? []).length > 0 && (
               <section className="rounded-lg border border-line bg-card px-4 py-3 text-[13px]" data-testid="dish-import-new-groups">
@@ -299,8 +299,8 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
             )}
             {preview.changes.length > 0 && (
               <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card text-[13px]" data-testid="dish-import-changes">
-                {preview.changes.map((c) => (
-                  <li key={c.row} className="px-4 py-2">
+                {preview.changes.map((c, k) => (
+                  <li key={`${c.row}-${k}`} className="px-4 py-2">
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="num text-ink-3">第 {c.row} 行</span>
                       <Badge tone={c.action === 'create' ? 'pine' : 'lake'}>{c.action === 'create' ? '新建' : '修改'}</Badge>
@@ -312,6 +312,19 @@ export function DishImportDialog({ open, onClose, onDone }: { open: boolean; onC
                   </li>
                 ))}
               </ul>
+            )}
+            {(preview.remarks ?? []).length > 0 && (
+              <section className="text-[13px]" data-testid="dish-import-remarks">
+                <p className="font-semibold text-ink-2">这几行没有要改的，有的格子没用上（不挡导入）：</p>
+                <ul className="mt-1 divide-y divide-line/70 rounded-lg border border-line bg-card">
+                  {preview.remarks!.map((i, k) => (
+                    <li key={k} className="px-4 py-2">
+                      <span className="num font-bold">第 {i.row} 行</span>
+                      <span className="ml-2 text-ink-2">{i.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
             {needReason && (lenient || preview.issues.length === 0) && (
               <Field label="改价原因（这份表里有改价，记进改价记录）" htmlFor="dish-import-reason">
