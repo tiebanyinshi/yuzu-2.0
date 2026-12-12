@@ -74,10 +74,15 @@ export function parseFrontmatter(text) {
   return { fields, bodyStart: end + 1 };
 }
 
+/** 正则里的特殊字符都转义（含反斜杠），拼进 RegExp 时当普通字符 */
+export function escapeRegExp(text) {
+  return String(text).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
 /** 文字里写到的仓库路径（docs、scripts 等目录下的文件或目录）。后面紧跟 < * { $ 的是模板或通配（`docs/HANDOFF_*.md`），不算 */
 export function repoPaths(text) {
   const out = new Set();
-  const re = new RegExp(`(?<![\\w./-])((?:${PATH_ROOTS.map((p) => p.replace(/[.]/g, '\\.')).join('|')})[\\w./-]*)`, 'g');
+  const re = new RegExp(`(?<![\\w./-])((?:${PATH_ROOTS.map(escapeRegExp).join('|')})[\\w./-]*)`, 'g');
   for (const m of String(text).matchAll(re)) {
     const next = text[m.index + m[0].length];
     if (next && /[<*{$]/.test(next)) continue;

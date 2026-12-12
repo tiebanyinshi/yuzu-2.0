@@ -5,7 +5,8 @@ import * as skillsCheck from '../scripts/check-skills.mjs';
 
 type Report = { dir: string; kind: string; autoInvoke: boolean; lines: number; warnings: string[] }[];
 type History = (path: string) => { since: number | null; isNew?: boolean; changedAfter: (file: string, since: number) => number };
-const { parseFrontmatter, repoPaths, npmScripts, skillNames, skillDirs, vendoredSkillDirs, similarity, skillProblems, skillReport, machineScore, SKILL_LINES_SOFT_MAX } = skillsCheck as {
+const { escapeRegExp, parseFrontmatter, repoPaths, npmScripts, skillNames, skillDirs, vendoredSkillDirs, similarity, skillProblems, skillReport, machineScore, SKILL_LINES_SOFT_MAX } = skillsCheck as {
+  escapeRegExp: (text: string) => string;
   parseFrontmatter: (text: string) => { fields: Record<string, string>; bodyStart: number } | null;
   repoPaths: (text: string) => string[];
   npmScripts: (text: string) => string[];
@@ -67,6 +68,12 @@ describe('skill 体检 · 解析', () => {
       '链接 https://github.com/o/r/blob/main/docs/X.md 不算；句末 docs/END.md.',
     ].join('\n');
     expect(repoPaths(text)).toEqual(['docs/END.md', 'docs/REVIEW.md', 'scripts/merge-pr.mjs', 'src/server/modules/mp']);
+  });
+
+  it('拼正则时特殊字符（含反斜杠）都当普通字符', () => {
+    const raw = 'a.b\\c*d(e)[f]{g}|h^i$j+k?';
+    expect(new RegExp(`^${escapeRegExp(raw)}$`).test(raw)).toBe(true);
+    expect(new RegExp(`^${escapeRegExp('changelog.d/')}$`).test('changelogXd/')).toBe(false);
   });
 
   it('npm 命令与 skill 名', () => {
