@@ -7,6 +7,7 @@
 // 颜色与图例共用这一张表，图上与图例一一对应。回测整改 P01：空闲、在用（在住、使用中、待上钟、服务中）、待打扫、维修
 // 用房态四色（@shared/room-colors，与房态中心的卡片同源）；其余几样（未挂接、其他业态、停用、台账里没有）不用这四色。
 
+import type { PartyRoomPriceView } from './party-room-price';
 import { ROOM_COLORS } from './room-colors';
 import type { RoomBoardRoom } from './rooms';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from './spaces';
@@ -98,6 +99,8 @@ export interface FloorMapUsage {
   openedByName: string;
   /** 这个业态的计费（v0.7.28；没设计费为空）：结束使用时按时长挂房费，页面据此显示「到现在约多少」 */
   pricing?: UsagePricingView | null;
+  /** 价目表「轰趴房」写了这间的房号（2026-12-11）：结束时按这几档算，在 pricing 之前 */
+  catalog?: PartyRoomPriceView | null;
 }
 
 /** 页面估算房费用的计费（每小时价、开台费按此刻的价目） */

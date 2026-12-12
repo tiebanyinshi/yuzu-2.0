@@ -10,6 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { normalizeTagCode } from '@shared/frontdesk';
 import type { PlayPassRules, PlayPassSource, PlayPassStats, PlayPassView } from '@shared/play-pass';
+import { cardPassAmounts } from '@shared/ticket-pick';
 import { defaultTier, tierPrice } from '@shared/catalog';
 import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -79,7 +80,7 @@ async function savePlayPassRules(deps: Deps, raw: unknown, ctx: OpContext): Prom
 
 const StatsQuery = z.object({ from: z.iso.date('开始日期不正确'), to: z.iso.date('结束日期不正确') });
 
-type DetailCard = { pass?: { source: PlayPassSource; amount: number } | null; leisure?: { amount: number; charged: number } | null };
+type DetailCard = { pass?: { source: PlayPassSource; amount: number; extra?: { count: number; amount: number } } | null; leisure?: { amount: number; charged: number } | null };
 
 export async function playPassStats(db: Db, from: string, to: string): Promise<PlayPassStats> {
   checkDateRange(from, to);
@@ -97,10 +98,14 @@ export async function playPassStats(db: Db, from: string, to: string): Promise<P
   for (const d of details) {
     for (const c of d.detail?.cards ?? []) {
       // 套餐含的按现在的券价折算（报表拆开看，WQ8）；单独买、买单时核算的（WQ15）、团队套餐含的（WQ19）按结账时收的算；
-      // 单独买、按套餐收了的（收 0）算在套餐里
+      // 单独买、按套餐收了的（收 0）算在套餐里；一张票配不下、多出来照价收的（extra）每张算一张单独买的
+      const parts = cardPassAmounts(c);
+      const extra = c.pass?.extra && c.pass.extra.count > 0 ? c.pass.extra.count : 0;
+      const main = parts.length > extra ? parts[0]! : 0;
       if (c.pass?.source === 'package') add('package', cfg.passItem?.price ?? 0);
-      else if (c.pass && c.pass.source !== 'manual') add(c.pass.source, Number(c.pass.amount));
-      else if (c.pass?.source === 'manual' && Number(c.pass.amount) > 0) add('manual', Number(c.pass.amount));
+      else if (c.pass && c.pass.source !== 'manual') add(c.pass.source, main);
+      else if (c.pass?.source === 'manual' && main > 0) add('manual', main);
+      for (const amount of extra ? parts.slice(-extra) : []) add('manual', amount);
     }
   }
   if (cfg.passItem) {

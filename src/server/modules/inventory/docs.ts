@@ -19,6 +19,7 @@ import {
   RECEIPT_MEASURES,
   type CountReason,
   type InvDoc,
+  type ReceiptGroupDoc,
   type InvDocSummary,
   type InvDocType,
   type ReceiptMeasure,
@@ -67,6 +68,7 @@ import { loadPurchaseRules } from './purchase-rules';
 import { receiptContractDue } from './contract-due';
 import { SHELF_MAX } from '@shared/inbound';
 import { receiptLineProblems, rowProblemsError } from './inbound';
+import { isReceiptBatch, lineWarehouses, planReceiptBatch, RECEIPT_BATCH_MAX_POS, receiptPoIds, type BatchPoLine } from './receipt-batch';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -140,6 +142,11 @@ const DocBody = z.discriminatedUnion('docType', [
     /** 挂自购采购单（8.2.13）的收货单没有供应商，不传或传 null */
     supplierId: id.nullable().default(null),
     purchaseOrderId: id.nullable().default(null),
+    /**
+     * 一次验收同一供应商的几张采购单（店主 2026-12-12，docs/INBOUND.md 第 7 节）：几张的写在这里（purchaseOrderId 为空），
+     * 按「采购单 × 入库仓库」拆成几张收货单一起生效；只有一张的照升级前写在 purchaseOrderId（写在这里也按一张处理）
+     */
+    purchaseOrderIds: z.array(id).max(RECEIPT_BATCH_MAX_POS, `一次最多关联 ${RECEIPT_BATCH_MAX_POS} 张采购单`).default([]),
     handler: z.string().trim().max(32).default(''),
     /** 一起验收的采购经办（#17 第一次验收；按采购单收货必选） */
     coAcceptorId: id.nullable().default(null),
@@ -360,6 +367,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
     SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.arrived_on::text AS arrived_on, d.handler, d.note, d.amount_cents, d.no_po, d.is_synthetic, d.created_by,
            d.created_at, d.submitted_at, d.confirmed_at, d.returned_reason, d.voided_at, d.void_reason,
            d.warehouse_id, d.urgent, d.urgent_cap_cents, d.urgent_approved_at, d.use_purpose, d.direct, d.import_id, d.count_locations,
+           d.receipt_group::text AS receipt_group_key,
            CASE WHEN uh.id IS NULL THEN NULL ELSE json_build_object('id', uh.id, 'name', uh.display_name) END AS use_handler,
            CASE WHEN w.id IS NULL THEN NULL ELSE json_build_object('id', w.id, 'name', ${WAREHOUSE_NAME_SQL(db)}, 'kind', w.kind) END AS warehouse,
            CASE WHEN ca.id IS NULL THEN NULL ELSE json_build_object('id', ca.id, 'name', ca.display_name) END AS co_acceptor,
@@ -452,13 +460,22 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
       availableCents: total - applied - used!.offsetCents - used!.refundedCents,
     };
   }
-  const { warehouseId: _w, returnAppliedCents: _a, sourceSettlement: _s, ...rest } = d;
+  const { warehouseId: _w, returnAppliedCents: _a, sourceSettlement: _s, receiptGroupKey, ...rest } = d;
+  // 同一次验收一起生成的其他收货单（2026-12-12，迁移 952）
+  const receiptGroup =
+    typeof receiptGroupKey === 'string'
+      ? await db<ReceiptGroupDoc[]>`
+          SELECT g.id, g.doc_no, g.status, po.doc_no AS purchase_order_no, CASE WHEN w.id IS NULL THEN NULL ELSE ${WAREHOUSE_NAME_SQL(db)} END AS warehouse_name
+          FROM inv_docs g LEFT JOIN purchase_orders po ON po.id = g.purchase_order_id
+          LEFT JOIN warehouses w ON w.id = g.warehouse_id LEFT JOIN departments wd ON wd.id = w.department_id
+          WHERE g.receipt_group = ${receiptGroupKey}::uuid AND g.id <> ${docId} ORDER BY g.id`
+      : [];
   const approval = await approvalBrief(db, 'inv_doc', docId);
   // 收货单的附件（8.0.1，CG11）
   const attachments = d.docType === 'receipt' ? ((await receiptAttachments(db, [docId])).get(docId) ?? []) : [];
   // 采购链路（8.2.32 R1）：收货单的来源需求行与到货待补发、领料单的来源
   const procurement = d.docType === 'receipt' || d.docType === 'issue' ? await docProcurement(db, docId, d.docType) : null;
-  const doc = { ...rest, returnCredit, lines, children, approvals, approval, attachments, procurement, voidable: { ok: false, reason: null } } as InvDoc;
+  const doc = { ...rest, returnCredit, lines, children, approvals, approval, attachments, procurement, receiptGroup, voidable: { ok: false, reason: null } } as InvDoc;
   doc.voidable = await voidability(db, doc, timeZone);
   return doc;
 }
@@ -1078,13 +1095,15 @@ async function prepare(
       const settings = await loadInventorySettings(db);
       const capText = `¥${(settings.urgentCapCents / 100).toFixed(2)}`;
       // #19：不允许没开采购单先收货；没有采购单只能由部门登记急采（进部门小仓，不超过上限）
-      if (body.urgent && body.purchaseOrderId) throw badRequest('急采是没有采购单的收货；有采购单请按采购单收货');
+      if (body.urgent && (body.purchaseOrderId || body.purchaseOrderIds.length > 0)) throw badRequest('急采是没有采购单的收货；有采购单请按采购单收货');
       // 库管入库（8.1.9，KR1、KR6）：不选采购单，其余与按采购单收货一样；库存设置里关掉以后不能再用
       if (body.direct) {
         if (body.urgent) throw badRequest('库管入库不是急采；急采请在「采购 → 急采」登记');
-        if (body.purchaseOrderId) throw badRequest('库管入库不选采购单；有采购单请按采购单收货');
+        if (body.purchaseOrderId || body.purchaseOrderIds.length > 0) throw badRequest('库管入库不选采购单；有采购单请按采购单收货');
         if (!settings.directReceipt) throw unprocessable('DIRECT_RECEIPT_OFF', '库管入库已在库存设置里关掉，请按采购单收货');
       }
+      // 几张采购单一起收（2026-12-12）在 insertReceiptBatch 里先拆成一张一张再到这里；走到这里还带着几张的是拆单以外的路径（修改、导入）
+      if (body.purchaseOrderIds.length > 0) throw badRequest('几张采购单一起收货要新建时一次提交；修改收货单时不能再加采购单');
       if (!body.urgent && !body.direct && !body.purchaseOrderId) {
         throw unprocessable('PO_REQUIRED', `收货必须对应已确认的采购单；没有采购单的用「库管入库」，或由采购登记急采（合计不超过 ${capText}）`);
       }
@@ -1655,17 +1674,19 @@ async function insertDocRow(
   tx: Tx,
   body: z.infer<typeof DocBody>,
   prepared: Prepared,
-  o: { docNo: string; clientKey: string; staffId: number; importId: number | null; ledgerImportId?: number | null },
+  o: { docNo: string; clientKey: string; staffId: number; importId: number | null; ledgerImportId?: number | null; receiptGroup?: string | null },
 ) {
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO inv_docs (doc_no, doc_type, status, doc_date, supplier_id, purchase_order_id, department_id, handler,
                           source_doc_id, note, amount_cents, no_po, price_basis, warehouse_id, urgent, urgent_cap_cents,
-                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id, arrived_on, count_locations)
+                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id, arrived_on, count_locations,
+                          receipt_group)
     VALUES (${o.docNo}, ${body.docType}, 'draft', ${body.docDate}, ${prepared.supplierId}, ${prepared.purchaseOrderId},
             ${prepared.departmentId}, ${prepared.handler}, ${prepared.sourceDocId}, ${body.note}, ${prepared.amountCents},
             ${prepared.noPo}, ${prepared.priceBasis}, ${prepared.warehouseId}, ${prepared.urgent}, ${prepared.urgentCapCents},
             ${prepared.coAcceptorId}, ${prepared.usePurpose}, ${prepared.useHandlerId}, ${o.clientKey}, ${o.staffId}, ${prepared.direct}, ${o.importId},
-            ${o.ledgerImportId ?? null}, ${body.docType === 'receipt' ? body.arrivedOn : null}, ${countLocationsOf(body)}::text[])
+            ${o.ledgerImportId ?? null}, ${body.docType === 'receipt' ? body.arrivedOn : null}, ${countLocationsOf(body)}::text[],
+            ${o.receiptGroup ?? null}::uuid)
     RETURNING id`;
   return Number(row!.id);
 }
@@ -1769,6 +1790,8 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
     ...(receipt && !body.photoImageIds?.length ? { photoImageIds: undefined } : {}),
     // 入库仓库（2026-12-09 需求 3）不选（总仓）时不进摘要：升级前的请求没有这一项
     ...(receipt && body.warehouseId === null ? { warehouseId: undefined } : {}),
+    // 几张采购单（2026-12-12）没有时不进摘要：升级前的请求没有这一项
+    ...(receipt && body.purchaseOrderIds.length === 0 ? { purchaseOrderIds: undefined } : {}),
     // 盘点库位（2026-12-09 需求 8）没选（全部库位）时不进摘要：升级前的请求没有这一项
     ...(body.docType === 'count' && body.locations.length === 0 ? { locations: undefined } : {}),
     action: meta.action,
@@ -1787,6 +1810,24 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
   return { requestHash, legacy826Hash };
 }
 
+/**
+ * 收货请求的整理（2026-12-12，docs/INBOUND.md 第 7 节）：purchaseOrderIds 只有一张的按 purchaseOrderId 处理
+ * （与升级前的请求走同一条路、同一个摘要）；几张的去重，purchaseOrderId 要么不写、要么是其中一张。
+ */
+function normalizeReceipt(raw: z.infer<typeof DocBody>): z.infer<typeof DocBody> {
+  if (raw.docType !== 'receipt' || raw.urgent) return raw;
+  let body = raw;
+  if (body.purchaseOrderIds.length > 0) {
+    const ids = receiptPoIds(body);
+    if (body.purchaseOrderId !== null && !ids.includes(body.purchaseOrderId)) throw badRequest('关联的采购单前后不一致，请刷新后重试');
+    body = ids.length === 1 ? { ...body, purchaseOrderId: ids[0]!, purchaseOrderIds: [] } : { ...body, purchaseOrderId: null, purchaseOrderIds: ids };
+  }
+  // 表头不选（逐行选）、明细却都进同一个部门小仓：就是进那个仓的一张单（与表头选了它一样）
+  const whs = body.warehouseId === null ? lineWarehouses(body) : [];
+  if (whs.length === 1 && whs[0] !== CENTRAL_WAREHOUSE_ID) body = { ...body, warehouseId: whs[0]! };
+  return body;
+}
+
 /** 测试用：解析好的单据请求（模拟升级前的版本解析出来的样子：去掉后加的字段再算摘要） */
 export function parseDocRequest(raw: unknown) {
   return { body: parse(DocBody, raw), meta: parse(CreateInput, raw) };
@@ -1797,27 +1838,104 @@ export function docRequestHashesOf(raw: unknown) {
   return docRequestHashes(parse(DocBody, raw), parse(CreateInput, raw));
 }
 
-async function insertNewDoc(tx: Tx, deps: Deps, body: z.infer<typeof DocBody>, clientKey: string, requestHash: string, actor: Actor, ip?: string) {
+async function insertNewDoc(
+  tx: Tx,
+  deps: Deps,
+  body: z.infer<typeof DocBody>,
+  clientKey: string,
+  requestHash: string,
+  actor: Actor,
+  ip?: string,
+  /** 几张一起收（2026-12-12）：操作编号只记在第一张上（idempotency: false 的不记），几张记同一个 receiptGroup */
+  opts: { idempotency?: boolean; receiptGroup?: string | null } = {},
+) {
   const wh = await warehouseOfBody(tx, body);
   await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
   const prepared = await prepare(tx, deps, body, null, wh, actor);
   const meta2 = INV_DOC_META[body.docType];
   const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
-  const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey, staffId: actor.id, importId: null });
+  const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey, staffId: actor.id, importId: null, receiptGroup: opts.receiptGroup ?? null });
   await insertLines(tx, newId, prepared.lines);
   if (body.docType === 'receipt') await attachReceiptPhotos(tx, newId, body.photoImageIds, actor, ip);
   // 库管手工开的部门领料单（8.2.32 R1）：来源记 manual，不进到货补发的统计
   if (body.docType === 'issue') await tx`INSERT INTO inv_issue_sources (inv_doc_id, source_type) VALUES (${newId}, 'manual')`;
-  await tx`
-    INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-    VALUES (${clientKey}, 'inv_doc', ${requestHash}, ${newId}, ${actor.id})`;
+  if (opts.idempotency !== false) {
+    await tx`
+      INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
+      VALUES (${clientKey}, 'inv_doc', ${requestHash}, ${newId}, ${actor.id})`;
+  }
   await logApproval(tx, 'inv_doc', newId, 'create', actor.id);
   return { id: newId, docNo };
 }
 
-export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, ip?: string): Promise<{ doc: InvDoc; replayed: boolean }> {
+/**
+ * 几张采购单一起收、逐行选仓（店主 2026-12-12，docs/INBOUND.md 第 7 节，receipt-batch.ts）：在调用方的事务里（已取操作编号的咨询锁、
+ * 查过没有建过）按「采购单 × 入库仓库」拆成几张收货单，每张照一张收货单的核对（prepare）建好；提交的再一起生效。
+ * 锁顺序同一张收货单（docs/LOCKING.md 第 3 节「两级库存」）：单号 → 这几张的采购单（id 升序）→ 全部物料（id 升序）→ 部门小仓，
+ * 锁齐了再逐张生效（每张生效时再锁的都已在手里）。任何一张不过整次回滚：不留单据、不动库存与应付。
+ */
+async function insertReceiptBatch(
+  tx: Tx,
+  deps: Deps,
+  body: Extract<z.infer<typeof DocBody>, { docType: 'receipt' }>,
+  meta: { clientKey: string; action: 'save' | 'submit'; approveNow: boolean },
+  requestHash: string,
+  actor: Actor,
+  ip?: string,
+): Promise<{ id: number; docNo: string }[]> {
+  const poIds = receiptPoIds(body);
+  if (poIds.length > 0) {
+    const found = await tx<{ id: number }[]>`SELECT id FROM purchase_orders WHERE id IN ${tx(poIds)}`;
+    if (found.length !== poIds.length) throw unprocessable('PO_NOT_FOUND', '有采购单不存在，请刷新后重新选');
+  }
+  const poLines = poIds.length ? await tx<BatchPoLine[]>`SELECT id, po_id, material_id FROM purchase_order_lines WHERE po_id IN ${tx(poIds)}` : [];
+  const plan = planReceiptBatch({ poIds, header: body.warehouseId, lines: body.lines, poLines: poLines.map((l) => ({ id: Number(l.id), poId: Number(l.poId), materialId: Number(l.materialId) })) });
+  // 逐行的问题按页面上的行号一起列出、整次不保存（P03）；拆开以后每张单的 prepare 照旧再核对一遍
+  const problems = [...plan.problems, ...(await barcodeProblems(tx, body.lines))].sort((a, b) => a.row - b.row);
+  if (problems.length > 0) throw rowProblemsError(problems);
+  if (plan.extrasInPo.length > 0) {
+    const mats = await loadMaterials(tx, [plan.extrasInPo[0]!.materialId]);
+    const m = mats.get(plan.extrasInPo[0]!.materialId)!;
+    throw unprocessable('PO_LINE_REQUIRED', `第 ${plan.extrasInPo.map((e) => e.row).join('、')} 行：「${m.name}」在关联的采购单里，请在采购单带出的那一行收（按采购单的单价、不超过未到数量）`, {
+      materialId: m.id,
+      rows: plan.extrasInPo.map((e) => e.row),
+    });
+  }
+  const saved: { id: number; docNo: string }[] = [];
+  for (const [i, g] of plan.groups.entries()) {
+    const sub = {
+      ...body,
+      purchaseOrderId: g.purchaseOrderId,
+      purchaseOrderIds: [],
+      warehouseId: g.warehouseId === CENTRAL_WAREHOUSE_ID ? null : g.warehouseId,
+      lines: g.rows.map((r) => ({ ...body.lines[r]!, warehouseId: g.warehouseId })),
+    };
+    // 操作编号记在第一张上（「结果待确认」按它查回整次），其余几张另取单据自己的编号
+    saved.push(await insertNewDoc(tx, deps, sub, i === 0 ? meta.clientKey : randomUUID(), requestHash, actor, ip, { idempotency: i === 0, receiptGroup: meta.clientKey }));
+  }
+  if (meta.action === 'submit') {
+    const pos = [...new Set(plan.groups.map((g) => g.purchaseOrderId).filter((po): po is number => po !== null))].sort((a, b) => a - b);
+    if (pos.length > 0) await tx`SELECT id FROM purchase_orders WHERE id IN ${tx(pos)} ORDER BY id FOR UPDATE`;
+    await lockMaterials(
+      tx,
+      body.lines.map((l) => l.materialId),
+    );
+    for (const w of [...new Set(plan.groups.map((g) => g.warehouseId))].sort((a, b) => a - b)) await lockDeptWarehouse(tx, w);
+    for (const s of saved) await submitLocked(tx, await lockDoc(tx, s.id), actor, meta.approveNow, deps.config.timezone);
+  }
+  return saved;
+}
+
+/** 单据连同同一次验收一起生成的几张（2026-12-12）：只生成一张的就是它自己 */
+async function withGroup(db: Db, doc: InvDoc, timeZone: string): Promise<InvDoc[]> {
+  const docs = [doc];
+  for (const g of doc.receiptGroup ?? []) docs.push(await getDoc(db, g.id, timeZone));
+  return docs.sort((a, b) => a.id - b.id);
+}
+
+export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, ip?: string): Promise<{ doc: InvDoc; docs: InvDoc[]; replayed: boolean }> {
   const meta = parse(CreateInput, raw);
-  const body = parse(DocBody, raw);
+  const body = normalizeReceipt(parse(DocBody, raw));
   await assertCanOperate(deps.sql, actor, body.docType, await warehouseOfBody(deps.sql, body), urgentOf(body));
   if (meta.approveNow && !can(actor, 'inventory.approve')) throw forbidden('当前账号不能确认这类单据，请提交给负责人');
   const { requestHash, legacy826Hash } = docRequestHashes(body, meta);
@@ -1838,6 +1956,20 @@ export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, i
       await lockOpKey(tx, meta.clientKey);
       const existing = await findExisting(tx);
       if (existing) return { id: existing, replayed: true };
+      if (body.docType === 'receipt' && isReceiptBatch(body)) {
+        const saved = await insertReceiptBatch(tx, deps, body, meta, requestHash, actor, ip);
+        for (const d of saved) {
+          await writeAudit(tx, {
+            staffId: actor.id,
+            action: 'inventory_doc',
+            targetType: body.docType,
+            targetId: d.id,
+            detail: { docNo: d.docNo, action: meta.action, receiptGroup: meta.clientKey },
+            ip,
+          });
+        }
+        return { id: saved[0]!.id, replayed: false };
+      }
       const { id: newId, docNo } = await insertNewDoc(tx, deps, body, meta.clientKey, requestHash, actor, ip);
       if (meta.action === 'submit') {
         await submitLocked(tx, await lockDoc(tx, newId), actor, meta.approveNow, deps.config.timezone);
@@ -1857,11 +1989,14 @@ export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, i
       throw error;
     }
   }
-  return { doc: await getDoc(deps.sql, docId, deps.config.timezone), replayed };
+  const doc = await getDoc(deps.sql, docId, deps.config.timezone);
+  return { doc, docs: await withGroup(deps.sql, doc, deps.config.timezone), replayed };
 }
 
 export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & { action?: 'save' | 'submit'; approveNow?: boolean }, actor: Actor) {
-  const body = parse(DocBody, raw);
+  const body = normalizeReceipt(parse(DocBody, raw));
+  // 修改一张收货单只改它自己：不能借修改再拆成几张（几张采购单一起收、逐行选仓只在新建时，2026-12-12）
+  if (body.docType === 'receipt' && isReceiptBatch(body)) throw badRequest('修改收货单时不能再加采购单、也不能分到几个仓；要一起收的请新建');
   const meta = parse(CreateInput.omit({ clientKey: true }), raw);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -2191,6 +2326,12 @@ export async function findDocByKey(db: Db, key: string): Promise<InvDoc | null> 
   return row ? getDoc(db, row.id) : null;
 }
 
+/** 按操作编号查回（「结果待确认」）：连同同一次验收一起生成的几张（2026-12-12） */
+export async function findDocsByKey(db: Db, key: string, timeZone: string): Promise<{ doc: InvDoc; docs: InvDoc[] } | null> {
+  const doc = await findDocByKey(db, key);
+  return doc ? { doc, docs: await withGroup(db, doc, timeZone) } : null;
+}
+
 // ───────────────────────── 路由 ─────────────────────────
 
 const ListQuery = z.object({
@@ -2223,8 +2364,8 @@ export function registerDocRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.get('/api/inventory/docs/by-key/:key', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { key } = parse(z.object({ key: z.uuid() }), req.params);
-    const doc = await findDocByKey(sql, key);
-    return doc ? { found: true, doc } : { found: false };
+    const found = await findDocsByKey(sql, key, deps.config.timezone);
+    return found ? { found: true, ...found } : { found: false };
   });
   app.get('/api/inventory/docs/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const id = docId(req);

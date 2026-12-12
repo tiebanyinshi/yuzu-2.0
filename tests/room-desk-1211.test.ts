@@ -237,6 +237,94 @@ describe('追加第 2、3 条：按导入的房间价格结房费（足浴房）
     expect((await act('F512', 'cleaned')).status).toBe(200);
     await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
   });
+
+  // 验收 2026-12-11 P1 catalog-room-fee-join-cashier-undercharge（v8.4.104 #428 起）：后来的那位不在房态点退房、直接到收银台结账，
+  // 原来整张跳过，整段只收先结账那位的 598；与先点退房（补 199、合计 797）不一样。收银台结完房间就空了的，按整段算、只补差
+  it('同房加人：先登记的那位先结了账，后来的那位不点退房、直接到收银台结账：同样补 ¥199、合计 ¥797；两位一起结账只收一段', async () => {
+    const [set] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表三', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
+    await ctx.sql`
+      INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+    const roomLines = async (visitId: number) => (await visit(visitId)).lines.filter((l) => l.status === 'active' && l.name.includes('房费'));
+    const shift = (ids: number[], minutes: number) =>
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
+        await tx`
+          UPDATE room_registrations SET opened_at = opened_at - make_interval(mins => ${minutes}), closed_at = closed_at - make_interval(mins => ${minutes})
+          WHERE space_id = ${spaceId.F512!} AND visit_id IN ${tx(ids)}`;
+        await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
+      });
+    const cashierFees = async (visitId: number) =>
+      ((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as { visits: { roomFees: { amount: number }[] }[] }).visits[0]!.roomFees.map((f) => f.amount);
+    // 这间房前面几轮已经结束的登记挪到三天前：这里把新登记往前挪了几个小时，不挪会与刚结束的那几张在时间上连成一段（真实的时序里不会）
+    const retireEarlier = () =>
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
+        await tx`
+          UPDATE room_registrations SET opened_at = opened_at - interval '3 days', closed_at = closed_at - interval '3 days'
+          WHERE space_id = ${spaceId.F512!} AND status = 'closed'`;
+        await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
+      });
+
+    await retireEarlier();
+    const [a, b] = await enter(2);
+    expect((await register('F512', { tagCode: a!.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    expect((await register('F512', { tagCode: b!.tagCode, technicianId: tech['03'], join: true })).status).toBe(200);
+    await finishAll('F512');
+    await shift([a!.visitId, b!.visitId], 185);
+    // 3 小时 5 分：A 先到收银台结账，收 598
+    await pay(a!.visitId);
+    expect((await roomLines(a!.visitId)).map((l) => l.amount)).toEqual([59800]);
+    // B 在房里再待 1 小时，不点退房、直接到收银台：B 是房里最后一位，这次结完房间就空了——按整段算（¥797），扣掉 A 已收的 ¥598
+    await shift([a!.visitId, b!.visitId], 60);
+    expect(await cashierFees(b!.visitId)).toEqual([19900]);
+    await pay(b!.visitId);
+    const bLines = await roomLines(b!.visitId);
+    expect(bLines.map((l) => l.amount)).toEqual([19900]);
+    expect(bLines[0]!.name).toContain('补差');
+    expect([...(await roomLines(a!.visitId)), ...bLines].reduce((n, l) => n + l.amount, 0)).toBe(79700);
+    expect((await room('F512')).status).toBe('dirty');
+    expect((await act('F512', 'cleaned')).status).toBe(200);
+
+    // 两位一起到收银台结账（房间结束）：只收一段 598，记在先登记的那位，不各收一份
+    await retireEarlier();
+    const [c, d] = await enter(2);
+    expect((await register('F512', { tagCode: c!.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    expect((await register('F512', { tagCode: d!.tagCode, technicianId: tech['03'], join: true })).status).toBe(200);
+    await finishAll('F512');
+    await shift([c!.visitId, d!.visitId], 185);
+    const both = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${c!.visitId},${d!.visitId}`)).body;
+    const fees = (both.visits as { visitId: number; roomFees: { amount: number }[] }[]).flatMap((v) => v.roomFees.map((f) => [Number(v.visitId), f.amount]));
+    expect(fees).toEqual([[c!.visitId, 59800]]);
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: [c!.visitId, d!.visitId],
+      expectedTotal: both.totalAmount,
+      payments: [{ method: 'cash', amount: both.totalAmount }],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await roomLines(c!.visitId)).map((l) => l.amount)).toEqual([59800]);
+    expect(await roomLines(d!.visitId)).toEqual([]);
+    expect((await act('F512', 'cleaned')).status).toBe(200);
+
+    // 后来的那位先走（先登记的还在房里）：照旧不收，留给房间结束；先登记的那位最后到收银台结账收整段（不少收、不多收）
+    await retireEarlier();
+    const [e, f] = await enter(2);
+    expect((await register('F512', { tagCode: e!.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    expect((await register('F512', { tagCode: f!.tagCode, technicianId: tech['03'], join: true })).status).toBe(200);
+    await finishAll('F512');
+    await shift([e!.visitId, f!.visitId], 185);
+    expect(await cashierFees(f!.visitId)).toEqual([]);
+    await pay(f!.visitId);
+    await shift([e!.visitId, f!.visitId], 60);
+    expect(await cashierFees(e!.visitId)).toEqual([79700]);
+    await pay(e!.visitId);
+    expect((await roomLines(e!.visitId)).map((l) => l.amount)).toEqual([79700]);
+    expect(await roomLines(f!.visitId)).toEqual([]);
+    expect((await act('F512', 'cleaned')).status).toBe(200);
+    await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
+  });
 });
 
 describe('需求 2 客人提醒', () => {

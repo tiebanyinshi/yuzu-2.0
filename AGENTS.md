@@ -22,7 +22,7 @@
 
 这份文件是**入口**：每个 AI 会话开工都整份读它，所以只放红线、核心规则和「去哪看」。专题内容放在下面这些文档里，用到哪份读哪份；新规则写进专题文档，这里只加一行指路（体积有预算，`npm run check:docs` 核对；来由见 `docs/GOVERNANCE.md`）。
 
-- 写事务、加锁、新的写入路径 → [`docs/LOCKING.md`](docs/LOCKING.md)：总则 + 自己模块那一节
+- 写事务、加锁、新的写入路径 → [`docs/LOCKING.md`](docs/LOCKING.md)：总则 + 自己模块那一节；做法用 `yuzu-write-path` skill
 - 分工、需求来源、分支与 PR、合并、版本标签、评论与报告格式 → [`docs/COLLAB.md`](docs/COLLAB.md)
 - 审查档位与名额、提交前验证、测试瘦身 → [`docs/REVIEW.md`](docs/REVIEW.md)
 - 找命令（演示数据、备份回滚、导入、硬件模拟、每个浏览器用例）→ [`docs/COMMANDS.md`](docs/COMMANDS.md)
@@ -30,7 +30,7 @@
 - 商品、SKU 编码、类目，新加一种能卖的档案或商品导入 → [`docs/PRODUCT_LIBRARY.md`](docs/PRODUCT_LIBRARY.md)（商品库：编码只由它发，模块里不另编）
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
 - 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
-- 需求、里程碑、分工 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；迁移号先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号，再在第 7 节补一行；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
+- 需求、里程碑、分工 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；迁移号先在 [Issue「迁移号登记」](https://github.com/tiebanyinshi/yuzu-2.0/issues/384) 评论占号，再在第 7 节补一行（加迁移的做法用 `yuzu-migration` skill）；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 发版记录（每个 PR 一份，合并前写进自己的 PR）、合并以后的飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)

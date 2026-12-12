@@ -34,7 +34,7 @@ import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
 import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
-import { isMultiRoom, joinText, roomPicks, type RoomPick } from './roomArrangeModel';
+import { isMultiRoom, joinText, roomPicks, type RoomAuto, type RoomPick } from './roomArrangeModel';
 import { bindNightSlips } from './NightSlip';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
@@ -237,7 +237,11 @@ export function useArrange(c: ArrangeCtx) {
    * 选房间 = 自动排房（需求 5）：按项目能做的房型、这几位的人数挑空房，最合适的一间先填进输入框，回车就用它；
    * 下面列候选（留给这位客人的排第一，再是选中的那间，再按核定人数够、又最接近的）。一间都没有时说「暂无符合条件的空闲房」。
    */
-  const pickRoom = async (cur: Order) => {
+  /**
+   * 自动排房的候选（需求 5、10）：回车、F8 与选房弹窗里的「自动排房」（店主 2026-12-12）同一个口径——
+   * 项目能做、空着、这一单的时段没有预约、没留给排队的别人、不在后台「不加入自动排房」里，按人数排好先后（rankRooms）
+   */
+  const autoRooms = (cur: Order) => {
     const it = items.find((i) => i.id === cur.itemId) ?? null;
     const waits = c.board?.waits;
     const mine = (r: Room) => heldFor(waits, r)?.visitId === cur.guest.visitId;
@@ -250,9 +254,13 @@ export function useArrange(c: ArrangeCtx) {
       canHost(r) && r.department !== 'leisure' && !(r.spaceId !== null && excluded.has(r.spaceId)) && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
     const party = comingOf(cur);
     const how = { check: capacityCheck, held: mine, prefer: sel?.key ?? null };
-    const list = rankRooms(rooms.filter(usable), party, how);
+    return { it, minutes, nowMs, party, how, list: rankRooms(rooms.filter(usable), party, how), any: rooms.some(usable) };
+  };
+  const pickRoom = async (cur: Order) => {
+    const { it, minutes, nowMs, party, how, list, any } = autoRooms(cur);
+    const waits = c.board?.waits;
     if (!list.length) {
-      if (rooms.some(usable)) return no('暂无符合条件的空闲房', `空着的房间都放不下 ${party} 位（按核定人数）；按 F10 改人数，或分开安排`);
+      if (any) return no('暂无符合条件的空闲房', `空着的房间都放不下 ${party} 位（按核定人数）；按 F10 改人数，或分开安排`);
       return offerWait(cur, it);
     }
     const best = list[0]!;
@@ -329,6 +337,15 @@ export function useArrange(c: ArrangeCtx) {
       },
     });
   };
+  /** 选房弹窗里的「自动排房」（店主 2026-12-12）：与回车、F8 推荐的是同一间；排不上的写为什么 */
+  const autoChoice = (cur: Order): RoomAuto => {
+    const { it, party, how, list, any } = autoRooms(cur);
+    const picks = roomChoices(cur);
+    const best = list.map((r) => picks.find((p) => p.room.key === r.key)).find((p) => p?.ok && !p.join);
+    if (best) return { pick: best, reason: rankReason(best.room, party, how) };
+    if (any) return { pick: null, reason: `暂无符合条件的空闲房：空着的都放不下 ${party} 位（按核定人数）；按 F10 改人数，或分开安排` };
+    return { pick: null, reason: it ? `没有能做「${it.name}」的空房：关了这个框按回车可以排队等房` : '现在没有空着的技师房、床位' };
+  };
   /** 敲了有人在用的多人间的房号：再确认一次同房加人（弹窗里点的在弹窗里确认） */
   const askJoin = async (p: RoomPick, cur: Order) =>
     (await kit.askFor({
@@ -354,10 +371,10 @@ export function useArrange(c: ArrangeCtx) {
     setPicking(null);
     window.setTimeout(() => c.focusInput?.(), 0);
   };
-  /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过 */
-  const chooseRoom = (p: RoomPick) => {
+  /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过；点「自动排房」的记自动排房（排房记录里写） */
+  const chooseRoom = (p: RoomPick, byAuto: boolean) => {
     endPick();
-    setOrder((o) => (o ? { ...o, roomKey: p.room.key, join: p.join, back: null, autoRoom: false } : o));
+    setOrder((o) => (o ? { ...o, roomKey: p.room.key, join: p.join, back: null, autoRoom: byAuto && !p.join } : o));
   };
   const chooseItem = (i: ServiceItem, tier: PriceTier | null) => {
     endPick();
@@ -779,6 +796,7 @@ export function useArrange(c: ArrangeCtx) {
           rooms: () => roomChoices(order),
           categories: c.board?.categories ?? [],
           roomKey: order.roomKey,
+          auto: () => autoChoice(order),
           chooseRoom,
           items,
           rules,

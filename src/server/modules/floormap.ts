@@ -10,7 +10,7 @@ import type { FloorMapData, FloorMapSession, FloorMapSpace, FloorMapUsage } from
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
-import { loadUsageRules, usagePricingViews } from './usages';
+import { loadUsageRules, partyRoomViews, usagePricingViews } from './usages';
 import { outlineRev } from './floorplans';
 import { currentStoreId } from '../lib/store-context';
 import { plannedEndIso } from '@shared/clockroom';
@@ -33,7 +33,7 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = s.item_id
     WHERE s.space_id IS NOT NULL AND s.status IN ('waiting', 'serving') AND v.status = 'open' AND v.store_id = ${currentStoreId()}
     ORDER BY s.space_id, (s.status = 'serving') DESC, coalesce(s.started_at, s.created_at), s.id`;
-  const usages = await db<(Omit<FloorMapUsage, 'openedAt' | 'pricing'> & { openedAt: string; businessType: string })[]>`
+  const usages = await db<(Omit<FloorMapUsage, 'openedAt' | 'pricing' | 'catalog'> & { openedAt: string; businessType: string })[]>`
     SELECT u.id, u.usage_no, u.space_id, u.visit_id, h.code AS tag_code, u.guests, u.note, u.opened_at, st.display_name AS opened_by_name,
            sp.business_type
     FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN staff st ON st.id = u.opened_by
@@ -42,12 +42,22 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     ORDER BY u.space_id`;
   const usageRules = await loadUsageRules(db);
   const pricingViews = await usagePricingViews(db, usageRules);
+  const catalogViews = await partyRoomViews(
+    db,
+    usages.map((u) => Number(u.spaceId)),
+  );
   return {
     serverTime: new Date(now!.now).toISOString(),
     floorplanBatchId: batch?.id ?? null,
     floorplanRev: await outlineRev(db, batch ? Number(batch.id) : null),
     usageTypes: usageRules.businessTypes,
-    usages: usages.map(({ businessType, ...u }) => ({ ...u, openedAt: new Date(u.openedAt).toISOString(), pricing: pricingViews.get(businessType) ?? null })),
+    usages: usages.map(({ businessType, ...u }) => ({
+      ...u,
+      openedAt: new Date(u.openedAt).toISOString(),
+      pricing: pricingViews.get(businessType) ?? null,
+      // 价目表「轰趴房」写了这间房号的才带（2026-12-11）；只有价，没有客人的资料
+      ...(catalogViews.has(Number(u.spaceId)) ? { catalog: catalogViews.get(Number(u.spaceId))! } : {}),
+    })),
     spaces,
     sessions: sessions.map(({ pausedAt, pausedSeconds, ...s }) => ({
       ...s,

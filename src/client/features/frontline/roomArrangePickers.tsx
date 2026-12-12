@@ -6,9 +6,10 @@
  * 弹窗关了筛选条件还在（下一位客人多半选同一类）；点一下就选好关上，Esc / 「返回」不改。
  * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选（写着已有谁、还能进几位），点了再确认一次「同房加人」；
  * 康美养生的「开单」（这一单的项目、房间两行）也用这两个弹窗。
+ * 店主 2026-12-12（第 43 节）：选房弹窗上面一个「自动排房」，点一下按人数与空闲房间挑最合适的一间（推荐的那间卡片上标「推荐」），不敲字直接回车也是它。
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Users, X } from 'lucide-react';
+import { Users, WandSparkles, X } from 'lucide-react';
 import { itemCategoryTabs, type PriceTier } from '@shared/catalog';
 import { formatYuan } from '@shared/money';
 import type { TechnicianRules } from '@shared/technicians';
@@ -18,7 +19,7 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Input } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
-import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type RoomFilter, type RoomPick } from './roomArrangeModel';
+import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type RoomAuto, type RoomFilter, type RoomPick } from './roomArrangeModel';
 import { capacityText } from './roomDeskCrm';
 import { isDual, roomName, tierAsked, tierLabel } from './roomDeskModel';
 
@@ -31,6 +32,7 @@ export function RoomPickerDialog({
   picks,
   categories,
   value,
+  auto,
   onPick,
   onClose,
 }: {
@@ -41,8 +43,10 @@ export function RoomPickerDialog({
   picks: RoomPick[];
   categories: readonly { key: string; name: string }[];
   value: string | null;
-  /** 选好了：同房加人（pick.join）的是再确认过的 */
-  onPick: (pick: RoomPick) => void;
+  /** 自动排房（店主 2026-12-12）：不给就不显示那个按钮 */
+  auto?: RoomAuto | null;
+  /** 选好了：同房加人（pick.join）的是再确认过的；byAuto：点的是「自动排房」（或不敲字回车） */
+  onPick: (pick: RoomPick, byAuto: boolean) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState('');
@@ -56,12 +60,13 @@ export function RoomPickerDialog({
   }, [open]);
   const facets = useMemo(() => roomFacets(picks, categories), [picks, categories]);
   const shown = filterRoomPicks(picks, q, f);
-  const finish = (p: RoomPick) => {
+  const finish = (p: RoomPick, byAuto = false) => {
     setQ('');
     setMiss(null);
     setAsking(null);
-    onPick(p);
+    onPick(p, byAuto);
   };
+  const autoPick = auto?.pick ?? null;
   const choose = (p: RoomPick) => {
     if (!p.ok) return;
     if (p.join) return setAsking(p);
@@ -73,11 +78,34 @@ export function RoomPickerDialog({
         open={open}
         onClose={onClose}
         title={title}
-        description="敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次"
+        description={`${auto ? '点「自动排房」按人数挑最合适的空房，' : ''}敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次`}
         width="max-w-3xl"
         footer={<Button onClick={onClose}>返回</Button>}
       >
         <div data-testid="arrange-room-picker">
+          {auto && (
+            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-paper-2 px-3 py-2">
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<WandSparkles className="size-4" aria-hidden />}
+                disabled={!autoPick}
+                onClick={() => autoPick && finish(autoPick, true)}
+                data-testid="arrange-room-auto"
+              >
+                自动排房
+              </Button>
+              <span className={cn('min-w-0 flex-1 text-[12.5px]', autoPick ? 'text-ink-2' : 'font-medium text-clay')} data-testid="arrange-room-auto-text">
+                {autoPick ? (
+                  <>
+                    推荐 <span className="num font-semibold text-ink">{roomName(autoPick.room)}</span> · {auto.reason}
+                  </>
+                ) : (
+                  auto.reason
+                )}
+              </span>
+            </div>
+          )}
           <Input
             autoFocus
             value={q}
@@ -88,11 +116,13 @@ export function RoomPickerDialog({
             onKeyDown={(e) => {
               if (e.key !== 'Enter' || composing(e)) return;
               e.preventDefault();
+              // 不敲字直接回车 = 自动排房（推荐的那间在眼前这一类里时）
+              if (!q.trim() && autoPick && filterRoomPicks(picks, q, f).some((p) => p.room.key === autoPick.room.key)) return finish(autoPick, true);
               const r = roomByText(picks, q, f);
               if (r.pick) choose(r.pick);
               else setMiss(r.why);
             }}
-            placeholder="敲房号或房间名，回车选"
+            placeholder={auto ? '敲房号或房间名回车选；不敲字回车 = 自动排房' : '敲房号或房间名，回车选'}
             aria-label="搜房间"
             enterKeyHint="done"
             className="mb-2"
@@ -146,7 +176,14 @@ export function RoomPickerDialog({
                     )}
                     data-testid={`arrange-room-option-${p.room.code}`}
                   >
-                    <span className={cn('num text-[15px] font-semibold', p.ok ? 'text-ink' : 'text-ink-3')}>{roomName(p.room)}</span>
+                    <span className="flex w-full items-baseline gap-2">
+                      <span className={cn('num text-[15px] font-semibold', p.ok ? 'text-ink' : 'text-ink-3')}>{roomName(p.room)}</span>
+                      {autoPick?.room.key === p.room.key && (
+                        <span className="ml-auto shrink-0 rounded-full bg-pine-soft px-1.5 text-[12px] font-semibold text-pine" data-testid={`arrange-room-best-${p.room.code}`}>
+                          推荐
+                        </span>
+                      )}
+                    </span>
                     <span className="text-[12px] text-ink-3">
                       {p.room.businessType}
                       {capacityText(p.room) ? ` · ${capacityText(p.room)}` : ''}
@@ -422,7 +459,9 @@ export interface OrderPick {
   rooms: () => RoomPick[];
   categories: readonly { key: string; name: string }[];
   roomKey: string | null;
-  chooseRoom: (p: RoomPick) => void;
+  /** 自动排房推荐的那一间（与 F8、回车自动排房同一个口径） */
+  auto: () => RoomAuto;
+  chooseRoom: (p: RoomPick, byAuto: boolean) => void;
   items: readonly ServiceItem[];
   rules: TechnicianRules | undefined;
   value: { item: ServiceItem; tier: PriceTier | null } | null;
@@ -442,6 +481,7 @@ export function OrderPickDialogs({ pick }: { pick: OrderPick }) {
         picks={pick.what === 'room' ? pick.rooms() : []}
         categories={pick.categories}
         value={pick.roomKey}
+        auto={pick.what === 'room' ? pick.auto() : null}
         onPick={pick.chooseRoom}
         onClose={pick.close}
       />
