@@ -38,13 +38,13 @@ import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pe
 import { composing } from '../../lib/keymap';
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
-import type { LineOp } from './CashierLineOps';
+import { curLineOf, type LineOp } from './CashierLineOps';
 import { cashierDeskCommands, checkoutBlock, deskLeavePay, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { chooseAll, choiceOf, payRoute, remainingAfter, useAnchoredTeam, useMateChoices, type MateChoice } from './cashierDeskTeam';
+import { chooseAll, choiceOf, payRoute, remainingAfter, useAnchoredTeam, useMateChoices, useScannedTags, type MateChoice } from './cashierDeskTeam';
 import { cashReturnsOf, checkoutInvoice, stayQuoteKey, useStays } from './cashierDeskStay';
 import { notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, stagedCharges, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
@@ -74,7 +74,7 @@ export function CashierDeskPage() {
   const refresh = useRefreshFrontdesk();
   const [params, setParams] = useSearchParams();
   const selectedId = Number(params.get('v')) || null;
-  const visit = useVisit(selectedId);
+  const visit = useVisit(selectedId, { fromBatch: true }); // 同组换焦点先用批量取回的那份顶上，不闪（queries.ts）
   const now = useServerNow(board.data?.serverTime);
   const backfill = useBackfill();
   const shiftReady = useShiftReady(true);
@@ -110,9 +110,6 @@ export function CashierDeskPage() {
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
   const { picks, setPicks } = useMateChoices();
-  /** CX10：滴过（敲牌号、刷卡、扫码打开）的手牌；在组里按 Tab 换焦点不算（tabbed 标一下） */
-  const [scanned, setScanned] = useState<number[]>([]);
-  const tabbed = useRef(false);
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
   const swapReasons = useReasons('swapReasons');
@@ -167,7 +164,8 @@ export function CashierDeskPage() {
       const next = new URLSearchParams(params);
       if (id) next.set('v', String(id));
       else next.delete('v');
-      setParams(next, { replace: true });
+      // 地址的改动默认放在过渡里晚一帧才画：同一下清掉的敲字、选中的行先画出来，左栏会闪一帧在店手牌、选中跳到上一张的第一行
+      setParams(next, { replace: true, flushSync: true });
     },
     [params, setParams],
   );
@@ -182,6 +180,8 @@ export function CashierDeskPage() {
   // 代付：被代付的手牌跟着付钱的那张走（那张离场它就结，不然它也不结）；CX49 起存在服务端（cashierDeskMember.tsx）
   const payByMap = useServerPayBy(v, open, mates);
   const codeOf = (id: number) => mates.find((m) => m.visitId === id)?.tagCode ?? '';
+  // CX10：滴过的手牌；Tab、点左栏 / 中栏的牌是在组里换焦点（focusMate），不算滴（cashierDeskTeam.ts）
+  const { scanned, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
   // CX10：每张三种之一——结账离场 / 留下 · 先付到现在 / 这次不管（手选的照手选的，没选过的滴过的离场、其余不管）
   const pickMap = useMemo<Record<number, MateChoice>>(() => (picks.key === teamKey ? picks.map : {}), [picks, teamKey]);
   const choiceFor = (id: number) => choiceOf(id, pickMap, scanned, payByMap);
@@ -192,17 +192,6 @@ export function CashierDeskPage() {
   const setSkip = (x: { key: string; ids: number[] }) =>
     setPicks({ key: x.key, map: Object.fromEntries(mates.filter((m) => !payByMap[m.visitId]).map((m) => [m.visitId, x.ids.includes(m.visitId) ? 'skip' : 'leave'])) });
   const setChoice = (id: number, c: MateChoice) => setPicks({ key: teamKey, map: { ...pickMap, [id]: c } });
-  /** 问过「加入本单」的几张都算滴过（CX10）：默认结账离场，不然加进来了却「这次不管」，收不到它的钱 */
-  const markScanned = (ids: readonly number[]) => setScanned((s) => [...s, ...ids.filter((id) => !s.includes(id))]);
-  // 滴过的记下来（Tab 换焦点不算）；换了一组只留这一组里的
-  useEffect(() => {
-    if (selectedId && !tabbed.current) setScanned((s) => (s.includes(selectedId) ? s : [...s, selectedId]));
-    tabbed.current = false;
-  }, [selectedId]);
-  useEffect(() => {
-    setScanned((s) => s.filter((id) => id === selectedId || mates.some((m) => m.visitId === id)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teamKey]);
   // 左栏每张手牌的金额也按此刻计价（含门票）；有没勾的手牌时另取一次全组的
   const allIds = useMemo(() => mates.map((m) => m.visitId), [mates]);
   const allPreview = useCheckoutPreview(allIds, skipIds.length > 0 && allIds.length > 0 && !result, backfill.request?.at);
@@ -1021,8 +1010,7 @@ export function CashierDeskPage() {
         e.preventDefault();
         const i = mates.findIndex((m) => m.visitId === v.id);
         setLineId(null);
-        tabbed.current = true; // CX10：Tab 换焦点不算滴
-        select(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId);
+        focusMate(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId); // CX10：Tab 换焦点不算滴
       } else if (e.key === ' ' && e.shiftKey && v && open) {
         // 买单不离场（CX11）：标成「留下 · 先付到现在」，F12 / 回车和离场的一起收（原来当场收一笔的做法去掉）
         e.preventDefault();
@@ -1069,7 +1057,7 @@ export function CashierDeskPage() {
   const heldDeposits = useMemo(() => (v?.deposits ?? []).filter((d) => d.status === 'held'), [v]);
   /** 选中的是门票那一行（门票按票种和在店时长算，不是明细；照 demo 能选中，但不能单项打折、赠送、改价、退） */
   const ticketSel = lineId === TICKET_LINE && (!!v?.ticket || open);
-  const curLine = ticketSel ? null : (activeLines.find((l) => l.id === lineId) ?? activeLines[0] ?? null);
+  const curLine = ticketSel ? null : curLineOf(v?.lines ?? [], lineId); // 选中的那一行退掉了：选它后面的一行，不跳回第一行
   const pickLine = (id: number) => {
     setLineId(id);
     setLineOp(null);
@@ -1268,7 +1256,8 @@ export function CashierDeskPage() {
           mates={mates}
           toggleMate={toggleMate}
           toast={toast}
-          select={select}
+          select={focusMate}
+          opening={!!selectedId && !v && visit.isPending}
           payByMap={payByMap}
           codeOf={codeOf}
           nowAmount={nowAmount}
@@ -1359,7 +1348,7 @@ export function CashierDeskPage() {
           setPayBy={member.applyPayBy}
           codeOf={codeOf}
           setRoomDlg={setRoomDlg}
-          stream={{ select, payIds, stayIds, dueShown, recharge: setRechargeId, unlock: () => void billLock.unlock(payMates), memberActs: member.acts }}
+          stream={{ select: focusMate, payIds, stayIds, dueShown, recharge: setRechargeId, unlock: () => void billLock.unlock(payMates), memberActs: member.acts }}
           cover={away.listOpen ? <CashierDeskAwayList away={away} now={now} /> : null}
         />
 

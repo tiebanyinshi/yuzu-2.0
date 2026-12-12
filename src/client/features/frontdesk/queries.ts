@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { REVENUE_REFRESH_MS } from '../../lib/revenue';
 import type { CheckoutDaySummary } from '@shared/types';
 import type { CheckoutDetail, CheckoutPreview, CheckoutSummary, TicketType } from '@shared/checkout';
@@ -71,13 +71,30 @@ export const useBoard = () =>
     placeholderData: keepPreviousData,
   });
 
-export const useVisit = (id: number | null) =>
-  useQuery({
+/** 批量取回的手牌详情（useVisitsBatch，不带操作记录）里最新的那一份；没有就是 undefined */
+export function batchedVisit(qc: QueryClient, id: number): VisitBatchItem | undefined {
+  let best: { at: number; d: VisitBatchItem } | undefined;
+  for (const q of qc.getQueryCache().findAll({ queryKey: ['frontdesk', 'visit', 'batch'] })) {
+    const d = (q.state.data as VisitBatchItem[] | undefined)?.find((x) => x.id === id);
+    if (d && (!best || q.state.dataUpdatedAt > best.at)) best = { at: q.state.dataUpdatedAt, d };
+  }
+  return best?.d;
+}
+
+/**
+ * 一张手牌的详情（每 15 秒重取）。fromBatch：这张还没取过时，先拿同组批量取回的那份顶上（isPlaceholderData，操作记录是空的），
+ * 取回来再换成完整的——收银台在同组里换焦点（Tab、点左栏的牌）时整页不再闪成「在店手牌」、勾选不再跳（店主 2026-12-12「闪屏、选中乱跳」）
+ */
+export const useVisit = (id: number | null, opts: { fromBatch?: boolean } = {}) => {
+  const qc = useQueryClient();
+  return useQuery({
     queryKey: fk.visit(id ?? 0),
     queryFn: () => api.get<VisitDetail>(`/api/frontdesk/visits/${id}`),
     enabled: !!id,
     refetchInterval: 15_000,
+    placeholderData: opts.fromBatch && id ? () => batchedVisit(qc, id) : undefined,
   });
+};
 
 /**
  * 一次取同组几张手牌的详情（8.3.26 I22 收银台中栏连续账单，I14 / I15 会员条）：不带操作记录；不另开定时取（这台写了以后跟着重取）。

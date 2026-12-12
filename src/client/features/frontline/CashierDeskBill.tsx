@@ -220,7 +220,8 @@ export function CashierDeskBill({
         {(
           [
             ['lines', '消费明细', null],
-            ['trail', '操作记录', v ? v.history.length : null],
+            // 同组换焦点时先顶上的那份（批量取的）不带操作记录：取回完整的之前不写条数，不闪成 0
+            ['trail', '操作记录', v && !visit.isPlaceholderData ? v.history.length : null],
             ['hist', '历史账单', histRows.length || null],
           ] as const
         ).map(([k, label, count]) => (
@@ -399,7 +400,9 @@ export function CashierDeskBill({
         <Skeleton className="m-4 h-64" />
       ) : visit.isError && !v ? (
         <LoadFailed title="这张手牌的账单没有取回来" onRetry={() => void visit.refetch()} />
-      ) : !v ? null : tab === 'trail' ? (
+      ) : !v ? null : tab === 'trail' && visit.isPlaceholderData ? (
+        <Skeleton className="m-4 h-64" />
+      ) : tab === 'trail' ? (
         <CashierTrail v={v} trail={trail} me={me} canCorrect={can('frontdesk.correct')} onUndo={undo} />
       ) : supplement && open ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
