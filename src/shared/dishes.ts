@@ -15,6 +15,7 @@ import type { MealPeriodKey } from './dining-meals';
 import { DINING_OUTLET_LABELS, isDiningOutlet, MAX_DISH_NOTE, outletDef, type DiningOutlet } from './dining';
 import { formatYuan } from './money';
 import type { Permission } from './permissions';
+import type { RoomSet } from './room-sets';
 
 // ───────────────────────── 上限 ─────────────────────────
 
@@ -297,6 +298,8 @@ export interface DishRow {
   salePeriods?: SalePeriod[] | null;
   /** 2026-12-11：限定能点的分区（这家店的分区编号，按分区的排序）；空为哪个分区都能点 */
   zoneIds?: number[];
+  /** 包房套餐（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：适合几个人；不是包房套餐的不带 */
+  roomSet?: RoomSet;
   /** 导入成的草稿还缺哪几样（店主 2026-12-11「不用填完也能导」）：有的不能上架；没有这一项或空的不是草稿 */
   draft?: DishDraftField[];
   deleted: boolean;
@@ -434,6 +437,8 @@ export interface DishBody {
   salePeriods?: SalePeriod[] | null;
   /** 2026-12-11：限定能点的分区（分区编号）；空数组为哪个分区都能点；不带的不改 */
   zoneIds?: number[];
+  /** 包房套餐（店主 2026-12-12）：适合几个人；null 为不是（或不再是）包房套餐；不带的不改 */
+  roomSet?: RoomSet | null;
 }
 
 export interface DishSaveResult {

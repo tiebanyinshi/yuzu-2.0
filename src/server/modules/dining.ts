@@ -64,6 +64,7 @@ import { currentStoreId } from '../lib/store-context';
 import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { comboPartsOf, withDishOptions } from './dish-options';
 import { loadDishZoneLimits, storeZones } from './dish-zones';
+import { loadRoomSets } from './room-sets';
 import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
@@ -538,10 +539,16 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
   // 餐饮菜单与包房套餐第 1 批（RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：分区就是楼层；限了分区的菜带上分区编号，点单页按楼层只列这一层的
   const zones = await storeZones(db);
   const limits = await loadDishZoneLimits(db, zones);
+  // 第 2 批：包房套餐带人数范围（套餐才查）
+  const sets = await loadRoomSets(
+    db,
+    dishes.filter((d) => d.combo?.length).map((d) => d.id),
+  );
+  const extra = (d: MenuDish) => ({ ...(limits.has(d.id) ? { zoneIds: limits.get(d.id)! } : {}), ...(sets.has(d.id) ? { roomSet: sets.get(d.id)! } : {}) });
   return {
     rules: await loadDiningRules(db),
     businessDate: today,
-    dishes: limits.size ? dishes.map((d) => (limits.has(d.id) ? { ...d, zoneIds: limits.get(d.id)! } : d)) : dishes,
+    dishes: limits.size || sets.size ? dishes.map((d) => ({ ...d, ...extra(d) })) : dishes,
     selfVoidMinutes,
     zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
   };

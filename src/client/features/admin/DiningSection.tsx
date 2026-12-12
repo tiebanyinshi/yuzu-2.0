@@ -2,6 +2,7 @@
 //   · 餐饮设置：原来的「餐饮规则」「档口与出品」合在一起，加上从电子菜单挪过来的平板点餐；要「餐饮设置」（和钱有关的几项照旧只有店主）。
 //     逐道菜改档口的卡去掉了：档口按分组默认，个别菜在「菜品管理」里单独设。旧地址 /admin/dining/rules、/stations 回到这一页签。
 //   · 菜品管理：从前台「餐饮」挪过来（前台的旧地址跳过来），要任一项菜品权限。
+//   · 包房菜品管理（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：包房套餐按金额排、人数范围、含的菜；要「餐厅菜品」权限。
 //   · 桌台：不洗浴的客人在桌台上用餐、单独结账；停用不删除，正在用餐的桌不能停用（有低消、服务费，照旧「管理价目」）。
 
 import { MAX_SERVICE_FEE_BP, serviceFeeText } from '@shared/table-charges';
@@ -29,7 +30,7 @@ import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
-import { DISH_PERMISSIONS } from '@shared/dishes';
+import { DISH_OUTLET_PERMISSIONS, DISH_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -38,6 +39,7 @@ import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Se
 import { AdminPage } from './AdminShell';
 import { SubPane, type SubTab } from '../../components/SubNav';
 import { DishesTab } from '../dining/DishesTab';
+import { RoomSetsTab } from '../dining/RoomSetsTab';
 import { TabletOpsCard } from './TabletOpsCard';
 import { RoomOrderConfigCard } from './RoomOrderConfigCard';
 import { groupsProblem, OutletGroupsEditor } from './DiningGroupsEditor';
@@ -65,6 +67,8 @@ export function diningAdminTabs(can: (p: Permission) => boolean): SubTab[] {
   return [
     ...(can('settings.manage') || can('catalog.manage') || can('dining.settings') ? [{ key: 'settings', label: '餐饮设置' }] : []),
     ...(DISH_PERMISSIONS.some((p) => can(p)) ? [{ key: 'dishes', label: '菜品管理' }] : []),
+    // 餐饮菜单与包房套餐第 2 批（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：包房套餐在餐厅，有「餐厅菜品」权限的进
+    ...(can(DISH_OUTLET_PERMISSIONS.restaurant) ? [{ key: 'room-sets', label: '包房菜品管理' }] : []),
     ...(can('settings.manage') || can('catalog.manage') ? [{ key: 'tables', label: '桌台' }] : []),
   ];
 }
@@ -97,6 +101,17 @@ export function DiningSection() {
           ) : (
             <Notice tone="info" title="餐饮功能没有开启">
               店主在「餐饮设置」里开启餐饮功能后，这里维护菜品。
+            </Notice>
+          )}
+        </SubPane>
+      )}
+      {has('room-sets') && (
+        <SubPane tab="room-sets" lazy>
+          {session.dining ? (
+            <RoomSetsTab />
+          ) : (
+            <Notice tone="info" title="餐饮功能没有开启">
+              店主在「餐饮设置」里开启餐饮功能后，这里维护包房套餐。
             </Notice>
           )}
         </SubPane>

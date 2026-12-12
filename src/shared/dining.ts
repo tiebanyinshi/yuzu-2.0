@@ -17,6 +17,7 @@ import type { ItemCatalogCategory } from './types';
 import type { ComboPartOption, DishAddonOption, DishMethodGroup, DishMethodOption, DishPart } from './dishes';
 import type { DishWindow } from './dining-v8139';
 import type { SalePeriod } from './menu-rules';
+import type { RoomSet } from './room-sets';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
 import type { DeviceErrorCode, DeviceStatus } from './devices';
 import type { KitchenPassMode, KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
@@ -430,6 +431,8 @@ export interface MenuDish {
    * 点单页按桌所在分区或本机楼层只列这一层的菜。只有点单页的菜单（GET /api/dining/menu）带
    */
   zoneIds?: number[];
+  /** 包房套餐（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 4 节）：适合几个人；包房套餐才带，只有点单页的菜单（GET /api/dining/menu）带 */
+  roomSet?: RoomSet;
   /** 8.3.46（沽清接口清单第 1 项）：今天最后一次改沽清（谁、几点、改成多少）；只有厨房看板（GET /api/kitchen）带，今天没改过的为 null */
   limitChange?: DishLimitChange | null;
 }

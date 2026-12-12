@@ -35,7 +35,8 @@ import {
   type PendingDish,
   type TableSessionDetail,
 } from '@shared/dining';
-import { pickupLabel, type MealPeriodKey } from '@shared/dining-meals';
+import { pickupLabel } from '@shared/dining-meals';
+import { roomSetGuestsHint } from '@shared/room-sets';
 import { MAX_ORDER_NOTE, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/dish-price-mode';
 import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
@@ -66,7 +67,7 @@ import { FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, u
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
-import { FloorPicker, MealTabs, useMenuTiers } from './orderDeskTiers';
+import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
@@ -125,7 +126,7 @@ export function OrderDeskPage() {
   const [period, setPeriod] = useState(ALL);
   const [dishCat, setDishCat] = useState(ALL);
   /** 选的餐段（RS3）；null 为跟着现在这一餐 */
-  const [meal, setMeal] = useState<MealPeriodKey | null>(null);
+  const [meal, setMeal] = useState<MenuTier | null>(null);
   const [toRoom, setToRoom] = useState(false);
   const [groupSum, setGroupSum] = useState<DiningGroupSummary | null>(null);
   const voidReasons = useReasons('voidReasons');
@@ -312,6 +313,9 @@ export function OrderDeskPage() {
     if (frozen()) return;
     const why = unsellable(d);
     if (why) return toast({ tone: 'error', title: `「${d.name}」${why}` });
+    // 包房套餐的人数只是标注（RS6）：这桌人数不在范围里提示一句，照样加
+    const fit = d.roomSet && target?.kind === 'table' ? roomSetGuestsHint(d.roomSet, target.guests) : null;
+    if (fit) toast({ tone: 'info', title: fit });
     if (!target) {
       const raw = await kit.askFor({ title: '挂到哪张手牌', prompt: `「${d.name}」点给谁？感应手牌，或敲手牌号、桌号、房号再回车`, placeholder: '手牌号 / 桌号 / 房号' });
       if (!raw) return;
@@ -865,7 +869,7 @@ export function OrderDeskPage() {
     if (mealTabs.length < 2 || !atMeal) return;
     pickMeal(mealTabs[(mealTabs.indexOf(atMeal) + delta + mealTabs.length) % mealTabs.length]!);
   };
-  const pickMeal = (k: MealPeriodKey) => {
+  const pickMeal = (k: MenuTier) => {
     setMeal(k);
     setGroup(ALL);
   };
@@ -1191,6 +1195,7 @@ export function OrderDeskPage() {
                     const on = searching && i === Math.min(hitCur, hits.length - 1);
                     const small =
                       why ??
+                      roomSetSmall(d) ??
                       (d.remaining !== null
                         ? `剩 ${d.remaining} 份`
                         : d.priceMode === 'open'
@@ -1214,7 +1219,7 @@ export function OrderDeskPage() {
                         type="button"
                         onClick={() => void add(d)}
                         disabled={!!why}
-                        title={`出品档口：${d.stationName}`}
+                        title={d.roomSet ? `含 ${roomSetParts(d)}` : `出品档口：${d.stationName}`}
                         className={cn(
                           'relative flex min-h-[76px] flex-col rounded-[10px] border px-3 py-2 text-left',
                           on ? 'border-yuzu ring-2 ring-yuzu' : 'border-line hover:border-line-strong',
@@ -1232,6 +1237,7 @@ export function OrderDeskPage() {
                           {small}
                           {!why && d.saleWindows?.length ? ` · ${windowsText(d.saleWindows)}供应` : ''}
                         </span>
+                        {d.roomSet && <span className="mt-0.5 line-clamp-2 text-[12px] text-ink-2">{roomSetParts(d)}</span>}
                         <span className="num mt-auto self-end text-[14px] font-bold">
                           {d.priceMode === 'open' ? '时价' : d.priceMode === 'weight' ? `${formatYuan(d.price)}/斤` : formatYuan(d.price)}
                         </span>
