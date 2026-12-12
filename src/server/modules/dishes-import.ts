@@ -567,7 +567,15 @@ async function runImport(tx: Tx, ctx: OpContext, sheet: Sheet, reason: string, o
       const keepGroups = now.groups.filter((g) => g.name !== DISH_SPEC_GROUP);
       const clash = opts.find((o) => keepOptions.some((k) => k.name === o.name));
       const pricey = opts.find((o) => o.price > MAX_DISH_METHOD_PRICE);
-      if (wrongName) bad(`第 ${rowsText} 行按规格并成一道：规格「${wrongName.name}」当不了点单时选的规格（最多 ${MAX_DISH_METHOD_LENGTH} 个字，不带加号、冒号、顿号）`);
+      // 价目表管价的（店主 2026-11-24 价目只认价目表）：菜价照价目表不改，贵的规格按差价加价只在最便宜的规格正好是价目表的价时才对；
+      // 对不上的不并规格（底价是价目表的、加价按表里的算，点大杯收的钱两边都对不上），这道菜原来的做法不动
+      const linkedBase = p.target && priceLinked.has(p.target.id) ? (p.target.prices.find((x) => x.tier === 'standard')?.price ?? null) : undefined;
+      if (linkedBase !== undefined && base !== null && opts.some((o) => o.price > 0) && base !== linkedBase) {
+        p.notes.push(
+          `价格由「全品类价目表」管（标准 ${linkedBase === null ? '没定价' : formatYuan(linkedBase)}），表里最便宜的规格 ${formatYuan(base)} 对不上：第 ${rowsText} 行的规格没并进去，点单照价目表的价；` +
+            `要分规格卖，先在 后台 → 价目与套餐 → 全品类价目表 里把价改成 ${formatYuan(base)} 再导一次`,
+        );
+      } else if (wrongName) bad(`第 ${rowsText} 行按规格并成一道：规格「${wrongName.name}」当不了点单时选的规格（最多 ${MAX_DISH_METHOD_LENGTH} 个字，不带加号、冒号、顿号）`);
       else if (clash) bad(`第 ${rowsText} 行按规格并成一道：规格「${clash.name}」和这道菜已有的做法重名`);
       else if (pricey) bad(`第 ${rowsText} 行按规格并成一道：规格「${pricey.name}」比最便宜的贵出 ${formatYuan(pricey.price)}，点单时最多加价 ${formatYuan(MAX_DISH_METHOD_PRICE)}`);
       else if (opts.length + keepOptions.length > MAX_DISH_METHODS) bad(`第 ${rowsText} 行按规格并成一道：规格和做法加起来最多 ${MAX_DISH_METHODS} 种`);

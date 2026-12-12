@@ -524,6 +524,46 @@ describe('门店模板导入：同名几道、价目表管价、按规格并成�
     expect(big.body.amount).toBe(1800);
   });
 
+  // Codex 审 #463 报的 P1：价目表管价的菜按规格并成一道时，底价照价目表、加价却按表里的价算，点大杯收的钱两边都对不上
+  it('价目表管价的菜分规格：最便宜的规格正好是价目表的价才并（加差价），对不上的不并、原来的做法与价格不动', async () => {
+    const linked: Record<string, number> = {};
+    for (const [name, price] of [
+      ['对接奶绿', 1500],
+      ['对接柠茶', 1200],
+    ] as const) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+        clientKey: randomUUID(),
+        name,
+        category: '饮品',
+        slot: 'water:手作饮料',
+        stationId: station['水吧'],
+        prices: { standard: price },
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      linked[name] = r.body.dish.id;
+      await ctx.sql`INSERT INTO price_catalog_links (entry_key, item_id, created_by) VALUES (${`dish|1|测试|${name}-${randomUUID()}`}, ${r.body.dish.id}, ${ctx.ownerId})`;
+    }
+    const file = storeFile([
+      storeRow({ 菜品名称: '对接奶绿', 分类: '手作饮料', 规格: '小杯', 价格: 15, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '对接奶绿', 分类: '手作饮料', 规格: '大杯', 价格: 18, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '对接柠茶', 分类: '手作饮料', 规格: '小杯', 价格: 15, 出品档口: '水吧' }),
+      storeRow({ 菜品名称: '对接柠茶', 分类: '手作饮料', 规格: '大杯', 价格: 18, 出品档口: '水吧' }),
+    ]);
+    const p = await preview(file);
+    expect(p.issues).toEqual([]);
+    const green = p.changes.find((c) => c.name === '对接奶绿')!;
+    expect(green.fields.join('；')).toContain('规格（必选）：小杯、大杯+3');
+    expect(p.changes.find((c) => c.name === '对接柠茶')).toBeUndefined();
+    expect(p.remarks).toEqual([{ row: 4, message: expect.stringContaining('「对接柠茶」价格由「全品类价目表」管（标准 ¥12.00），表里最便宜的规格 ¥15.00 对不上：第 4、5 行的规格没并进去') }]);
+    expect((await apply(file, p.planHash)).status).toBe(200);
+    const b = await board();
+    expect(b.dishes.find((d) => d.id === linked['对接奶绿'])).toMatchObject({
+      price: 1500,
+      methodOptions: [expect.objectContaining({ name: '小杯', price: 0 }), expect.objectContaining({ name: '大杯', price: 300 })],
+    });
+    expect(b.dishes.find((d) => d.id === linked['对接柠茶'])).toMatchObject({ price: 1200, methodOptions: [], methodGroups: [] });
+  });
+
   it('规格没写、写重的照旧算同名写两行跳过，提示怎么写规格；已有的菜按规格并成一道时原来的做法留着', async () => {
     const dup = storeFile([
       storeRow({ 菜品名称: '规格试饮', 分类: '手作饮料', 规格: '杯', 价格: 12, 出品档口: '水吧' }),
