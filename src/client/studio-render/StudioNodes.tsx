@@ -161,7 +161,7 @@ function tapProps(action: StudioAction | undefined, ctx: StudioRenderCtx, testId
 }
 
 /** 一个节点 */
-function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderCtx; flow: Flow }) {
+function NodeView({ node: n, ctx, flow, invisible }: { node: StudioNode; ctx: StudioRenderCtx; flow: Flow; invisible?: boolean }) {
   const color = (c: string | null) => colorValue(c, ctx.surface.cssVar);
   const tag = ctx.editor ? { 'data-studio-node': n.id } : {};
   const place = placeStyle(n, flow);
@@ -174,7 +174,8 @@ function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderC
       // 员工食堂的一段（flowContents）：里面的几样各自直接排进去，与原来的页面一模一样
       if (flow && !ctx.editor && ctx.surface.blocks[n.block]?.flowContents) return <>{content}</>;
       return (
-        <div style={place} data-studio-block={n.block} {...tag}>
+        // invisible：删掉（藏起来）了、但照样起作用的块（版权行，2026-12-12）——看不见，照样在原来的位置接点按（长按退出）
+        <div style={invisible ? { ...place, opacity: 0 } : place} data-studio-block={n.block} data-still={invisible ? 'invisible' : undefined} {...tag}>
           {/* 块自己的按钮照旧能点：点按属性往下继承，外框本身不接 */}
           <div style={{ display: 'contents', pointerEvents: 'auto' }}>{content}</div>
         </div>
@@ -236,17 +237,19 @@ function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderC
 
 /**
  * 一列节点（后面的盖在前面的上面；自动排列里按先后排）。layer：content 只画普通的一层，top 只画要盖在弹窗上面的功能块
- * （起始页的「中 | EN」），不给画全部。隐藏的节点不画。flow：这一列所在的容器在自动排列（不给：自由摆放）。
+ * （起始页的「中 | EN」），不给画全部。隐藏的节点不画，只有平板上「藏起来也照样起作用」的必需块（界面登记的 hiddenStill，2026-12-12）照画：
+ * 版权行看不见、照样能长按退出，待确认提示有事时照样冒出来。flow：这一列所在的容器在自动排列（不给：自由摆放）。
  */
 export function StudioNodes({ nodes, ctx, layer, flow = null }: { nodes: readonly StudioNode[]; ctx: StudioRenderCtx; layer?: 'content' | 'top'; flow?: Flow }) {
   const isTop = (n: StudioNode) => n.type === 'block' && ctx.surface.blocks[n.block]?.layer === 'top';
   return (
     <>
       {nodes.map((n) => {
-        if (n.hidden || ctx.skip?.(n)) return null;
+        const still = n.hidden && !ctx.editor && n.type === 'block' ? ctx.surface.blocks[n.block]?.hiddenStill : undefined;
+        if ((n.hidden && !still) || ctx.skip?.(n)) return null;
         if (layer === 'content' && isTop(n)) return null;
         if (layer === 'top' && !isTop(n)) return null;
-        return <NodeView key={n.id} node={n} ctx={ctx} flow={flow} />;
+        return <NodeView key={n.id} node={n} ctx={ctx} flow={flow} invisible={still === 'invisible'} />;
       })}
     </>
   );

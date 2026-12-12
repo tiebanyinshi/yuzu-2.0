@@ -222,6 +222,8 @@ export function Header({
   useFontsLoaded();
   // 设计师在工作台里改过顶栏（8.1.6，QZ8）：各块照版面里的位置画；没改过照原来写死的数画（与设计稿逐像素一致）
   const head = useHeaderSpots();
+  // 工作台里删掉（藏起来）的块（店主 2026-12-12《品牌部工作台优化需求》第 2 条：任何元素都能删，docs/EMENU_STUDIO_1212.md 第 3 节）：平板上不画
+  const hid = (key: string) => !!head?.slot(key).hidden;
   const ku = large ? BIG.ui : 1;
   // 设计稿两个分类的中心在 367.6 与 514.5（相距 147）：分类多了往两边排开，放不下就挤一点。
   // 有中英切换时图标占了搜索左边的 751.7–774（原来「中 | EN」开关占 726–774），分类照旧最多排到 705
@@ -254,8 +256,8 @@ export function Header({
     ...categories.map((c) => {
       const name = namePair(c.name, c.nameEn, lang);
       return name.mainEn
-        ? Math.max(textWidth(name.main, true, enMain.size, enMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, false, zhSub.size, zhSub.ls))
-        : Math.max(textWidth(name.main, false, zhMain.size, zhMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, true, enSub.size, enSub.ls));
+        ? Math.max(mainOv?.hidden ? 0 : textWidth(name.main, true, enMain.size, enMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, false, zhSub.size, zhSub.ls))
+        : Math.max(mainOv?.hidden ? 0 : textWidth(name.main, false, zhMain.size, zhMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, true, enSub.size, enSub.ls));
     }),
   );
   const kc = Math.max(CAT_MIN_SCALE, Math.min(large ? BIG.ui : 1, (gap - 8) / widest));
@@ -277,6 +279,7 @@ export function Header({
   );
   // 图标：设计稿的位置是左上角；放大的一档绕 (cx, 中线) 放大。顶栏改过时照版面里的位置与大小（里面按原来的大小画、整体缩放）
   const icon = (onClick: () => void, x: number, y: number, w: number, h: number, label: string, testId: string, children: ReactNode, cx: number, slot: string) => {
+    if (hid(slot)) return null;
     if (head) {
       const p = head.spot(slot);
       const k = p.w / w;
@@ -302,8 +305,11 @@ export function Header({
   };
   // 左上角的横排字标（8.1.5，PP7）：高是右上角切换图标的 0.7 倍（放大的一档图标也放大，字标跟着），与右边几样中线对齐
   const logoH = LANG_ICON * ku * LOGO_TO_ICON;
-  const logo = head ? head.spot('logo') : { x: 40, y: ROW_MID - logoH / 2, w: logoH * LOGO_ROW_RATIO, h: logoH };
+  // 2026-12-12 起字标是品牌部给的原图（827 × 155）：宽一律按高与原图的比例算，不按存的宽拉，字形不会变形
+  const logoAt = head ? head.spot('logo') : { x: 40, y: ROW_MID - logoH / 2, h: logoH };
+  const logo = { x: logoAt.x, y: logoAt.y, w: logoAt.h * LOGO_ROW_RATIO, h: logoAt.h };
   // 手牌色块：原样左边贴在 898.2、往右长；放大的一档右边仍贴在 984、往左长。顶栏改过时照版面的位置，按高缩放
+  const tagText = head ? partOf(head.slot('tag'), 'text', large) : undefined;
   const tagBox = (() => {
     if (!head) return large ? { position: 'absolute' as const, right: 40, top: 44.3, transform: `scale(${ku})`, transformOrigin: '100% 50%' } : { ...box(898.2, 44.3) };
     const p = head.spot('tag');
@@ -316,13 +322,15 @@ export function Header({
   })();
   return (
     <div style={{ ...box(0, 0, 1024, 102), background: 'var(--em-bg)' }} data-testid="emenu-header">
-      <div style={{ ...box(logo.x, logo.y, logo.w, logo.h) }} data-testid="emenu-logo" data-studio-head="logo">
-        <LogoRow width={logo.w} className="block" />
-      </div>
+      {!hid('logo') && (
+        <div style={{ ...box(logo.x, logo.y, logo.w, logo.h) }} data-testid="emenu-logo" data-studio-head="logo">
+          <LogoRow width={logo.w} />
+        </div>
+      )}
       {/* 分类页签排开的那一块（工作台量位置用，不画东西） */}
-      <span aria-hidden style={{ ...box(center - room / 2, 57 - 23 * ku + dy, room, 46 * ku), pointerEvents: 'none' }} data-studio-head="cats" />
+      {!hid('cats') && <span aria-hidden style={{ ...box(center - room / 2, 57 - 23 * ku + dy, room, 46 * ku), pointerEvents: 'none' }} data-studio-head="cats" />}
       {/* 8.1.8（品牌部，PB5）：选中的分类下面不再有光晕与细线，选中的只是字变成深棕 */}
-      {categories.map((c, i) => {
+      {(hid('cats') ? [] : categories).map((c, i) => {
         const on = c.id === activeId;
         const name = namePair(c.name, c.nameEn, lang);
         return (
@@ -350,9 +358,19 @@ export function Header({
                 {name.mainEn ? (
                   <>
                     {/* 切到英文只有一行（8.4.x EE1，下面不再带中文小字）：这一行在页签里上下居中，与标志、图标同一条中线 */}
-                    <FitLine room={textRoom} top={name.sub && !subOv?.hidden ? 12.6 : (46 - enMain.size) / 2} size={enMain.size} en spacing={enMain.ls} weight={mainOv?.weight} part={catPart('main')}>
-                      {name.main}
-                    </FitLine>
+                    {!mainOv?.hidden && (
+                      <FitLine
+                        room={textRoom}
+                        top={name.sub && !subOv?.hidden ? 12.6 : (46 - enMain.size) / 2}
+                        size={enMain.size}
+                        en
+                        spacing={enMain.ls}
+                        weight={mainOv?.weight}
+                        part={catPart('main')}
+                      >
+                        {name.main}
+                      </FitLine>
+                    )}
                     {name.sub && !subOv?.hidden && (
                       <FitLine room={textRoom} top={27.2 + enMain.size - 12} size={zhSub.size} spacing={subOv?.ls} weight={subOv?.weight} part={catPart('sub')}>
                         {name.sub}
@@ -361,9 +379,11 @@ export function Header({
                   </>
                 ) : (
                   <>
-                    <FitLine room={textRoom} top={11.7} size={zhMain.size} spacing={mainOv?.ls} weight={mainOv?.weight} part={catPart('main')}>
-                      {name.main}
-                    </FitLine>
+                    {!mainOv?.hidden && (
+                      <FitLine room={textRoom} top={11.7} size={zhMain.size} spacing={mainOv?.ls} weight={mainOv?.weight} part={catPart('main')}>
+                        {name.main}
+                      </FitLine>
+                    )}
                     {name.sub && !subOv?.hidden && (
                       <FitLine room={textRoom} top={26.3 + zhMain.size - 14} size={enSub.size} en spacing={enSub.ls} weight={subOv?.weight} part={catPart('sub')}>
                         {name.sub}
@@ -378,6 +398,7 @@ export function Header({
       })}
       {/* 切换图标的右边仍在原来「中 | EN」开关的右边（原样 774、放大一档 764.2），离搜索的空不变 */}
       {onLang &&
+        !hid('lang') &&
         (head ? (
           <LangToggle lang={lang} onToggle={onLang} x={head.spot('lang').x} y={head.spot('lang').y} size={head.spot('lang').w} headSlot />
         ) : large ? (
@@ -424,41 +445,46 @@ export function Header({
         'order',
       )}
       {/* 手牌色块：放大的一档右边仍贴在 984，往左长 */}
-      <div style={tagBox}>
-        <button
-          type="button"
-          onClick={onTag}
-          aria-label={m.tagAria(tagCode, byTable)}
-          className="em-tap-soft"
-          // 手牌的字（8.4.x）：字号、字重、字距、颜色在工作台里改
-          style={textStyle(
-            {
-              position: 'relative',
-              display: 'block',
-              boxSizing: 'border-box',
-              height: 22.3,
-              minWidth: EMENU_TAG_W,
-              padding: '5.7px 5.9px 2.6px',
-              border: 0,
-              borderRadius: 2,
-              background: 'var(--em-tan)',
-              color: 'var(--em-light)',
-              fontSize: 14,
-              lineHeight: '14px',
-              whiteSpace: 'nowrap',
-              textAlign: 'left',
-            },
-            head ? partOf(head.slot('tag'), 'text', large) : undefined,
-          )}
-          data-testid="emenu-tag"
-          data-studio-head="tag"
-          data-studio-part={head ? 'tag/text' : undefined}
-        >
-          <span style={{ position: 'absolute', inset: '-11px -6px' }} />
-          {lang === 'en' ? <span className="em-en">{byTable ? m.tablePill : m.tagPill}</span> : byTable ? m.tablePill : m.tagPill}
-          <span className="em-en">: {tagCode}</span>
-        </button>
-      </div>
+      {!hid('tag') && (
+        <div style={tagBox}>
+          <button
+            type="button"
+            onClick={onTag}
+            aria-label={m.tagAria(tagCode, byTable)}
+            className="em-tap-soft"
+            // 手牌的字（8.4.x）：字号、字重、字距、颜色在工作台里改
+            style={textStyle(
+              {
+                position: 'relative',
+                display: 'block',
+                boxSizing: 'border-box',
+                height: 22.3,
+                minWidth: EMENU_TAG_W,
+                padding: '5.7px 5.9px 2.6px',
+                border: 0,
+                borderRadius: 2,
+                background: 'var(--em-tan)',
+                color: 'var(--em-light)',
+                fontSize: 14,
+                lineHeight: '14px',
+                whiteSpace: 'nowrap',
+                textAlign: 'left',
+              },
+              tagText,
+            )}
+            data-testid="emenu-tag"
+            data-studio-head="tag"
+            data-studio-part={head && !tagText?.hidden ? 'tag/text' : undefined}
+          >
+            <span style={{ position: 'absolute', inset: '-11px -6px' }} />
+            {/* 手牌的字删掉（藏起来）了：色块照旧、照样能点，字不显示（占着原来的宽，色块不变窄） */}
+            <span style={tagText?.hidden ? { visibility: 'hidden' } : undefined}>
+              {lang === 'en' ? <span className="em-en">{byTable ? m.tablePill : m.tagPill}</span> : byTable ? m.tablePill : m.tagPill}
+              <span className="em-en">: {tagCode}</span>
+            </span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

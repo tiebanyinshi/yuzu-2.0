@@ -127,6 +127,8 @@ export function PlusButton({ dish, ctx, block, style, part, ov }: { dish: EmenuD
   const disabled = !!block || ctx.preview;
   const large = useBig();
   const size = plusSize(large);
+  // 加号删掉（藏起来）了（2026-12-12，任何元素都能删）：原来的位置留一个同样大的空，菜名、价格不挪
+  if (ov?.hidden) return <span aria-hidden style={{ display: 'block', width: size, height: size, marginTop: large ? -2.1 : -0.9, flex: 'none', ...style }} />;
   const moved = !!ov && (ov.size !== undefined || ov.dx !== undefined || ov.dy !== undefined);
   if (moved) {
     const s2 = ov.size ?? size;
@@ -496,6 +498,7 @@ function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: numb
   const langEn = useLang() === 'en';
   const en = langEn && !!titleEn;
   const showZh = !!title && !(langEn && emenuHasZh(title));
+  // 中文那一竖删掉（藏起来）了：下面按 zh?.hidden 不画
   // 放大的一档：整块绕中文第一个字的左上角放大（x、y 由各版面另给）
   const large = useBig();
   // 工作台里整块拉大拉小过（8.4.x）：再乘上放大的倍数
@@ -518,7 +521,7 @@ function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: numb
           {titleEn}
         </div>
       )}
-      {showZh && (
+      {showZh && !zh?.hidden && (
         <div
           // 竖排一字一行：改了字号，这一竖的宽跟着字号
           style={textStyle({ ...box(0, 4.7), width: zh?.size ?? 16, fontSize: 16, lineHeight: '16px', wordBreak: 'break-all', textAlign: 'center', color: en ? MUTE : undefined }, zh)}
@@ -567,6 +570,8 @@ function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
 
 /** 卡片模板里一道菜的文字（菜名、介绍、价格、加号）：原样的位置 + 放大一档另给的（DishText 自己按档取） */
 function SlotText({ s, dish, ctx, noteByPrice }: { s: SlotCfg; dish: EmenuDishView; ctx: PageCtx; noteByPrice: boolean }) {
+  // 整块删掉（藏起来）了（2026-12-12，任何元素都能删）：这道菜的文字不画（照片照样能点开详情）
+  if (s.hidden) return null;
   return <DishText dish={dish} x={s.x} y={s.y} w={s.w} ctx={ctx} desc={s.def.desc} plus={s.def.plus} noteByPrice={noteByPrice} big={s.big} slot={s.def.key} cfg={s} />;
 }
 
@@ -611,18 +616,21 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
         <ZoomAt x={tp.x} y={tp.y} k={k} style={z}>
           {title.mainEn ? (
             <>
-              <div
-                className="em-en"
-                style={textStyle({ ...box(38.6 - t.def.x, 222.5 - t.def.y), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em', ...z }, main)}
-                data-testid="emenu-cover-title"
-                data-studio-slot="title"
-                data-studio-part="title/main"
-              >
-                <span style={{ position: 'relative' }}>
-                  {title.main}
-                  <CoverDot en />
-                </span>
-              </div>
+              {/* 大标题删掉（藏起来）了（2026-12-12，任何元素都能删）：不画，副标题照旧 */}
+              {!main?.hidden && (
+                <div
+                  className="em-en"
+                  style={textStyle({ ...box(38.6 - t.def.x, 222.5 - t.def.y), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em', ...z }, main)}
+                  data-testid="emenu-cover-title"
+                  data-studio-slot="title"
+                  data-studio-part="title/main"
+                >
+                  <span style={{ position: 'relative' }}>
+                    {title.main}
+                    <CoverDot en />
+                  </span>
+                </div>
+              )}
               {!sub?.hidden && title.sub && (
                 <div
                   style={textStyle({ ...box(40 - t.def.x, 274 - t.def.y), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap', ...z }, sub)}
@@ -633,7 +641,7 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
                 </div>
               )}
             </>
-          ) : (
+          ) : main?.hidden ? null : (
             <div
               style={textStyle({ ...box(0, 0), fontSize: 48, lineHeight: '48px', whiteSpace: 'nowrap', ...z }, main)}
               data-testid="emenu-cover-title"
@@ -682,12 +690,14 @@ function SingleWide({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const ip = pos(it);
   // 介绍的字（8.4.x）：字号、行高、字重、字距、对齐、颜色在工作台里改；位置、宽跟着整块
   const io = partsOf('intro', it, large).ov('text');
+  // 介绍那一段字删掉（藏起来）了：与整块藏起来一样不画
+  const introHidden = it.hidden || !!io?.hidden;
   const iz = it.zIndex !== undefined ? { zIndex: it.zIndex } : undefined;
   return (
     <>
       <SlotPhoto s={slot('photo')} dish={d} ctx={ctx} />
       {d && <SlotText s={slot('text')} dish={d} ctx={ctx} noteByPrice={noteIfNoImage(d, d.imageUrl)} />}
-      {intro?.text && large && !it.hidden && (
+      {intro?.text && large && !introHidden && (
         <ZoomAt x={ip.x} y={ip.y} k={BIG.dish} style={iz}>
           <div
             className={intro.en ? 'em-en' : undefined}
@@ -712,7 +722,7 @@ function SingleWide({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
           </div>
         </ZoomAt>
       )}
-      {intro?.text && !large && !it.hidden && (
+      {intro?.text && !large && !introHidden && (
         <div
           className={intro.en ? 'em-en' : undefined}
           style={textStyle(
@@ -970,6 +980,7 @@ function ListText({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
       {page.dishes.slice(0, 10).map((d, i) => {
         if (!d) return null;
         const s = slot(`r${i}`);
+        if (s.hidden) return null;
         const r = pos(s);
         return <TextRow key={d.id} dish={d} x={r.x} y={r.y} ctx={ctx} slot={`r${i}`} cfg={s} />;
       })}

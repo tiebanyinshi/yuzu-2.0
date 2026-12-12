@@ -2,6 +2,8 @@
 // 越界（出了页面安全边，说清哪个方向、多少）、重叠、没对齐（差一点点没对上）、同层级字号不统一，每一条都指到具体的块（与元素）。
 // 只查改过的块（设计稿原来的位置是量出来的，有几处故意贴着、压着安全边一点）；两档、整种版式与单独改过的每一页都查。
 // 文字块的高按登记的框算（跟内容走的实际高度在工作台画布上量，画布上另标）。
+// 2026-12-12 起任何元素都能删（藏起来，《品牌部工作台优化需求》第 2 条）：删掉了客人要用的（菜名、价格、加号，顶栏的分类、搜索、订单、
+// 手牌、中英切换）也在这里提醒一句（黄的，不拦发布；docs/EMENU_STUDIO_1212.md 第 3 节）。
 
 import { EMENU_LAYOUT_INFO, EMENU_LAYOUTS, type EmenuLayout } from '../emenu';
 import type { StudioDoc } from './format';
@@ -65,6 +67,17 @@ function outside(b: Box, safe: { left: number; right: number; top: number; botto
   return out;
 }
 
+/** 一道菜里客人要用的元素：藏了以后客人怎么样 */
+const GUEST_PARTS: Readonly<Record<string, string>> = { name: '看不到菜名', price: '看不到价', plus: '点不到加号' };
+/** 顶栏里客人要用的块：藏了以后客人怎么样（字标不算） */
+const GUEST_HEAD: Readonly<Record<string, string>> = {
+  cats: '客人换不了分类',
+  lang: '客人切换不了中英文',
+  search: '客人搜不了菜',
+  order: '客人打不开订单、下不了单',
+  tag: '客人看不到、改不了手牌号',
+};
+
 /** 同类的块（照片与照片、文字与文字）才比对没对齐 */
 const sameKind = (a: EmenuSlotDef, b: EmenuSlotDef) => a.kind === b.kind || (a.kind === 'text' && b.kind === 'row');
 
@@ -87,6 +100,20 @@ function scopeIssues(doc: StudioDoc, layout: EmenuLayout, page: string | undefin
     return { def, r: resolveSlot(def, o), base: resolveSlot(def, undefined), changed: !!own && Object.keys(own).length > 0, own };
   });
   const shown = items.filter((x) => !x.r.hidden);
+  // 删掉（藏起来）了客人要用的：一道菜的文字整块，或里面的菜名、价格、加号。单独改过的一页只报这一页自己藏的
+  for (const x of items) {
+    if (x.def.kind !== 'text' && x.def.kind !== 'row') continue;
+    if (x.r.hidden) {
+      if (x.own?.hidden) out.push({ message: `${where}「${x.def.label}」整块删掉（藏起来）了：客人在这里看不到菜名、价格，点不到加号`, target: { layout, slot: x.def.key, page } });
+      continue;
+    }
+    const lost = partDefs(x.def).filter((p) => p.key in GUEST_PARTS && x.r.parts?.[p.key]?.hidden && x.own?.parts?.[p.key]?.hidden);
+    if (lost.length)
+      out.push({
+        message: `${where}「${x.def.label}」的${lost.map((p) => `「${p.label}」`).join('')}删掉（藏起来）了：客人在这里${lost.map((p) => GUEST_PARTS[p.key]).join('、')}`,
+        target: { layout, slot: x.def.key, part: lost[0]!.key, page },
+      });
+  }
   // 越界：两档出得一样时只报一条
   for (const x of shown) {
     if (!x.changed) continue;
@@ -161,6 +188,17 @@ function headerIssues(doc: StudioDoc, out: LayoutIssue[]) {
   for (const def of EMENU_HEADER_TEMPLATE.slots) {
     if (!o[def.key]) continue;
     const r = resolveSlot(def, o[def.key]);
+    if (r.hidden) {
+      const why = GUEST_HEAD[def.key];
+      if (why) out.push({ message: `顶栏「${def.label}」删掉（藏起来）了：${why}`, target: { layout: EMENU_HEADER_LAYOUT, slot: def.key } });
+      continue;
+    }
+    const text = def.key === 'cats' ? 'main' : def.key === 'tag' ? 'text' : null;
+    if (text && r.parts?.[text]?.hidden)
+      out.push({
+        message: `顶栏「${def.label}」的「${partDefs(def).find((p) => p.key === text)?.label ?? text}」删掉（藏起来）了：${def.key === 'cats' ? '客人看不到分类名' : '客人看不到手牌号'}`,
+        target: { layout: EMENU_HEADER_LAYOUT, slot: def.key, part: text },
+      });
     for (const mode of ['design', 'big'] as const) {
       const p = slotSpot(r, mode);
       const p0 = slotSpot(resolveSlot(def, undefined), mode);

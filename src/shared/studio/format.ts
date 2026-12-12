@@ -17,6 +17,7 @@
 
 import { z } from 'zod';
 import { SHADOWS, STUDIO_LIMITS, STUDIO_SCHEMA, walkNodes } from './core';
+import { EMENU_LOGO_RATIO, EMENU_LOGO_RATIO_V1 } from './emenu-templates';
 
 // 不依赖 zod 的常数与小工具（格式版本、上限、投影、遍历、颜色）在 core.ts：员工食堂等只画版面的地方不用带上 zod；这里照旧都能取到
 export { colorValue, isFlow, SHADOWS, STUDIO_LIMITS, walkNodes } from './core';
@@ -330,7 +331,7 @@ export type StudioDoc = z.infer<typeof DocSchema>;
 /** 旧格式的版面升到现在的格式（现在只有第 1 版：原样返回，只去掉不用的项）；认不出的抛错 */
 export function upgradeStudioDoc(raw: unknown): unknown {
   const v = (raw as { schema?: unknown } | null)?.schema;
-  if (v === STUDIO_SCHEMA) return dropRetiredKeys(raw);
+  if (v === STUDIO_SCHEMA) return refitLogo(dropRetiredKeys(raw));
   throw new Error(`版面格式第 ${String(v)} 版认不出来`);
 }
 
@@ -384,6 +385,27 @@ function dropRetiredKeys(raw: unknown): unknown {
   }
   // 先摊开原来的，键的先后不变
   return { ...d, ...(swapped as object), theme: nextTheme };
+}
+
+/**
+ * 顶栏字标换成品牌部给的原图（2026-12-12，宽高比 827 : 155；原来的矢量 79.809 : 15.441，docs/EMENU_STUDIO_1212.md 第 2 节）：
+ * 工作台里拉过字标大小的版面（templates.header.logo 的原样 / 放大一档存着宽、高）按原来的比例存的，读到时照高重算宽——
+ * 字标按高缩放，左上角不动、往右多出一点，字形不变形；不重算的话核对「只能等比缩放」不过，存不进、平板退回默认版面。
+ * 已经是新比例的不动（读几遍都一样）。
+ */
+function refitLogo(raw: unknown): unknown {
+  const d = raw as { surface?: unknown; templates?: Record<string, Record<string, Record<string, unknown>> | undefined> } | null;
+  const logo = d?.surface === 'emenu' ? d.templates?.header?.logo : undefined;
+  if (!logo || typeof logo !== 'object') return raw;
+  let next: Record<string, unknown> | null = null;
+  for (const mode of ['design', 'big'] as const) {
+    const p = logo[mode] as { w?: unknown; h?: unknown } | undefined;
+    if (!p || typeof p !== 'object' || typeof p.w !== 'number' || typeof p.h !== 'number' || !(p.h > 0)) continue;
+    if (Math.abs(p.w / p.h / EMENU_LOGO_RATIO_V1 - 1) > 0.02) continue;
+    (next ??= { ...logo })[mode] = { ...p, w: Math.round(p.h * EMENU_LOGO_RATIO * 10) / 10 };
+  }
+  if (!next) return raw;
+  return { ...d, templates: { ...d!.templates, header: { ...d!.templates!.header, logo: next } } };
 }
 
 /** 一份版面里用到的素材（按出现的先后，不重复；组件里的也算） */

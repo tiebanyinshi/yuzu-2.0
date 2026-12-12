@@ -35,8 +35,18 @@ export interface StudioBlockDef {
   resize: 'free' | 'scale' | 'none';
   /** 能不能挪 */
   move: boolean;
-  /** 这一屏必须有（不能删、不能隐藏；检查里缺了是红的） */
+  /**
+   * 这一屏必须有：检查里缺了是红的。删除时不真删，是藏起来（店主 2026-12-12，《品牌部工作台优化需求》第 2 条「任何元素都能删」，
+   * docs/EMENU_STUDIO_1212.md 第 4 节）：图层里点眼睛能显示回来；藏着时发布前检查是红的（不发布），除非下面 hiddenStill 写了藏起来也照样起作用
+   */
   required?: boolean;
+  /**
+   * 必需的块藏起来以后在平板上怎么样（不写：不画，发布前拦下）。
+   *   · invisible：看不见，但照样在原来的位置、照样能点（版权行：长按 3 秒退出平板的登录照样有效）；
+   *   · popup：平时本来就不画，有事时照样冒出来（待确认提示：有一单结果待确认时照样提醒）。
+   * 这两种藏起来不算错，发布前检查不拦。工作台的画布上照常不画（与别的藏起来的块一样）
+   */
+  hiddenStill?: 'invisible' | 'popup';
   /** 一屏只能有一个 */
   single?: boolean;
   /** 盖在弹窗上面：起始页的「中 | EN」在输入信息的弹窗开着时也要能点 */
@@ -216,7 +226,8 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
       label: '汤崎字标（横排）',
       hint: '品牌字标，等比缩放',
       screens: ['start', 'menu'],
-      size: { w: 79.81, h: 15.441 },
+      // 2026-12-12 起是品牌部给的原图（827 × 155，docs/EMENU_STUDIO_1212.md 第 2 节），默认大小按它的比例；以前按 79.81 × 15.441 放的照常能用（字标按宽画、不变形）
+      size: { w: 79.81, h: 14.958 },
       resize: 'scale',
       move: true,
       props: [{ key: 'color', label: '颜色（自动：起始页有大图时浅色）', ...AUTO_COLOR }],
@@ -230,6 +241,7 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
       resize: 'free',
       move: true,
       required: true,
+      hiddenStill: 'popup',
       single: true,
       props: [
         { key: 'color', label: '颜色（自动：有大图时浅色）', ...AUTO_COLOR },
@@ -239,12 +251,13 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
     'start.footer': {
       key: 'start.footer',
       label: '版权行（长按 3 秒退出平板）',
-      hint: '文字在后台「电子菜单 → 设置」里改；员工长按 3 秒退出这台平板的登录，不能去掉',
+      hint: '文字在后台「电子菜单 → 设置」里改；员工长按 3 秒退出这台平板的登录。删掉（藏起来）只是字不显示，长按那一块照样能退出',
       screens: ['start'],
       size: { w: 1024, h: 12 },
       resize: 'free',
       move: true,
       required: true,
+      hiddenStill: 'invisible',
       single: true,
       tap: true,
       props: [

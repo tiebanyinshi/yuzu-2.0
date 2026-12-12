@@ -4,7 +4,7 @@
 //     黄的（warn）提醒一下：英文没填、字和底色对比不够、能点的块缩得太小、图片太大、整块在画布外面。
 
 import { isFlow, STUDIO_LIMITS, walkNodes, type StudioAction, type StudioBlockNode, type StudioColor, type StudioDoc, type StudioNode } from './format';
-import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
+import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
 import { findPartDef } from './emenu-edit';
 import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
@@ -21,11 +21,10 @@ export interface StudioIssue {
   target?: StudioIssueTarget;
 }
 
-/** 卡片模板里一块的改动（版式的、单独改过一页的）按登记核对：藏、改大小、元素、层级、裁切只给能改的块 */
+/** 卡片模板里一块的改动（版式的、单独改过一页的）按登记核对：改大小、元素、层级、裁切只给能改的块（藏：2026-12-12 起每一块、每个元素都能藏） */
 function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templates']>[string][string], err: (message: string) => void, inheritedFixedH = false) {
   const fixedH = slot.kind === 'text' && (o.fixedH ?? inheritedFixedH);
   const can = slotResizable(slot);
-  if (o.hidden && !slotHideable(slot)) err(`「${slot.label}」不能藏起来（菜名、价格、加号在里面）`);
   if (o.radius !== undefined && slot.kind !== 'photo') err(`「${slot.label}」没有圆角这一项`);
   if ((o.focus || o.zoom !== undefined) && slot.kind !== 'photo') err(`「${slot.label}」不是图片，没有裁切这一项`);
   if (o.fixedH && slot.kind !== 'text') err(`「${slot.label}」没有「固定高」这一项`);
@@ -57,7 +56,6 @@ function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templa
       err(`「${slot.label}」里没有「${key}」这个元素`);
       continue;
     }
-    if (part.hidden && !pd.hide) err(`「${slot.label}」的「${pd.label}」不能藏起来（客人要看得到、点得到）`);
     if (part.fixedH && !pd.width) err(`「${slot.label}」的「${pd.label}」没有「固定高」这一项`);
     for (const mode of ['design', 'big'] as const) {
       const p = part[mode];
@@ -298,7 +296,8 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
       if (!b.required || !b.screens.includes(screenDef.key)) continue;
       const n = top.find((x): x is StudioBlockNode => x.type === 'block' && x.block === b.key);
       if (!n) add('error', `${screenDef.label}缺了「${b.label}」：从左边「插入 → 功能块」加回来`, screenDef.key);
-      else if (n.hidden || n.opacity < 0.05) add('error', `${screenDef.label}的「${b.label}」被隐藏了：客人看不到、点不到`, screenDef.key, n.id);
+      // 2026-12-12 起必需的块「删除」就是藏起来（图层里点眼睛显示回来）；藏起来照样起作用的（版权行的长按退出、待确认提示）不算错
+      else if (n.hidden ? !b.hiddenStill : n.opacity < 0.05) add('error', `${screenDef.label}的「${b.label}」被隐藏了：客人看不到、点不到`, screenDef.key, n.id);
     }
     const screenBg = resolveColor(doc, s?.background ?? screenDef.background) ?? resolveColor(doc, '$bg');
     const height = s?.height ?? def.size.h;
