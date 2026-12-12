@@ -10,6 +10,8 @@
  * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选，选的时候再确认一次，出单按同房加人。
  * 店主 2026-12-12（第 43 节）：「自动排房」——下面一个按钮给还没选房间的几位一起排（按人数与空闲房间，一起来的尽量排进一间），
  * 每一位的选房弹窗里也有，点一下给这一位排（与整批排的是同一个结果）。
+ * 店主 2026-12-12（第 45 节）：「自动排房」前面勾房型（底部与每一位的选房弹窗是同一份勾选）：没动过时每一位按自己的项目排进对得上的房型
+ * （头疗项目进头疗房），勾过的这一批都只排进勾的那几类；出单以后回到按项目。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -18,6 +20,7 @@ import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { asksOvernight, NIGHT_SLIP, ROOM_BATCH_MAX, type RoomCard, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
 import type { ImageRef } from '@shared/requests';
+import type { ServiceItem } from '@shared/types';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
@@ -30,8 +33,22 @@ import { useSession } from '../../lib/session';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ArrangeColumn } from './RoomArrangeColumn';
 import { bindNightSlips } from './NightSlip';
-import { autoArrange, blankRow, planArrange, roomPicks, type ArrangeRow, type PlannedRow, type RoomAuto, type RoomPick, type RowProblem } from './roomArrangeModel';
-import { ItemPickerDialog, RoomPickerDialog } from './roomArrangePickers';
+import {
+  autoArrange,
+  autoTypeChoices,
+  autoTypeScope,
+  blankRow,
+  planArrange,
+  roomPicks,
+  shownTypes,
+  type ArrangeRow,
+  type AutoTypes,
+  type PlannedRow,
+  type RoomAuto,
+  type RoomPick,
+  type RowProblem,
+} from './roomArrangeModel';
+import { AutoRoomTypes, ItemPickerDialog, RoomPickerDialog, type AutoTypesBox } from './roomArrangePickers';
 import { OpErrorNotice } from './roomDeskConflicts';
 import { canDo, dispatchable, byTechNo, fitsItem, roomItemsFor, roomName, techLabel } from './roomDeskModel';
 import { foundPosted, useClockroom, useRefreshRoomCenter, useRoomCenter } from './roomQueries';
@@ -58,6 +75,8 @@ export function RoomArrangePage() {
   const [done, setDone] = useState<string | null>(null);
   /** 点了「自动排房」：排进了哪几间、哪几位没排上（店主 2026-12-12） */
   const [autoNote, setAutoNote] = useState<{ tone: 'success' | 'warning' | 'info'; title: string; lines: string[] } | null>(null);
+  /** 自动排房排进哪几类房（店主 2026-12-12）：null 是没动过、每一位按自己的项目；底部与选房弹窗同一份 */
+  const [autoTypes, setAutoTypes] = useState<AutoTypes>(null);
   /** 正在给哪一位选房间 / 项目（弹窗） */
   const [picking, setPicking] = useState<{ id: string; what: 'room' | 'item' } | null>(null);
   /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行；过夜拍了留夜确认单的，出单成功以后挂到那一位的登记单上 */
@@ -109,8 +128,31 @@ export function RoomArrangePage() {
     now: serverNowMs(),
     pendingVisit: (visitId: number) => !!pendingFor(allPending, 'bill_post', visitId),
   });
-  /** 自动排房要另外看的：后台「不加入自动排房」的房间、排队等房留出来的房 */
-  const autoOpts = (include?: string) => ({ excluded: new Set(board?.autoExcluded ?? []), waits: board?.waits ?? [], include });
+  const excluded = new Set(board?.autoExcluded ?? []);
+  /** 能勾的房型（康美养生有技师房、床位的那几类） */
+  const typeChoices = autoTypeChoices(board?.rooms ?? [], board?.categories ?? [], excluded);
+  const itemById = (id: number | null) => catalog.data?.items.find((x) => x.id === id) ?? null;
+  /** 自动排房要另外看的：后台「不加入自动排房」的房间、排队等房留出来的房、勾的房型（没动过按每一位的项目） */
+  const autoOpts = (include?: string) => ({
+    excluded,
+    waits: board?.waits ?? [],
+    include,
+    scope: (item: ServiceItem | null) => autoTypeScope(autoTypes, item, typeChoices, board?.rooms ?? []),
+  });
+  /** 勾选框：打勾的是勾过的，没动过的是 items 这几个项目对得上的房型 */
+  const typesBox = (items: readonly (ServiceItem | null)[]): AutoTypesBox => ({
+    choices: typeChoices,
+    checked: shownTypes(autoTypes, items, typeChoices, board?.rooms ?? []),
+    byItem: autoTypes === null,
+    onChange: (next) => {
+      setAutoTypes(next);
+      setAutoNote(null);
+    },
+    onReset: () => {
+      setAutoTypes(null);
+      setAutoNote(null);
+    },
+  });
   /** 房间定下来时：这间不记过夜的，过夜放开 */
   const roomPatch = (room: RoomCard, join: boolean, autoRoom: boolean): Partial<ArrangeRow> => ({
     roomKey: room.key,
@@ -230,6 +272,7 @@ export function RoomArrangePage() {
       return left.length ? left : [nextRow(), nextRow()];
     });
     setProblems([]);
+    setAutoTypes(null);
     setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：康美养生、钟房跟着更新`);
   };
 
@@ -318,7 +361,7 @@ export function RoomArrangePage() {
           <Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd> 一次性出单
         </span>
         <span>复制：同项目、同房间再加一位（几位客人做一样的）</span>
-        <span>自动排房：没选房间的几位按人数挑空房，一起来的尽量排进一间</span>
+        <span>自动排房：没选房间的几位按人数挑空房，一起来的尽量排进一间；前面勾房型只排进那几类（没勾过按项目勾）</span>
         <span>一次最多 {ROOM_BATCH_MAX} 位，没填的空列不算</span>
       </p>
 
@@ -378,14 +421,18 @@ export function RoomArrangePage() {
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-[12.5px] text-ink-3">{rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length} 位已填</span>
-        <Button size="lg" className="ml-auto" icon={<WandSparkles className="size-4" aria-hidden />} onClick={autoAll} disabled={op.locked} data-testid="arrange-auto">
-          自动排房
-        </Button>
-        <Button variant="primary" size="lg" loading={op.busy} onClick={review} disabled={op.locked} kbd="Ctrl+Enter" data-testid="arrange-submit">
-          一次性出单
-        </Button>
+      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        <span className="mr-auto text-[12.5px] text-ink-3">{rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length} 位已填</span>
+        {/* 店主 2026-12-12：先勾房型再点自动排房；没动过的按还没选房间的几位的项目勾 */}
+        <AutoRoomTypes box={typesBox(rows.filter((r) => r.roomKey === null && r.itemId !== null).map((r) => itemById(r.itemId)))} testId="arrange-auto-types" />
+        <div className="flex gap-3">
+          <Button size="lg" icon={<WandSparkles className="size-4" aria-hidden />} onClick={autoAll} disabled={op.locked} data-testid="arrange-auto">
+            自动排房
+          </Button>
+          <Button variant="primary" size="lg" loading={op.busy} onClick={review} disabled={op.locked} kbd="Ctrl+Enter" data-testid="arrange-submit">
+            一次性出单
+          </Button>
+        </div>
       </div>
 
       {autoNote && (
@@ -482,6 +529,7 @@ export function RoomArrangePage() {
         categories={board.categories}
         value={active?.roomKey ?? null}
         auto={active && picking?.what === 'room' ? autoFor(active, activePicks) : null}
+        autoTypes={active && picking?.what === 'room' ? typesBox([itemOf(active)]) : null}
         onPick={({ room, join }, byAuto) => {
           if (active) patch(active.id, roomPatch(room, join, byAuto && !join));
           setPicking(null);
