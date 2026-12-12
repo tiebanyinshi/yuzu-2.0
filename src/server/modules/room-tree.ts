@@ -218,7 +218,7 @@ export async function saveTabOrder(deps: Deps, raw: unknown, ctx: OpContext): Pr
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockCategories(tx);
-    const all = await tx<{ id: number; name: string; sortOrder: number }[]>`SELECT id, name, sort_order FROM room_categories WHERE store_id = ${store}`;
+    const all = await tx<{ id: number; name: string; sortOrder: number }[]>`SELECT id, name, sort_order FROM room_categories WHERE store_id = ${store} AND deleted_at IS NULL`;
     const rows = all.map((c) => ({ ...c, id: Number(c.id) }));
     const next = tabSortOrders(rows, ids);
     if (!next) throw conflict('CATEGORY_STALE', '页签里的房型刚被别人改过（删了或换了），请刷新后再排');

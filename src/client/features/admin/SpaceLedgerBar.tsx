@@ -1,14 +1,18 @@
 // 「空间台账 → 房态房型」上面的台账一栏（店主 2026-12-11：「空间」页签与房态房型重了，删掉，台账的总数与导出挪到这里，docs/CRM_ROOM_FLOW.md 第 24 节）。
 // 原来「空间」页签里离不开的几样：几个在用、停用，没核对的、客房没品牌名的，各列出房号点开详情（空间详情对话框，核对、别名、启用都在里面）；
-// 停用的空间不在树上，收在「停用的空间」里点开、改回在用。导出空间清单、新建空间的按钮在房态房型的标题栏。
+// 停用的空间不在树上，收在「停用的空间」里点开、改回在用；不要了的勾几个（或全选）删掉（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 46 节）。
+// 导出空间清单、新建空间的按钮在房态房型的标题栏。
 
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { ChevronRight } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import type { Space, SpaceLedger } from '@shared/spaces';
+import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { Notice } from '../../components/ui';
+import { useInvalidateSpaces } from '../spaces/queries';
+import { DeletePicker } from './DeletePicker';
 
 const byCode = (a: Space, b: Space) => a.code.localeCompare(b.code, 'zh-CN', { numeric: true });
 
@@ -35,6 +39,7 @@ function CodeChips({ spaces, onOpen, testId }: { spaces: Space[]; onOpen: (id: n
 
 export function SpaceLedgerBar({ ledger, onOpen }: { ledger: SpaceLedger; onOpen: (spaceId: number) => void }) {
   const [showInactive, setShowInactive] = useState(false);
+  const invalidate = useInvalidateSpaces();
   const c = ledger.counts;
   const live = ledger.spaces.filter((s) => s.active).sort(byCode);
   const unverified = live.filter((s) => s.verifyStatus !== 'confirmed');
@@ -88,8 +93,19 @@ export function SpaceLedgerBar({ ledger, onOpen }: { ledger: SpaceLedger; onOpen
           </button>
           {showInactive && (
             <div className="pl-5">
-              <p className="text-[12.5px] text-ink-3">房态页、登记、排钟里都不出；要再用，点房号打开详情，改回「在用」保存。</p>
-              <CodeChips spaces={inactive} onOpen={onOpen} testId="spaces-inactive" />
+              <p className="text-[12.5px] text-ink-3">房态页、登记、排钟里都不出；要再用，点房号打开详情，改回「在用」保存；不要了的点「多选删除」。</p>
+              <DeletePicker
+                items={inactive.map((s) => ({ id: s.id, version: s.version, label: s.code, sub: s.displayName !== s.code ? `${s.displayName} · ${s.businessType}` : s.businessType }))}
+                noun="空间"
+                note="以后在「导入」里导入房型台账、写到同一个房号时，按原来那间恢复。挂着客房房间、里面有人用着的不能删。"
+                testId="spaces-inactive-delete"
+                onDelete={async (spaces) => {
+                  await invalidate(await api.post<SpaceLedger>('/api/admin/spaces/delete', { spaces }));
+                }}
+                onUncertain={() => void invalidate()}
+              >
+                <CodeChips spaces={inactive} onOpen={onOpen} testId="spaces-inactive" />
+              </DeletePicker>
             </div>
           )}
         </div>

@@ -1,8 +1,10 @@
 // 空间台账的新导入模版「房型台账」（店主 2026-12-07《CRM空间台账模版替换与导入需求说明》，docs/SPACES.md 第 13 节）。
 // 第一批：模版下载、解析与预览、按新模版导出。第二批：写入——
 //   · 覆盖房型：文件里的房型一样的不动、有变化的更新（收费参考、费用备注、区域、板块、其他备注，房间的归属、几人房、容量）、没有的新建；
-//   · 更替所有房型：技师服务、开单即占用两类房型里文件没写的房型与房间都停用（空间不能物理删除，SL6），只留文件里的；
+//   · 以新表为准（原名「只用导入的房型」「更替所有房型」）：技师服务、开单即占用两类房型里文件没写的房型与房间都删掉（店主 2026-12-12，
+//     docs/CRM_ROOM_FLOW.md 第 46 节：从台账拿掉、不进停用列表，历史单据照旧；原来是停用，SL6），只留文件里的；
 //     有人用着的房间整份拦下、按房型列出；页面二次确认时带回「将删除现有全部 N 个房型 / M 个房间」，与此刻对不上拒绝；
+//     删掉的房间以后文件里再写到同一个房号，按原来那间恢复（迁移 987 的触发器）；删掉的房型不恢复，同名的算新房型；
 //   · 系统里没有的房型要逐个（或全部）确认，没确认的不建、它的房间不动，不挡别的行；
 //   · 带操作编号（业务类型沿用 space_import），记一条导入记录（经办人、时间、方式、条数）。
 // 加锁：操作编号 → 空间台账的咨询锁 → 房型的咨询锁 → 要改的空间（id 升序，排他）；之后再核对占用（派钟、开单给空间一行加锁，排在这里后面）。
@@ -51,7 +53,7 @@ import { loadUsageRules } from './usages';
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const SHEET_NAME = '房间价格';
 const WIDTHS = [12, 8, 16, 22, 10, 12, 36, 20];
-/** 「更替所有房型」管的两类房型（客房按入住单、大厅类按床位，不在这里停用，SL6） */
+/** 「以新表为准」管的两类房型（客房按入住单、大厅类按床位，不在这里删，SL6） */
 const REPLACE_SOURCES = ['service', 'party'];
 
 const FileFields = {
@@ -67,20 +69,20 @@ const ApplyInput = z
     mode: z.enum(ROOM_TYPE_MODES, '请选择写入方式'),
     /** 确认要新建的房型（名字）；没写进来的新房型不建 */
     confirmNew: z.array(z.string().trim().max(40)).max(300).default([]),
-    /** 「更替所有房型」二次确认时页面上写的「现有 N 个房型 / M 间」：与此刻对不上拒绝 */
+    /** 「以新表为准」二次确认时页面上写的「现有 N 个房型 / M 间」：与此刻对不上拒绝 */
     replaceCount: z
       .object({ types: z.number().int().min(0), rooms: z.number().int().min(0) })
       .nullable()
       .default(null),
-    /** 2026-12-08 店主：「覆盖房型」可以跳过有问题的行、先写其余的（表头缺列、空文件这类整份的问题照旧拦；「只用导入的房型」要整份没有问题） */
+    /** 2026-12-08 店主：「覆盖房型」可以跳过有问题的行、先写其余的（表头缺列、空文件这类整份的问题照旧拦；「以新表为准」要整份没有问题） */
     skipInvalid: z.boolean().default(false),
     clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
     /** 页面提交时的门店（#332 room-type-import-wrong-store-on-retry）：切了店再重提的拒绝，不写进另一家店；升级前的页面不带 */
     storeId: z.number().int().positive().optional(),
   })
   .refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['xlsxBase64'] })
-  .refine((f) => f.mode !== 'replace' || !f.skipInvalid, { message: '「只用导入的房型」要整份文件没有问题，不能跳过有问题的行', path: ['skipInvalid'] })
-  .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「只用导入的房型」要先二次确认', path: ['replaceCount'] });
+  .refine((f) => f.mode !== 'replace' || !f.skipInvalid, { message: '「以新表为准」要整份文件没有问题，不能跳过有问题的行', path: ['skipInvalid'] })
+  .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「以新表为准」要先二次确认', path: ['replaceCount'] });
 
 /** 表头：第一行有「房型」「房间备注」的（模版的标题行之类在前面也认）；Excel 不只看第一张 */
 const readRoomTypeSheet = (f: { csv?: string; xlsxBase64?: string }) =>
@@ -132,8 +134,9 @@ interface Room {
 export async function loadState(db: Db) {
   const all = await db<Category[]>`
     SELECT id, name, source, business_types, sort_order, active, fee_ref, fee_note, area, crm_module, other_note, group_name
-    FROM room_categories WHERE store_id = ${currentStoreId()} ORDER BY sort_order, id`;
+    FROM room_categories WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY sort_order, id`;
   const categories = all.filter((c) => c.active);
+  // 删掉的房间（迁移 987）也在里面、算停用的：文件里再写到同一个房号时按原来那间恢复（编码全店唯一，不另建）
   const rooms = await db<Room[]>`
     SELECT s.id, s.code, s.business_type, s.capacity, s.active, f.code AS floor_code, s.room_category_id, s.room_kind, s.bed_no
     FROM spaces s JOIN floors f ON f.id = s.floor_id WHERE s.store_id = ${currentStoreId()} ORDER BY s.code`;
@@ -167,7 +170,7 @@ export interface Plan {
   issues: RoomTypePreview['issues'];
   rows: (RoomTypePreviewRow & { category: Category | null; businessType: string })[];
   state: State;
-  /** 更替的范围：在用的技师服务、开单即占用房型与归在里面的在用房间 */
+  /** 以新表为准管的范围：在用的技师服务、开单即占用房型与归在里面的在用房间 */
   scopeTypes: Category[];
   scopeRooms: Room[];
 }
@@ -208,7 +211,7 @@ export async function planRows(db: Db, parsed: { rows: RoomTypeRow[]; issues: Ro
   const byCode = { get: state.roomOf };
   const rows = parsed.rows.map((row) => {
     const active = activeByName.get(row.name.toLowerCase()) ?? null;
-    // 同名停用的房型（名字在门店里唯一）：写入时重新启用这一条
+    // 同名停用的房型（没删的房型名字在门店里唯一；删掉的不在这里，同名的算新房型）：写入时重新启用这一条
     const category = active ?? anyByName.get(row.name.toLowerCase()) ?? null;
     const changes: string[] = [];
     if (active && !opts.keepFields) {
@@ -271,7 +274,7 @@ export async function planRows(db: Db, parsed: { rows: RoomTypeRow[]; issues: Ro
   return { sha256, rowCount: parsed.rows.length, issues, rows, state, scopeTypes, scopeRooms };
 }
 
-/** 会被「更替所有房型」停用的房型与房间（只算确认过的行：没确认的新房型不建，但它的房号也不算在文件里） */
+/** 会被「以新表为准」删掉的房型与房间（只算确认过的行：没确认的新房型不建，但它的房号也不算在文件里） */
 function replaceTargets(p: Plan, confirmed: (name: string) => boolean) {
   const kept = p.rows.filter((r) => !r.isNew || confirmed(r.name));
   const keepNames = new Set(kept.map((r) => r.name.toLowerCase()));
@@ -281,10 +284,9 @@ function replaceTargets(p: Plan, confirmed: (name: string) => boolean) {
   return { removeTypes, removeRooms };
 }
 
-/** 要停用的房间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟），按现在的房型分组 */
-export async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State): Promise<{ type: string; rooms: string[] }[]> {
-  if (rooms.length === 0) return [];
-  const ids = rooms.map((r) => Number(r.id));
+/** 这几个空间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟）：停用、删除之前核对（调用方已锁住这几个空间） */
+export async function busySpaceIds(db: Db, deps: Deps, ids: number[]): Promise<Set<number>> {
+  if (ids.length === 0) return new Set();
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
   const facts = await loadRoomFacts(db, await businessDate(db, deps, new Date(now!.now)), ids);
   const busy = new Set([...facts.values()].filter((f) => statusOfFacts(f).inUse).map((f) => Number(f.space.id)));
@@ -292,6 +294,17 @@ export async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State)
     SELECT space_id FROM wormhole_stays WHERE status = 'open' AND space_id IN ${db(ids)}
     UNION SELECT space_id FROM queued_clocks WHERE status = 'queued' AND space_id IN ${db(ids)}`)
     busy.add(Number(r.spaceId));
+  return busy;
+}
+
+/** 要删掉的房间里有人用着的，按现在的房型分组 */
+export async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State): Promise<{ type: string; rooms: string[] }[]> {
+  if (rooms.length === 0) return [];
+  const busy = await busySpaceIds(
+    db,
+    deps,
+    rooms.map((r) => Number(r.id)),
+  );
   const groups = new Map<string, string[]>();
   for (const r of rooms.filter((x) => busy.has(Number(x.id)))) {
     const name = state.typeOf(r)?.name ?? r.businessType;
@@ -303,7 +316,7 @@ export async function busyRooms(db: Db, deps: Deps, rooms: Room[], state: State)
 export async function previewRoomTypes(deps: Deps, body: unknown): Promise<RoomTypePreview> {
   const f = parse(PreviewInput, body);
   const p = await plan(deps.sql, f);
-  // 预览按「新房型都确认」算更替会停用哪些（页面上不确认的新房型另外提示）
+  // 预览按「新房型都确认」算以新表为准会删掉哪些（页面上不确认的新房型另外提示）
   const { removeTypes, removeRooms } = replaceTargets(p, () => true);
   const rows = p.rows.map(({ category: _c, businessType: _b, ...r }) => r);
   const all = rows.flatMap((r) => r.rooms);
@@ -407,7 +420,7 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     if (touched.length) await tx`SELECT id FROM spaces WHERE id IN ${tx(touched)} ORDER BY id FOR UPDATE`;
     const blockers = await busyRooms(tx, deps, removeRooms, p.state);
     if (blockers.length) {
-      throw conflict('ROOM_TYPES_IN_USE', `有人用着的房间不能停用：${blockers.map((b) => `${b.type}（${b.rooms.join('、')}）`).join('；')}。请先处理这些房间再更替`, { blockers });
+      throw conflict('ROOM_TYPES_IN_USE', `有人用着的房间不能删：${blockers.map((b) => `${b.type}（${b.rooms.join('、')}）`).join('；')}。请先处理这些房间再导入`, { blockers });
     }
     if (rows.some((row) => row.rooms.some((x) => x.state === 'new'))) {
       const codes = rows.flatMap((row) => row.rooms.filter((x) => x.state === 'new').map((x) => x.code));
@@ -416,8 +429,11 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     }
 
     const { counts } = await writeRoomTypeRows(tx, p, rows, actor, { note: `房型台账导入「${f.fileName}」` });
-    for (const c of removeTypes) await tx`UPDATE room_categories SET active = false, version = version + 1, updated_by = ${actor.id}, updated_at = now() WHERE id = ${c.id}`;
-    if (removeRooms.length) await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id IN ${tx(removeRooms.map((x) => Number(x.id)))}`;
+    // 以新表为准：文件里没有的删掉（店主 2026-12-12，迁移 987：停用并记删除，台账、停用列表都不再列）
+    for (const c of removeTypes)
+      await tx`UPDATE room_categories SET active = false, deleted_at = now(), deleted_by = ${actor.id}, version = version + 1, updated_by = ${actor.id}, updated_at = now() WHERE id = ${c.id}`;
+    if (removeRooms.length)
+      await tx`UPDATE spaces SET active = false, deleted_at = now(), deleted_by = ${actor.id}, version = version + 1, updated_at = now() WHERE id IN ${tx(removeRooms.map((x) => Number(x.id)))}`;
     // 导入记录只追加：条数都算好以后一次写
     const [imp] = await tx<{ id: number }[]>`
       INSERT INTO room_type_imports (mode, file_name, file_sha256, type_count, created_types, updated_types, unchanged_types, removed_types,
@@ -429,7 +445,7 @@ export async function applyRoomTypeImport(deps: Deps, raw: unknown, actor: Actor
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'space_import', ${requestHash}, ${importId}, ${actor.id})`;
     const summary =
       f.mode === 'replace'
-        ? `只用导入的房型「${f.fileName}」：停用 ${removeTypes.length} 个房型 / ${removeRooms.length} 间，新建 ${counts.createdTypes} 个房型 / ${counts.createdRooms} 间，更新 ${counts.updatedTypes} 个`
+        ? `以新表为准「${f.fileName}」：删掉 ${removeTypes.length} 个房型 / ${removeRooms.length} 间，新建 ${counts.createdTypes} 个房型 / ${counts.createdRooms} 间，更新 ${counts.updatedTypes} 个`
         : `覆盖房型「${f.fileName}」：更新 ${counts.updatedTypes} / 新建 ${counts.createdTypes} / 未变 ${counts.unchangedTypes}（房间新建 ${counts.createdRooms}、更新 ${counts.updatedRooms}）`;
     await writeAudit(tx, {
       staffId: actor.id,

@@ -104,7 +104,7 @@ import { plannedEndIso } from '@shared/clockroom';
 async function loadCategories(db: Db): Promise<RoomCategory[]> {
   const rows = await db<(Omit<RoomCategory, 'department'> & { crmModule: string })[]>`
     SELECT id, name, source, business_types, sort_order, active, version, order_outlets, code_prefix, group_name, crm_module FROM room_categories
-    WHERE store_id = ${currentStoreId()} ORDER BY sort_order, id`;
+    WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY sort_order, id`;
   return rows.map(({ crmModule, ...c }) => ({ ...c, department: departmentOfModule(crmModule) }));
 }
 
@@ -283,8 +283,9 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
           RETURNING id`;
         targetId = Number(row!.id);
       } else {
-        const [cur] = await tx<{ version: number }[]>`SELECT version FROM room_categories WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
-        if (!cur) throw notFound('房型不存在，请刷新后重试');
+        // 删掉的房型（迁移 987）不再改，也不能改回在用
+        const [cur] = await tx<{ version: number }[]>`SELECT version FROM room_categories WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
+        if (!cur) throw notFound('房型不存在或已删除，请刷新后重试');
         if (input.version !== cur.version) throw conflict('CATEGORY_STALE', '这个房型刚被别人改过，请刷新后再改');
         await tx`
           UPDATE room_categories SET name = ${input.name}, source = ${input.source}, business_types = ${input.businessTypes}, sort_order = ${input.sortOrder},
