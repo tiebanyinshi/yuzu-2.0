@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 580 张表、6946 列。
+共 580 张表、6950 列。
 
 ## 目录
 
@@ -5936,6 +5936,8 @@ ERP 供应链优化需求 11：价目表项目编码登记——门店的一项�
 | crm_module | text |  |  | ''::text |  | 板块（房型台账「CRM模块」那一列，后台房型里也能改）：康美养生 / 休闲娱乐 照写的分；空着或别的（旧默认 房态中心）按「按部门划分」的业态分 |
 | other_note | text |  |  | ''::text |  | 其他备注（房型台账导入） |
 | group_name | text |  |  | ''::text |  | 大类（如 按摩房；按摩中式房、按摩泰式房都写 按摩房）：房态页上同一个大类的房型合成一个页签；空着 = 自己就是一个大类 |
+| deleted_at | timestamp with time zone |  | 是 |  |  | 从台账删除的时刻（店主 2026-12-12）：删了的一定停用、不再恢复，后台不列，名字可以给新房型用 |
+| deleted_by | bigint |  | 是 |  | staff | 谁删的（与 deleted_at 同有同无） |
 
 ### room_clean_tasks
 
@@ -6277,10 +6279,10 @@ ERP 供应链优化需求 11：价目表项目编码登记——门店的一项�
 | created_types | integer |  |  | 0 |  |  |
 | updated_types | integer |  |  | 0 |  |  |
 | unchanged_types | integer |  |  | 0 |  |  |
-| removed_types | integer |  |  | 0 |  |  |
+| removed_types | integer |  |  | 0 |  | 「只用导入的房型」去掉的房型数：987 起是删掉（从台账拿掉），之前是停用 |
 | created_rooms | integer |  |  | 0 |  |  |
 | updated_rooms | integer |  |  | 0 |  |  |
-| removed_rooms | integer |  |  | 0 |  |  |
+| removed_rooms | integer |  |  | 0 |  | 「只用导入的房型」去掉的房间数：987 起是删掉（从台账拿掉），之前是停用 |
 | skipped_types | text[] |  |  | '{}'::text[] |  |  |
 | client_key | uuid |  |  |  |  |  |
 | request_hash | text |  |  |  |  |  |
@@ -6787,6 +6789,8 @@ v0.7.28 ②（主线）：派对房等「开单即占用」的计费（设计见
 | order_outlets | text[] |  | 是 |  |  | 房态点单开关的单间覆盖（迁移 774）：空为跟房型 |
 | room_category_id | bigint |  | 是 |  | room_categories | 直接指定的房态中心房型（房型台账导入按房号写）；空 = 照旧按业态归房型 |
 | room_kind | text |  |  | ''::text |  | 几人房（房型台账「房间备注」里的类型，如 单人间、双人间）；空 = 没写 |
+| deleted_at | timestamp with time zone |  | 是 |  |  | 从台账删除的时刻（店主 2026-12-12）：删了的一定停用，台账、房态房型、停用列表都不列；历史单据照旧。改回在用时触发器清掉（导入写到同一个房号时恢复） |
+| deleted_by | bigint |  | 是 |  | staff | 谁删的（与 deleted_at 同有同无） |
 
 ### staff
 

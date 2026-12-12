@@ -231,6 +231,7 @@ import { registerDishImportRoutes } from './modules/dishes-import';
 import { registerRoomCenterRoutes } from './modules/room-center';
 import { registerRoomRecordRoutes } from './modules/room-records';
 import { registerRoomTreeRoutes } from './modules/room-tree';
+import { registerSpaceDeleteRoutes } from './modules/space-delete';
 
 function originHost(origin: string): string | null {
   try {
@@ -662,6 +663,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerRoomCenterRoutes(app, deps);
   registerRoomRecordRoutes(app, deps);
   registerRoomTreeRoutes(app, deps);
+  registerSpaceDeleteRoutes(app, deps);
   // 技师管理（8.1.15，docs/TECHNICIANS_V8115.md）：组别、班次与排班、休假；名册与钟房的接口在各自原来的模块里
   registerTechnicianAdminRoutes(app, deps);
   // 技师榜单（docs/TECH_RANKING.md）：名册 + 钟房状态的只读榜单、技师照片

@@ -177,7 +177,7 @@ async function hallZonesAdmin(db: Db): Promise<HallZonesAdmin> {
     SELECT s.id, s.code, s.bed_no, s.display_name, s.business_type, s.active, s.hall_zone_id,
            (EXISTS (SELECT 1 FROM room_registrations r JOIN visits v ON v.id = r.visit_id WHERE r.space_id = s.id AND r.status = 'open' AND v.status = 'open')
             OR EXISTS (SELECT 1 FROM technician_sessions t JOIN visits v ON v.id = t.visit_id WHERE t.space_id = s.id AND t.status IN ('waiting', 'serving') AND v.status = 'open')) AS in_use
-    FROM spaces s WHERE s.store_id = ${currentStoreId()} ORDER BY coalesce(s.bed_no, s.code)`;
+    FROM spaces s WHERE s.store_id = ${currentStoreId()} AND s.deleted_at IS NULL ORDER BY coalesce(s.bed_no, s.code)`;
   return {
     zones: zones.map((z) => ({ ...z, id: Number(z.id) })),
     beds: spaces

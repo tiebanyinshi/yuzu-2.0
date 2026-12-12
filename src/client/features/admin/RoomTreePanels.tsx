@@ -3,9 +3,11 @@
 //   房型：类别、板块、大类、排序、开头字母、点单、管的业态；修改、批量建房间、房间名字与人数（勾几间一次设几人间，店主 2026-12-11）、点单开关、停用 / 启用。
 //   台位：哪些业态算台位（PS5、台球、乒乓球……不归房型，休闲娱乐页「台位」里开台）。台位的一种业态：批量建台位、不再算台位。
 //   房间（台位）：房号、空间编码、床位号、业态、楼层区域、容量、别名；改房号（大厅床位改床位号）、归哪个房型、修改详情、停用。
-// 「删」一律是停用：房型、房间停用以后历史单据照旧，能再启用（房型在「停用的房型」里，房间在上面台账一栏的「停用的空间」里）。
+// 「删」先是停用：房型、房间停用以后历史单据照旧，能再启用（房型在「停用的房型」里，房间在上面台账一栏的「停用的空间」里）；
+// 停用的不要了，在那两处「多选删除」（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 46 节：从台账拿掉，历史单据照旧）。
 
 import { useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Plus } from 'lucide-react';
 import { BED_NO_RE, isLobbyBusinessType, MAX_CATEGORY_GROUP, normalizeBedNo, ROOM_SOURCE_LABELS, type RoomCategoriesAdmin, type RoomCategory } from '@shared/room-center';
 import { DEPARTMENT_NAMES } from '@shared/room-center-rules';
@@ -19,6 +21,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, InfoItem, Input, Notice, Select } from '../../components/ui';
 import { useInvalidateSpaces } from '../spaces/queries';
+import { DeletePicker } from './DeletePicker';
 import type { CategoryPreset } from './RoomCategoryDialog';
 import { switchText } from './RoomOrderSwitchDialog';
 
@@ -212,12 +215,28 @@ export function NodeDetail(p: PanelProps) {
         </Panel>
       );
     case 'inactive':
-      return (
-        <Panel title={p.node.label} sub={`${p.node.count} 个，不出页签；点一个看详情、再启用`} error={null}>
-          <ChildList title="房型" nodes={p.node.children} onSelect={p.onSelect} empty="没有" />
-        </Panel>
-      );
+      return <InactivePanel {...p} node={p.node} />;
   }
+}
+
+/** 停用的房型：点一个看详情、再启用；不要了的多选删除（店主 2026-12-12） */
+function InactivePanel({ node, onSelect, onSaved }: PanelProps & { node: NodeOf<'inactive'> }) {
+  const qc = useQueryClient();
+  const items = node.children.flatMap((n) => (n.kind === 'category' ? [{ id: n.category.id, version: n.category.version, label: n.category.name, sub: ROOM_SOURCE_LABELS[n.category.source] }] : []));
+  return (
+    <Panel title={node.label} sub={`${node.count} 个，不出页签；点一个看详情、再启用，不要了的点「多选删除」`} error={null}>
+      <DeletePicker
+        items={items}
+        noun="房型"
+        note="删掉的房型名字可以给新房型用；导入房型台账再写到这个名字时算新房型。房型里的房间不跟着删。"
+        testId="room-types-inactive-delete"
+        onDelete={async (categories) => onSaved(await api.post<RoomCategoriesAdmin>('/api/admin/room-categories/delete', { categories }))}
+        onUncertain={() => void qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] })}
+      >
+        <ChildList title="房型" nodes={node.children} onSelect={onSelect} empty="没有" />
+      </DeletePicker>
+    </Panel>
+  );
 }
 
 function DeptPanel({ node, open, onSelect }: PanelProps & { node: NodeOf<'dept'> }) {
