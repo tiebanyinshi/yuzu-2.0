@@ -1,5 +1,6 @@
 // 空间台账新模版「房型台账」第一批（docs/SPACES.md 第 13 节）：模版下载、预览（新 / 旧房型、每间房的状态、逐行问题）、按新模版导出再预览不丢不重。
-// 第二批：覆盖房型（更新 / 新建 / 未变）、新房型逐个确认、操作编号重提、更替所有房型（二次确认的条数、占用拦截、停用）、房态中心按直接指定的房型分组。
+// 第二批：覆盖房型（更新 / 新建 / 未变）、新房型逐个确认、操作编号重提、以新表为准（原名更替所有房型：二次确认的条数、占用拦截、删掉——
+// 店主 2026-12-12 起从停用改成删掉，删除本身见 tests/space-delete.test.ts）、房态中心按直接指定的房型分组。
 // 文件内容是合成样例。
 
 import { randomUUID } from 'node:crypto';
@@ -179,7 +180,7 @@ describe('房型台账：写入（第二批）', () => {
     expect((await ctx.sql`SELECT 1 FROM room_categories WHERE name = '茶室房'`).length).toBe(0);
   });
 
-  it('更替所有房型：确认的条数对不上拒绝；有人用着的房间拦下并列出房型；处理后停用文件里没有的房型与房间，客房、大厅类不动', async () => {
+  it('以新表为准：确认的条数对不上拒绝；有人用着的房间拦下并列出房型；处理后删掉文件里没有的房型与房间（停用并记删除），客房、大厅类不动', async () => {
     const csv = TPL_CSV(['头疗房,8间,399/2H起开,,SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318（6间）",']);
     const p = (await preview({ fileName: 'rt.csv', csv })).body;
     expect(p.replace.removeTypes).toEqual(expect.arrayContaining(['SPA 房', '足浴房', '按摩房']));
@@ -216,6 +217,9 @@ describe('房型台账：写入（第二批）', () => {
     expect(active.map((x) => x.name)).toEqual(['头疗房']);
     expect(await ctx.sql<{ name: string }[]>`SELECT name FROM room_categories WHERE active AND source IN ('hotel', 'hall') ORDER BY name`).toEqual(halls);
     expect((await ctx.sql<{ active: boolean }[]>`SELECT active FROM spaces WHERE code IN ('S501', 'S320', 'F501')`).every((x) => !x.active)).toBe(true);
+    // 店主 2026-12-12：是删掉（台账、停用列表都不再列），不只是停用
+    expect((await ctx.sql<{ deleted: boolean }[]>`SELECT deleted_at IS NOT NULL AS deleted FROM spaces WHERE code IN ('S501', 'S320', 'F501')`).every((x) => x.deleted)).toBe(true);
+    expect((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM room_categories WHERE source IN ('service', 'party') AND NOT active AND deleted_at IS NULL`)[0]!.n).toBe(0);
     expect(await roomsOf('头疗房')).toEqual(['S310', 'S311', 'S312', 'S313', 'S315', 'S316', 'S317', 'S318']);
 
     const list = (await api<RoomTypeImportRecord[]>(ctx.app, ctx.owner, 'GET', '/api/admin/spaces/room-types/imports')).body;
@@ -291,6 +295,9 @@ describe('房型台账：切店重提与请求摘要（基线 #332）', () => {
 
 describe('价目表「房间价格」切换生效按房号写房型与房间（店主 2026-12-11）', () => {
   it('新房型与新房间按房号建（区间里尾号 4 不算、楼层按备注与房号推）；别的房型的房间改归过来；推不出楼层的那一行不写、写明原因；已有房型的收费参考与房间的几人房不动；再做一遍不写', async () => {
+    // 上面「以新表为准」删掉了默认的「SPA 房」（店主 2026-12-12 起删掉的房型不再恢复、同名的算新房型，tests/space-delete.test.ts 另查）；
+    // 这一条看的是停用着的房型价目表写到时重新启用，把它改回只停用
+    await ctx.sql`UPDATE room_categories SET deleted_at = NULL, deleted_by = NULL WHERE name = 'SPA 房'`;
     // 房型台账先导好一个房型：收费参考、几人房是它管的，价目表那边不改
     expect((await write(TPL_CSV(['合成足疗房,1间,99/1H起开,,足浴,房态中心,"单人间：K201（1间）",']), { confirmNew: ['合成足疗房'] })).status).toBe(201);
     // 一间归在别的房型里的房（按业态 SPA 归）：价目表写进「合成spa房」，改归过来
@@ -320,7 +327,7 @@ describe('价目表「房间价格」切换生效按房号写房型与房间（�
     // 餐饮包房建在餐饮的桌台上（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 40 节），不建房态页的房型与房间
     expect(r.createdTypes).toEqual(['合成spa房']);
     expect(r.dining?.created).toEqual(['W999', 'W888', 'W777']);
-    // 上面「只用导入的房型」停用了默认的「SPA 房」：价目表写了它的房号，重新启用（不算新建）
+    // 默认的「SPA 房」停用着（见这一条开头）：价目表写了它的房号，重新启用（不算新建）
     expect(r.reactivatedTypes).toEqual(['SPA 房']);
     expect(r.createdRooms.sort()).toEqual(['K301', 'K302', 'K303', 'K305', 'K202', 'K310'].sort());
     expect(r.movedRooms).toEqual(['K306']);

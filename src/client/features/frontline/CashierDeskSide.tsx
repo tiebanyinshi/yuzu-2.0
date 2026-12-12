@@ -23,6 +23,8 @@ import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { serviceFeeText } from '@shared/table-charges';
 import { stagedCharges } from './cashierDeskPay';
 import { prepaidNote } from './cashierDeskPrepay';
+import { dueWithStays, type StayLine } from './cashierDeskStay';
+import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
 
 /** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
 /** 团队套餐抵掉的门票（含并进门票的畅玩券，店主 2026-12-11 TD7、TD12）：没有为 0 */
@@ -122,7 +124,8 @@ export function CashierDeskTeam({
           </button>
         )}
         {v && open && (
-          <span className="flex items-center gap-1.5">
+          // 左栏窄（1024、1280 宽）放不下一行时计数折到下一行，不被栏边切掉（店主 2026-12-12 改名「买单不离场」以后更长）
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
             {mates.length > 1 && (
               // 全组离场 / 全部不管（I06 的全选 / 全不选，CX59 G4 改叫法；Ctrl+A 在两者之间切）
               <>
@@ -148,7 +151,7 @@ export function CashierDeskTeam({
             )}
             <span className="num text-[12px] whitespace-nowrap text-ink-3" data-testid="team-count" data-checked={payIds.length} data-stay={stayIds.length} data-total={mates.length}>
               离场 {payIds.length}
-              {stayIds.length > 0 ? ` · 留下先付 ${stayIds.length}` : ''} / {mates.length}
+              {stayIds.length > 0 ? ` · ${MATE_CHOICE_LABELS.stay} ${stayIds.length}` : ''} / {mates.length}
             </span>
           </span>
         )}
@@ -164,7 +167,7 @@ export function CashierDeskTeam({
                 <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && !stay && 'opacity-60')}>
                   <label
                     className="tap relative flex w-11 shrink-0 cursor-pointer items-center justify-center"
-                    title={on ? '结账离场；点一下（空格）改成这次不管' : '点一下（空格）改成结账离场；⇧空格：留下 · 先付到现在'}
+                    title={on ? '结账离场；点一下（空格）改成这次不管' : `点一下（空格）改成结账离场；⇧空格：${MATE_CHOICE_LABELS.stay}`}
                   >
                     <input type="checkbox" className="size-[18px]" checked={on} onChange={() => toggleMate(m.visitId)} aria-label={`${m.tagCode} 这次结账`} data-testid={`team-check-${m.tagCode}`} />
                   </label>
@@ -194,7 +197,7 @@ export function CashierDeskTeam({
                       {/* CX10：每张写它的那一种（结账离场的勾着，不另写） */}
                       {stay ? (
                         <span className="block text-[12px] font-semibold text-lake" data-testid={`mate-stay-${m.tagCode}`}>
-                          留下 · 先付到现在
+                          {MATE_CHOICE_LABELS.stay}
                         </span>
                       ) : (
                         !on && <span className="block text-[12px] font-semibold text-ink-3">这次不管</span>
@@ -331,6 +334,7 @@ export function CashierDeskReceipt({
   change,
   dueShown,
   depositSurplus,
+  stays,
 }: {
   session: ReturnType<typeof useSession>;
   result: CheckoutDetail | null;
@@ -353,7 +357,10 @@ export function CashierDeskReceipt({
   change: number;
   dueShown: number | null;
   depositSurplus: number;
+  /** CX12：买单不离场的几张此刻的全额（店主 2026-12-12：小票与应收要算进去） */
+  stays: readonly StayLine[];
 }) {
+  const staysTotal = stays.reduce((n, l) => n + (l.amount ?? 0), 0);
   // 门店需求 1205-18 自动抹零：收款中按登记的几笔算（usePayRows），收款前按会自动带上的优惠算（与应收大字同一个算法）
   const due = p && !p.visits.some((x) => x.needsTicket) ? p.totalAmount - lineDiscount : null;
   const dealCovered = p ? p.visits.reduce((sum, x) => sum + (x.deal?.coveredTotal ?? 0), 0) : 0;
@@ -373,7 +380,11 @@ export function CashierDeskReceipt({
         {!v || !open ? (
           <p className="py-10 text-center text-[12.5px] text-ink-3">{result ? '这一单已经结清。' : '打开手牌后，这里是这次要结的小票。'}</p>
         ) : payIds.length === 0 ? (
-          <p className="py-10 text-center text-[12.5px] text-clay">左边一张都没勾，这次不买单。</p>
+          stays.length > 0 ? (
+            <StayReceipt stays={stays} first />
+          ) : (
+            <p className="py-10 text-center text-[12.5px] text-clay">左边一张都没勾，这次不买单。</p>
+          )
         ) : preview.isError && !p ? (
           <p className="py-10 text-center text-[12.5px] text-clay">小票没有取回来，不是没有消费。稍后会自动再取。</p>
         ) : !p ? (
@@ -592,10 +603,11 @@ export function CashierDeskReceipt({
                 </div>
               )}
             </dl>
+            {stays.length > 0 && <StayReceipt stays={stays} />}
           </>
         )}
       </div>
-      {v && open && p && payIds.length > 0 && (
+      {v && open && ((p && payIds.length > 0) || stays.length > 0) && (
         <div className="border-t border-dashed border-line-strong px-5 py-3">
           <div className="flex items-end justify-between gap-2">
             <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.overScan > 0 ? '多扫退回' : pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
@@ -604,20 +616,41 @@ export function CashierDeskReceipt({
               <Money cents={pay.overScan > 0 ? pay.overScan : pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)} size="key" className="text-[22px]" />
             ) : (
               <span data-testid="receipt-due">
-                <Money cents={dueShown ?? 0} className="text-[15px] font-bold" />
+                <Money cents={dueWithStays(dueShown, payIds.length, stays) ?? dueShown ?? 0} className="text-[15px] font-bold" />
               </span>
             )}
           </div>
           {/* 收款前后都写扣掉减免、券、会员折扣以后的应收（I15 Bug 6：原来收款时换成没扣的数，看着跳了一下） */}
-          {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {dueShown !== null ? formatYuan(dueShown) : '—'}</p>}
+          {paying && (
+            <p className="mt-0.5 text-right text-[12px] text-ink-3">
+              应收 {dueShown !== null ? formatYuan(dueShown + staysTotal) : '—'}
+              {staysTotal > 0 && `（含买单不离场 ${formatYuan(staysTotal)}）`}
+            </p>
+          )}
           {!paying && depositOffset > 0 && (
             <p className="mt-0.5 text-right text-[12px] text-ink-3" data-testid="receipt-deposit">
               押金 {formatYuan(depositOffset)} 结账时抵{depositSurplus > 0 ? `，多 ${formatYuan(depositSurplus)} 退给客人` : `，还要收 ${formatYuan(Math.max(0, (dueShown ?? 0) - depositOffset))}`}
-              （押金不是结账，离场要走完收款）
+              {staysTotal > 0 && `；买单不离场的 ${formatYuan(staysTotal)} 另收`}（押金不是结账，离场要走完收款）
             </p>
           )}
         </div>
       )}
     </section>
+  );
+}
+
+/** 小票上「买单不离场」一节（CX12；店主 2026-12-12 改名并要求算进应收）：各张此刻的全额，记成那几张的预付、离场结账时抵 */
+function StayReceipt({ stays, first = false }: { stays: readonly StayLine[]; first?: boolean }) {
+  return (
+    <div className={cn(!first && 'mt-3 border-t border-dashed border-line-strong pt-3')} data-testid="receipt-stays">
+      <p className="font-bold text-lake">买单不离场</p>
+      {stays.map((l) => (
+        <div key={l.visitId} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-stay-${l.tagCode}`}>
+          <span className="num">{l.tagCode}</span>
+          {l.amount === null ? <span className="text-ink-3">算着…</span> : l.amount > 0 ? <Money cents={l.amount} /> : <span className="text-ink-3">已先付够了</span>}
+        </div>
+      ))}
+      <p className="mt-1 text-[12px] text-ink-3">这次收齐、人留下；记成这几张的预付，离场结账时抵，只补后来新加的</p>
+    </div>
   );
 }

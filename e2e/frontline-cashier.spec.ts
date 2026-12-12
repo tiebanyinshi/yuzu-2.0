@@ -339,12 +339,12 @@ test.describe('前端线 · 收银台（新版）', () => {
       await page.keyboard.press('Delete');
       await expect(page.getByText('门票按票种和在店时长算，不能退项')).toBeVisible();
     }
-    // 买单不离场（CX11，店主 2026-12-07）：⇧空格把焦点这张标成「留下 · 先付到现在」，再按一次回到「这次不管」；
+    // 买单不离场（CX11，店主 2026-12-07；12-12 起左栏照这个名字写，原来叫「留下 · 先付到现在」）：⇧空格把焦点这张标上，再按一次回到「这次不管」；
     // 不当场收，F12 / 回车和离场的一起收（下面「⇧空格 买单不离场」那条看收全额）
     const count = page.getByTestId('team-count');
     await page.keyboard.press('Shift+Space');
     await expect(count).toHaveAttribute('data-stay', '1');
-    await expect(count).toContainText('留下先付 1');
+    await expect(count).toContainText('买单不离场 1');
     await expect(page.getByTestId('ask-panel')).toHaveCount(0);
     await page.keyboard.press('Shift+Space');
     await expect(count).toHaveAttribute('data-stay', '0');
@@ -916,7 +916,7 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     await expect(page.getByTestId('issue-desk')).toBeVisible();
   });
 
-  test('⇧空格 买单不离场（CX11）：标「留下 · 先付到现在」，F12 问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
+  test('⇧空格 买单不离场（CX11）：标上，F12 问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌');

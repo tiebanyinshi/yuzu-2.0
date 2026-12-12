@@ -182,7 +182,7 @@ export function CashierDeskPage() {
   const codeOf = (id: number) => mates.find((m) => m.visitId === id)?.tagCode ?? '';
   // CX10：滴过的手牌；Tab、点左栏 / 中栏的牌是在组里换焦点（focusMate），不算滴（cashierDeskTeam.ts）
   const { scanned, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
-  // CX10：每张三种之一——结账离场 / 留下 · 先付到现在 / 这次不管（手选的照手选的，没选过的滴过的离场、其余不管）
+  // CX10：每张三种之一——结账离场 / 买单不离场（原「留下 · 先付到现在」）/ 这次不管（手选的照手选的，没选过的滴过的离场、其余不管）
   const pickMap = useMemo<Record<number, MateChoice>>(() => (picks.key === teamKey ? picks.map : {}), [picks, teamKey]);
   const choiceFor = (id: number) => choiceOf(id, pickMap, scanned, payByMap);
   const payIds = useMemo(() => mates.filter((m) => choiceOf(m.visitId, pickMap, scanned, payByMap) === 'leave').map((m) => m.visitId), [mates, pickMap, scanned, payByMap]);
@@ -202,7 +202,7 @@ export function CashierDeskPage() {
     setChoice(id, choiceFor(id) === 'leave' ? 'skip' : 'leave');
   };
   /**
-   * ⇧空格（CX11）与命令栏「/买单不离场」（QY5）：留下 · 先付到现在 ↔ 这次不管（付此刻全额，不能改金额；F12 / 回车和离场的一起收）。
+   * ⇧空格（CX11）与命令栏「/买单不离场」（QY5）：买单不离场 ↔ 这次不管（付此刻全额，不能改金额；F12 / 回车和离场的一起收）。
    * 标上了、改回了是 true；没动（结果待确认锁着、被代付、收了扫码的钱不能丢下）是 false
    */
   const toggleStay = (id: number): boolean => {
@@ -243,7 +243,7 @@ export function CashierDeskPage() {
   /** 押金比应收还多：多出来的结账时当面退给客人 */
   const depositSurplus = dueShown === null ? 0 : Math.max(0, depositOffset - dueShown);
   const nowAmount = (id: number): number | null => (skipIds.length > 0 ? allPreview.data : p)?.visits.find((x) => x.visitId === id)?.amount ?? null;
-  // CX12：留下的几张此刻的全额，和离场的一起收
+  // CX12：买单不离场的几张此刻的全额，和离场的一起收
   const stays = useStays(stayIds, codeOf, open && !result);
 
   const op = useFrontdeskOp<CheckoutDetail>({
@@ -596,7 +596,7 @@ export function CashierDeskPage() {
       if (!toggleStay(v.id)) return;
       return was === 'stay'
         ? toast({ tone: 'info', title: `${v.tag.code} 改回「这次不管」`, body: '这次不收它的钱' })
-        : toast({ tone: 'info', title: `${v.tag.code} 标成「留下 · 先付到现在」`, body: '按 F12 和离场的一起收；⇧空格 也能标、能改回' });
+        : toast({ tone: 'info', title: `${v.tag.code} 标成「买单不离场」`, body: '按 F12 和离场的一起收齐，人留下；⇧空格 也能标、能改回' });
     }
     if (id === 'refund') return void cmdRefundDeposit(v);
     if (id === 'coupon') return void groupBuy.add();
@@ -651,9 +651,9 @@ export function CashierDeskPage() {
   // 结账结果待确认时直接进收款去查回，不收预付、不问离场（payRoute，#332）
   const payKey = () => {
     const route = v ? payRoute({ locked: op.locked, open, backfill: backfill.state.active, merged: mates.some((m) => m.merged), stayOnly: payIds.length === 0 && stayIds.length > 0 }) : 'pay';
-    // CX11：只有「留下 · 先付到现在」、没有离场的：按那几张此刻的全额收预付（在焦点那张上收，几张的按张拆开记）
+    // CX11：只有「买单不离场」、没有离场的：按那几张此刻的全额收预付（在焦点那张上收，几张的按张拆开记）
     if (v && route === 'stay') {
-      if (!stayIds.includes(v.id)) return toast({ tone: 'info', title: '把焦点移到要先付的那张再按 F12', body: '按 Tab 换到标了「留下 · 先付到现在」的手牌' });
+      if (!stayIds.includes(v.id)) return toast({ tone: 'info', title: '把焦点移到买单不离场的那张再按 F12', body: '按 Tab 换到标了「买单不离场」的手牌' });
       return void cmdPrepay(
         v,
         true,
@@ -1012,7 +1012,7 @@ export function CashierDeskPage() {
         setLineId(null);
         focusMate(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId); // CX10：Tab 换焦点不算滴
       } else if (e.key === ' ' && e.shiftKey && v && open) {
-        // 买单不离场（CX11）：标成「留下 · 先付到现在」，F12 / 回车和离场的一起收（原来当场收一笔的做法去掉）
+        // 买单不离场（CX11）：标上，F12 / 回车和离场的一起收（原来当场收一笔的做法去掉）
         e.preventDefault();
         toggleStay(v.id);
       } else if (e.key === ' ' && v && mates.length > 1) {
@@ -1375,6 +1375,7 @@ export function CashierDeskPage() {
           change={change}
           dueShown={dueShown}
           depositSurplus={depositSurplus}
+          stays={stays.lines}
         />
       </main>
 

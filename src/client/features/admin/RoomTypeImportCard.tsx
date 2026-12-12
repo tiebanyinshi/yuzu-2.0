@@ -1,12 +1,14 @@
 // 空间台账的新导入模版「房型台账」（店主 2026-12-07，docs/SPACES.md 第 13 节）：一行一个房型，房间备注里逐行写几人房与房号。
 // 下载模版 → 选文件 → 预览（每个房型的间数、区域 / 板块、房号清单、新 / 旧标记，逐行的问题）→ 选写入方式 → 写入；按新模版导出现有房型。
 //   · 覆盖房型：一样的不动、有变化的更新、没有的新建，写明「更新 N / 新建 M / 未变 K」；
-//   · 只用导入的房型（清空原有，原名「更替所有房型」）：二次确认「将删除现有全部 N 个房型 / M 个房间，替换为导入的 X 个房型」；有人用着的房间拦下、列出房型；
+//   · 以新表为准（表里没有的删掉；原名「只用导入的房型」「更替所有房型」）：二次确认「将删除现有全部 N 个房型 / M 个房间，替换为导入的 X 个房型」，
+//     下面写明表里没有、会删掉的几个房型几间；有人用着的房间拦下、列出房型。2026-12-12 店主：原来只是停用、还留在停用列表里，改成直接删掉
+//     （从台账拿掉，历史单据照旧；docs/CRM_ROOM_FLOW.md 第 46 节）；「覆盖房型」名字后面写明表里没有的不动；
 //   · 系统里没有的房型「该房型系统中不存在，是否确定创建？」：预览结果最上面的「新房型」清单里多选（全选 / 全不选），一键写入；
 //     每行下面也能单个勾，两处是同一份勾选。没勾的不建、不挡别的行。
 // 2026-12-08 店主：写入方式与新房型清单挪到预览结果最上面（原来在逐行明细之后，房型一多要滚到底才看得到）。
 // 2026-12-08 店主（第二次）：预览里有问题时「写入」也一直显示，按钮旁写明为什么不能点；有问题的行在自己下面列出问题、不给勾创建；
-//   「覆盖房型」可以勾「跳过有问题的行」先写其余的（服务端 skipInvalid；表头缺列这类整份的问题、「只用导入的房型」照旧要整份没有问题）。
+//   「覆盖房型」可以勾「跳过有问题的行」先写其余的（服务端 skipInvalid；表头缺列这类整份的问题、「以新表为准」照旧要整份没有问题）。
 // 写入带操作编号：先存本机再发，结果不明时在页面上方查回、按原内容重新提交或作废（与空间清单导入同一套）。
 
 import { useRef, useState } from 'react';
@@ -188,7 +190,7 @@ export function RoomTypeImportCard() {
     : fileIssues.length > 0
       ? '文件本身有问题（见上面的问题清单），改好再预览'
       : hasIssues && mode === 'replace'
-        ? `「只用导入的房型」要整份文件没有问题：先改好上面 ${badRows.length} 行，或者改用「覆盖房型」跳过它们`
+        ? `「以新表为准」要整份文件没有问题：先改好上面 ${badRows.length} 行，或者改用「覆盖房型」跳过它们`
         : hasIssues && !skipInvalid
           ? `有 ${badRows.length} 行有问题：改好文件再预览，或者勾上面「跳过有问题的行」先写其余的`
           : kept.length === 0
@@ -198,7 +200,7 @@ export function RoomTypeImportCard() {
             : pending.length > 0
               ? '上一次导入结果待确认：先在页面上方处理'
               : blocked
-                ? '有人用着的房间不能停用，先处理再清空'
+                ? '有人用着的房间不能删，先处理再导入'
                 : '';
 
   const apply = async () => {
@@ -232,7 +234,7 @@ export function RoomTypeImportCard() {
       toast({
         tone: 'success',
         title: r.replayed ? '这次导入之前已经写过了' : i.mode === 'replace' ? `已更替：现在 ${i.typeCount} 个房型` : `更新 ${i.updatedTypes} / 新建 ${i.createdTypes} / 未变 ${i.unchangedTypes}`,
-        body: `${i.fileName}${i.removedTypes || i.removedRooms ? `；停用 ${i.removedTypes} 个房型 / ${i.removedRooms} 间` : ''}${i.skippedTypes.length ? `；没写入：${i.skippedTypes.join('、')}` : ''}`,
+        body: `${i.fileName}${i.removedTypes || i.removedRooms ? `；删掉 ${i.removedTypes} 个房型 / ${i.removedRooms} 间` : ''}${i.skippedTypes.length ? `；没写入：${i.skippedTypes.join('、')}` : ''}`,
       });
       reset();
     } catch (e) {
@@ -402,11 +404,14 @@ export function RoomTypeImportCard() {
                 replace && (
                   <div className="space-y-2 text-[13px]" data-testid="room-type-replace-summary">
                     <p>
-                      将删除（停用）现有全部 <b className="num">{replace.types}</b> 个房型 / <b className="num">{replace.rooms}</b> 个房间，替换为导入的 <b className="num">{kept.length}</b> 个房型
+                      将删除现有全部 <b className="num">{replace.types}</b> 个房型 / <b className="num">{replace.rooms}</b> 个房间，替换为导入的 <b className="num">{kept.length}</b> 个房型
                     </p>
-                    {replace.removeTypes.length > 0 && <p className="text-ink-3">文件里没有、会停用的房型：{replace.removeTypes.join('、')}</p>}
+                    <p className="text-clay" data-testid="room-type-replace-removes">
+                      表里没有、会删掉的：<b className="num">{replace.removeTypes.length}</b> 个房型、<b className="num">{replace.removeRooms}</b> 间（台账、停用列表里都不再列，历史单据照旧）
+                    </p>
+                    {replace.removeTypes.length > 0 && <p className="text-ink-3">会删掉的房型：{replace.removeTypes.join('、')}</p>}
                     {replace.blockers.length > 0 && (
-                      <Notice tone="error" title="有人用着的房间不能停用，请先处理再清空" data-testid="room-type-blockers">
+                      <Notice tone="error" title="有人用着的房间不能删，请先处理再导入" data-testid="room-type-blockers">
                         {replace.blockers.map((b) => `${b.type}（${b.rooms.join('、')}）`).join('；')}
                       </Notice>
                     )}
@@ -426,7 +431,7 @@ export function RoomTypeImportCard() {
                 }}
                 data-testid="room-type-apply"
               >
-                {mode === 'replace' ? '清空原有，只用导入的…' : confirmedNew > 0 ? `写入（覆盖房型，新建 ${confirmedNew} 个）` : '写入（覆盖房型）'}
+                {mode === 'replace' ? '以新表为准，删掉表里没有的…' : confirmedNew > 0 ? `写入（覆盖房型，新建 ${confirmedNew} 个）` : '写入（覆盖房型）'}
               </Button>
               {whyNot && (
                 <p className="text-[12.5px] text-clay" data-testid="room-type-why-not">
@@ -448,15 +453,15 @@ export function RoomTypeImportCard() {
         <Dialog
           open={replaceOpen}
           onClose={() => busy !== 'apply' && setReplaceOpen(false)}
-          title="清空原有房型，只用导入的"
-          description="停用以后房型与房间不再出现在房态中心；历史单据不受影响"
+          title="以新表为准：删掉表里没有的房型与房间"
+          description="删掉以后空间台账、房态房型、停用列表里都不再列；历史单据照旧显示原房号"
           footer={
             <>
               <Button variant="ghost" disabled={busy === 'apply'} onClick={() => setReplaceOpen(false)}>
                 取消
               </Button>
               <Button variant="danger" disabled={!replaceChecked} loading={busy === 'apply'} onClick={() => void apply()} data-testid="room-type-replace-confirm">
-                确认清空并导入
+                确认删除并导入
               </Button>
             </>
           }
@@ -465,9 +470,11 @@ export function RoomTypeImportCard() {
             <p className="font-semibold">
               将删除现有全部 {replace.types} 个房型 / {replace.rooms} 个房间，替换为导入的 {kept.length} 个房型
             </p>
-            {replace.removeTypes.length > 0 && <p className="text-ink-2">会停用：{replace.removeTypes.join('、')}</p>}
+            <p className="text-ink-2">
+              表里没有、会删掉的：{replace.removeTypes.length} 个房型、{replace.removeRooms} 间{replace.removeTypes.length > 0 ? `（${replace.removeTypes.join('、')}）` : ''}
+            </p>
             <ConfirmCheck checked={replaceChecked} onChange={setReplaceChecked} tone="clay">
-              我已核对：现有房型与房间会全部停用，只留文件里的
+              我已核对：表里没有的房型与房间会删掉（页面上不能恢复），只留文件里的
             </ConfirmCheck>
           </div>
         </Dialog>
@@ -487,7 +494,8 @@ export function RoomTypeImportCard() {
                 <span className="font-semibold">{h.fileName}</span>
                 <span className="text-ink-3">
                   {h.typeCount} 个房型 · 更新 {h.updatedTypes} / 新建 {h.createdTypes} / 未变 {h.unchangedTypes}
-                  {h.removedTypes || h.removedRooms ? ` · 停用 ${h.removedTypes} 个房型 / ${h.removedRooms} 间` : ''} · 房间新建 {h.createdRooms}、更新 {h.updatedRooms} · {h.createdByName} ·{' '}
+                  {/* 2026-12-12 以前的是停用、以后的是删掉（迁移 987），记录里统称「去掉」 */}
+                  {h.removedTypes || h.removedRooms ? ` · 去掉 ${h.removedTypes} 个房型 / ${h.removedRooms} 间` : ''} · 房间新建 {h.createdRooms}、更新 {h.updatedRooms} · {h.createdByName} ·{' '}
                   {formatDateTime(h.createdAt)}
                 </span>
               </li>
