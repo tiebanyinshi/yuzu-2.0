@@ -1,6 +1,6 @@
 // 8.1.10 核库转领用（docs/ERP_V8110.md 第 2 节，PENDING_DECISIONS CK8–CK17；迁移 185）：
 //   · 提交（要主管确认的在主管确认以后）时：选了物料、总仓有货的进「待核库」；标了急的、手填新品、总仓没货的、开关关着的不核；
-//   · 核库没完采购不能通过、不能退回，也不在待审核里；库管（物资经办）看得到、核得了，部门申购核不了；
+//   · 核库没完采购不能通过、不能退回，也不在待审核里；库管（物资经办）、采购经办（店主 2026-12-12 ES39）看得到、核得了，部门申购核不了；
 //   · 库管逐行领用（能只领一部分）、替代、转采购：领用的行一起开一张部门领料单、马上生效；全部领用的变成「已转领用」；
 //   · 部门答复替代：同意开领料单（经办人记提议的库管），总仓不够了改成转采购；不用照原来买；
 //   · 超时：没核完的转采购，替代没答复的照原来买；领用过的行不能再改、不能退回修改；领料单冲销了的照原来买；
@@ -132,7 +132,7 @@ describe('什么时候核库（CK13）', () => {
     }
   });
 
-  it('核库没完：采购通过、退回都拦，待审核里没有、待核库里有；库管看得到（别的部门的也看得到）、核得了，部门申购核不了；待办数', async () => {
+  it('核库没完：采购通过、退回都拦，待审核里没有、待核库里有；库管、采购看得到（别的部门的也看得到）、核得了，部门申购核不了；待办数', async () => {
     const r = await submit([{ materialId: mats.A.id, name: mats.A.name, qtyMilli: q(1), unit: '箱' }]);
     expect((await act(buyer, r.id, 'approve')).body.error.code).toBe('STOCK_CHECK_PENDING');
     expect((await act(buyer, r.id, 'return', { reason: '先退回' })).body.error.code).toBe('STOCK_CHECK_PENDING');
@@ -142,7 +142,8 @@ describe('什么时候核库（CK13）', () => {
     expect(queue.requests.find((x) => x.id === r.id)).toMatchObject({ stockCheck: 'pending' });
     expect(queue.me.canStock).toBe(true);
     expect((await get(keeper, r.id)).canStockCheck).toBe(true);
-    expect((await get(buyer, r.id)).canStockCheck).toBe(false);
+    // 店主 2026-12-12（ES39）：核库是采购收到单以后做的——采购经办默认也有「核库」（原来只有库管）
+    expect((await get(buyer, r.id)).canStockCheck).toBe(true);
     // 部门申购（没有核库权限）：核不了，也看不到别的部门的需求单
     expect((await check(r.id, [purchase(r.lines[0]!)], randomUUID(), req)).status).toBe(403);
     expect((await api(ctx.app, other, 'GET', `/api/erp/requests/${r.id}`)).status).toBe(404);
