@@ -425,7 +425,7 @@ export function RoomArrangePage() {
         <span className="mr-auto text-[12.5px] text-ink-3">{rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length} 位已填</span>
         {/* 店主 2026-12-12：先勾房型再点自动排房；没动过的按还没选房间的几位的项目勾 */}
         <AutoRoomTypes box={typesBox(rows.filter((r) => r.roomKey === null && r.itemId !== null).map((r) => itemById(r.itemId)))} testId="arrange-auto-types" />
-        <div className="flex gap-3">
+        <div className="flex flex-wrap justify-end gap-3">
           <Button size="lg" icon={<WandSparkles className="size-4" aria-hidden />} onClick={autoAll} disabled={op.locked} data-testid="arrange-auto">
             自动排房
           </Button>
