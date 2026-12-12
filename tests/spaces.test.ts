@@ -502,4 +502,21 @@ describe('导出、只读树与自检', () => {
     await ctx.sql`UPDATE rooms SET room_no = 'G301' WHERE id = ${room.G301!}`;
     await allChecksOk();
   });
+
+  it('自检不符超过 5 处时报准确总数，只列 5 处作例子', async () => {
+    const l3 = await floorId('L3');
+    const [row] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM spaces WHERE floor_id = ${l3} AND active`;
+    const n = row!.n;
+    expect(n).toBeGreaterThan(5);
+    await ctx.sql`UPDATE floors SET active = false WHERE id = ${l3}`;
+    try {
+      const [bad] = await spaceChecks(ctx.sql);
+      expect(bad!.ok).toBe(false);
+      expect(bad!.detail).toMatch(new RegExp(`^${n} 处编码重复或楼层、区域不符（如 `));
+      expect(bad!.detail.replace(/^.*（如 |）$/g, '').split('、')).toHaveLength(5);
+    } finally {
+      await ctx.sql`UPDATE floors SET active = true WHERE id = ${l3}`;
+    }
+    await allChecksOk();
+  });
 });
