@@ -7,6 +7,8 @@
  * 8.3.23 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
  * 选填的备注（F7）、开始时间（F6）。
  * 店主 2026-12-11：选了过夜可以拍「留夜确认单」（选填，NightSlip.tsx）：拍了先传成附件，派钟（开房候排）成功以后挂到这位客人的登记单上。
+ * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：「这一单」的项目、房间两行点开选项目、选房的弹窗（与「项目安排」同一套，roomArrangePickers），
+ * 与敲字并存；有人在用、还没满的多人间能选（弹窗里点它、或敲它的房号），先再确认一次，按同房加人开单。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { PriceTier } from '@shared/catalog';
@@ -32,6 +34,7 @@ import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
 import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
+import { isMultiRoom, joinText, roomPicks, type RoomPick } from './roomArrangeModel';
 import { bindNightSlips } from './NightSlip';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
@@ -135,6 +138,8 @@ export interface ArrangeCtx {
   refresh: (board?: RoomCenterBoard | null) => void;
   /** 派完了：底部输入框清空 */
   cleared: () => void;
+  /** 选项目、选房的弹窗关了：焦点回到底部输入框（店主 2026-12-12） */
+  focusInput?: () => void;
   /** 派完一位（含开房候排）：一次安排几位的，页面接着等下一位的手牌（需求 3） */
   dispatched?: (room: Room, order: Order) => void;
 }
@@ -267,6 +272,13 @@ export function useArrange(c: ArrangeCtx) {
     const typed = rooms.find((r) => r.key === v) ?? rooms.find((r) => r.code.toUpperCase() === v.trim().toUpperCase());
     if (!typed) return no(`没有房间「${v}」`);
     if (typed.kind === 'hotel') return no(`${roomName(typed)}是客房，${HOTEL_NO_ITEMS}`, '换一间空着的技师房或床位');
+    // 店主 2026-12-12：有人在用、还没满的多人间能接着安排，先再确认一次（同房加人）
+    if (typed.status === 'in_use' && isMultiRoom(typed)) {
+      const p = roomChoices(cur).find((x) => x.room.key === typed.key);
+      if (!p?.join) return no(`${roomName(typed)}：${p?.why ?? '现在不能安排'}`, '换一间，或等房里的客人退房');
+      if (!(await askJoin(p, cur))) return;
+      return setOrder((o) => (o ? { ...o, roomKey: typed.key, join: true, back: null, autoRoom: false } : o));
+    }
     if (!canHost(typed)) return no(`${roomName(typed)}现在是「${ROOM_STATUS_LABELS[typed.status]}」，不能安排`, typed.status === 'dirty' ? '先清洁完成再用' : '换一间空着的技师房或床位');
     if (typed.booking && bookingClash(typed, nowMs, minutes)) {
       return no(
@@ -289,13 +301,67 @@ export function useArrange(c: ArrangeCtx) {
       tier = await askTier(kit, i, `手牌 ${order.guest.tagCode} · ${i.name}`);
       if (tier === null) return;
     }
-    const next: Order = { ...order, itemId: i.id, tier, techId: null, call: 'rotation', skipReason: null, awaitTech: false, back: null };
+    await setItem(order, i, tier);
+  };
+  /** 定了项目与档（敲的、弹窗里点的）：技师重新按这个项目排；先选中的房间做不了的放开，还没定房间的接着自动排房 */
+  const setItem = async (cur: Order, i: ServiceItem, tier: PriceTier | null) => {
+    const next: Order = { ...cur, itemId: i.id, tier, techId: null, call: 'rotation', skipReason: null, awaitTech: false, back: null };
     // 先选中的房间做不了这个项目、或留给了别人（1206-05）：放开房间，接着问能做的
     const pre = next.roomKey && !next.join ? rooms.find((r) => r.key === next.roomKey) : null;
     const held = pre ? heldFor(c.board?.waits, pre) : null;
-    if (pre && (!fitsItem(i, pre) || (held && held.visitId !== order.guest.visitId))) next.roomKey = null;
+    if (pre && (!fitsItem(i, pre) || (held && held.visitId !== cur.guest.visitId))) next.roomKey = null;
     setOrder(next);
     if (!next.roomKey) await pickRoom(next);
+  };
+
+  /**
+   * 选房弹窗里列的（店主 2026-12-12）：康美养生的技师房、床位都列，用不了的写原因；与「项目安排」同一个口径，另外按这一单还要进几位算放不放得下，
+   * 留给了排队等房的别人的不能选。有人在用、还没满的多人间能选（同房加人，选了再确认一次）
+   */
+  const roomChoices = (cur: Order): RoomPick[] => {
+    const it = items.find((i) => i.id === cur.itemId) ?? null;
+    const waits = c.board?.waits;
+    return roomPicks({ rooms, now: serverNowMs(), capacityCheck, defaultMinutes: c.clock?.rules.defaultMinutes ?? 60 }, it, [], {
+      coming: comingOf(cur),
+      held: (r) => {
+        const h = heldFor(waits, r);
+        return h && h.visitId !== cur.guest.visitId ? `留给了排队等房的手牌 ${h.tagCode}` : null;
+      },
+    });
+  };
+  /** 敲了有人在用的多人间的房号：再确认一次同房加人（弹窗里点的在弹窗里确认） */
+  const askJoin = async (p: RoomPick, cur: Order) =>
+    (await kit.askFor({
+      title: `同房加人 · ${roomName(p.room)}`,
+      prompt: `${joinText(p)}。回车确认把手牌 ${cur.guest.tagCode} 安排进这间、和房里的客人同房；Esc 不加`,
+      confirmDigit: true,
+      options: [{ label: '确认同房加人', sub: `${capacityText(p.room) ?? p.room.businessType} · 有人在用、还没满`, value: 'join' }],
+    })) === 'join';
+
+  /** 点选（店主 2026-12-12）：正在用哪个弹窗选项目、房间；null 是没开 */
+  const [picking, setPicking] = useState<'item' | 'room' | null>(null);
+  // 换了客人、派掉、取消了这一单：弹窗不带到下一单
+  useEffect(() => setPicking(null), [visitNow]);
+  const openPick = (what: 'item' | 'room') => {
+    if (!order) return;
+    if (what === 'room' && order.join && order.seat > 1) return no(`这是这一批的第 ${order.seat} 位，跟前面几位进同一间房`, '不换房；要换先按 Esc 退回到手牌取消，再选别的房间');
+    // 右下正在问的（自动排房、选档……）先收起来：弹窗里选好的不被它回车盖掉
+    if (kit.ask) kit.done(null);
+    setPicking(what);
+  };
+  /** 弹窗关了：焦点回到底部输入框，接着敲字、回车（弹窗先把焦点还给点开它的那一行，这里等它还完再挪） */
+  const endPick = () => {
+    setPicking(null);
+    window.setTimeout(() => c.focusInput?.(), 0);
+  };
+  /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过 */
+  const chooseRoom = (p: RoomPick) => {
+    endPick();
+    setOrder((o) => (o ? { ...o, roomKey: p.room.key, join: p.join, back: null, autoRoom: false } : o));
+  };
+  const chooseItem = (i: ServiceItem, tier: PriceTier | null) => {
+    endPick();
+    if (order) void setItem(order, i, tier);
   };
 
   /** 定了一位技师：排第一的就是轮钟；点名的就是点钟；轮钟不派排第一的，问是客人点名还是轮钟改派（照柚子：改派写原因、记「跳过」） */
@@ -629,8 +695,19 @@ export function useArrange(c: ArrangeCtx) {
         },
         // 1205-13：滴手牌看得到入场时间与在场时长
         ...(order.guest.checkedInAt ? [{ k: '入场', v: `${formatTime(order.guest.checkedInAt)} · 在场 ${stayLabel(order.guest.checkedInAt, serverNowMs())}`, ok: true, head: true }] : []),
-        { k: '项目', v: item ? `${item.name} · ${item.durationMinutes ?? '—'} 分钟${price?.unit != null ? ` · ${formatYuan(price.unit)}` : ''}` : '还没定：敲项目名或首字母', ok: !!item },
-        { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
+        // 店主 2026-12-12：项目、房间两行点一下开弹窗按分类点选（与敲字并存）
+        {
+          k: '项目',
+          v: item ? `${item.name} · ${item.durationMinutes ?? '—'} 分钟${price?.unit != null ? ` · ${formatYuan(price.unit)}` : ''}` : '还没定：敲项目名或首字母',
+          ok: !!item,
+          pick: () => openPick('item'),
+        },
+        {
+          k: '房间',
+          v: room ? `${roomName(room)}${order.join ? ` · 同房加人${room.guests.length ? `（已有手牌 ${room.guests.map((g) => g.tagCode).join('、')}）` : ''}` : ''}` : '还没定：回车自动排房，或敲房号',
+          ok: !!room,
+          pick: () => openPick('room'),
+        },
         // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）
         { k: '人数', v: order.party > 1 ? `${order.party} 位 · 第 ${order.seat} 位` : '1 位', ok: true },
         // 房态优化需求 6：VIP 队列，默认不加；店主 2026-12-12 改成滑动开关（点一下或 F11 切换）
@@ -693,6 +770,25 @@ export function useArrange(c: ArrangeCtx) {
      */
     slip: order && askNight && order.overnight ? { photos: order.photos, set: (photos: ImageRef[]) => setOrder((o) => (o ? { ...o, photos } : o)), busy: setSlipBusy } : null,
     bindSlips,
+    /** 选项目、选房的弹窗（店主 2026-12-12，roomArrangePickers 的 OrderPickDialogs 画） */
+    pick: order
+      ? {
+          what: picking,
+          title: `手牌 ${order.guest.tagCode}`,
+          close: endPick,
+          rooms: () => roomChoices(order),
+          categories: c.board?.categories ?? [],
+          roomKey: order.roomKey,
+          chooseRoom,
+          items,
+          rules,
+          value: item ? { item, tier: order.tier } : null,
+          // 同房加人的房间不换（一次几位的后几位、按 F8 进的那间）：做不了的项目置灰
+          roomWhy: (i: ServiceItem) => (order.join && room && !fitsItem(i, room) ? `不在 ${roomName(room)} 做（同房加人不换房）` : null),
+          chooseItem,
+          clearItem: () => setOrder((o) => (o ? { ...o, itemId: null, tier: null, techId: null, call: 'rotation', skipReason: null, awaitTech: false } : o)),
+        }
+      : null,
     waitOp,
     sellerNow,
     rows,

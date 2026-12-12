@@ -7,6 +7,7 @@
  */
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { ChevronRight } from 'lucide-react';
 import type { BookingDetail } from '@shared/bookings';
 import type { BoardTechnician } from '@shared/clockroom';
 import type { ImageRef } from '@shared/requests';
@@ -43,7 +44,8 @@ type OrderRow = {
   k: string;
   v: string;
   ok: boolean;
-  act?: () => void;
+  /** 店主 2026-12-12：点一下开弹窗点选（项目、房间两行；敲字照旧） */
+  pick?: () => void;
   head?: boolean;
   night?: { on: boolean; set: (on: boolean) => void };
   /** 滑动开关（店主 2026-12-12：VIP 队列），v 写在开关右边；label 给读屏，kbd 是同样能切换的键 */
@@ -84,7 +86,7 @@ export function OrderBox({
   nightSlip,
   children,
 }: {
-  /** act：这一行点一下就改；night：「过夜」一行的两个按钮（店主 2026-12-10）；toggle：滑动开关（VIP 队列，店主 2026-12-12）；head：客人信息，放在最上面那一块 */
+  /** pick：这一行点一下开弹窗点选（项目、房间，店主 2026-12-12）；night：「过夜」一行的两个按钮（店主 2026-12-10）；toggle：滑动开关（VIP 队列，店主 2026-12-12）；head：客人信息，放在最上面那一块 */
   rows: OrderRow[];
   /** 选了过夜时接在「过夜」一行下面的留夜确认单（店主 2026-12-11，选填） */
   nightSlip?: ReactNode;
@@ -136,15 +138,19 @@ export function OrderBox({
                     <NightPick value={r.night.on} onChange={r.night.set} label="这一单过夜" small testId="room-order-night" />
                     <span className="shrink-0 text-[12px] text-ink-3">F5</span>
                   </span>
-                ) : r.act ? (
+                ) : r.pick ? (
                   <button
                     type="button"
-                    onClick={r.act}
-                    className="tap relative -my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-ink hover:bg-paper-2"
-                    data-testid={`room-order-${r.k}-toggle`}
+                    onClick={r.pick}
+                    aria-label={`${r.k}：${r.v}。点开按分类选`}
+                    className="tap relative -my-0.5 flex min-w-0 flex-1 touch-manipulation items-start justify-between gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-paper-2"
+                    data-testid={`room-order-${r.k}-pick`}
                   >
-                    <span className="min-w-0 truncate">{r.v}</span>
-                    <span className="shrink-0 text-[12px] font-semibold text-pine">点一下切换 · F5</span>
+                    <span className={cn('min-w-0', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
+                    <span className="flex shrink-0 items-center gap-0.5 text-[12px] font-semibold text-pine">
+                      点选
+                      <ChevronRight className="size-3.5" aria-hidden />
+                    </span>
                   </button>
                 ) : (
                   <span className={cn('min-w-0 flex-1', r.ok ? 'text-ink' : 'text-ink-3')}>{r.v}</span>
