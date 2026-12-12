@@ -5,6 +5,7 @@
 // 已经导进去的会显示「不用动」，再点导入回「没有要改的」，不会做两遍。
 
 import { useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, FileSearch, FileUp } from 'lucide-react';
 import { MEAL_EMOJI, MEAL_LABELS, type MenuImportItem, type MenuImportPreview, type MenuImportResult, type MenuImportStatus } from '@shared/canteen';
 import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
@@ -29,6 +30,7 @@ const SOURCE: Record<MenuImportPreview['dateSource'], string> = { input: '按上
 const maybeApplied = (e: unknown) => !isRejected(e) && !(e instanceof UncertainError && e.reason === 'offline');
 
 export function MenuImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (r: MenuImportResult) => void }) {
+  const qc = useQueryClient();
   const [file, setFile] = useState<LoadedTable | null>(null);
   const [firstDate, setFirstDate] = useState('');
   const [mode, setMode] = useState<'publish' | 'draft'>('publish');
@@ -110,6 +112,8 @@ export function MenuImportDialog({ open, onClose, onDone }: { open: boolean; onC
       if (maybeApplied(e)) {
         // 这一次可能已经导进去了：预览作废，请重新预览（已经导进去的显示「不用动」，再导入回「没有要改的」）
         setPreview(null);
+        void qc.invalidateQueries({ queryKey: ['canteen', 'menus'] });
+        void qc.invalidateQueries({ queryKey: ['canteen', 'overview'] });
         setError(`${errorMessage(e)}：这一次可能已经导进去了。请点「预览」重新看一遍——已经导进去的会显示「不用动」`);
       } else setError(errorMessage(e));
     } finally {
@@ -122,8 +126,8 @@ export function MenuImportDialog({ open, onClose, onDone }: { open: boolean; onC
         {
           key: 'day',
           header: '日子',
-          headerClassName: 'w-28',
-          cell: (d) => <span className="font-semibold">{dayLabel(d)}</span>,
+          headerClassName: 'w-36',
+          cell: (d) => <span className="font-semibold whitespace-nowrap">{dayLabel(d)}</span>,
         },
         ...preview.meals.map(
           (m): DataColumn<string> => ({
@@ -248,7 +252,7 @@ export function MenuImportDialog({ open, onClose, onDone }: { open: boolean; onC
                 .join('，')}
               。
             </p>
-            {preview.note && <p className="text-[13px] text-ink-3">📝 每一份的备注：{preview.note}</p>}
+            {preview.note && <p className="text-[13px] text-ink-3">每一份都带上的备注：{preview.note}</p>}
             {preview.issues.length > 0 && (
               <Notice tone="warning" icon={<CircleAlert className="size-4" />} title={`有 ${preview.issues.length} 处没有照表导入`} data-testid="menu-import-issues">
                 <ul className="list-disc space-y-0.5 pl-5">

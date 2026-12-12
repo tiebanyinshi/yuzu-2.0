@@ -90,6 +90,7 @@ export function MenusTab() {
                   {MEAL_EMOJI[m]} {MEAL_LABELS[m]}
                 </>
               ),
+              cellTestId: (d) => `canteen-menu-${d}-${m}`,
               cell: (d) => {
                 const menu = q.data?.find((x) => x.date === d && x.meal === m);
                 return !menu ? (

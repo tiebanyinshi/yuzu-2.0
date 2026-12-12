@@ -249,7 +249,7 @@ export function parseMenuGrid(grid: Grid, opts: { fileName: string; today: strin
       continue;
     }
     if (!meals.includes(meal)) meals.push(meal);
-    cols.forEach((c, i) => {
+    cols.forEach((_col, i) => {
       for (const part of dayCells[i]!.split(/\r?\n/)) {
         const name = clean(part);
         if (!name || EMPTY_DISH.test(name)) continue;
