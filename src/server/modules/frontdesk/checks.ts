@@ -188,16 +188,25 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
     LIMIT 5`;
   const [stays] = await db<{ open: number; rooms: number }[]>`
     SELECT count(*) FILTER (WHERE status = 'open')::int AS open, (SELECT count(*) FROM rooms WHERE active)::int AS rooms FROM room_stays`;
-  // ⑭ 房费不重复：每笔房费对应入住单账单上的一条客房明细（金额一致）；每条客房明细都有房费记录（同一晚、同一段由唯一索引兜底）
+  // ⑭ 房费不重复：每笔房费对应入住单账单上的一条客房明细（金额一致）；每条客房明细都有房费记录（同一晚、同一段由唯一索引兜底）。
+  // 房态中心按时间计的房费（收银台结账、退房时记，room_fee_charges，一行明细一条、可按单位记多份）也算房费记录：对应的明细是客房明细、金额一致
   const chargeDiff = await db<{ ref: string }[]>`
     SELECT s.stay_no || ' 明细 ' || l.id AS ref FROM room_stay_charges c JOIN room_stays s ON s.id = c.stay_id JOIN bill_lines l ON l.id = c.line_id
     WHERE l.bill_id <> s.bill_id OR l.source <> 'room' OR l.amount <> c.amount OR l.quantity <> 1
     UNION ALL
-    SELECT '明细 ' || l.id FROM bill_lines l WHERE l.source = 'room' AND NOT EXISTS (SELECT 1 FROM room_stay_charges c WHERE c.line_id = l.id)
+    SELECT '房态中心房费 明细 ' || l.id FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id
+    WHERE l.source <> 'room' OR l.amount <> c.amount
+    UNION ALL
+    SELECT '明细 ' || l.id FROM bill_lines l WHERE l.source = 'room'
+      AND NOT EXISTS (SELECT 1 FROM room_stay_charges c WHERE c.line_id = l.id)
+      AND NOT EXISTS (SELECT 1 FROM room_fee_charges c WHERE c.bill_line_id = l.id)
     LIMIT 5`;
   const [charges] = await db<{ n: number; amount: number }[]>`
     SELECT count(*)::int AS n, coalesce(sum(c.amount) FILTER (WHERE l.status = 'active'), 0) AS amount
     FROM room_stay_charges c JOIN bill_lines l ON l.id = c.line_id`;
+  const [timeCharges] = await db<{ n: number; amount: number }[]>`
+    SELECT count(*)::int AS n, coalesce(sum(c.amount) FILTER (WHERE l.status = 'active'), 0) AS amount
+    FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id`;
   // ⑮ 部门营业额快照（v0.7.6）：每张结账单的快照合计 = 结账金额，分摊的优惠合计 = 这张结账单的优惠 / 免单 + 券抵扣（v0.7.20）+ 会员折扣（v0.7.25）
   const itemDiff = await db<{ checkoutNo: string }[]>`
     SELECT c.checkout_no FROM checkouts c
@@ -324,7 +333,7 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       ok: chargeDiff.length === 0,
       detail: chargeDiff.length
         ? `${chargeDiff.length} 笔房费与账单明细不符（如 ${chargeDiff.map((d) => d.ref).join('、')}）`
-        : `房费 ${charges!.n} 笔（有效 ${formatYuan(charges!.amount)}），每晚、每段只挂一次，都对应一条客房明细`,
+        : `房费 ${charges!.n} 笔（有效 ${formatYuan(charges!.amount)}），每晚、每段只挂一次，都对应一条客房明细${timeCharges!.n ? `；房态中心按时间计的房费 ${timeCharges!.n} 笔（有效 ${formatYuan(timeCharges!.amount)}），每笔对应一条客房明细` : ''}`,
     },
     {
       key: 'checkout_items',
