@@ -15,6 +15,7 @@
 import { ChevronRight, CupSoda, Link2, Users } from 'lucide-react';
 import { elapsedText, type RoomCard as Room } from '@shared/room-center';
 import type { StaySummary } from '@shared/rooms';
+import { partyRoomFee } from '@shared/party-room-price';
 import { usageEstimate } from '@shared/usages';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -210,7 +211,10 @@ function OccupancyBadge({ room }: { room: Room }) {
 /** 卡片最底下一行的左边（右边是房态标签）：在用的金额；空闲的「这一单排在这间」「留给排队客人」这类提示 */
 function CardFoot({ room, now, hint }: { room: Room; now: number; hint: string | null }) {
   if (room.status === 'in_use') {
-    const estimate = room.usage?.pricing && room.since ? usageEstimate(Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)), room.usage.pricing) : null;
+    const used = room.since ? Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)) : null;
+    // 价目表「轰趴房」写了这间房号的按那几档估（2026-12-11），在业态计费之前；与结束时记账同一个算法
+    const catalog = room.usage?.catalog;
+    const estimate = used === null ? null : catalog ? (partyRoomFee(catalog.tiers, used, catalog.graceMinutes)?.amount ?? null) : room.usage?.pricing ? usageEstimate(used, room.usage.pricing) : null;
     if (room.amount === null && estimate === null) return null;
     return (
       <span className="flex items-baseline gap-1 text-[12px] whitespace-nowrap text-ink-3" data-testid="rc-amount">

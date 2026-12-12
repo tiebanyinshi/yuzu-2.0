@@ -1,6 +1,8 @@
 // 开单即占用（D37 / D39，v0.7.19，见 docs/FLOORPLAN_FINISH.md 第 1 节）：派对房、宠物轰趴房、娱乐室不派技师，
 // 按「有开着的使用单」算在用，结束、使用人结账、撤销来访或撤单后释放。使用人是在店客人（手牌），费用是手牌账单上的普通明细。
 
+import type { PartyRoomPriceView } from './party-room-price';
+
 /** 开单即占用的业态（后台可改，待确认） */
 export const DEFAULT_USAGE_BUSINESS_TYPES = ['派对房', '宠物轰趴房', '娱乐室'] as const;
 
@@ -116,12 +118,14 @@ export interface UsageDetail {
   closedByName: string | null;
   closeKind: UsageCloseKind | null;
   closeReason: string | null;
-  /** 这个业态设了计费（v0.7.28）：结束使用时按时长挂房费；结账前要先结束 */
+  /** 这个业态设了计费（v0.7.28），或这间房在价目表「轰趴房」里有价（2026-12-11）：结束使用时挂房费；结账前要先结束 */
   priced: boolean;
   /** 已挂的房费与开台费（结束使用时挂的；没设计费、开着、撤单的为空） */
   fee: { amount: number; chargedMinutes: number; openFee: number } | null;
   /** 页面估算用的计费（此刻的价目；没设计费或项目停用了为空） */
   pricing?: { itemName: string; hourPrice: number; minMinutes: number; stepMinutes: number; openFee: number; extraPrice?: number | null } | null;
+  /** 价目表「轰趴房」写了这间的房号（店主 2026-12-11）：结束时按这几档算房费，在 pricing 之前（docs/CRM_ROOM_FLOW.md 第 44 节） */
+  catalog?: PartyRoomPriceView | null;
 }
 
 /** 派对房看板（8.0.8，A03）：开单即占用的业态下在用、可售的房间，与开着的使用单；不需要底图 */
@@ -136,6 +140,8 @@ export interface UsageBoardSpace {
   priced: boolean;
   /** 页面估算用的计费（此刻的价目；没设或项目停用了为空） */
   pricing: UsageDetail['pricing'];
+  /** 按价目表「轰趴房」那几档计费的（在 pricing 之前） */
+  catalog?: PartyRoomPriceView | null;
   /** 开着的使用单；空闲为 null */
   usage: UsageDetail | null;
 }

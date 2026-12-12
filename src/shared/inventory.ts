@@ -498,6 +498,15 @@ export interface ApprovalLog {
   createdAt: string;
 }
 
+/** 同一次验收一起生成的一张收货单（2026-12-12，docs/INBOUND.md 第 7 节） */
+export interface ReceiptGroupDoc {
+  id: number;
+  docNo: string;
+  status: InvDocStatus;
+  purchaseOrderNo: string | null;
+  warehouseName: string | null;
+}
+
 export interface InvDoc {
   id: number;
   docNo: string;
@@ -534,6 +543,11 @@ export interface InvDoc {
   importId: number | null;
   /** 一起验收的采购经办（#17 第一次验收） */
   coAcceptor: Ref | null;
+  /**
+   * 同一次验收一起生成的其他收货单（2026-12-12，迁移 952，docs/INBOUND.md 第 7 节）：几张采购单一起验收、逐行选仓时，
+   * 一次提交按「采购单 × 入库仓库」拆成几张收货单。不含这一张；只生成一张的、以前的单据为空数组。只在详情接口里有
+   */
+  receiptGroup?: ReceiptGroupDoc[];
   /** 领料：部门签收（#17 第二次验收）；没签收为空 */
   deptSign: DeptSign | null;
   /** 退供应商：供应商的答复（#20，v0.7.12）；还没答复为空 */

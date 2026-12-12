@@ -46,7 +46,7 @@ export interface RoomFeeQuote {
   /** 按导入价格的：起步价含多少分钟（一口价为 null）、超出规定时间多少分钟（过了宽限）；规则计费的为 null / 0 */
   includedMinutes: number | null;
   overMinutes: number;
-  /** 这一段里先在收银台结了账的客人已经收过的房费（分）；amount 是整段应收减去它（不为负）。收银台那边算的为 0 */
+  /** 这一段里先在收银台结了账的客人已经收过的房费（分）；amount 是整段应收减去它（不为负）。收银台结账时房间还有人的为 0 */
   alreadyCharged: number;
   /** 记在哪位客人（先登记的那位）的手牌上 */
   visitId: number;
@@ -80,11 +80,12 @@ function catalogQuote(price: CatalogRoomPrice, start: Date, end: Date, graceMinu
 
 /**
  * 这间房这一段：现在还开着的登记单，加上与它们时间上连着的（同房加人里先结账走了的、换出去的；撤销、取消、补录的不算），一直往前接；
- * 返回这一段最早的开房时刻、这一段的登记单已经收过的房费（收银台先结了账的那位，那一行没被作废的）。
- * 收银台 cashierRoomFees 只收这一段先登记的那一张，房间结束时用这里的「已收」扣掉，同一段不收两次。
+ * 返回这一段最早的开房时刻、这一段的登记单已经收过的房费（收银台先结了账的那位，那一行没被作废的）、这一段有哪几张登记单。
+ * 收银台 cashierRoomFees 房间还有人时只收这一段先登记的那一张；房间结束时（退房、自动转待清，或最后一位在收银台结账）用这里的「已收」扣掉，
+ * 同一段不收两次。
  */
-async function roomSegmentOf(db: Db, spaceId: number, openIds: number[]): Promise<{ start: Date; charged: number }> {
-  const [row] = await db<{ start: string; charged: number }[]>`
+async function roomSegmentOf(db: Db, spaceId: number, openIds: number[]): Promise<{ start: Date; charged: number; ids: number[] }> {
+  const [row] = await db<{ start: string; charged: number; ids: number[] }[]>`
     WITH RECURSIVE seg(id, opened_at, closed_at) AS (
       SELECT id, opened_at, closed_at FROM room_registrations WHERE id IN ${db(openIds)}
       UNION
@@ -95,9 +96,10 @@ async function roomSegmentOf(db: Db, spaceId: number, openIds: number[]): Promis
     )
     SELECT min(opened_at) AS start,
       (SELECT coalesce(sum(c.amount), 0) FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id
-        WHERE c.registration_id IN (SELECT id FROM seg) AND l.status = 'active')::int AS charged
+        WHERE c.registration_id IN (SELECT id FROM seg) AND l.status = 'active')::int AS charged,
+      array_agg(id) AS ids
     FROM seg`;
-  return { start: new Date(row!.start), charged: Number(row!.charged) };
+  return { start: new Date(row!.start), charged: Number(row!.charged), ids: (row!.ids ?? []).map(Number) };
 }
 
 /** 整段应收扣掉这一段已经收过的（不为负） */
@@ -216,24 +218,57 @@ export interface CashierRoomFee {
 
 /**
  * 这几位客人结账时要收的房费（只读，预览与结账同一个算法；结账时在事务里、钟已收尾以后算）：
- * 他们的登记单（普通、括单；开着的或在房态中心退了房的）里，这间房这一段是他先登记的那一张（同房加人的后来者不重复收）、
- * 这个业态设了计费、还没收过（收过的那一行被作废了的重新算）。从这一段最后一位技师下钟、过了免费时长开始，到退房（没退的到结账）为止；
+ * 他们的登记单（普通、括单；开着的或在房态中心退了房的）里，这个业态设了计费、还没收过的（收过的那一行被作废了的重新算）：
+ *   · 这次结完、房间里不再有开着的登记单（房间结束）：与退房、自动转待清同一个口径（quoteRoomFee）——按这一段整段算、扣掉这一段已经收过的，
+ *     只补差，一段一笔、记在这次结账里先登记的那位（店主 2026-12-11 追加第 2、3 条，RF45）。原来后来者直接到收银台结账整张跳过，
+ *     先登记的那位先结了账走的，后面多用的房费就没收（收不收取决于有没有先在房态点退房；验收 2026-12-11 P1 catalog-room-fee-join-cashier-undercharge）；
+ *   · 房间里还有别人：只收这一段他先登记的那一张（同房加人的后来者不重复收，留给房间结束时补差）。
+ * 按导入的房间价格的，从这一段开房到退房（没退的到结账）；按规则计费的，从这一段最后一位技师下钟、过了免费时长开始，
  * 这一段里还有钟没下的（同房别的客人还在做）不收。金额为 0 的不列。
  */
 export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Promise<CashierRoomFee[]> {
   if (visitIds.length === 0) return [];
   const rules = await loadRoomCenterRules(db);
   if (!rules.roomFees.some((f) => f.enabled && f.feeItemId) && !rules.roomPrice.enabled) return [];
-  const regs = await db<{ id: number; spaceId: number; visitId: number; openedAt: string; closedAt: string | null; code: string; displayName: string; businessType: string; tagCode: string }[]>`
-    SELECT r.id, r.space_id, r.visit_id, r.opened_at, r.closed_at, sp.code, sp.display_name, sp.business_type, h.code AS tag_code
+  // later：这一段里有比它先登记、时间上连着的（同房加人的后来者）；othersOpen：这间房里还有这次不结账的客人开着的登记单（房间没结束）
+  const regs = await db<
+    {
+      id: number;
+      spaceId: number;
+      visitId: number;
+      openedAt: string;
+      closedAt: string | null;
+      status: string;
+      later: boolean;
+      othersOpen: boolean;
+      code: string;
+      displayName: string;
+      businessType: string;
+      tagCode: string;
+    }[]
+  >`
+    SELECT r.id, r.space_id, r.visit_id, r.opened_at, r.closed_at, r.status, sp.code, sp.display_name, sp.business_type, h.code AS tag_code,
+      EXISTS (
+        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
+          AND (o.close_kind IS NULL OR o.close_kind NOT IN ('revoked', 'visit_cancel', 'backfill'))
+          AND o.opened_at < r.opened_at AND (o.closed_at IS NULL OR o.closed_at > r.opened_at)) AS later,
+      EXISTS (
+        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
+          AND o.status = 'open' AND NOT (o.visit_id IN ${db(visitIds)})) AS others_open
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN hand_tags h ON h.id = v.tag_id
     WHERE r.visit_id IN ${db(visitIds)} AND r.kind IN ('normal', 'bracket') AND (r.status = 'open' OR r.close_kind = 'checkout')
       AND NOT EXISTS (SELECT 1 FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id WHERE c.registration_id = r.id AND l.status = 'active')
-      AND NOT EXISTS (
-        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
-          AND (o.close_kind IS NULL OR o.close_kind NOT IN ('revoked', 'visit_cancel', 'backfill'))
-          AND o.opened_at < r.opened_at AND (o.closed_at IS NULL OR o.closed_at > r.opened_at))
     ORDER BY r.id`;
+  // 这次结完房间就结束的：每间房一段一笔，记在这次结账里先登记的那位；这一段里这次一起结账的别的登记单不再单收
+  const ending = new Map<number, { regId: number; start: Date; charged: number }>();
+  const covered = new Set<number>();
+  const byOpened = [...regs].sort((a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime() || Number(a.id) - Number(b.id));
+  for (const r of byOpened) {
+    if (r.status !== 'open' || r.othersOpen || ending.has(Number(r.spaceId))) continue;
+    const seg = await roomSegmentOf(db, Number(r.spaceId), [Number(r.id)]);
+    ending.set(Number(r.spaceId), { regId: Number(r.id), start: seg.start, charged: seg.charged });
+    for (const id of seg.ids) if (id !== Number(r.id)) covered.add(id);
+  }
   const out: CashierRoomFee[] = [];
   const catalog = rules.roomPrice.enabled
     ? await catalogRoomPrices(
@@ -242,21 +277,31 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
       )
     : new Map<number, CatalogRoomPrice>();
   for (const r of regs) {
+    if (covered.has(Number(r.id))) continue;
+    const seg = ending.get(Number(r.spaceId));
+    const whole = seg && seg.regId === Number(r.id) ? seg : null;
+    // 房间还有人（或这张早就退了房）：同房加人的后来者不收，留给房间结束时补差
+    if (!whole && r.later) continue;
+    const start = whole ? whole.start : new Date(r.openedAt);
+    const charged = whole ? whole.charged : 0;
     const end = r.closedAt ? new Date(r.closedAt) : at;
     const label = roomLabel({ code: r.code, displayName: r.displayName });
-    // 按导入的房间价格（店主 2026-12-11 追加第 3 条）：从开房到退房（没退的到结账）；房间结束时没记上的（例如没退房直接来结账）这里补上
-    const listed = catalog.get(Number(r.spaceId));
-    if (listed) {
-      const quote = catalogQuote(listed, new Date(r.openedAt), end, rules.roomPrice.graceMinutes, { visitId: Number(r.visitId), tagCode: r.tagCode });
+    const guest = { visitId: Number(r.visitId), tagCode: r.tagCode };
+    const push = (quote: RoomFeeQuote) => {
       if (quote.amount > 0)
         out.push({ visitId: Number(r.visitId), registrationId: Number(r.id), spaceId: Number(r.spaceId), label, businessType: r.businessType, code: r.code, endsAt: end.toISOString(), quote });
+    };
+    // 按导入的房间价格（店主 2026-12-11 追加第 3 条）：从这一段开房到退房（没退的到结账）；房间结束时没记上的（例如没退房直接来结账）这里补上
+    const listed = catalog.get(Number(r.spaceId));
+    if (listed) {
+      push(lessCharged(catalogQuote(listed, start, end, rules.roomPrice.graceMinutes, guest), charged));
       continue;
     }
     const rule = roomFeeRuleOf(rules, r.businessType);
     if (!rule) continue;
     const sessions = await db<{ status: string; endedAt: string | null }[]>`
       SELECT status, ended_at FROM technician_sessions
-      WHERE space_id = ${r.spaceId} AND NOT room_neutral AND created_at >= ${r.openedAt} AND created_at <= ${end} AND status IN ('waiting', 'serving', 'done')`;
+      WHERE space_id = ${r.spaceId} AND NOT room_neutral AND created_at >= ${start} AND created_at <= ${end} AND status IN ('waiting', 'serving', 'done')`;
     if (sessions.length === 0 || sessions.some((x) => x.status !== 'done')) continue;
     const lastOff = sessions.map((x) => x.endedAt!).reduce((a, b) => (new Date(b).getTime() > new Date(a).getTime() ? b : a));
     const item = (await loadPricedItems(db, [rule.feeItemId!])).get(rule.feeItemId!);
@@ -267,33 +312,27 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
     }
     const startsAt = roomFeeStartsAt(lastOff, rules.freeAfterClockOffMinutes);
     const fee = roomTimeFee(startsAt, end, rule, price);
-    if (fee.amount <= 0) continue;
-    out.push({
-      visitId: Number(r.visitId),
-      registrationId: Number(r.id),
-      spaceId: Number(r.spaceId),
-      label,
-      businessType: r.businessType,
-      code: r.code,
-      endsAt: end.toISOString(),
-      quote: {
-        mode: 'rule',
-        itemId: Number(item.id),
-        tier,
-        itemName: item.name,
-        priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
-        hourPrice: price,
-        stepMinutes: rule.stepMinutes,
-        ...fee,
-        startsAt: startsAt?.toISOString() ?? null,
-        freeMinutes: rules.freeAfterClockOffMinutes,
-        includedMinutes: null,
-        overMinutes: 0,
-        alreadyCharged: 0,
-        visitId: Number(r.visitId),
-        tagCode: r.tagCode,
-      },
-    });
+    push(
+      lessCharged(
+        {
+          mode: 'rule',
+          itemId: Number(item.id),
+          tier,
+          itemName: item.name,
+          priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
+          hourPrice: price,
+          stepMinutes: rule.stepMinutes,
+          ...fee,
+          startsAt: startsAt?.toISOString() ?? null,
+          freeMinutes: rules.freeAfterClockOffMinutes,
+          includedMinutes: null,
+          overMinutes: 0,
+          alreadyCharged: 0,
+          ...guest,
+        },
+        charged,
+      ),
+    );
   }
   return out;
 }

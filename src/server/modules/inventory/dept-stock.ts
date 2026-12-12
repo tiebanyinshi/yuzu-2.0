@@ -242,7 +242,8 @@ export function registerDeptStockRoutes(app: FastifyInstance, deps: Deps) {
     await assertDeptBody(sql, req.actor, req.body);
     const result = await createDoc(deps, req.body as CreateDocInput, req.actor, req.ip);
     reply.code(result.replayed ? 200 : 201);
-    return { ...result, doc: await deptSafeDoc(sql, result.doc) };
+    // 新建回的 docs（2026-12-12 收货拆单起有）与 doc 同一个口径（部门入口登记不了收货，现在只有它自己这一张）
+    return { ...result, doc: await deptSafeDoc(sql, result.doc), docs: await Promise.all(result.docs.map((d) => deptSafeDoc(sql, d))) };
   });
   app.put('/api/erp/dept-stock/docs/:id', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const id = await visibleDoc(req);

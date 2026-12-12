@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   ApOffsetDoc,
   ErpImportRecord,
@@ -62,6 +62,9 @@ export const usePos = (params: { status?: string; supplierId?: string; method?: 
   });
 
 export const usePo = (id: number | null) => useQuery({ queryKey: pk.po(id ?? 0), queryFn: () => api.get<PurchaseOrder>(`/api/purchase-orders/${id}`), enabled: !!id });
+/** 几张采购单一起取（收货一起验收同一供应商的几张，2026-12-12）：与 usePo 同一个缓存，按传入的先后返回 */
+export const usePoList = (ids: readonly number[], enabled = true) =>
+  useQueries({ queries: ids.map((id) => ({ queryKey: pk.po(id), queryFn: () => api.get<PurchaseOrder>(`/api/purchase-orders/${id}`), enabled })) });
 
 export const useBaseline = (materialId: number) =>
   useQuery({
