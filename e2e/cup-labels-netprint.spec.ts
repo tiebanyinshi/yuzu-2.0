@@ -129,9 +129,13 @@ test('杯贴页 ?auto=1：服务器直接打到本机记过的标签机，一杯
       { key: stale, deviceId: device.id, body: doc },
     );
     await page.goto(`/print/cup-labels/${encodeURIComponent(orderNo)}?auto=1`);
+    // 这次的自动打作废（页面标出来）；查回清掉记录以后对话框还开着、等人点，服务端仍只有那一张
+    await expect(page.getByTestId('netprint-dialog')).toHaveAttribute('data-auto-print', 'skipped');
     await expect(page.getByText('已查回：打印单据已登记')).toBeVisible({ timeout: 15_000 });
     await expect.poll(() => page.evaluate(() => localStorage.getItem('yuzu.erpPending.v1') ?? '')).not.toContain(stale);
-    await page.waitForTimeout(2_000);
+    await expect(page.getByTestId('netprint-submit')).toBeEnabled();
+    await expect(page.getByTestId('netprint-dialog')).toHaveAttribute('data-auto-print', 'skipped');
+    expect((await getJson<{ id: number }[]>(page, `/api/devices/jobs?deviceId=${device.id}`)).length).toBe(1);
     expect(printer.jobs).toHaveLength(1);
 
     // 打印方式随会话下发：打开杯贴页时重新读到「服务器直连」

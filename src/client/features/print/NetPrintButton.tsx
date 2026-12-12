@@ -148,14 +148,18 @@ function NetPrintDialog({ doc, docName, auto, onDone, onClose }: { doc: PrintDoc
   // 自动打（杯贴页 ?auto=1）：本机记过的那台（或只有一台）读到了就打，只打一次。
   // 这张上次没收到结果的：这次的自动打作废（之后查回、原样重提或确认作废了也不自动再打一遍），要再打由人点「打印」（Codex 审查 87e7923）
   const fired = useRef(false);
+  // 自动打走到哪一步（页面上标出来，浏览器用例等这个，不靠固定等待）：等打印机、已发出、作废了
+  const [autoState, setAutoState] = useState<'waiting' | 'sent' | 'skipped'>('waiting');
   useEffect(() => {
     if (!auto || fired.current) return;
     if (pending) {
       fired.current = true;
+      setAutoState('skipped');
       return;
     }
     if (!current || busy) return;
     fired.current = true;
+    setAutoState('sent');
     void run(current);
   });
 
@@ -176,7 +180,7 @@ function NetPrintDialog({ doc, docName, auto, onDone, onClose }: { doc: PrintDoc
         </>
       }
     >
-      <div className="space-y-3" data-testid="netprint-dialog">
+      <div className="space-y-3" data-testid="netprint-dialog" data-auto-print={auto ? autoState : undefined}>
         <ErpPendingPanel types={['doc_print']} className="space-y-2" />
         {pending && <Notice tone="warning">这张单据上次打印还没收到结果，先在上面查回或确认作废，再重新打。</Notice>}
         {printers.isLoading ? (
