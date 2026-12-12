@@ -124,26 +124,29 @@ export interface ReceiptCheckPo {
   lines: { id: number; materialId: number; materialName: string; baseQtyMilli: number; receivedMilli: number; inventoryUnit: string }[];
 }
 
-/** 页面上的一行：第几行（从 1 数）、对应哪一行采购单行（另加的为空）、合格实收（没填好为空） */
+/**
+ * 页面上的一行：第几行（从 1 数）、对应哪一行采购单行（另加的为空）、送达数量（没填好为空）。
+ * 比的是送达不是合格实收：送齐了、其中拒收或待判的，那一行自己已经写了数量与原因（拒收原因必填），不再算对不上。
+ */
 export interface ReceiptCheckLine {
   row: number;
   materialId: number;
   poLineId: number | null;
-  acceptedMilli: number | null;
+  deliveredMilli: number | null;
 }
 
 /**
  * 收货明细与关联的采购单对不上的地方（IB16）：
  *   · missing：采购单里还没到齐的一行没在明细里（删掉了，或还没带出）；
- *   · short：收的比采购单还差的少（部分到货）；
- *   · over：收的比采购单还差的多（称重物料在容差内多收）；
+ *   · short：送达的比采购单还差的少（部分到货）；
+ *   · over：送达的比采购单还差的多（称重多到，或多送的拒收了）；
  *   · extra：采购单以外另加的物品。
  * 先列另加的、再列没收的、最后列数量不同的；没关联采购单的不核对。
  */
 export type ReceiptDiff =
   | { kind: 'extra'; row: number; materialId: number }
   | { kind: 'missing'; poId: number; poNo: string; poLineId: number; materialId: number; name: string; outstandingMilli: number; unit: string }
-  | { kind: 'short' | 'over'; row: number; poNo: string; name: string; acceptedMilli: number; outstandingMilli: number; unit: string };
+  | { kind: 'short' | 'over'; row: number; poNo: string; name: string; deliveredMilli: number; outstandingMilli: number; unit: string };
 
 export function receiptDiffs(pos: readonly ReceiptCheckPo[], lines: readonly ReceiptCheckLine[]): ReceiptDiff[] {
   if (pos.length === 0) return [];
@@ -157,15 +160,15 @@ export function receiptDiffs(pos: readonly ReceiptCheckPo[], lines: readonly Rec
       continue;
     }
     const hit = byLine.get(l.poLineId);
-    if (!hit || l.acceptedMilli === null) continue;
+    if (!hit || l.deliveredMilli === null) continue;
     const outstanding = Math.max(0, hit.pl.baseQtyMilli - hit.pl.receivedMilli);
-    if (l.acceptedMilli === outstanding) continue;
+    if (l.deliveredMilli === outstanding) continue;
     qty.push({
-      kind: l.acceptedMilli < outstanding ? 'short' : 'over',
+      kind: l.deliveredMilli < outstanding ? 'short' : 'over',
       row: l.row,
       poNo: hit.po.docNo,
       name: hit.pl.materialName,
-      acceptedMilli: l.acceptedMilli,
+      deliveredMilli: l.deliveredMilli,
       outstandingMilli: outstanding,
       unit: hit.pl.inventoryUnit,
     });

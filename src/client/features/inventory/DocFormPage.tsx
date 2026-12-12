@@ -971,12 +971,13 @@ function DocForm({
   const photosShort = type === 'receipt' && !editing && (form.photos ?? []).length < photosMin;
   // 盘点库位（需求 8）：选了库位以后，已经加进来的不在这几个库位的行要去掉（服务端同样核对，不串库位）
   const outsideCount = countLocations.length ? rows.filter((r) => !inCountLocations(r.m)) : [];
-  // 与关联的采购单对不上（2026-12-12，IB16）：另加、删掉、数量不同的列出来，勾「已核对」才能确认收货；对不上的地方变了要重新勾
+  // 与关联的采购单对不上（2026-12-12，IB16）：另加、删掉、送达数量不同的列出来，勾「已核对」才能确认收货；对不上的地方变了要重新勾
+  // 比送达不比合格实收：送齐了、拒收或待判的那一行自己写了数量与原因，不再要勾
   const poDiffs =
     receiptForm && posReady && !urgent
       ? receiptDiffs(
           pos,
-          rows.map((r, i) => ({ row: i + 1, materialId: r.line.materialId, poLineId: r.line.poLineId, acceptedMilli: r.accepted?.milli ?? null })),
+          rows.map((r, i) => ({ row: i + 1, materialId: r.line.materialId, poLineId: r.line.poLineId, deliveredMilli: r.delivered?.milli ?? null })),
         )
       : [];
   const poDiffKey = receiptDiffKey(poDiffs);

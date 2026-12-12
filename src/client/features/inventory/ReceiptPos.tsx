@@ -141,12 +141,12 @@ export function ReceiptPoCheck({
             )}
             {d.kind === 'short' && (
               <span>
-                第 {d.row} 行「{d.name}」收 {qty(d.acceptedMilli, d.unit)}，采购单 <span className="num">{d.poNo}</span> 还差 {qty(d.outstandingMilli, d.unit)}：部分到货，余下的照旧等到货
+                第 {d.row} 行「{d.name}」送达 {qty(d.deliveredMilli, d.unit)}，采购单 <span className="num">{d.poNo}</span> 还差 {qty(d.outstandingMilli, d.unit)}：部分到货，余下的照旧等到货
               </span>
             )}
             {d.kind === 'over' && (
               <span>
-                第 {d.row} 行「{d.name}」收 {qty(d.acceptedMilli, d.unit)}，比采购单 <span className="num">{d.poNo}</span> 还差的 {qty(d.outstandingMilli, d.unit)} 多（称重容差以内）
+                第 {d.row} 行「{d.name}」送达 {qty(d.deliveredMilli, d.unit)}，比采购单 <span className="num">{d.poNo}</span> 还差的 {qty(d.outstandingMilli, d.unit)} 多
               </span>
             )}
           </li>

@@ -116,22 +116,22 @@ describe('receiptDiffs（IB16：明细与关联的采购单对不上的提醒）
     },
     { id: 20, docNo: 'CG-B', lines: [{ id: 201, materialId: 3, materialName: '鲜虾', baseQtyMilli: 4_000, receivedMilli: 1_000, inventoryUnit: '斤' }] },
   ];
-  const row = (n: number, materialId: number, poLineId: number | null, acceptedMilli: number | null) => ({ row: n, materialId, poLineId, acceptedMilli });
+  const row = (n: number, materialId: number, poLineId: number | null, deliveredMilli: number | null) => ({ row: n, materialId, poLineId, deliveredMilli });
 
-  it('一一对应、按未到数量收齐：没有提醒；没关联采购单的不核对', () => {
+  it('一一对应、送达等于未到数量：没有提醒（其中拒收或待判的由那一行自己写原因）；没关联采购单的不核对', () => {
     expect(receiptDiffs(pos, [row(1, 1, 101, 10_000), row(2, 3, 201, 3_000)])).toEqual([]);
     expect(receiptDiffs([], [row(1, 9, null, 1_000)])).toEqual([]);
   });
 
-  it('另加的、删掉的（已收齐的行不算）、收少的、称重多收的都列出来：另加的在前，再没收的，再数量不同的', () => {
+  it('另加的、删掉的（已收齐的行不算）、送达少的、送达多的都列出来：另加的在前，再没收的，再数量不同的', () => {
     const diffs = receiptDiffs(pos, [row(1, 1, 101, 6_000), row(2, 9, null, 1_000)]);
     expect(diffs).toEqual([
       { kind: 'extra', row: 2, materialId: 9 },
       { kind: 'missing', poId: 20, poNo: 'CG-B', poLineId: 201, materialId: 3, name: '鲜虾', outstandingMilli: 3_000, unit: '斤' },
-      { kind: 'short', row: 1, poNo: 'CG-A', name: '抽纸', acceptedMilli: 6_000, outstandingMilli: 10_000, unit: '包' },
+      { kind: 'short', row: 1, poNo: 'CG-A', name: '抽纸', deliveredMilli: 6_000, outstandingMilli: 10_000, unit: '包' },
     ]);
     expect(receiptDiffs(pos, [row(1, 1, 101, 10_000), row(2, 3, 201, 3_200)])).toEqual([
-      { kind: 'over', row: 2, poNo: 'CG-B', name: '鲜虾', acceptedMilli: 3_200, outstandingMilli: 3_000, unit: '斤' },
+      { kind: 'over', row: 2, poNo: 'CG-B', name: '鲜虾', deliveredMilli: 3_200, outstandingMilli: 3_000, unit: '斤' },
     ]);
   });
 
