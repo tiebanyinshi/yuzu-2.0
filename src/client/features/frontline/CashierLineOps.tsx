@@ -22,6 +22,19 @@ import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { createDeferredPick, lineFixable, lineOpBlock, type DeferredPick } from './cashierDeskModel';
 
 export type LineOp = 'free' | 'rate' | 'price' | 'void' | 'restore';
+
+/**
+ * 消费明细里选中的那一行（↑↓ 选的，lineId）：还在就是它；退掉了就选它下面的一行，下面没有了选上面的一行；
+ * 没选过、或不是这张手牌的行（转走了、换了焦点）选第一行。原来退掉一行选中就跳回第一行（店主 2026-12-12「选中乱跳」）
+ */
+export function curLineOf<L extends Pick<BillLine, 'id' | 'status'>>(lines: readonly L[], lineId: number | null): L | null {
+  const active = (l: L) => l.status === 'active';
+  const i = lineId === null ? -1 : lines.findIndex((l) => l.id === lineId);
+  if (i < 0) return lines.find(active) ?? null;
+  if (active(lines[i]!)) return lines[i]!;
+  return lines.slice(i + 1).find(active) ?? lines.slice(0, i).reverse().find(active) ?? null;
+}
+
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价' };
 
 export function LineOpStrip({

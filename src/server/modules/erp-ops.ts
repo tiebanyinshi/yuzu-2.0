@@ -147,6 +147,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   cost_card_send: [...COST_CARD_PERMS],
   cost_card_revise: [...COST_CARD_PERMS],
   cost_card_quick: [...COST_CARD_PERMS],
+  // 导入成本卡表（迁移 888）：与导入接口一致，只有「成本卡：全部」
+  cost_card_import: ['costcard.all'],
   invoice_request: ['frontdesk.checkout', 'recharge.create', 'ar.manage', 'invoice.issue'],
   bank_import: ['payable.manage'],
   payment_batch: ['payable.manage'],
@@ -283,6 +285,8 @@ const READ: Record<ErpOpType, Permission[]> = {
   cost_card_send: [...COST_CARD_PERMS],
   cost_card_revise: [...COST_CARD_PERMS],
   cost_card_quick: [...COST_CARD_PERMS],
+  // 导入成本卡表（迁移 888）：与导入接口一致，只有「成本卡：全部」
+  cost_card_import: ['costcard.all'],
   invoice_request: ['frontdesk.checkout', 'recharge.create', 'ar.read', 'invoice.issue'],
   bank_import: ['payable.read'],
   payment_batch: ['payable.read'],

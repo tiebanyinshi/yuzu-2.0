@@ -110,6 +110,7 @@ import { registerGiftOutRoutes } from './modules/gift-outs';
 import { registerStockUsageRoutes } from './modules/stock-usage';
 import { registerLinenRoutes } from './modules/linen';
 import { registerCostCardRoutes } from './modules/cost-cards';
+import { registerCostCardImportRoutes } from './modules/cost-card-import/index';
 import { registerCostRoutes } from './modules/inventory/cost';
 import { registerAutoReplenishRoutes } from './modules/inventory/auto-replenish';
 import { registerCouponUsageRoutes } from './modules/coupon-usage';
@@ -425,6 +426,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerAutoReplenishRoutes(app, deps);
   registerLinenRoutes(app, deps);
   registerCostCardRoutes(app, deps);
+  registerCostCardImportRoutes(app, deps);
   registerCouponUsageRoutes(app, deps);
   registerMarketingCostRoutes(app, deps);
   registerMembershipRoutes(app, deps);

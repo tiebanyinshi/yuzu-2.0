@@ -46,6 +46,7 @@ export function CashierDeskTeam({
   mates,
   toggleMate,
   select,
+  opening,
   payByMap,
   codeOf,
   nowAmount,
@@ -74,7 +75,10 @@ export function CashierDeskTeam({
   mates: Mate[];
   toggleMate: (id: number) => void;
   toast: ReturnType<typeof useToast>;
-  select: (id: number | null) => void;
+  /** 在组里换焦点（不算滴，CX10） */
+  select: (id: number) => void;
+  /** 敲了牌号、手牌还在取：左栏先放骨架，不闪成在店手牌（店主 2026-12-12「闪屏」） */
+  opening: boolean;
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
   nowAmount: (id: number) => number | null;
@@ -96,16 +100,17 @@ export function CashierDeskTeam({
   now: number;
 }) {
   const risksOf = useRiskOf(now);
+  const inTeam = (!!v && open) || opening;
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-b border-line px-4 py-3">
-        <h2 className="text-[14px] font-bold whitespace-nowrap">{v && open ? '本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
-        {remaining.length > 0 && !(v && open) && (
+        <h2 className="text-[14px] font-bold whitespace-nowrap">{inTeam ? '本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
+        {remaining.length > 0 && !inTeam && (
           <span className="num text-[12px] text-ink-3" data-testid="team-remaining-count">
             {remaining.length} 张
           </span>
         )}
-        {!(v && open) && !q && !remaining.length && (
+        {!inTeam && !q && !remaining.length && (
           <button
             type="button"
             onClick={() => setRiskOnly((x) => !x)}
@@ -209,6 +214,8 @@ export function CashierDeskTeam({
               </li>
             )}
           </ul>
+        ) : opening ? (
+          <Skeleton className="h-40" />
         ) : remaining.length > 0 ? (
           // 结清以后（I06）：留在同组，只列还没结的；回车或点一张接着结（默认全勾）
           <ul className="space-y-1.5" data-testid="team-remaining">
