@@ -1294,6 +1294,23 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
   const PAIR = ['Q382', 'Q383'] as const;
   const TECH2 = { techNo: 'R97', name: 'E2E 前端线技师二' };
 
+  /**
+   * 店主 2026-12-12（第 45 节）：另一类房（足浴）的专用房，放进后台「不加入自动排房」——只让自动排房的勾选框多列一类，
+   * 别的用例的自动排房都不会排进它
+   */
+  const OTHER_ROOM = 'Q384';
+  async function ensureOtherType(page: Page): Promise<void> {
+    let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+    if (!ledger.spaces.some((x) => x.code === OTHER_ROOM)) {
+      const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${OTHER_ROOM},足浴,1,E2E 前端线足浴 ${OTHER_ROOM},,E2E ${OTHER_ROOM},E2E`].join('\r\n');
+      await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-auto-types.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+      ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+    }
+    const id = ledger.spaces.find((x) => x.code === OTHER_ROOM)!.id;
+    const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+    if (!rules.autoExcluded.includes(id)) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, autoExcluded: [...rules.autoExcluded, id] });
+  }
+
   /** 两间双人房、两位技师（上牌）、按核定人数拦打开；房间收拾成空闲。返回两间房的空间编号 */
   async function preparePair(page: Page): Promise<number[]> {
     await login(page, 'linlan');
@@ -1553,6 +1570,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
   test('自动排房：项目安排点「自动排房」两位排进同一间双人间；选房弹窗里的「自动排房」跟同一批的同房；出单记「自动排房」；开单的选房弹窗点「自动排房」就定房间', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟，只在门店电脑尺寸跑一次');
     const ids = await preparePair(page);
+    await ensureOtherType(page);
     const itemId = await ensureItem(page, AUTO_ITEM);
     await send(page, 'put', `/api/items/${itemId}`, { ...AUTO_ITEM, active: true, roomSpaceIds: ids });
     const [a, b] = [await checkin(page, 'E2E 自动排房 甲'), await checkin(page, 'E2E 自动排房 乙')];
@@ -1567,6 +1585,29 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
         await page.getByTestId(`arrange-item-${n}`).click();
         await page.getByTestId(`arrange-item-option-${itemId}`).click();
       }
+      // 店主 2026-12-12（第 45 节）：「自动排房」前面的房型勾选——没动过按项目勾（项目只在两间专用房做，勾的是它们那一类）
+      const board = await boardOf(page);
+      const pairType = board.rooms.find((r) => r.spaceId === ids[0])!.categoryKey;
+      const otherKey = board.rooms.find((r) => r.code === OTHER_ROOM)!.categoryKey;
+      expect(otherKey).not.toBe(pairType);
+      const other = board.categories.find((c) => c.key === otherKey)!;
+      const hint = page.getByTestId('arrange-auto-types-hint');
+      const tick = (key: string) => page.getByTestId(`arrange-auto-types-${key}`).getByRole('checkbox');
+      await expect(hint).toHaveText('按项目勾的，可以改');
+      await expect(tick(pairType)).toBeChecked();
+      await expect(tick(otherKey)).not.toBeChecked();
+      // 只勾别的房型：这个项目不在那一类做，排不上，写勾的房型；「按项目重勾」回到按项目
+      await tick(pairType).uncheck();
+      await expect(hint).toHaveText('都没勾：不限房型');
+      await tick(otherKey).check();
+      await expect(hint).toHaveText('只排进勾的房型');
+      await page.getByTestId('arrange-auto').click();
+      await expect(page.getByTestId('arrange-auto-note')).toContainText(`勾的房型（${other.name}）没有能做「${AUTO_ITEM.name}」的空房`);
+      await expect(page.getByTestId('arrange-room-1')).not.toContainText(PAIR[0]);
+      await page.getByTestId('arrange-auto-types-reset').click();
+      await expect(hint).toHaveText('按项目勾的，可以改');
+      await expect(tick(pairType)).toBeChecked();
+      await expect(tick(otherKey)).not.toBeChecked();
       // 整批：两位排进同一间双人间（刚好两位），写为什么
       await page.getByTestId('arrange-auto').click();
       await expect(page.getByTestId('arrange-room-1')).toContainText(PAIR[0]);
@@ -1575,6 +1616,8 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       // 第 2 位清掉房间，选房弹窗里的「自动排房」：推荐第 1 位那间（同房），卡片标「推荐」，点了就定
       await page.getByTestId('arrange-room-clear-2').click();
       await page.getByTestId('arrange-room-2').click();
+      // 选房弹窗里「自动排房」前面也有同一份勾选
+      await expect(page.getByTestId(`arrange-room-auto-types-${pairType}`).getByRole('checkbox')).toBeChecked();
       await expect(page.getByTestId('arrange-room-auto-text')).toContainText(PAIR[0]);
       await expect(page.getByTestId('arrange-room-auto-text')).toContainText('和第 1 位同房');
       await expect(page.getByTestId(`arrange-room-best-${PAIR[0]}`)).toBeVisible();

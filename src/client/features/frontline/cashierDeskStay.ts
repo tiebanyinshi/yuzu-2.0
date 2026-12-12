@@ -1,7 +1,7 @@
 /**
  * 收银台改版 ⑤a（店主 2026-12-07 CX10–CX14，docs/CASHIER_REVAMP.md 第 10 节）：买单不离场按手牌。
  *
- * 同组里标成「留下 · 先付到现在」的几张，和离场的一起收：每张此刻的全额由服务端按结账同一套算法算（prepay-quote 的 currentDueCents），
+ * 同组里标成「买单不离场」（原来叫「留下 · 先付到现在」，店主 2026-12-12 改名）的几张，和离场的一起收：每张此刻的全额由服务端按结账同一套算法算（prepay-quote 的 currentDueCents），
  * 结账带 stays（服务端再算一遍，对不上拒绝 STAY_AMOUNT_CHANGED）；要收的 = 离场的应收 + 留下的全额。
  * 已经先付够了的（全额是 0）不带。发票（CX14）：谁付款谁开、离场时开，替别人先付的也算付款人的。
  */
@@ -42,6 +42,27 @@ export function useStays(stayIds: readonly number[], codeOf: (id: number) => str
   };
 }
 
+/**
+ * 收款前底部大字、小票的应收（店主 2026-12-12）：离场的应收 + 买单不离场的几张此刻的全额。
+ * 原来只算离场的那几张，买单不离场的要按了 F12 才加进去，看着像没收它们的钱。
+ * leaving = 离场的张数（0 张时 leaveDue 不用）；还有没算出来的（离场的应收或哪张的全额）为 null
+ */
+export function dueWithStays(leaveDue: number | null, leaving: number, stays: readonly StayLine[]): number | null {
+  if (stays.length === 0) return leaveDue;
+  if ((leaving > 0 && leaveDue === null) || stays.some((l) => l.amount === null)) return null;
+  return (leaving > 0 ? leaveDue! : 0) + stays.reduce((n, l) => n + (l.amount ?? 0), 0);
+}
+
+/** 结账区「本次结账 · …」那一行：离场的牌号，买单不离场的另写；一组只有一张、又没有买单不离场的写「应收」 */
+export function payScopeLabel(o: { mates: number; leaveCodes: readonly string[]; stayCodes: readonly string[] }): string {
+  const leave = o.leaveCodes.length > 0 ? `手牌 ${o.leaveCodes.join('、')}` : '';
+  const stay = o.stayCodes.length > 0 ? `买单不离场 ${o.stayCodes.join('、')}` : '';
+  if (stay) return `本次结账 · ${[leave, stay].filter(Boolean).join(' · ')}`;
+  if (o.mates <= 1) return '应收';
+  if (!leave) return '本次结账 · 一张都没选';
+  return o.leaveCodes.length < o.mates ? `本次结账 · ${leave}` : '团队应收';
+}
+
 /** 结账核对里押着的、别人付的现金类预付（不是扫码的）：多出来的当面退，要写一句退给谁（CX13）。offsets = 收款里各押金抵了多少 */
 export function cashReturnsOf(deposits: readonly TagDeposit[] | undefined, offsets: ReadonlyMap<string, number>): { depositNo: string; payerNote: string; surplus: number }[] {
   return (deposits ?? []).flatMap((d) => {
@@ -58,7 +79,7 @@ export function cashReturnsOf(deposits: readonly TagDeposit[] | undefined, offse
 export function invoiceLines(o: { paid: number; stays: readonly { tagCode: string; amount: number }[]; paidByOthers: readonly { payerNote: string; amount: number }[] }): string[] {
   const out: string[] = [];
   const stay = o.stays.reduce((n, s) => n + s.amount, 0);
-  out.push(`可开发票 ${formatYuan(o.paid + stay)}${stay > 0 ? `（含替 ${o.stays.map((s) => s.tagCode).join('、')} 先付的 ${formatYuan(stay)}）` : ''}，离场时开`);
+  out.push(`可开发票 ${formatYuan(o.paid + stay)}${stay > 0 ? `（含 ${o.stays.map((s) => s.tagCode).join('、')} 买单不离场的 ${formatYuan(stay)}）` : ''}，离场时开`);
   for (const x of o.paidByOthers) out.push(`${x.payerNote.replace(/^由 /, '').replace(/ 结账时先付$/, '')} 已先付 ${formatYuan(x.amount)}，这部分由付款人开票`);
   return out;
 }

@@ -383,6 +383,8 @@ export type AuditAction =
   | 'canteen_employee'
   | 'canteen_feedback'
   | 'canteen_terminal'
+  // 后台「导入一周菜单」（店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）
+  | 'canteen_menu_import'
   // 8.0.1 采购组整改：签约供应商的合同 PDF（08）、收货附件（11）、集采导入（06）、赠品台账（09）
   | 'supplier_contract_file'
   | 'supplier_contract_file_removed'

@@ -90,12 +90,13 @@ export function useScannedTags(selectedId: number | null, teamKey: string, mates
 }
 
 /**
- * 收银台改版 CX10（店主 2026-12-07）：每张手牌三种之一——结账离场 / 留下 · 先付到现在 / 这次不管。
+ * 收银台改版 CX10（店主 2026-12-07）：每张手牌三种之一——结账离场 / 买单不离场 / 这次不管。
+ * 「买单不离场」原来写「留下 · 先付到现在」，店主 2026-12-12 改名（钱是当场收齐的，只是人不走；记账照旧记成这张的预付，CX12）。
  * 手选过的照手选的；没选过的，滴过的（敲牌号、刷卡、扫码打开）是结账离场，其余这次不管（在组里 Tab 换焦点不算滴）。
  * 代付的跟着付钱的那张走：付钱的离场它就结，付钱的留下或不管，它这次不结
  */
 export type MateChoice = 'leave' | 'stay' | 'skip';
-export const MATE_CHOICE_LABELS: Record<MateChoice, string> = { leave: '结账离场', stay: '留下 · 先付到现在', skip: '这次不管' };
+export const MATE_CHOICE_LABELS: Record<MateChoice, string> = { leave: '结账离场', stay: '买单不离场', skip: '这次不管' };
 export function choiceOf(id: number, picks: Readonly<Record<number, MateChoice>>, scanned: readonly number[], payByMap: Readonly<Record<number, number>>): MateChoice {
   const payer = payByMap[id] ?? id;
   const c = picks[payer] ?? (scanned.includes(payer) ? 'leave' : 'skip');

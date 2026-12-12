@@ -28,14 +28,17 @@ export interface LoadedTable {
 /**
  * 导入页选的表格文件（空间台账、货款期初、库管入库台账、部门表格、集采清单五个导入页共用，工程治理二期：原来各写一份）：
  * 只收 .xlsx 与 .csv，CSV 自动识别 UTF-8 / GBK；别的格式、识别不了或有乱码时抛错（message 直接给员工看）。
+ * xls：服务端读得了老版本 .xls 的导入（柚子饭堂的一周菜单，2026-12-12，server/lib/xls-read.ts）也收 .xls，
+ * 与 .xlsx 一样原样转 base64 放在 xlsxBase64 里，服务端按文件内容分新老。
  */
-export async function loadTableFile(file: File): Promise<LoadedTable> {
+export async function loadTableFile(file: File, opts: { xls?: boolean } = {}): Promise<LoadedTable> {
   if (/\.xlsx$/i.test(file.name)) return { fileName: file.name, xlsxBase64: bytesToBase64(await file.arrayBuffer()), encoding: 'Excel' };
+  if (opts.xls && /\.xls$/i.test(file.name)) return { fileName: file.name, xlsxBase64: bytesToBase64(await file.arrayBuffer()), encoding: 'Excel 97–2003' };
   if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
     const loaded = await readImportFile(file);
     return { fileName: file.name, csv: loaded.text, encoding: loaded.label.includes('GBK') ? 'GBK' : 'UTF-8' };
   }
-  throw new Error('只能导入 Excel（.xlsx）或 CSV（.csv）文件；老版本的 .xls 请另存为 .xlsx 或 CSV');
+  throw new Error(opts.xls ? '只能导入 Excel（.xls、.xlsx）或 CSV（.csv）文件' : '只能导入 Excel（.xlsx）或 CSV（.csv）文件；老版本的 .xls 请另存为 .xlsx 或 CSV');
 }
 
 /** 二进制文件转 base64（上传图纸、Excel 用） */

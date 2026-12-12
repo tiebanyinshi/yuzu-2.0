@@ -495,6 +495,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '673_emenu_dish_delete_crops_validate.sql',
   '674_cup_label_jobs.sql',
   '675_cup_label_jobs_validate.sql',
+  '676_canteen_menu_import.sql',
+  '677_canteen_menu_import_validate.sql',
   '678_cup_label_auto.sql',
   '679_cup_label_auto_validate.sql',
   '700_self_purchase.sql',
