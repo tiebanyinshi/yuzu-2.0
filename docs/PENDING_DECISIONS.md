@@ -4038,3 +4038,16 @@ BM1–BM5 将由下面的「菜单配置」取代（MC1、MC2、MC19）：第 4 
 | JH5  | 不改红线：正式服每批上线仍要店主同意一次                                                                                                                                                                                                 | 「在不改红线的前提下」                                                                                                 | `docs/EVOLUTION.md` 第 8、11 节；`AGENTS.md`「环境隔离」不变                                          | 已定                 |
 | JH6  | 绝不能犯低级错误：每个会话开工先跑开工检查，不过就停；同类错第二次出现就写成检查                                                                                                                                                         | 「要保证后续执行绝对不能犯低级错误，比如代码和规则都不是最新的这类问题」                                               | `docs/EVOLUTION.md` 第 2、3 节；`scripts/evolve-preflight.mjs`；`.claude/skills/yuzu-evolve/SKILL.md` | 已定                 |
 | JH7  | 体征放私有仓库 `yuzu-vitals`：需要店主建，或明确让会话建，并在正式服放写入密钥；没定之前 E8 不做                                                                                                                                         | （待店主定）                                                                                                           | `docs/EVOLUTION.md` 第 10 节；#441 的 E8                                                              | 待店主定（默认做法） |
+
+## skill 管理（店主 2026-12-12）
+
+店主在「Yuzu 项目 skill 管理」会话里：「你作为我在yuzu项目上的skill管理员，帮我管理我的全部skill，每周自我迭代一下skill技能，把低质量skill替换掉」。设计与规矩见 `docs/SKILLS.md`，每周记录、名册与反馈在台账 [Issue #467](https://github.com/tiebanyinshi/yuzu-2.0/issues/467)，周检步骤是 `.claude/skills/yuzu-skills/SKILL.md`。编号用 JN（技能）：SK 已经是商品库的默认做法。
+
+| 编号 | 事项 | 店主原话 | 落地位置 | 状态 |
+| ---- | ---- | -------- | -------- | ---- |
+| JN1 | 由 skill 管理员管全部 skill（项目自己的 `yuzu-*` 与第三方原样副本）：名册、硬条件进 CI（`npm run check:skills`，`check:docs` 第 6 项） | 「你作为我在yuzu项目上的skill管理员，帮我管理我的全部skill」 | `docs/SKILLS.md` 第 1–3 节；`scripts/check-skills.mjs` | 已定 |
+| JN2 | 每周自我迭代：每周日 14:37（北京时间）管理员会话派一个周检会话，一周最多一个 PR、最多处理 3 个 skill，额度按进化线的读数（7 天 ≥90% 不派，70%–90% 只体检不开 PR） | 「每周自我迭代一下skill技能」 | `docs/SKILLS.md` 第 6 节；`yuzu-skills` | 已定（时间与上限是默认做法，店主可改） |
+| JN3 | 低质量 = 机器分低于 70，或四道判断题（触发准、步骤对、只写步骤、值得留）有一道不过且会让会话做错事；处理是改写、降级、替换、删除、新增五种 | 「把低质量skill替换掉」 | `docs/SKILLS.md` 第 4、5 节 | 已定（标准是默认做法，店主可改） |
+| JN4 | 换进或更新第三方 skill（不论只有 `.md` 还是带脚本）都要店主在台账同意；周检会话只看上游提交号、不读上游内容，店主同意后另派会话做，那个 PR 由店主合并；台账里只有仓库主人、协作者与本账号会话的评论算反馈（2026-12-12 照 PR #468 的 Codex 安全审查 P1 收紧，原来的默认做法是「只有 `.md` 的读完就能换」） | 安全审查修法问店主时选「够了，关掉并合并」 | `docs/SKILLS.md` 第 5、6 节；`yuzu-skills` 第 3、5 节 | 已定（店主 2026-12-12） |
+| JN5 | 第三方原样副本一律不自动触发（`disable-model-invocation: true`），只经 `yuzu-ui` 或点名时读：第一轮体检发现 6 个副本的触发描述比 `yuzu-ui` 还宽，会带进 `UI_CRAFT.md` 写了「不采纳」的做法 | （默认做法） | `docs/SKILLS.md` 第 3 节；6 个副本的 `SOURCE.md` | 待店主确认（默认做法） |
+| JN6 | 每次要向店主提问时照「grill me」的问法：查得到的先查，按决策树一次只问一个、每问带推荐答案，追问到能写成规则，答案记进本文；没人在线的会话不提问、按推荐做并标「待确认」。装成项目 skill `yuzu-grill`（照 Matt Pocock 的 grill-me 的做法自己写，没有收原文），`AGENTS.md` 加一行指路 | 「grill me 这个skill 安装没有，是安装在哪里比较合适，我希望是我们每次对话 你需要提问的环节，都调用此项skill」 | `.claude/skills/yuzu-grill/SKILL.md`；`AGENTS.md`「按任务去哪看」；`docs/SKILLS.md` 第 2 节 | 已定 |

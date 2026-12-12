@@ -3,13 +3,15 @@
 //   2. Markdown 里的相对链接都指得到文件；
 //   3. 源码、文档里写到的 docs 目录下的文档都存在（文档改名、删掉以后别处还引用着的）；
 //   4. docs/README.md 的文档索引是最新的：每份文档都在里面、标题一致（npm run check:docs -- --fix 重新生成）；
-//   5. AGENTS.md 的「快测、门禁与高风险目录（oil-dev）」小节条目齐全，高风险、禁改的每条路径都匹配得到文件。
+//   5. AGENTS.md 的「快测、门禁与高风险目录（oil-dev）」小节条目齐全，高风险、禁改的每条路径都匹配得到文件；
+//   6. .claude/skills/ 下的 skill 过硬条件（scripts/check-skills.mjs，docs/SKILLS.md 第 3 节）：格式对、来历清楚、第三方副本不自动触发、写到的路径与命令都在。
 // 小程序线自己的目录（miniprogram/）与品牌资料（brand/）不查。退出码：0 通过，1 有问题。
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skillProblems, vendoredSkillDirs } from './check-skills.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 
@@ -17,11 +19,11 @@ const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 export const AGENTS_BUDGET_BYTES = 24 * 1024;
 
 /** 不查的目录：小程序线自己的、品牌资料、依赖与产物 */
-/** 第三方 UI skill 的原样副本（2026-12-04 店主要的 5 套，docs/UI_CRAFT.md）：里面的链接指向上游没收的文件，不查；项目自己的 yuzu-* skill 照查 */
-const VENDORED_SKILLS = ['ui-ux-pro-max', 'impeccable', 'hallmark', 'emil-design-eng', 'mobile-native', 'animate', 'review-animations', 'choreograph'].map((n) => `.claude/skills/${n}/`);
-const SKIP_PREFIXES = ['miniprogram/', 'brand/', 'node_modules/', 'dist/', ...VENDORED_SKILLS];
+const SKIP_PREFIXES = ['miniprogram/', 'brand/', 'node_modules/', 'dist/'];
+// 第三方 skill 的原样副本（带 SOURCE.md 的目录，docs/SKILLS.md）里的链接指向上游没收的文件，不查；项目自己的 yuzu-* skill 照查。
+// 原来是手写的 8 个名字（2026-12-04 的 5 套 UI skill）；2026-12-12 起按 SOURCE.md 认，周检换掉或新收一套不用回来改这里，来历由第 6 项把关。
 /** 故意写着不存在的文档名的文件（用例里造的路径） */
-const REF_FIXTURES = new Set(['tests/line-scope.test.ts', 'tests/check-docs.test.ts']);
+const REF_FIXTURES = new Set(['tests/line-scope.test.ts', 'tests/check-docs.test.ts', 'tests/check-skills.test.ts']);
 
 export const INDEX_START = '<!-- docs-index:start（由 npm run check:docs -- --fix 生成，不要手改） -->';
 export const INDEX_END = '<!-- docs-index:end -->';
@@ -174,7 +176,8 @@ export function checkDocs(files, read) {
   const fileSet = new Set(present);
   const dirSet = new Set();
   for (const f of present) for (let d = posix.dirname(f); d !== '.'; d = posix.dirname(d)) dirSet.add(d);
-  const inScope = (f) => !SKIP_PREFIXES.some((p) => f.startsWith(p));
+  const skipPrefixes = [...SKIP_PREFIXES, ...vendoredSkillDirs(present).map((d) => `.claude/skills/${d}/`)];
+  const inScope = (f) => !skipPrefixes.some((p) => f.startsWith(p));
   const exists = (p) => p === '' || p === '.' || fileSet.has(p) || dirSet.has(p);
 
   // 1. 入口的体积
@@ -234,6 +237,16 @@ export function checkDocs(files, read) {
     }
     if (unmatched.length) problems.push(`AGENTS.md 开发约定小节里匹配不到任何文件的路径 ${unmatched.length} 条（目录改名了就跟着改）：\n  ${unmatched.join('\n  ')}`);
   }
+
+  // 6. skill 的硬条件（npm run check:skills 看全部，含软指标）
+  let pkgScripts = [];
+  try {
+    pkgScripts = Object.keys(JSON.parse(read('package.json') ?? '{}').scripts ?? {});
+  } catch {
+    problems.push('package.json 读不出来（skill 里写的 npm run 命令没法核对）');
+  }
+  const skillIssues = skillProblems(present, read, pkgScripts);
+  if (skillIssues.length) problems.push(`skill 没过硬条件 ${skillIssues.length} 处（npm run check:skills 看详情，docs/SKILLS.md 第 3 节）：\n  ${skillIssues.join('\n  ')}`);
   return { problems, docs, wantedReadme: wanted };
 }
 
