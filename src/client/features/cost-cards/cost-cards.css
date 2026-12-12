@@ -499,7 +499,8 @@
   align-items: center;
   gap: 8px;
 }
-.cc-app .panel-title .cnt {
+.cc-app .panel-title .cnt,
+.cc-app .cc-quick-lb .cnt {
   font-size: 12px;
   font-weight: 600;
   color: var(--accent-deep);
@@ -3238,6 +3239,30 @@
   flex: 0 0 auto;
   min-height: 44px;
 }
+/* 快捷成本卡的搜索（店主 2026-12-12：导入 93 张以后一排划不过来）：照原料货架的搜索框，不靠右 */
+.cc-app .cc-quick-search {
+  flex: 0 0 auto;
+  margin-left: 0;
+}
+.cc-app .cc-quick-search input {
+  height: 36px;
+}
+.cc-app .cc-quick-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+}
+.cc-app .cc-quick-clear {
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  touch-action: manipulation;
+}
 /* 建单页底部「设为快捷成本卡」 */
 .cc-app .cc-quick-opt {
   display: flex;
@@ -3317,5 +3342,17 @@
   .cc-app .cc-quick-list {
     order: 3;
     flex-basis: 100%;
+  }
+  /* 手机上：第一行「快捷成本卡」与「管理」，第二行整行的搜索，下面一排卡 */
+  .cc-app .cc-quick-lb {
+    flex: 1 1 auto;
+  }
+  .cc-app .cc-quick-search {
+    order: 2;
+    flex-basis: 100%;
+  }
+  .cc-app .cc-quick-search input,
+  .cc-app .cc-quick-search input:focus {
+    width: 100%;
   }
 }
