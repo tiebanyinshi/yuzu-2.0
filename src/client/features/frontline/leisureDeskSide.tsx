@@ -11,7 +11,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
 import { STATUS_META, StatusChip } from './roomStatus';
-import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, type DeskStatus, type Space } from './leisureDeskModel';
+import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, stationTypeText, type DeskStatus, type Space } from './leisureDeskModel';
 
 /** 矮屏（1280×720 这种）把「选中的这一台」收紧：使用单号、算式、长句藏起来，给「今天结束的」留地方（照 demo） */
 const TALL_ONLY = '[@media(max-height:820px)]:hidden';
@@ -30,7 +30,7 @@ export function statusOf(s: Space, room: RoomCard | undefined): DeskStatus {
 
 /**
  * 一台的卡片：台号、在用的手牌、已用多久、加钟几次、现在结多少；空闲的写「可开台」，待清的写「可开台 · 还没收拾」，维修的写原因。
- * 店主 2026-12-10：照房态卡片的排法（RoomCard）——第一行台号（加粗、大一点）+ 几位 / 几人，第二行业态（台的类型）与名字，状态在右下角
+ * 店主 2026-12-10：照房态卡片的排法（RoomCard）——第一行台号（加粗、大一点）+ 几位 / 几人，第二行只写台的类型（店主 2026-12-12，stationTypeText），状态在右下角
  */
 export function SpaceCard({ space: s, room, now, selected, just, onPick }: { space: Space; room: RoomCard | undefined; now: number; selected: boolean; just: boolean; onPick: () => void }) {
   const st = statusOf(s, room);
@@ -62,7 +62,7 @@ export function SpaceCard({ space: s, room, now, selected, just, onPick }: { spa
       </span>
       {just && <span className="absolute top-2.5 right-3 rounded-full bg-yuzu px-2 py-0.5 text-[12px] font-bold text-ink">刚刚</span>}
       <span className="min-w-0 truncate text-[12px] text-ink-3" data-testid="leisure-area">
-        {[s.businessType, s.displayName && s.displayName !== s.code && s.displayName !== s.businessType ? s.displayName : null, s.floorCode || null].filter(Boolean).join(' · ')}
+        {stationTypeText(s)}
       </span>
       {u ? (
         <>
@@ -169,10 +169,7 @@ export function DetailBox({
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
         {/* 在用的台在矮屏上不写名称（卡片上有），给「今天结束的」留地方 */}
         <dt className={cn('text-ink-3', u && TALL_ONLY)}>名称</dt>
-        <dd className={cn('min-w-0 text-ink', u && TALL_ONLY)}>
-          {s.displayName} · {s.businessType}
-          {s.floorCode ? ` · ${s.floorCode}` : ''}
-        </dd>
+        <dd className={cn('min-w-0 text-ink', u && TALL_ONLY)}>{stationTypeText(s) || s.code}</dd>
         {u ? (
           <>
             <Row k="开始">

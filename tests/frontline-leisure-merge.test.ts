@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { MAX_USAGE_NOTE, type UsageDetail } from '../src/shared/usages';
-import { endAsk, endedSay, looksLikeScan, noFeeText, noteAsk, usageNoteProblem, type Pricing, type Space } from '../src/client/features/frontline/leisureDeskModel';
+import { endAsk, endedSay, looksLikeScan, noFeeText, noteAsk, stationTypeText, usageNoteProblem, type Pricing, type Space } from '../src/client/features/frontline/leisureDeskModel';
 
 const PRICING: Pricing = { itemName: '网吧计时', hourPrice: 3900, minMinutes: 120, stepMinutes: 60, openFee: 0, extraPrice: 1990 };
 const usage = (over: Partial<UsageDetail> = {}) => ({ guests: 1, note: '', tagCode: 'A8071', businessType: '网吧', priced: true, ...over });
@@ -79,5 +79,13 @@ describe('休闲娱乐 · 结束那一问', () => {
     const s = endedSay({ ...base, fee: null }, 0);
     expect(s.tone).toBe('warn');
     expect(s.body).toContain('场次费等请到收银台挂到手牌 A8071');
+  });
+});
+
+describe('休闲娱乐 · 台位卡片只写台的类型（店主 2026-12-12）', () => {
+  it('「PS5游戏机 · PS5游戏机1号 · L1」只写「PS5游戏机」；没写类型的用名字，名字与台号一样的不写', () => {
+    expect(stationTypeText(space({ code: 'EA01', businessType: 'PS5游戏机', displayName: 'PS5游戏机1号' }))).toBe('PS5游戏机');
+    expect(stationTypeText(space({ code: 'EA01', businessType: '', displayName: '游戏机 1 号' }))).toBe('游戏机 1 号');
+    expect(stationTypeText(space({ code: 'EA01', businessType: '', displayName: 'EA01' }))).toBe('');
   });
 });
