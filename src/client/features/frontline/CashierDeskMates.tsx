@@ -18,7 +18,8 @@ import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
 
 /** 中栏连续排要的东西（页面一个对象传进来） */
 export type MateStream = {
-  select: (id: number | null) => void;
+  /** 在组里换焦点（不算滴，CX10） */
+  select: (id: number) => void;
   payIds: number[];
   /** 留下 · 先付到现在的几张（CX10–CX12）：区块头写这一种，不写「这次不管」 */
   stayIds?: number[];
