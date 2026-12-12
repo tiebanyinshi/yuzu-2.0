@@ -1000,8 +1000,11 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     const mates = await db<NonNullable<VisitDetail['group']>['mates']>`
       SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, m.name AS member_name, v.guest_label,
              b.amount_cents, b.line_count, v.checked_in_at,
-             (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id
+             (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id,
+             -- CX79（店主 2026-12-12）：收银台勾了主手牌时，把已办团员离场的自动算进这次结账、没勾还在店的写出来
+             (g.master_visit_id IS NOT NULL AND g.master_visit_id = v.id) AS master, (v.team_left_at IS NOT NULL) AS team_left
       FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
+      JOIN visit_groups g ON g.id = v.group_id
       WHERE v.group_id = ${v.groupId} ORDER BY v.id`;
     group = {
       ...g!,

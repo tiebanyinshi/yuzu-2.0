@@ -33,6 +33,7 @@ import { previewPayable } from '@shared/checkout-payable';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import {
+  capByTeamGap,
   exposureText,
   masterCovers,
   quotaCover,
@@ -41,6 +42,7 @@ import {
   type GroupPayMode,
   type QuotaCharge,
   type TeamExposure,
+  type TeamLeavePlan,
   type TeamPendingItem,
   type TeamPrepayEstimate,
   type TeamSplit,
@@ -91,7 +93,23 @@ const TeamLeaveInput = z.object({
   /** CX20：页面看到的转给主手牌、自己付的（分）；带了就核对，对不上拒绝（页面过时了） */
   expectedMaster: cents('转给主手牌的金额').optional(),
   expectedSelf: cents('自己付的金额').optional(),
+  /**
+   * CX80（店主 2026-12-12）：同一个团的另外几张团员一起离场（这张算第一张）与页面看到的各张分账；不带的与原来完全一样（摘要不变）。
+   * 带了以后 payments 是这几张自付的合计，服务端按张拆成各张自己的「预付当前消费」
+   */
+  with: z
+    .array(
+      z.object({
+        visitId: z.number().int().positive('手牌编号不正确'),
+        expectedMaster: cents('转给主手牌的金额').optional(),
+        expectedSelf: cents('自己付的金额').optional(),
+      }),
+    )
+    .min(1, '至少一张')
+    .max(29, '一次最多 30 张一起离场')
+    .optional(),
 });
+type TeamLeaveData = z.infer<typeof TeamLeaveInput>;
 
 interface TeamRow {
   groupId: number;
@@ -453,6 +471,58 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   };
 }
 
+/** 一张牌的拦截写明是哪张（有的原句没写牌号） */
+const withTag = (tagCode: string, msg: string) => (msg.includes(tagCode) ? msg : `手牌 ${tagCode}：${msg}`);
+
+/**
+ * CX78、CX80（店主 2026-12-12）：勾的几张团员一起离场的核对（只读，在调用方的事务里；离场时锁住以后再调一次）。
+ * 每张照 teamSplitOf；整笔的拦截：跨团、勾了主手牌、勾的就是团里最后还在店的几位（一张时 teamSplitOf 已拦）。
+ * 主手牌已先走、部分自付的团，几张合起来按全团还差的封顶（capByTeamGap，与一张一张办同一个数）。有一张不在团里返回 null
+ */
+export async function teamLeavePlanOf(tx: Tx, deps: Deps, visitIds: readonly number[], at: Date): Promise<TeamLeavePlan | null> {
+  const splits: TeamSplit[] = [];
+  for (const id of visitIds) {
+    const s = await teamSplitOf(tx, deps, id, at);
+    if (!s) return null;
+    splits.push(s);
+  }
+  const blockers: string[] = [];
+  if (new Set(splits.map((s) => s.groupId)).size > 1) blockers.push('勾的手牌不在同一个团里，分开办团员离场');
+  for (const s of splits) {
+    if (s.master) blockers.push(`手牌 ${s.tagCode} 是主手牌：勾了主手牌就是整团一起结账，不办团员离场`);
+    for (const b of s.blockers) blockers.push(withTag(s.tagCode, b));
+  }
+  const ids = new Set(splits.map((s) => s.visitId));
+  if (splits.length > 1 && !splits[0]!.members.some((m) => !m.left && !ids.has(m.visitId))) {
+    blockers.push(`手牌 ${splits.map((s) => s.tagCode).join('、')} 是团里最后还在店的几位，请团队一起买单`);
+  }
+  let pays = splits.map((s) => s.needPrepay);
+  // 主手牌已先走、部分自付的团：单张的 needPrepay 各自按全团还差的封顶，几张加起来会超——照一张一张办的先后重新分
+  const first = splits[0]!;
+  const masterLeft = first.members.some((m) => m.master && m.left);
+  if (splits.length > 1 && masterLeft && first.payMode === 'partial_self' && blockers.length === 0) {
+    const selfNeeds = splits.map((s) => Math.max(0, s.selfAmount - s.prepaid));
+    if (selfNeeds.some((n) => n > 0)) {
+      const t = await teamDueOf(
+        tx,
+        deps,
+        first.members.map((m) => m.visitId),
+        at,
+      );
+      pays = capByTeamGap(selfNeeds, t.due - t.paid);
+    }
+  }
+  const sum = (f: (s: TeamSplit) => number) => splits.reduce((n, s) => n + f(s), 0);
+  return {
+    splits,
+    pays,
+    needPrepay: pays.reduce((n, p) => n + p, 0),
+    masterAmount: sum((s) => s.masterAmount),
+    selfAmount: sum((s) => s.selfAmount),
+    blockers: [...new Set(blockers)],
+  };
+}
+
 /** 离场收回手牌时换牌记录的原因 */
 const TAG_RELEASE_REASON = '团队成员先离场，手牌收回';
 
@@ -483,9 +553,35 @@ async function insertPlaceholder(tx: Tx, tag: HeldTag, staffId: number, at: Date
   return { id: Number(row!.id), code };
 }
 
+/**
+ * 写离场（一张、几张一起都走这里）：1205-11 不是主手牌的成员手牌收回（换到一张离场占位牌上，实体手牌马上能再发）；
+ * 离场时间、门票计到此刻、账单锁住（已锁着的照旧）；收回的记一条换牌记录。调用方已锁住这张手牌与来访
+ */
+async function markLeft(tx: Tx, o: { visitId: number; tag: HeldTag; master: boolean; at: Date; actorId: number }): Promise<{ id: number; code: string } | null> {
+  const placeholder = o.master ? null : await insertPlaceholder(tx, o.tag, o.actorId, o.at);
+  // 来访保护函数只在这个事务里（yuzu.team_leave = on）许写离场与门票计到的时间
+  await tx`SELECT set_config('yuzu.team_leave', 'on', true)`;
+  await tx`
+    UPDATE visits SET team_left_at = ${o.at}, team_left_by = ${o.actorId}, ticket_end_at = ${o.at},
+                      bill_locked_at = coalesce(bill_locked_at, ${o.at}), bill_locked_by = coalesce(bill_locked_by, ${o.actorId}),
+                      bill_lock_reason = CASE WHEN bill_locked_at IS NULL THEN '团队成员已离场' ELSE bill_lock_reason END,
+                      tag_id = ${placeholder?.id ?? o.tag.id}
+    WHERE id = ${o.visitId}`;
+  await tx`SELECT set_config('yuzu.team_leave', 'off', true)`;
+  if (placeholder) {
+    // 换牌记录（同换牌）：操作记录里写「换牌 A012 → A012离」，按手牌核对来访时段（自检 ⑩、补录）也照它分段
+    await tx`
+      INSERT INTO visit_tag_changes (visit_id, from_tag_id, to_tag_id, reason, old_tag_locked, operator_id, created_at)
+      VALUES (${o.visitId}, ${o.tag.id}, ${placeholder.id}, ${TAG_RELEASE_REASON}, false, ${o.actorId}, ${o.at})`;
+  }
+  return placeholder;
+}
+
 /** 办离场：返回这张手牌的来访详情 */
 export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
-  const { clientKey: key, payments, expectedMaster, expectedSelf } = parse(TeamLeaveInput, raw);
+  const input = parse(TeamLeaveInput, raw);
+  if (input.with) return teamLeaveTogether(deps, visitId, input as TeamLeaveData & { with: NonNullable<TeamLeaveData['with']> }, ctx);
+  const { clientKey: key, payments, expectedMaster, expectedSelf } = input;
   // 不带收款、不带核对金额的与 8.3.39 的请求完全一样（摘要不变，升级前没收到结果的原样重提照样对得上）
   const requestHash = hashRequest({
     op: 'team_leave',
@@ -570,23 +666,7 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
         : `自付的部分 ${formatYuan(split.selfAmount)}，已预付 ${formatYuan(split.prepaid)}，还差 ${formatYuan(split.needPrepay)}`;
       throw conflict('PREPAY_REQUIRED', `${what}；在离场时一起收（现金类），再离场`, { needPrepay: split.needPrepay });
     }
-    // 1205-11：不是主手牌的成员离场，手牌收回（换到一张离场占位牌上），实体手牌马上能发给别的客人
-    const placeholder = split.master ? null : await insertPlaceholder(tx, tag!, ctx.actor.id, at);
-    // 来访保护函数只在这个事务里（yuzu.team_leave = on）许写离场与门票计到的时间；账单锁住（已锁着的照旧）
-    await tx`SELECT set_config('yuzu.team_leave', 'on', true)`;
-    await tx`
-      UPDATE visits SET team_left_at = ${at}, team_left_by = ${ctx.actor.id}, ticket_end_at = ${at},
-                        bill_locked_at = coalesce(bill_locked_at, ${at}), bill_locked_by = coalesce(bill_locked_by, ${ctx.actor.id}),
-                        bill_lock_reason = CASE WHEN bill_locked_at IS NULL THEN '团队成员已离场' ELSE bill_lock_reason END,
-                        tag_id = ${placeholder?.id ?? peek.tagId}
-      WHERE id = ${visitId}`;
-    await tx`SELECT set_config('yuzu.team_leave', 'off', true)`;
-    if (placeholder) {
-      // 换牌记录（同换牌）：操作记录里写「换牌 A012 → A012离」，按手牌核对来访时段（自检 ⑩、补录）也照它分段
-      await tx`
-        INSERT INTO visit_tag_changes (visit_id, from_tag_id, to_tag_id, reason, old_tag_locked, operator_id, created_at)
-        VALUES (${visitId}, ${tag!.id}, ${placeholder.id}, ${TAG_RELEASE_REASON}, false, ${ctx.actor.id}, ${at})`;
-    }
+    const placeholder = await markLeft(tx, { visitId, tag: tag!, master: split.master, at, actorId: ctx.actor.id });
     // CX24：负责人已先离场（含这一次就是负责人走）的团，挂主超出定金 + 预授权的通知值班经理（每个团一次，只提醒、不拦）
     overage = await alertOverage(tx, peek.groupId, await teamExposureOf(tx, deps, peek.groupId, at), { visitId });
     await saveKey(tx, key, 'team_leave', requestHash, visitId, ctx.actor.id);
@@ -616,6 +696,149 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
     return visitId;
   });
   return getVisit(deps.sql, visitId, deps.config.timezone);
+}
+
+/**
+ * CX80（店主 2026-12-12）：几张团员一起离场——一个操作编号、一个事务。挂主的（含套餐份）留在团里由主手牌最后结；自付的合计一次收，
+ * 按张拆成各张自己的「预付当前消费」（押金单号由操作编号与来访编号推出来）；几张一起停表、收牌、各记审计。
+ * 加锁同一张时的顺序（docs/LOCKING.md）：班次（带收款时）→ 这几张现在的手牌（id 升序）→ 同行组 → 这个团在店的来访（id 升序）。
+ * 锁住以后按此刻重算（teamLeavePlanOf）：有一张办不了整笔拒绝（CX81），页面看到的分账对不上、收的钱多了少了都拒绝
+ */
+async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveData & { with: NonNullable<TeamLeaveData['with']> }, ctx: OpContext) {
+  const { clientKey: key, payments, expectedMaster, expectedSelf } = input;
+  const cards = [{ visitId: leadId, expectedMaster, expectedSelf }, ...input.with];
+  const ids = cards.map((c) => c.visitId);
+  if (new Set(ids).size !== ids.length) throw unprocessable('TEAM_LEAVE_DUPLICATE', '同一张手牌写了两次，请刷新后重试');
+  const requestHash = hashRequest({
+    op: 'team_leave',
+    visitId: leadId,
+    with: input.with,
+    ...(payments ? { payments } : {}),
+    ...(expectedMaster !== undefined ? { expectedMaster } : {}),
+    ...(expectedSelf !== undefined ? { expectedSelf } : {}),
+  });
+  const seenShift = payments ? await openShiftOf(deps.sql, ctx.actor.id) : null;
+  await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
+    const at = ctx.at ?? new Date();
+    const shiftId = payments ? await lockPaymentShift(tx, ctx.actor.id, seenShift) : null;
+    const peeks = await tx<{ id: number; groupId: number | null; tagId: number }[]>`
+      SELECT id, group_id, tag_id FROM visits WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()}`;
+    if (peeks.length !== ids.length) throw notFound('来访记录不存在，请刷新后重试');
+    const groupId = peeks[0]!.groupId;
+    if (peeks.some((p) => p.groupId === null)) throw conflict('NOT_TEAM', '勾的手牌有不在团队里的，照常结账');
+    if (peeks.some((p) => p.groupId !== groupId)) throw conflict('TEAM_LEAVE_MIXED', '勾的手牌不在同一个团里，分开办团员离场');
+    // 手牌一次锁这几张（id 升序，与反结账锁几张手牌同一个方向）→ 同行组 → 这个团在店的来访（id 升序）
+    const tagIds = [...new Set(peeks.map((p) => Number(p.tagId)))].sort((a, b) => a - b);
+    const tags = await tx<HeldTag[]>`
+      SELECT id, store_id, code, zone, kind, vip_level, is_synthetic FROM hand_tags WHERE id IN ${tx(tagIds)} ORDER BY id FOR UPDATE`;
+    await lockGroups(tx, [groupId]);
+    const mates = await tx<{ id: number }[]>`SELECT id FROM visits WHERE group_id = ${groupId} AND status = 'open'`;
+    const locked = await lockVisits(tx, [...ids, ...mates.map((m) => Number(m.id))]);
+    for (const p of peeks) {
+      const me = locked.get(Number(p.id));
+      if (!me) throw notFound('来访记录不存在，请刷新后重试');
+      assertOpen(me);
+      // 锁住以后再核对：同行组没变、这期间没换过牌
+      if (me.groupId !== groupId || Number(me.tagId) !== Number(p.tagId)) throw conflict('VISIT_CHANGED', '同行组或手牌刚刚有变化，请刷新后重试');
+    }
+    const plan = await teamLeavePlanOf(tx, deps, ids, at);
+    if (!plan) throw conflict('NOT_TEAM', '勾的手牌有不在团队里的，照常结账');
+    if (plan.splits.some((s) => s.master)) throw conflict('TEAM_LEAVE_MASTER', plan.blockers.find((b) => b.includes('主手牌')) ?? '勾了主手牌就是整团一起结账', { blockers: plan.blockers });
+    if (plan.blockers.length) throw conflict('TEAM_LEAVE_BLOCKED', plan.blockers[0]!, { blockers: plan.blockers });
+    // 页面写的每张「转给主手牌 ¥x、自己付 ¥y」要与此刻的对得上
+    plan.splits.forEach((s, i) => {
+      const c = cards[i]!;
+      if ((c.expectedMaster !== undefined && c.expectedMaster !== s.masterAmount) || (c.expectedSelf !== undefined && c.expectedSelf !== s.selfAmount)) {
+        throw conflict('TEAM_SPLIT_CHANGED', `手牌 ${s.tagCode} 的分账刚刚有变化：现在转给主手牌 ${formatYuan(s.masterAmount)}、自己付 ${formatYuan(s.selfAmount)}，请核对后重新确认`, {
+          tagCode: s.tagCode,
+          masterAmount: s.masterAmount,
+          selfAmount: s.selfAmount,
+        });
+      }
+    });
+    const total = (payments ?? []).reduce((n, p) => n + p.amount, 0);
+    if (payments && plan.needPrepay === 0) throw unprocessable('TEAM_LEAVE_NO_PAY', '这几张离场不用收钱，直接离场');
+    if (total !== plan.needPrepay) {
+      throw conflict('PREPAY_REQUIRED', `这几张自付的现在一共还差 ${formatYuan(plan.needPrepay)}，这次收 ${formatYuan(total)} 对不上，请刷新后重新确认；在离场时一起收（现金类），再离场`, {
+        needPrepay: plan.needPrepay,
+      });
+    }
+    // 收的钱按张拆：按勾的先后，每张收它那一份；一笔不够一张的接着用下一笔（同一种收法、同一个备注）
+    const collected = new Map<number, { depositIds: number[]; total: number }>();
+    const pool = (payments ?? []).map((p) => ({ ...p, left: p.amount }));
+    let j = 0;
+    for (const [i, s] of plan.splits.entries()) {
+      let need = plan.pays[i]!;
+      let n = 0;
+      while (need > 0) {
+        const p = pool[j]!;
+        const take = Math.min(need, p.left);
+        const depositId = await insertDeposit(tx, deps, {
+          visit: locked.get(s.visitId)!,
+          input: { clientKey: key, amount: take, method: p.method, reason: PREPAY_REASON, ref: p.ref, kind: 'current_bill_prepay', payerNote: '团员离场自付' },
+          key: derivedKey(key, `team-leave:${s.visitId}:${n}`),
+          shiftId,
+          at,
+          ctx,
+        });
+        const c = collected.get(s.visitId) ?? { depositIds: [], total: 0 };
+        collected.set(s.visitId, { depositIds: [...c.depositIds, depositId], total: c.total + take });
+        need -= take;
+        p.left -= take;
+        n += 1;
+        if (p.left === 0) j += 1;
+      }
+    }
+    // 收完以后每张都不该再差（与一张时同一道核对）
+    for (const s of plan.splits) {
+      const after = (await teamSplitOf(tx, deps, s.visitId, at))!;
+      if (after.needPrepay > 0) {
+        throw conflict(
+          'PREPAY_REQUIRED',
+          `手牌 ${s.tagCode} 自付的部分 ${formatYuan(after.selfAmount)}，已预付 ${formatYuan(after.prepaid)}，还差 ${formatYuan(after.needPrepay)}；在离场时一起收（现金类），再离场`,
+          {
+            needPrepay: plan.needPrepay,
+          },
+        );
+      }
+    }
+    const tagOf = new Map(tags.map((t) => [Number(t.id), t]));
+    const together = plan.splits.map((s) => s.tagCode);
+    const day = await businessDate(tx, deps, at);
+    for (const s of plan.splits) {
+      const me = locked.get(s.visitId)!;
+      const tag = tagOf.get(Number(me.tagId))!;
+      const placeholder = await markLeft(tx, { visitId: s.visitId, tag, master: false, at, actorId: ctx.actor.id });
+      const got = collected.get(s.visitId);
+      await writeAudit(tx, {
+        staffId: ctx.actor.id,
+        action: 'frontdesk_team_leave',
+        targetType: 'visit',
+        targetId: s.visitId,
+        detail: {
+          visitNo: me.visitNo,
+          tagCode: s.tagCode,
+          bookingNo: s.bookingNo,
+          teamName: s.teamName,
+          payMode: s.payMode,
+          master: false,
+          masterAmount: s.masterAmount,
+          selfAmount: s.selfAmount,
+          prepaid: s.prepaid,
+          together,
+          ...(got ? { collected: got.total, depositIds: got.depositIds } : {}),
+          ...(placeholder ? { releasedTag: tag.code, placeholder: placeholder.code } : {}),
+        },
+        ip: ctx.ip,
+        businessDate: day,
+      });
+    }
+    // CX24：负责人已先离场的团，挂主超出定金 + 预授权的通知值班经理（每个团一次）
+    await alertOverage(tx, groupId!, await teamExposureOf(tx, deps, groupId!, at), { visitId: leadId });
+    await saveKey(tx, key, 'team_leave', requestHash, leadId, ctx.actor.id);
+    return leadId;
+  });
+  return getVisit(deps.sql, leadId, deps.config.timezone);
 }
 
 /**
@@ -679,6 +902,17 @@ export function registerTeamLeaveRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/team-leave', { preHandler: guard('frontdesk.checkout') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return teamLeave(deps, id, req.body, ctxOf(req));
+  });
+  // CX78、CX80（店主 2026-12-12）：收银台按勾选结账时取勾的几张的离场核对，定 F12 走团员离场还是照常结账
+  const PlanIds = z.object({
+    ids: z
+      .string('请选择手牌')
+      .transform((v) => v.split(',').map(Number))
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(30, '一次最多 30 张')),
+  });
+  app.get('/api/frontdesk/team-leave-plan', { preHandler: guard('frontdesk.read') }, async (req) => {
+    const { ids } = parse(PlanIds, req.query);
+    return { plan: await sql.begin('isolation level repeatable read read only', (tx) => teamLeavePlanOf(tx, deps, [...new Set(ids)], new Date())) };
   });
   app.get('/api/frontdesk/team-leaves', { preHandler: guard('frontdesk.read') }, async () => ({ teams: await teamLeavesPending(sql) }));
   // 收银台改版 CX23：负责人先离场的预授权（登记、做单、撤销、清单）

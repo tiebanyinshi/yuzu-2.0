@@ -95,30 +95,43 @@ const checkoutNote = (note: string, returnNote: string | undefined) => (returnNo
 async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (number | null)[]) {
   const groups = [...new Set(groupIds.filter((g): g is number => g !== null))];
   if (groups.length === 0) return;
-  const missing = await tx<{ tagCode: string }[]>`
-    SELECT h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
+  const missing = await tx<{ tagCode: string; gone: boolean }[]>`
+    SELECT h.code AS tag_code, v.team_left_at IS NOT NULL AS gone FROM visits v JOIN hand_tags h ON h.id = v.tag_id
     WHERE v.status = 'open' AND v.id NOT IN ${tx(ids)} AND v.group_id IN ${tx(groups)}
       AND EXISTS (SELECT 1 FROM visits l WHERE l.group_id = v.group_id AND l.status = 'open' AND l.team_left_at IS NOT NULL)
     ORDER BY h.code`;
   if (missing.length) {
-    throw conflict('TEAM_SETTLE_TOGETHER', `这个团已有人先离场，要整团一起结账：把团里还在店的 ${missing.map((m) => m.tagCode).join('、')} 一起勾上`, {
+    // CX79（店主 2026-12-12）：还在店的勾上由主手牌一起付或先办团员离场；已办团员离场的跟主手牌一起结
+    const staying = missing.filter((m) => !m.gone).map((m) => m.tagCode);
+    const gone = missing.filter((m) => m.gone).map((m) => m.tagCode);
+    const parts = [
+      staying.length ? `团里还在店的 ${staying.join('、')} 没勾：勾上由主手牌一起付，或先给他们办团员离场（各自付自己的部分）` : '',
+      gone.length ? `已办团员离场的 ${gone.join('、')} 要跟主手牌一起结：一起勾上` : '',
+    ];
+    throw conflict('TEAM_SETTLE_TOGETHER', `这个团已有人先离场，要整团一起结账：${parts.filter(Boolean).join('；')}`, {
       tagCodes: missing.map((m) => m.tagCode),
     });
   }
   // 2026-12-04 收银需求 12（默认做法，待店主确认）：团队的主手牌不能撇下团里还在店的人单独结——团员挂主的消费要算在主手牌上，
   // 单独结了主手牌就只结了它自己的（原来「主手牌结账却只有自己的消费」）。团员要先走的办「本人先离场」，主手牌要先走的办「主手牌先离场」
-  const left = await tx<{ tagCode: string }[]>`
-    SELECT h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id JOIN visit_groups g ON g.id = v.group_id
+  const left = await tx<{ tagCode: string; gone: boolean }[]>`
+    SELECT h.code AS tag_code, v.team_left_at IS NOT NULL AS gone FROM visits v JOIN hand_tags h ON h.id = v.tag_id JOIN visit_groups g ON g.id = v.group_id
     WHERE v.status = 'open' AND v.id NOT IN ${tx(ids)} AND v.group_id IN ${tx(groups)}
       AND g.group_booking_id IS NOT NULL AND g.master_visit_id IN ${tx(ids)}
     ORDER BY h.code`;
   if (left.length) {
+    // CX79（店主 2026-12-12）：主手牌这一单收全团挂主的，带上的团员自己付的也一起付；没勾还在店的，勾上或先办团员离场
+    const staying = left.filter((m) => !m.gone).map((m) => m.tagCode);
+    const gone = left.filter((m) => m.gone).map((m) => m.tagCode);
     throw conflict(
       'TEAM_MASTER_LAST',
-      `主手牌要和团里还在店的人一起结（团员挂主的消费算在主手牌上）：把 ${left.map((m) => m.tagCode).join('、')} 一起勾上；主手牌要先走的按「本人买单」办主手牌先离场`,
-      {
-        tagCodes: left.map((m) => m.tagCode),
-      },
+      [
+        staying.length ? `团里还在店的 ${staying.join('、')} 没勾：勾上由主手牌一起付，或先给他们办团员离场（各自付自己的部分）` : '',
+        gone.length ? `已办团员离场的 ${gone.join('、')} 要跟主手牌一起结：一起勾上` : '',
+      ]
+        .filter(Boolean)
+        .join('；') + '；主手牌要先走的按「本人买单」办主手牌先离场',
+      { tagCodes: left.map((m) => m.tagCode) },
     );
   }
 }
