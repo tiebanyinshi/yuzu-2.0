@@ -5,15 +5,17 @@
  * 第二份文档 P03（店主 2026-12-09，第 15 节）：一列一位客人（第几列就是原来的第几行）；选房、选项目都能敲字搜或按分类点，
  * 用不了的房间（有人用、预约撞上、维修、待清、这一批满了）列出来但点不了、写原因；项目可以选档（双价的专业 / 资深）；每列另有过夜。
  * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：多人间有人在用、还没满的能接着安排（同房加人），选的时候再确认一次；康美养生的「开单」用同一套选房、选项目。
+ * 店主 2026-12-12（第 43 节）：点一下「自动排房」，按人数与空闲房间排（autoArrange）：一起来的几位尽量排进一间放得下的、最小的空房。
  */
 import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import type { ImageRef } from '@shared/requests';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestLookup } from '@shared/room-center';
+import type { RoomWaitView } from '@shared/room-waits';
 import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { bookingClash, notIdleText } from './roomDeskCrm';
-import { canHost, cantServe, fitsItem, isDual, isServiceRoom, priceFor, roomItemsFor, roomName, rotationQueue, techLabel, tierAsked } from './roomDeskModel';
+import { canHost, cantServe, fitsItem, heldFor, isDual, isServiceRoom, priceFor, roomItemsFor, roomName, rotationQueue, techLabel, tierAsked } from './roomDeskModel';
 import { formatTime } from '../../lib/utils';
 
 /** 一位客人（第二份文档起是一列，原来是表格的一行）：手牌查到的客人、项目、技师（null 是轮钟）、房间（看板卡片的 key） */
@@ -32,6 +34,8 @@ export interface ArrangeRow {
   roomKey: string | null;
   /** 选的是有人在用的多人间、确认过同房加人（店主 2026-12-12）：出单时按同房加人提交 */
   join: boolean;
+  /** 房间是「自动排房」排的（店主 2026-12-12）：出单带 autoRoom，排房记录里写「自动排房」；手选、复制的为 false */
+  autoRoom: boolean;
   /** 第二份文档需求 8：过夜，默认不过夜 */
   overnight: boolean;
   /** 留夜确认单（店主 2026-12-11，选填）：过夜时拍的，已传成附件、还没挂；出单成功以后挂到这一位的登记单上 */
@@ -49,6 +53,7 @@ export const blankRow = (id: string): ArrangeRow => ({
   techText: '',
   roomKey: null,
   join: false,
+  autoRoom: false,
   overnight: false,
   photos: [],
 });
@@ -69,6 +74,8 @@ export interface PlannedRow {
   room: RoomCard;
   /** 进的是有人在用的多人间（确认过的同房加人）：提交带 join */
   join: boolean;
+  /** 房间是自动排房排的：提交带 autoRoom（记进排房记录） */
+  autoRoom: boolean;
   /** 提交时带的档次；价格跟技师等级时不带 */
   sendTier: PriceTier | undefined;
   /** 这一位的价钱；候排的是按默认档估的，补排技师时按技师定价挂账 */
@@ -230,6 +237,134 @@ export function itemByText(items: readonly ServiceItem[], q: string, category: s
   return exact ?? itemGroups(items, q, category)[0]?.items[0] ?? null;
 }
 
+// ───────────── 店主 2026-12-12：自动排房（第 43 节）——按人数和空闲房间排 ─────────────
+
+/** 自动排上的一位：哪一间、为什么排这间（选房弹窗的按钮旁、排好以后的说明里写） */
+export interface AutoSeat {
+  room: RoomCard;
+  reason: string;
+}
+
+/** 选房弹窗里自动排房推荐的那一间（开单、项目安排）：pick 为空时 reason 写为什么排不上 */
+export interface RoomAuto {
+  pick: RoomPick | null;
+  reason: string;
+}
+
+/** 自动排房另外要看的：后台「不加入自动排房」的房间（空间编号）、排队等房留出来的房；include：没刷手牌、没选项目也要排的那一列（选房弹窗里点的那一位） */
+export interface AutoOpts {
+  excluded: ReadonlySet<number>;
+  waits?: readonly RoomWaitView[];
+  include?: string;
+}
+
+/**
+ * 自动排房一间排几位：核定人数；没填核定人数的按一位（不往没写人数的房里塞人），休息大厅的床位一位。
+ * 后台关了「按核定人数拦」也照这个排：自动排的不超员，要多进人手动选
+ */
+export const autoSeats = (r: Pick<RoomCard, 'capacity' | 'businessType'>) => (isLobbyBusinessType(r.businessType) ? 1 : r.capacity && r.capacity > 0 ? r.capacity : 1);
+const codeOrder = (a: RoomCard, b: RoomCard) => a.code.localeCompare(b.code, 'zh-Hans-CN', { numeric: true });
+const capName = (r: RoomCard) => (isLobbyBusinessType(r.businessType) ? '休息大厅床位' : r.capacity && r.capacity > 0 ? `${r.capacity} 人间` : '没填核定人数，按一位排');
+
+/**
+ * 「项目安排」的自动排房（店主 2026-12-12「根据人数和空闲房间自动安排」）：给还没选房间的几位（刷了手牌或选了项目的，另加 include 那一列）排房，
+ * 已经选了房间的不动。能进的房与选房弹窗同一个口径（项目在这间做、空着、预约不撞、没留给排队的别人），另外跳过后台「不加入自动排房」的房间，
+ * 不排进有人在用的房（同房加人要人确认，手动选）。先后：
+ * 1. 排队等房等到的，留给他的那间先给他；
+ * 2. 这一批已经排了人、还有空位的房间先坐满（一起来的客人排在一起）；
+ * 3. 剩下的几位按人数挑空房：一间放得下剩下所有人的，挑核定人数最小的那间（不占大房）；放不下的先挑能放最多的，其余再排；
+ *    一样大的先挑填了核定人数的，再按房号。一间房先给能去的房间少的几位（项目只在几间做的），再按第几位。
+ * 排不上的写原因（第几位、为什么）。只算不改：页面拿结果去填
+ */
+export function autoArrange(
+  rows: readonly ArrangeRow[],
+  env: Pick<ArrangeEnv, 'items' | 'rooms' | 'now' | 'capacityCheck' | 'defaultMinutes'>,
+  o: AutoOpts,
+): { seats: Map<string, AutoSeat>; misses: RowProblem[]; targets: number } {
+  const no = (r: ArrangeRow) => rows.indexOf(r) + 1;
+  const filled = (r: ArrangeRow) => !!r.tag.trim() || r.guest !== null || r.itemId !== null;
+  const targets = rows.filter((r) => r.roomKey === null && (filled(r) || r.id === o.include));
+  const seats = new Map<string, AutoSeat>();
+  const misses: RowProblem[] = [];
+  /** 这一批每间房排了几位：手选的，加上这一次自动排上的 */
+  const count = new Map<string, number>();
+  for (const r of rows) if (r.roomKey) count.set(r.roomKey, (count.get(r.roomKey) ?? 0) + 1);
+  const left = (r: RoomCard) => autoSeats(r) - (count.get(r.key) ?? 0);
+  const itemOf = (r: ArrangeRow) => env.items.find((i) => i.id === r.itemId) ?? null;
+  /** 每一位能进的空房（房间 key）；留给排队等房的，留给的是这一批里的客人才能进（他先进，一起来的同房） */
+  const usable = new Map<string, Set<string>>();
+  const batch = new Set(targets.flatMap((t) => (t.guest ? [t.guest.visitId] : [])));
+  for (const t of targets) {
+    const list = roomPicks(env, itemOf(t), [], {
+      held: (r) => {
+        const h = heldFor(o.waits, r);
+        return h && !batch.has(h.visitId) ? `留给了排队等房的手牌 ${h.tagCode}` : null;
+      },
+    });
+    usable.set(t.id, new Set(list.filter((p) => p.ok && !p.join && !(p.room.spaceId !== null && o.excluded.has(p.room.spaceId))).map((p) => p.room.key)));
+  }
+  const can = (t: ArrangeRow, r: RoomCard) => usable.get(t.id)!.has(r.key);
+  const put = (t: ArrangeRow, r: RoomCard, reason: string) => {
+    seats.set(t.id, { room: r, reason });
+    count.set(r.key, (count.get(r.key) ?? 0) + 1);
+  };
+  /** 已经在这间的是第几位（手选的、先排上的） */
+  const inRoom = (r: RoomCard) => rows.filter((x) => x.roomKey === r.key || seats.get(x.id)?.room.key === r.key).map(no);
+  const rest = () => targets.filter((t) => !seats.has(t.id));
+
+  // 1. 排队等房等到的
+  for (const t of rest()) {
+    const visit = t.guest?.visitId;
+    if (visit === undefined) continue;
+    const r = env.rooms.find((x) => heldFor(o.waits, x)?.visitId === visit && can(t, x) && left(x) > 0);
+    if (r) put(t, r, '留给这位客人（排队等到的）');
+  }
+  // 2. 这一批已经排了人、还有空位的房间
+  for (const t of rest()) {
+    const r = env.rooms.filter((x) => count.has(x.key) && can(t, x) && left(x) > 0).sort((a, b) => left(a) - left(b) || codeOrder(a, b))[0];
+    if (r) put(t, r, `和第 ${inRoom(r).join('、')} 位同房 · ${capName(r)}`);
+  }
+  // 3. 剩下的按人数挑空房；一间房先给能去的房间少的几位（项目只在几间做的），免得被哪儿都能做的占了位置
+  const options = (t: ArrangeRow) => usable.get(t.id)!.size;
+  const queue = () => rest().sort((a, b) => options(a) - options(b) || no(a) - no(b));
+  for (let todo = queue(); todo.length > 0; todo = queue()) {
+    let best: { r: RoomCard; who: ArrangeRow[] } | null = null;
+    for (const r of env.rooms) {
+      if (count.has(r.key)) continue;
+      const who = todo.filter((t) => can(t, r)).slice(0, autoSeats(r));
+      if (who.length === 0) continue;
+      // 放得下的人多的先；一样多的核定人数小的先（不占大房）；再先填了核定人数的；再按房号
+      const cmp = best ? best.who.length - who.length || autoSeats(r) - autoSeats(best.r) || Number(!!best.r.capacity) - Number(!!r.capacity) || codeOrder(r, best.r) : -1;
+      if (cmp < 0) best = { r, who };
+    }
+    if (!best) break;
+    const { r } = best;
+    const who = [...best.who].sort((a, b) => no(a) - no(b));
+    const nums = `第 ${who.map(no).join('、')} 位`;
+    const together = who.length > 1 ? `${nums}排在一起` : '';
+    const reason =
+      who.length < todo.length
+        ? `${capName(r)}：${todo.length} 位一间放不下，${nums}先排这间`
+        : r.capacity && r.capacity > 0 && !isLobbyBusinessType(r.businessType)
+          ? `${capName(r)}，${r.capacity === who.length ? `刚好 ${who.length} 位` : `够 ${who.length} 位里最小的`}${together ? ` · ${together}` : ''}`
+          : capName(r);
+    for (const t of who) put(t, r, reason);
+  }
+  for (const t of rest()) {
+    const it = itemOf(t);
+    misses.push({
+      row: no(t),
+      text:
+        usable.get(t.id)!.size > 0
+          ? '能用的空房这一批都排满了：手动选一间，或少排一位'
+          : it
+            ? `没有能做「${it.name}」的空房（不加入自动排房的、留给排队等房的不算）`
+            : '没有空着的技师房、床位（不加入自动排房的、留给排队等房的不算）',
+    });
+  }
+  return { seats, misses, targets: targets.length };
+}
+
 /** 一行一行核对；都没问题再排轮钟、算价。返回要提交的行，或出问题的行（第几行、为什么） */
 export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { plan: PlannedRow[]; problems: RowProblem[] } {
   const problems: RowProblem[] = [];
@@ -318,6 +453,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       awaitTech: !tech,
       room: d.room,
       join: d.join,
+      autoRoom: d.r.autoRoom && !d.join,
       sendTier: price.sendTier,
       unit,
       overnight: d.r.overnight && !isLobbyBusinessType(d.room.businessType),

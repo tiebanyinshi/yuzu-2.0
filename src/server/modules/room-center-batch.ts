@@ -39,6 +39,8 @@ const BatchRow = z.object({
   overnight: z.boolean().default(false),
   /** 店主 2026-12-12：进的是有人在用、还没满的多人间，页面上确认过同房加人；不带时与以前的请求一样（摘要不变） */
   join: z.boolean().optional(),
+  /** 店主 2026-12-12：房间是页面上「自动排房」排的，记进排房记录（与单间登记的 autoRoom 一样）；不带时与以前的请求一样（摘要不变） */
+  autoRoom: z.boolean().optional(),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
   expectedTotal: positiveCents('这一行的合计'),
 });
