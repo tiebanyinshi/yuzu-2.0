@@ -1,6 +1,6 @@
 // 8.1.10 核库转领用（docs/ERP_V8110.md 第 2 节）：
 //   · 需求行上写总仓现在的结存（部门也看得到这几样，CK9、CK17）与核库结果（领用、替代、转采购）；
-//   · 库管的「核库」对话框：逐行选领用（填数量）、替代（选总仓有货的物料、按它的库存单位填数量）或转采购，
+//   · 核库的人（库管、采购，ES39）的「核库」对话框：逐行选领用（填数量）、替代（选总仓有货的物料、按它的库存单位填数量）或转采购，
 //     点「核库完成」时领用的行一起开一张部门领料单、马上生效（CK14）；
 //   · 部门答复替代：同意按提议领用，总仓不够了这一行改成转采购；不用就照原来买（CK15）。
 // 两样都带操作编号，走「结果待确认」（sendErpOp + 页面顶上的 ErpPendingPanel）。
@@ -10,7 +10,7 @@ import { Link } from 'react-router';
 import { Check, PackageSearch, Warehouse, X } from 'lucide-react';
 import { formatQty, parseQty } from '@shared/quantity';
 import { stockCheckSubmitLabel, stockIssueHint } from '@shared/stock-check';
-import type { PurchaseRequest, RequestLine, StockCheckLineInput, SubstituteAnswerResult } from '@shared/requests';
+import type { PurchaseRequest, RequestLine, StockCheckLineInput, StockMaterialOption, SubstituteAnswerResult } from '@shared/requests';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
@@ -69,7 +69,7 @@ export function LineStockInfo({ l, request }: { l: RequestLine; request: Purchas
                 }
               </Badge>
               <span className="text-ink-2">
-                库管提议用「{s.substitute.materialName}」×{' '}
+                提议用「{s.substitute.materialName}」×{' '}
                 <span className="num">
                   {formatQty(s.substitute.qtyMilli)} {s.substitute.unit}
                 </span>
@@ -128,7 +128,7 @@ export function SubstituteAnswer({ request, l }: { request: PurchaseRequest; l: 
   return (
     <div className="space-y-1.5 rounded-md border border-yuzu/40 bg-yuzu-tint/40 px-3 py-2" data-testid={`request-substitute-${l.lineNo}`}>
       <p className="text-[12.5px] text-ink-2">
-        库管提议用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
+        {l.stock.decidedByName || '核库的人'} 提议用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
         <span className="num font-semibold">
           {formatQty(sub.qtyMilli)} {sub.unit}
         </span>{' '}
@@ -163,7 +163,7 @@ interface Draft {
   subQty: string;
 }
 
-/** 库管核库的对话框 */
+/** 核库的对话框（库管、采购都能核，ES39） */
 export function StockCheckDialog({ request, onClose }: { request: PurchaseRequest; onClose: () => void }) {
   const session = useSession();
   const toast = useToast();
@@ -187,6 +187,16 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
   const [error, setError] = useState<string | null>(null);
   const set = (id: number, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [id]: { ...d[id]!, ...patch } }));
   const matMap = useMemo(() => new Map((materials.data ?? []).map((m) => [m.id, m])), [materials.data]);
+  // 平替推荐（店主 2026-12-12 ES38）：与这一行的物品同一个分类、总仓有货的（没分类的不算同类）
+  const byCategory = useMemo(() => {
+    const out = new Map<string, StockMaterialOption[]>();
+    for (const m of materials.data ?? []) if (m.category) out.set(m.category, [...(out.get(m.category) ?? []), m]);
+    return out;
+  }, [materials.data]);
+  const sameCat = (l: RequestLine): StockMaterialOption[] => {
+    const cat = l.centralStock?.category;
+    return cat ? (byCategory.get(cat) ?? []).filter((m) => m.id !== l.materialId) : [];
+  };
   // 领用行的换算、超量与剩下转采购的提示（8.2.32 R6）：超过可领量的拦下，部分领用的把拆分写在确认按钮上
   const hints = new Map(
     lines.flatMap((l) => {
@@ -262,7 +272,7 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
       onClose={onClose}
       dismissible={!busy}
       title={`核库 · ${request.docNo}`}
-      description="逐行看总仓有没有：有的领用（开部门领料单、马上生效，部门之后签收），可以只领一部分、剩下的转采购；有别的能替代的提议替代品，等部门确认；没有的转采购。"
+      description="逐行看总仓有没有：有的领用（开部门领料单、马上生效，部门之后签收），可以只领一部分、剩下的转采购；总仓没有的看有没有能平替的现有物品（同类有货的排在前面），提议替代品等部门确认；都没有的转采购。"
       width="max-w-2xl"
       footer={
         <>
@@ -310,6 +320,16 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
                     </span>
                   )}
                 </p>
+                {(!c || c.stockMilli <= 0) && d.choice !== 'substitute' && (
+                  <p className="text-[12px] text-ink-2" data-testid={`stock-sub-hint-${l.lineNo}`}>
+                    {sameCat(l).length > 0
+                      ? `总仓没货；同类有货的 ${sameCat(l).length} 样能平替：${sameCat(l)
+                          .slice(0, 3)
+                          .map((m) => m.name)
+                          .join('、')}${sameCat(l).length > 3 ? ' 等' : ''}，选「替代」提议给部门确认，都不合适再转采购。`
+                      : '总仓没货：有能平替的现有物品就选「替代」提议给部门确认，没有就转采购。'}
+                  </p>
+                )}
                 <Segmented
                   size="sm"
                   ariaLabel={`第 ${l.lineNo} 行怎么处理`}
@@ -363,14 +383,21 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
                     ) : (
                       <Select aria-label={`第 ${l.lineNo} 行的替代品`} value={d.materialId} onChange={(e) => set(l.id, { materialId: e.target.value })} data-testid={`stock-sub-material-${l.lineNo}`}>
                         <option value="">选替代的物料（总仓有货的）</option>
-                        {(materials.data ?? [])
-                          .filter((m) => m.id !== l.materialId)
-                          .map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.code} {m.name}
-                              {m.specification ? ` · ${m.specification}` : ''}（现有 {formatQty(m.stockMilli)} {m.inventoryUnit}）
-                            </option>
-                          ))}
+                        {/* 平替推荐（ES38）：同类、有货的排前面单列一组，其余有货的在后面 */}
+                        {sameCat(l).length > 0 && (
+                          <optgroup label={`同类「${l.centralStock?.category}」· 推荐平替`}>
+                            {sameCat(l).map((m) => (
+                              <SubOption key={m.id} m={m} />
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label={sameCat(l).length > 0 ? '其他有货的' : '总仓有货的'}>
+                          {(materials.data ?? [])
+                            .filter((m) => m.id !== l.materialId && !sameCat(l).includes(m))
+                            .map((m) => (
+                              <SubOption key={m.id} m={m} />
+                            ))}
+                        </optgroup>
                       </Select>
                     )}
                     <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
@@ -395,5 +422,14 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
         {error && <Notice tone="error" title={error} data-testid="stock-check-error" />}
       </div>
     </Dialog>
+  );
+}
+
+function SubOption({ m }: { m: StockMaterialOption }) {
+  return (
+    <option value={m.id}>
+      {m.code} {m.name}
+      {m.specification ? ` · ${m.specification}` : ''}（现有 {formatQty(m.stockMilli)} {m.inventoryUnit}）
+    </option>
   );
 }

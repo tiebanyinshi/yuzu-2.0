@@ -50,6 +50,8 @@ export interface RequestLineCentralStock {
   /** 这一行的单位能换算成库存单位（是库存单位或采购单位）；能换算时 lineQtyMilli 是结存换成这一行单位的数量 */
   convertible: boolean;
   lineQtyMilli: number | null;
+  /** 物品的分类（ES38：核库时同类、有货的排前面推荐平替）；旧接口、演示里没有的按空 */
+  category?: string;
 }
 
 /** 库管核库时每一行的处理（8.1.10）：领用的数量按这一行的单位，这一行的单位不能换算时按库存单位、整行领用；替代按替代品的库存单位 */
@@ -64,6 +66,8 @@ export interface StockMaterialOption {
   code: string;
   name: string;
   specification: string;
+  /** 分类（ES38：核库时同类的排前面，当平替推荐） */
+  category: string;
   inventoryUnit: string;
   decimals: number;
   stockMilli: number;

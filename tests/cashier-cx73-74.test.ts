@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordCall } from '../src/server/integrations/calls';
 import { createStaff } from '../src/server/modules/staff';
+import { loadSettings } from '../src/server/modules/settings';
+import { businessDayStart } from '../src/shared/business-date';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -91,9 +93,13 @@ describe('扫码通道正常时不能手工登记微信 / 支付宝（CX74）', 
     expect(paid.status, JSON.stringify(paid.body)).toBe(201);
     expect((await checkout(id, amount, [{ method: 'wechat', amount, payTxId: paid.body.id }])).status).toBe(200);
 
-    // 补录纸质单：不管通道此刻正不正常
-    const inAt = new Date(Date.now() - 20 * 60_000);
-    const outAt = new Date(Date.now() - 10 * 60_000);
+    // 补录纸质单：不管通道此刻正不正常。纸质单上的时刻放在这一营业日以内、现在以前：营业日切换（默认 6 点）后的头 20 分钟里跑，
+    // 「现在 - 20 分钟」会落到前一个营业日，下面导出「今天」就少这一笔（2026-12-11 #446 的 CI 06:03 撞上，可靠性清单 R40）
+    const dayStart = businessDayStart(today, ctx.config.timezone, (await loadSettings(ctx.sql)).businessDayStartHour).getTime();
+    const from = Math.max(Date.now() - 30 * 60_000, dayStart);
+    const span = Date.now() - from;
+    const inAt = new Date(from + Math.round(span / 3));
+    const outAt = new Date(from + Math.round((span * 2) / 3));
     const late = await enter(duty, { backfill: { slipNo: 'CX74-1', at: inAt.toISOString() } });
     const lateTotal = await total(late, outAt, duty);
     const backfilled = await checkout(late, lateTotal, [{ method: 'wechat', amount: lateTotal, ref: '4200001234567891' }], { backfill: { slipNo: 'CX74-1', at: outAt.toISOString() } }, duty);

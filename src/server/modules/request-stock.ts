@@ -1,5 +1,6 @@
 // 8.1.10 核库转领用（docs/ERP_V8110.md 第 2 节，PENDING_DECISIONS CK8–CK17）：
 //   · 需求单提交（要主管确认的在主管确认以后）时看每一行：选了物料、总仓现在有结存的行要核库，有一行就进「待核库」；
+//     商城里按物品下单的行（选了物料、没选供应商报价，店主 2026-12-12 ES38）不看结存也核库：没货的由库管提议平替、部门确认，都没有再转采购；
 //     标了急的、集采导入的、「提需核库」关着的、一行都不用核的直接进采购审核（CK10、CK13）；
 //   · 库管（「核库」权限）逐行选领用、替代或转采购，点「核库完成」时领用的行一起开一张部门领料单、马上生效（CK14）；
 //   · 替代等部门（提单人、这个部门的主管或店主）答复：同意按提议开领料单（经办人记提议的库管），总仓不够了这一行改成转采购（CK15）；
@@ -51,9 +52,11 @@ export async function enterStockCheck(tx: Tx, requestId: number): Promise<StockC
   if (r.deptConfirm === 'pending') state = 'none';
   else if (r.priority === 'urgent' || r.source === 'import' || !(await loadPurchaseRules(tx)).stockCheckEnabled) state = 'skipped';
   else {
+    // 商城按物品下单的行（ES38，没有 SKU 编码）总仓没货也核库，看有没有能平替的；选了报价的行照旧只有总仓有结存才核
+    const needs = r.source === 'mall' ? tx`(m.stock_milli > 0 OR l.mall_sku_code = '')` : tx`m.stock_milli > 0`;
     const [n] = await tx<{ lines: number }[]>`
       SELECT count(*)::int AS lines FROM purchase_request_lines l JOIN materials m ON m.id = l.material_id
-      WHERE l.request_id = ${requestId} AND m.active AND m.tracked AND m.stock_milli > 0
+      WHERE l.request_id = ${requestId} AND m.active AND m.tracked AND ${needs}
         AND NOT EXISTS (SELECT 1 FROM request_line_stock s WHERE s.request_line_id = l.id)`;
     state = n!.lines > 0 ? 'pending' : 'skipped';
   }
@@ -120,7 +123,8 @@ export const LINE_STOCK_SQL = (db: Db) => db`
 /** 选了物料的行：物料在总仓的结存与换算（getRequest 里用，部门也看得到这几样，CK9、CK17） */
 export const CENTRAL_STOCK_SQL = (db: Db) => db`
   CASE WHEN m.id IS NULL THEN NULL
-       ELSE json_build_object('stockMilli', m.stock_milli, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli) END`;
+       ELSE json_build_object('stockMilli', m.stock_milli, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli,
+                              'category', m.category) END`;
 
 export function lineStockOf(raw: RequestLineStock | null): RequestLineStock | null {
   if (!raw) return null;
@@ -132,18 +136,29 @@ export function lineStockOf(raw: RequestLineStock | null): RequestLineStock | nu
   };
 }
 
-export function centralStockOf(raw: { stockMilli: number; inventoryUnit: string; purchaseUnit: string; factorMilli: number } | null, unit: string): RequestLineCentralStock | null {
+export function centralStockOf(
+  raw: { stockMilli: number; inventoryUnit: string; purchaseUnit: string; factorMilli: number; category?: string | null } | null,
+  unit: string,
+): RequestLineCentralStock | null {
   if (!raw) return null;
   const stock = Number(raw.stockMilli);
   const factor = Number(raw.factorMilli);
   const lineQtyMilli = unit === raw.inventoryUnit ? stock : unit === raw.purchaseUnit && factor > 0 ? Math.floor((Math.max(0, stock) * 1000) / factor) : null;
-  return { stockMilli: stock, inventoryUnit: raw.inventoryUnit, purchaseUnit: raw.purchaseUnit, factorMilli: factor, convertible: lineQtyMilli !== null, lineQtyMilli };
+  return {
+    stockMilli: stock,
+    inventoryUnit: raw.inventoryUnit,
+    purchaseUnit: raw.purchaseUnit,
+    factorMilli: factor,
+    convertible: lineQtyMilli !== null,
+    lineQtyMilli,
+    category: raw.category ?? '',
+  };
 }
 
-/** 替代品能选的物料：受管、在用、总仓有结存的 */
+/** 替代品能选的物料：受管、在用、总仓有结存的；带分类，核库时同类的排前面当「平替」推荐（ES38） */
 export async function stockMaterialOptions(db: Db): Promise<StockMaterialOption[]> {
   return db<StockMaterialOption[]>`
-    SELECT id, code, name, specification, inventory_unit, decimals, stock_milli FROM materials
+    SELECT id, code, name, specification, category, inventory_unit, decimals, stock_milli FROM materials
     WHERE active AND tracked AND stock_milli > 0 ORDER BY code LIMIT 2000`;
 }
 

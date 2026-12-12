@@ -38,7 +38,36 @@ export function RecentBox({ text, onClick }: { text: string; onClick: () => void
   );
 }
 
-type OrderRow = { k: string; v: string; ok: boolean; act?: () => void; head?: boolean; night?: { on: boolean; set: (on: boolean) => void } };
+type OrderRow = {
+  k: string;
+  v: string;
+  ok: boolean;
+  act?: () => void;
+  head?: boolean;
+  night?: { on: boolean; set: (on: boolean) => void };
+  /** 滑动开关（店主 2026-12-12：VIP 队列），v 写在开关右边；label 给读屏，kbd 是同样能切换的键 */
+  toggle?: { on: boolean; set: (on: boolean) => void; label: string; kbd: string };
+};
+
+/** 滑动开关：开是松林绿、圆钮在右，关是灰底、圆钮在左；点一下切换（role=switch，空格、回车照按钮的规矩） */
+function SlideSwitch({ on, onChange, label, testId }: { on: boolean; onChange: (on: boolean) => void; label: string; testId: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={() => onChange(!on)}
+      className={cn(
+        'tap relative inline-flex h-6 w-11 shrink-0 touch-manipulation items-center rounded-full border p-0.5 transition-colors duration-150',
+        on ? 'border-pine bg-pine' : 'border-line-strong bg-paper-3',
+      )}
+      data-testid={testId}
+    >
+      <span className={cn('size-4.5 rounded-full bg-card shadow-sm transition-transform duration-150 ease-out', on ? 'translate-x-5' : 'translate-x-0')} aria-hidden />
+    </button>
+  );
+}
 
 /**
  * 「这一单 · 安排项目」：手牌、项目、房间、技师、出单几行，现在缺哪一样那一行亮着。
@@ -54,7 +83,7 @@ export function OrderBox({
   nightSlip,
   children,
 }: {
-  /** act：这一行点一下就改；night：「过夜」一行的两个按钮（店主 2026-12-10）；head：客人信息，放在最上面那一块 */
+  /** act：这一行点一下就改；night：「过夜」一行的两个按钮（店主 2026-12-10）；toggle：滑动开关（VIP 队列，店主 2026-12-12）；head：客人信息，放在最上面那一块 */
   rows: OrderRow[];
   /** 选了过夜时接在「过夜」一行下面的留夜确认单（店主 2026-12-11，选填） */
   nightSlip?: ReactNode;
@@ -95,7 +124,13 @@ export function OrderBox({
                 aria-current={at === r.k ? 'step' : undefined}
               >
                 <span className="w-10 shrink-0 text-ink-3">{r.k}</span>
-                {r.night ? (
+                {r.toggle ? (
+                  <span className="-my-0.5 flex min-w-0 flex-1 items-center gap-2">
+                    <SlideSwitch on={r.toggle.on} onChange={r.toggle.set} label={r.toggle.label} testId={`room-order-${r.k}-switch`} />
+                    <span className={cn('min-w-0 flex-1', r.toggle.on ? 'font-semibold text-pine' : 'text-ink-2')}>{r.v}</span>
+                    <span className="shrink-0 text-[12px] text-ink-3">{r.toggle.kbd}</span>
+                  </span>
+                ) : r.night ? (
                   <span className="-my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2">
                     <NightPick value={r.night.on} onChange={r.night.set} label="这一单过夜" small testId="room-order-night" />
                     <span className="shrink-0 text-[12px] text-ink-3">F5</span>

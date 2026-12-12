@@ -1,6 +1,6 @@
 // 团队手牌的套餐与备注（2026-12-04 收银需求 10：团队手牌入场后，客人消费时在下单和买单的地方都要能看到完整的团队套餐和备注）。
 // 只读：按来访的 group_booking_id 找团队预订（买单方式、主手牌付哪些在建预订时从套餐抄了一份，以预订上的为准），套餐的名字、说明、
-// 每人参考价照套餐现在的（清单套餐的清单与每人价照预订记下的那一份，1206-10）；主手牌按同行组的 master_visit_id。收银台、点单页都调 GET /api/frontdesk/visits/:id/team。
+// 每人参考价照套餐现在的（清单套餐的清单与每人价照预订记下的那一份，1206-10；每人成交价、保底人数照预订上的，2026-12-11）；主手牌按同行组的 master_visit_id。收银台、点单页都调 GET /api/frontdesk/visits/:id/team。
 
 import { quotaTotal, type VisitTeamCard } from '@shared/group-reception';
 import type { Db } from '../../db';
@@ -18,6 +18,8 @@ export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard
       packageName: string | null;
       packageNote: string | null;
       perPersonPriceCents: number | null;
+      dealPriceCents: number | string | null;
+      minCount: number | null;
       ticketTypeName: string | null;
       payMode: VisitTeamCard['payMode'];
       masterCoverRules: Parameters<typeof rulesOf>[0];
@@ -27,7 +29,7 @@ export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard
     }[]
   >`
     SELECT b.id AS booking_id, b.booking_no, b.team_name, b.leader_name, b.leader_phone, p.name AS package_name, p.note AS package_note,
-           p.per_person_price_cents, tt.name AS ticket_type_name, b.pay_mode, b.master_cover_rules, b.special_requirements,
+           p.per_person_price_cents, b.deal_price_cents, b.min_count, tt.name AS ticket_type_name, b.pay_mode, b.master_cover_rules, b.special_requirements,
            g.master_visit_id, mt.code AS master_tag_code
     FROM visits v
     JOIN group_bookings b ON b.id = v.group_booking_id
@@ -51,6 +53,9 @@ export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard
     packageName: row.packageName,
     packageNote: row.packageNote ?? '',
     perPersonPriceCents: rules.lines ? quotaTotal(rules.lines) : row.perPersonPriceCents === null ? null : Number(row.perPersonPriceCents),
+    // 店主 2026-12-11（TD2/TD3）：预订上记的每人成交价与保底人数，收银台、点单页对照用
+    dealPriceCents: rules.lines && row.dealPriceCents !== null ? Number(row.dealPriceCents) : null,
+    minCount: rules.lines && row.minCount !== null ? Number(row.minCount) : null,
     ticketTypeName: row.ticketTypeName,
     payMode: row.payMode,
     quota: rules.lines ?? null,

@@ -7,7 +7,7 @@ import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 import { PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type MallPaymentIntent, type RequestPriority } from '@shared/requests';
-import { groupShopCart, type ShopCart, type ShopCatalog } from '@shared/shop';
+import { groupShopCart, shopCartCount, type ShopCart, type ShopCatalog } from '@shared/shop';
 import { cn } from '../../lib/utils';
 import { Badge, Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
 import { PriorityDot } from '../requests/parts';
@@ -152,7 +152,7 @@ export function ShopCheckoutView({
     }
   }, [f, staffId, submitted]);
 
-  if (!cart.lines.length) return submitted ? null : <Navigate to={`${BASE}/cart`} replace />;
+  if (!shopCartCount(cart)) return submitted ? null : <Navigate to={`${BASE}/cart`} replace />;
 
   const summary = groupShopCart(c, cart);
   const bad = summary.issues.length > 0 || !summary.sameStore;
@@ -202,7 +202,7 @@ export function ShopCheckoutView({
       setStep(2);
       return;
     }
-    const firstItemName = summary.groups[0]?.rows[0]?.item?.material.name ?? '';
+    const firstItemName = summary.groups[0]?.rows[0]?.item?.material.name ?? summary.materialRows[0]?.item?.material.name ?? '';
     const summaryText = `${firstItemName}${summary.lineCount > 1 ? ` 等 ${summary.lineCount} 行` : ''}`;
     onSubmit(
       {
@@ -218,7 +218,8 @@ export function ShopCheckoutView({
         note: f.note.trim(),
         purpose: f.purpose,
         kind: 'catalog',
-        lines: cart.lines,
+        // 按物品下单的行（ES38）跟在选了报价的行后面，按物品提：{ materialId, qtyMilli }
+        lines: [...cart.lines, ...cart.materialLines.map((l) => ({ materialId: l.materialId, qtyMilli: l.qtyMilli }))],
       },
       summaryText,
     );
@@ -446,6 +447,24 @@ export function ShopCheckoutView({
                 </div>
               ))}
             </div>
+            {summary.materialRows.length > 0 && (
+              <div className="rounded-lg border border-yuzu/40" data-testid="shop-checkout-material">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-yuzu-tint/50 px-3 py-2 text-[13px]">
+                  <span className="font-bold text-ink">按物品下单 · 先核库</span>
+                  <span className="text-[12.5px] text-ink-2">有货领用、没货推荐平替；价格待采购定</span>
+                </div>
+                <ul className="divide-y divide-line px-3 text-[13px]">
+                  {summary.materialRows.map((r) => (
+                    <li key={r.line.materialId} className="flex flex-wrap justify-between gap-2 py-2">
+                      <span>{r.item?.material.name ?? `物品 ${r.line.materialId}`}</span>
+                      <span className="font-semibold">
+                        {formatQty(r.line.qtyMilli)} {r.unit} · 价格待定
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <p className="text-right text-[15px] font-bold text-ink" data-testid="shop-checkout-total">
               预计含税总额 <span className="text-clay">{formatYuan(summary.totalCents)}</span>
             </p>

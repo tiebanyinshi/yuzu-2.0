@@ -24,12 +24,22 @@ import { formatYuan } from '@shared/money';
 import type { Db, Tx } from '../db';
 import { conflict, unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
+import { dealCoveredLineIds } from './group-deal';
 import { usageCoversItem } from './stock-usage';
 import { loadUsageRules } from './usages';
 
-/** 账单上的有效明细（单项打过折的除外），部门与部门营业额快照同一口径（门票、客房、其他、价目分类、未分类） */
+/**
+ * 账单上的有效明细（单项打过折的除外），部门与部门营业额快照同一口径（门票、客房、其他、价目分类、未分类）。
+ * 团队套餐抵到的明细（店主 2026-12-11 TD10，group-deal.ts）也除外：成交价已是优惠价，不再用券、次卡、会员折扣、抹零
+ */
 export async function couponLines(db: Db, billIds: number[]): Promise<CouponLine[]> {
   if (billIds.length === 0) return [];
+  const deal = await dealCoveredLineIds(db, billIds);
+  const lines = await couponLineRows(db, billIds);
+  return deal.size ? lines.filter((l) => !deal.has(Number(l.id))) : lines;
+}
+
+async function couponLineRows(db: Db, billIds: number[]): Promise<CouponLine[]> {
   // 8.2.20（Codex 审查）：休闲娱乐（网吧、桌球）的基础价也记成 fee，但不是派对房房费，包房房费折扣不打（docs/V82220_LEISURE.md 第 5 节）
   const leisure = (await loadUsageRules(db)).leisureTypes ?? [];
   return db<CouponLine[]>`
@@ -51,6 +61,8 @@ export async function couponLines(db: Db, billIds: number[]): Promise<CouponLine
     WHERE l.bill_id IN ${db(billIds)} AND l.status = 'active'
       -- 服务费那一行（手牌结账 1205-00、桌台结账 8.1.39）、随票餐费（1206-07）不再用券、次卡、会员折扣（与结账核对一致：核对时它们还没挂上）
       AND l.charge_kind IS DISTINCT FROM 'service_fee' AND l.charge_kind IS DISTINCT FROM 'meal_extra' AND l.charge_kind IS DISTINCT FROM 'leisure_extra'
+      -- 团队套餐、保底差额那两行（店主 2026-12-11 TD7、TD10）：成交价已是优惠价
+      AND l.charge_kind IS DISTINCT FROM 'group_package' AND l.charge_kind IS DISTINCT FROM 'group_min'
       -- 单项打过折的明细（8.2.1）不再用券、次卡、会员折扣（不打折上折，docs/V8221_CASHIER.md 第 1.3 节）
       AND NOT EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active')
       -- 团购券抵掉的明细（8.3.34 I19）也不再用：收款前登记着的，和结账时记成团购券记录的（门票那一行结账时才有，记在记录上）

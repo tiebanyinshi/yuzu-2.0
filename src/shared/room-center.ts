@@ -674,50 +674,42 @@ export function matchesRoomSearch(r: Pick<RoomCard, 'code' | 'name' | 'guests' |
 export type RoomOrder = 'asc' | 'desc';
 export const ROOM_ORDER_LABELS: Record<RoomOrder, string> = { asc: '房号从小到大', desc: '房号从大到小' };
 
-/**
- * 房态优化需求 8（店主 2026-12-11《房态功能优化需求开发文档》）：房间卡片按哪一样排——房号、房型名称、房态。
- * 只排页面上的卡片（作用于当前页签与筛选的结果），不改房间数据与房态口径。房号是原来的那一样（R-18）
- */
-export const ROOM_SORT_KEYS = ['code', 'type', 'status'] as const;
-export type RoomSortKey = (typeof ROOM_SORT_KEYS)[number];
-export const ROOM_SORT_KEY_LABELS: Record<RoomSortKey, string> = { code: '房号', type: '房型', status: '房态' };
-/** 方向按钮上的字：房号、房型「从小到大 / 从大到小」照原来的写法；房态是看板上状态小块的先后（空闲在前）与反过来 */
-export function roomOrderLabel(key: RoomSortKey, order: RoomOrder): string {
-  if (key === 'code') return ROOM_ORDER_LABELS[order];
-  if (key === 'type') return order === 'asc' ? '房型 A→Z' : '房型 Z→A';
-  return order === 'asc' ? '房态：空闲在前' : '房态：维修在前';
-}
-
 /** 这间房里有过夜的客人 */
 export const isOvernightRoom = (r: { guests: readonly { overnight: boolean }[] }): boolean => r.guests.some((g) => g.overnight);
 
-/** 按房态排的先后：能排房的在前（空闲、已预订），再是在用、待清、维修 */
-const STATUS_SORT: readonly RoomStatus[] = ['free', 'booked', 'in_use', 'dirty', 'maintenance'];
 const byCode = (a: { code: string }, b: { code: string }) => a.code.localeCompare(b.code, 'zh-Hans-CN', { numeric: true });
 
 /**
- * 排房间卡片。key 不带是房号（8.1.40 原来的做法）：「从小到大」就是看板原来的顺序（楼层、房号），「从大到小」按房号倒排。
- * 房型（需求 8）：按房型名称排（中文按拼音，带数字的按数值），同一房型里照房号从小到大；倒过来只倒房型的先后。
- * 房态：按状态小块的先后（空闲、已预订、在用、待清、维修），同一状态里照房号从小到大；倒过来只倒状态的先后。
- * typeName：这间房的房型名称（页面按看板的房型给，没归房型的写业态）
+ * 排房间卡片：「从小到大」就是看板原来的顺序（楼层、房号），「从大到小」按房号倒排（8.1.40）。
+ * 房态功能优化需求 8 原来做的「按房型 / 房态排」店主 2026-12-12 说不要（要的是页签能排先后，见 tabSortOrders），去掉了
  */
-export function arrangeRooms<T extends { code: string; status?: RoomStatus; guests: readonly { overnight: boolean }[] }>(
-  rooms: readonly T[],
-  opts: { order: RoomOrder; overnightOnly: boolean; key?: RoomSortKey; typeName?: (r: T) => string },
-): T[] {
+export function arrangeRooms<T extends { code: string; guests: readonly { overnight: boolean }[] }>(rooms: readonly T[], opts: { order: RoomOrder; overnightOnly: boolean }): T[] {
   const list = opts.overnightOnly ? rooms.filter(isOvernightRoom) : [...rooms];
-  const key = opts.key ?? 'code';
-  const sign = opts.order === 'desc' ? -1 : 1;
-  if (key === 'code') {
-    if (opts.order === 'desc') list.sort((a, b) => -byCode(a, b));
-    return list;
-  }
-  if (key === 'type') {
-    const name = opts.typeName ?? (() => '');
-    return list.sort((a, b) => sign * name(a).localeCompare(name(b), 'zh-Hans-CN', { numeric: true }) || byCode(a, b));
-  }
-  const rank = (r: T) => (r.status ? STATUS_SORT.indexOf(r.status) : STATUS_SORT.length);
-  return list.sort((a, b) => sign * (rank(a) - rank(b)) || byCode(a, b));
+  if (opts.order === 'desc') list.sort((a, b) => -byCode(a, b));
+  return list;
+}
+
+/**
+ * 房态页签的先后（店主 2026-12-12：需求 8 说的排序是页签的先后）：页签按房型的「排序」排（大类按里面第一个房型），
+ * 店主、店总在房态页上拖页签排好以后，照新的先后改房型的「排序」，全店的电脑一样。
+ * all：这家店所有房型现在的排序（含停用的、另一个板块的）；wanted：这一页页签上的房型，按新的先后（大类里的几个房型挨着）。
+ * wanted 里的房型依次填进它们原来占的那几个位置，别的房型位置不动；然后整份重新编号 10、20、30……（房型多到超过 9999 时按 1、2、3）。
+ * 返回要改的房型与新的排序（没变的不列）；wanted 里有重复的、不在 all 里的，返回 null
+ */
+export function tabSortOrders(all: readonly { id: number; sortOrder: number }[], wanted: readonly number[]): Map<number, number> | null {
+  const ids = new Set(all.map((c) => c.id));
+  if (new Set(wanted).size !== wanted.length || wanted.some((id) => !ids.has(id))) return null;
+  const pick = new Set(wanted);
+  const cur = [...all].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  let next = 0;
+  const order = cur.map((c) => (pick.has(c.id) ? wanted[next++]! : c.id));
+  const step = order.length * 10 <= 9999 ? 10 : 1;
+  const before = new Map(all.map((c) => [c.id, c.sortOrder]));
+  const out = new Map<number, number>();
+  order.forEach((id, i) => {
+    if (before.get(id) !== (i + 1) * step) out.set(id, (i + 1) * step);
+  });
+  return out;
 }
 
 /** 后台的休息大厅分区与床位（福田店 FT-15） */

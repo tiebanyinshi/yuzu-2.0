@@ -25,6 +25,9 @@ import { stagedCharges } from './cashierDeskPay';
 import { prepaidNote } from './cashierDeskPrepay';
 
 /** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
+/** 团队套餐抵掉的门票（含并进门票的畅玩券，店主 2026-12-11 TD7、TD12）：没有为 0 */
+const dealTicketOf = (x: CheckoutPreview['visits'][number]) => (x.deal?.covered ?? []).filter((c) => c.ref === 'ticket' || c.ref.startsWith('pass:')).reduce((sum, c) => sum + c.amount, 0);
+
 export function useRiskOf(now: number) {
   const limit = useGuestRules().risk.amountCents;
   return (t: BoardTag) => riskOf(t, now, limit);
@@ -346,6 +349,7 @@ export function CashierDeskReceipt({
 }) {
   // 门店需求 1205-18 自动抹零：收款中按登记的几笔算（usePayRows），收款前按会自动带上的优惠算（与应收大字同一个算法）
   const due = p && !p.visits.some((x) => x.needsTicket) ? p.totalAmount - lineDiscount : null;
+  const dealCovered = p ? p.visits.reduce((sum, x) => sum + (x.deal?.coveredTotal ?? 0), 0) : 0;
   // 服务费（CX03 一律折后）同样：收款前按会自动带上的优惠算，收款中按登记的几笔算
   const staged = stagedCharges(p, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons });
   const roundOff = paying ? pay.roundOff : staged.roundOff;
@@ -381,27 +385,43 @@ export function CashierDeskReceipt({
                   </span>
                   <Money cents={x.amount} />
                 </div>
-                {x.ticket && (
-                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                {x.ticket && dealTicketOf(x) > 0 ? (
+                  // 团队套餐（店主 2026-12-11 TD7）：门票在套餐内，划掉原价写抵完以后的
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid="receipt-ticket-deal">
                     <span>
                       门票 · {x.ticket.name}（{x.ticket.tierLabel}）{ticketPassSuffix(x.ticket)}
-                      {x.ticket.discount && x.ticket.discount.discount > 0 && (
-                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-ticket-discount">
-                          {ticketDiscountTag(x.ticket.discount)}
-                        </span>
-                      )}
+                      <span className="ml-1 rounded-sm bg-lake/10 px-1 text-[12px] font-bold text-lake">套餐内</span>
                     </span>
-                    {x.ticket.discount && x.ticket.discount.discount > 0 ? (
-                      <span className="flex shrink-0 items-baseline gap-1.5">
-                        <s className="num text-[12px] text-ink-4">
-                          <Money cents={x.ticket.amount} />
-                        </s>
-                        <Money cents={x.ticket.discount.finalAmount} />
-                      </span>
-                    ) : (
-                      <Money cents={x.ticket.amount} />
-                    )}
+                    <span className="flex shrink-0 items-baseline gap-1.5">
+                      <s className="num text-[12px] text-ink-4">
+                        <Money cents={x.ticket.amount} />
+                      </s>
+                      <Money cents={Math.max(0, x.ticket.amount - dealTicketOf(x))} />
+                    </span>
                   </div>
+                ) : (
+                  x.ticket && (
+                    <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                      <span>
+                        门票 · {x.ticket.name}（{x.ticket.tierLabel}）{ticketPassSuffix(x.ticket)}
+                        {x.ticket.discount && x.ticket.discount.discount > 0 && (
+                          <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-ticket-discount">
+                            {ticketDiscountTag(x.ticket.discount)}
+                          </span>
+                        )}
+                      </span>
+                      {x.ticket.discount && x.ticket.discount.discount > 0 ? (
+                        <span className="flex shrink-0 items-baseline gap-1.5">
+                          <s className="num text-[12px] text-ink-4">
+                            <Money cents={x.ticket.amount} />
+                          </s>
+                          <Money cents={x.ticket.discount.finalAmount} />
+                        </span>
+                      ) : (
+                        <Money cents={x.ticket.amount} />
+                      )}
+                    </div>
+                  )
                 )}
                 {ticketExtraLines(x.ticket).map((e) => (
                   <div key={e.kind} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-${e.kind}-extra`}>
@@ -417,29 +437,52 @@ export function CashierDeskReceipt({
                     <Money cents={f.amount} />
                   </div>
                 ))}
-                {x.lines.map((l) => (
-                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-line-${l.id}`}>
-                    <span className="min-w-0 truncate">
-                      {l.name} <span className="num text-ink-3">×{l.quantity}</span>
-                      {/* 2026-12-04 收银需求 15：赠送、打折标在这一行上，客人看得出折扣对的是哪一项 */}
-                      {l.discount > 0 && (
-                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-line-discount">
-                          {l.discount >= l.amount ? '赠送' : '优惠'}
-                        </span>
-                      )}
-                    </span>
-                    {l.discount > 0 ? (
-                      <span className="flex shrink-0 items-baseline gap-1.5">
-                        <s className="num text-[12px] text-ink-4">
-                          <Money cents={l.amount} />
-                        </s>
-                        <Money cents={l.amount - l.discount} />
+                {x.lines.map((l) => {
+                  // 团队套餐抵掉的（店主 2026-12-11 TD7）与单项打折一样划掉原价；标「套餐内」，不标赠送
+                  const deal = l.dealCovered ?? 0;
+                  const off = l.discount + deal;
+                  return (
+                    <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-line-${l.id}`}>
+                      <span className="min-w-0 truncate">
+                        {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+                        {/* 2026-12-04 收银需求 15：赠送、打折标在这一行上，客人看得出折扣对的是哪一项 */}
+                        {deal > 0 ? (
+                          <span className="ml-1 rounded-sm bg-lake/10 px-1 text-[12px] font-bold text-lake" data-testid="receipt-line-deal">
+                            {deal >= l.amount ? '套餐内' : '部分套餐内'}
+                          </span>
+                        ) : (
+                          l.discount > 0 && (
+                            <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-line-discount">
+                              {l.discount >= l.amount ? '赠送' : '优惠'}
+                            </span>
+                          )
+                        )}
                       </span>
-                    ) : (
-                      <Money cents={l.amount} />
-                    )}
+                      {off > 0 ? (
+                        <span className="flex shrink-0 items-baseline gap-1.5">
+                          <s className="num text-[12px] text-ink-4">
+                            <Money cents={l.amount} />
+                          </s>
+                          <Money cents={Math.max(0, l.amount - off)} />
+                        </span>
+                      ) : (
+                        <Money cents={l.amount} />
+                      )}
+                    </div>
+                  );
+                })}
+                {x.deal && (
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-deal-${x.tagCode}`}>
+                    <span>团队套餐（1 份，含服务费）</span>
+                    <Money cents={x.deal.price} />
                   </div>
-                ))}
+                )}
+                {x.deal && x.deal.shortfall > 0 && (
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-deal-shortfall-${x.tagCode}`}>
+                    <span>团队套餐保底差额</span>
+                    <Money cents={x.deal.shortfall} />
+                  </div>
+                )}
               </div>
             ))}
             <dl className="space-y-1">
@@ -449,11 +492,20 @@ export function CashierDeskReceipt({
                   <Money cents={p.totalAmount} />
                 </dd>
               </div>
-              {lineDiscount > 0 && (
+              {/* 团队套餐抵掉的单列（店主 2026-12-11 TD7），不算进单项优惠 */}
+              {dealCovered > 0 && (
+                <div className="flex justify-between gap-2" data-testid="receipt-deal-covered">
+                  <dt className="text-ink-3">团队套餐内抵扣</dt>
+                  <dd>
+                    <Money cents={-dealCovered} signed />
+                  </dd>
+                </div>
+              )}
+              {lineDiscount - dealCovered > 0 && (
                 <div className="flex justify-between gap-2">
                   <dt className="text-ink-3">单项优惠</dt>
                   <dd>
-                    <Money cents={-lineDiscount} signed />
+                    <Money cents={-(lineDiscount - dealCovered)} signed />
                   </dd>
                 </div>
               )}

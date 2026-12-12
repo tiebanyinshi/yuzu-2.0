@@ -631,9 +631,16 @@ export function useArrange(c: ArrangeCtx) {
         { k: '房间', v: room ? `${roomName(room)}${order.join ? ' · 同房加人' : ''}` : '还没定：回车自动排房，或敲房号', ok: !!room },
         // 第二份文档需求 8：人数只写实际几位；一次几位的写这是第几位（F10 改人数照旧，写在下面的键上）
         { k: '人数', v: order.party > 1 ? `${order.party} 位 · 第 ${order.seat} 位` : '1 位', ok: true },
-        // 房态优化需求 6：VIP 队列（F11 切换，默认不加）
+        // 房态优化需求 6：VIP 队列，默认不加；店主 2026-12-12 改成滑动开关（点一下或 F11 切换）
         ...(c.board?.vipQueue?.enabled !== false
-          ? [{ k: 'VIP', v: order.vip ? `加入 VIP 队列${order.guest.memberGradeLabel ? ` · ${order.guest.memberGradeLabel}` : ''}` : '不加入（F11 加入 VIP 队列）', ok: true }]
+          ? [
+              {
+                k: 'VIP',
+                v: order.vip ? `加入 VIP 队列${order.guest.memberGradeLabel ? ` · ${order.guest.memberGradeLabel}` : ''}` : '不加入 VIP 队列',
+                ok: true,
+                toggle: { on: order.vip, set: (on: boolean) => on !== order.vip && turnVip(), label: '加入 VIP 队列', kbd: 'F11' },
+              },
+            ]
           : []),
         // 第二份文档需求 8：过夜单独一项，默认不过夜；点按钮或按 F5 切换，随这一单保存
         {

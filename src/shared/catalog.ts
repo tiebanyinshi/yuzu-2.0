@@ -119,10 +119,15 @@ export function itemsByHotkey<T extends TabItem>(raw: string, items: readonly T[
   return tab ? { name: categoryTabName(tab), items: items.filter((i) => itemCategoryKey(i) === tab.key) } : { name: null, items: [] };
 }
 
-/** 点单时搜项目（重做第五批）：名称或价目表编号，不分大小写、不管空格，包含就算 */
-export function matchesItemSearch(i: { name: string; catalogCode?: string | null; catalogCategory?: { name: string } | null }, q: string): boolean {
+/** 点单时搜项目（重做第五批）：名称、价目表编号或商品库的 SKU 编码（店主 2026-12-11），不分大小写、不管空格，包含就算 */
+export function matchesItemSearch(i: { name: string; catalogCode?: string | null; skuCode?: string | null; catalogCategory?: { name: string } | null }, q: string): boolean {
   const k = q.replace(/\s+/g, '').toLowerCase();
   if (!k) return true;
   const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
-  return norm(i.name).includes(k) || (!!i.catalogCode && norm(i.catalogCode).includes(k)) || (!!i.catalogCategory && norm(i.catalogCategory.name).includes(k));
+  return (
+    norm(i.name).includes(k) ||
+    (!!i.catalogCode && norm(i.catalogCode).includes(k)) ||
+    (!!i.skuCode && norm(i.skuCode).includes(k)) ||
+    (!!i.catalogCategory && norm(i.catalogCategory.name).includes(k))
+  );
 }

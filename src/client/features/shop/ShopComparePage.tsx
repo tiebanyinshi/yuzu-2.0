@@ -16,6 +16,7 @@ import {
   lineGrossCents,
   SHOP_COMPARE_BLOCK_LABELS,
   SHOP_MAX_QTY_MILLI,
+  shopCartCount,
   type ShopCart,
   type ShopCompareFilters,
   type ShopCompareOffer,
@@ -174,7 +175,7 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
   const commitPick = (offer: ShopCompareOffer, allowResetOtherStore: boolean) => {
     if (!result || !result.material || pricingStale) return;
     const pricedQtyMilli = result.qtyMilli;
-    const applied = applyCompareCartSelection(cart, offer, materialSkuIds, pricedQtyMilli, result.storeId, allowResetOtherStore);
+    const applied = applyCompareCartSelection(cart, offer, materialSkuIds, pricedQtyMilli, result.storeId, allowResetOtherStore, result.material.id);
     if (applied.kind === 'cross_store') {
       setCrossStoreTarget(offer);
       return;
@@ -190,13 +191,13 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
     } else if (applied.kind === 'updated') {
       toast({ tone: 'success', title: `已更新采购数量（${formatQty(pricedQtyMilli)} ${unitLabel}）`, body: `含税总成本 ${formatYuan(offer.totalCents)}` });
     } else {
-      toast({ tone: 'success', title: `已加入采购清单（${formatQty(pricedQtyMilli)} ${unitLabel}）`, body: `清单共 ${applied.cart.lines.length} 行，可点顶部「查看清单」去结算` });
+      toast({ tone: 'success', title: `已加入采购清单（${formatQty(pricedQtyMilli)} ${unitLabel}）`, body: `清单共 ${shopCartCount(applied.cart)} 行，可点顶部「查看清单」去结算` });
     }
   };
 
   const handleChoose = (offer: ShopCompareOffer) => {
     if (!result || !offer.purchasable || pricingStale) return;
-    const otherStore = cart.lines.length > 0 && cart.storeId !== null && cart.storeId !== result.storeId;
+    const otherStore = shopCartCount(cart) > 0 && cart.storeId !== null && cart.storeId !== result.storeId;
     if (otherStore) {
       setCrossStoreTarget(offer);
       return;
@@ -376,15 +377,27 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
           <EmptyState
             art="search"
             title="该物料暂无可用报价"
-            description="当前门店下未查到该物料的供应商报价，可提交自主申请由采购寻源报价。"
+            description={
+              result?.material
+                ? '这样物品还没有供应商报价：回商品页按物品下单，不用自主申请。提交后先核库，仓库有的直接领用，没货的推荐能平替的现有物品，都没有再由采购寻源下单。'
+                : '当前门店下未查到该物料的供应商报价，可提交自主申请由采购寻源报价。'
+            }
             testId="compare-empty"
             action={
-              // 物品资料里有、还没有报价的（ES37）：带上这样物品，自主申请里名称、规格、单位先填好
-              <Link to={result?.material ? `${BASE}/custom?material=${result.material.id}` : `${BASE}/custom`}>
-                <Button variant="primary" icon={<PencilLine className="size-4" />}>
-                  提交自主申请
-                </Button>
-              </Link>
+              // 物品资料里有、还没有报价的（ES38，店主 2026-12-12）：回商品页按物品下单；物品资料里没有的才自主申请
+              result?.material ? (
+                <Link to={`${BASE}/item/${result.material.id}`}>
+                  <Button variant="primary" icon={<ShoppingCart className="size-4" />} data-testid="compare-empty-order">
+                    按物品下单
+                  </Button>
+                </Link>
+              ) : (
+                <Link to={`${BASE}/custom`}>
+                  <Button variant="primary" icon={<PencilLine className="size-4" />}>
+                    提交自主申请
+                  </Button>
+                </Link>
+              )
             }
           />
         </Card>
@@ -750,7 +763,7 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
         }
       >
         <p className="text-[13px] text-ink-2">
-          当前采购清单里还有 {cart.lines.length} 行另一家门店的商品，不能混在同一张需求单里提交。继续将清空原清单，并以「{result.storeName}」加入所选报价。
+          当前采购清单里还有 {shopCartCount(cart)} 行另一家门店的商品，不能混在同一张需求单里提交。继续将清空原清单，并以「{result.storeName}」加入所选报价。
         </p>
       </Dialog>
     </div>

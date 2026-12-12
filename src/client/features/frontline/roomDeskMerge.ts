@@ -8,7 +8,7 @@ import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
 import type { BookingDetail } from '@shared/bookings';
 import { shiftDate } from '@shared/labels';
-import { ROOM_SORT_KEYS, ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomSortKey, type RoomStartMode, type RoomStatus } from '@shared/room-center';
+import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
 import { HOUSEKEEPING_LABELS, MAX_ROOM_TIMELINE_DAYS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
 import { tierFor, type TechnicianRules } from '@shared/technicians';
@@ -120,6 +120,23 @@ export function groupTabs<C extends { key: string; name: string; group?: string;
     const n = members.reduce((sum, m) => sum + m.counts.total, 0);
     return members.length === 1 ? { key: members[0]!.key, name: members[0]!.name, n, members: [] } : { key: `${GROUP_TAB_PREFIX}${name}`, name, n, members };
   });
+}
+
+/**
+ * 排页签（店主 2026-12-12）：按页签的新先后列出房型编号，交给服务端改「排序」——大类里的几个房型照原来的先后挨着，
+ * 只有一个房型的页签是它自己；没有编号的不列
+ */
+export function tabOrderIds(groups: readonly { key: string; members: readonly { id: number | null }[] }[], cats: readonly { key: string; id: number | null }[]): number[] {
+  return groups.flatMap((g) => (g.members.length ? g.members : cats.filter((c) => c.key === g.key))).flatMap((c) => (c.id === null ? [] : [c.id]));
+}
+
+/** 把第 from 个挪到第 to 个的位置（拖动、上移下移共用）；越界的照原样 */
+export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return [...list];
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item!);
+  return next;
 }
 
 /** 地址上的筛选：tab 是房型的键（或大类的「g:大类」），hotel / party 是第一个客房 / 派对房页签；对不上的一律当没写 */
@@ -271,25 +288,6 @@ export function saveRoomOrder(v: RoomOrder) {
   try {
     if (v === 'asc') localStorage.removeItem(ROOM_ORDER_PREF);
     else localStorage.setItem(ROOM_ORDER_PREF, v);
-  } catch {
-    /* 存不进只影响下次打开 */
-  }
-}
-
-// 房态优化需求 8（店主 2026-12-11）：按哪一样排（房号 / 房型 / 房态），同样记在这台设备上；没记过、读不出的按房号（原来的）
-const ROOM_SORT_PREF = 'yuzu.roomCenter.sortKey';
-export function readRoomSortKey(): RoomSortKey {
-  try {
-    const v = localStorage.getItem(ROOM_SORT_PREF);
-    return (ROOM_SORT_KEYS as readonly string[]).includes(v ?? '') ? (v as RoomSortKey) : 'code';
-  } catch {
-    return 'code';
-  }
-}
-export function saveRoomSortKey(v: RoomSortKey) {
-  try {
-    if (v === 'code') localStorage.removeItem(ROOM_SORT_PREF);
-    else localStorage.setItem(ROOM_SORT_PREF, v);
   } catch {
     /* 存不进只影响下次打开 */
   }

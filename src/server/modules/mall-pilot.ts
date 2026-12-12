@@ -213,7 +213,8 @@ export async function resubmitMallRequest(deps: Deps, requestId: number, raw: un
       if (!old) throw unprocessable('LINE_NOT_FOUND', '有一行不属于这张需求单，刷新后再补');
       const oldPlain = stripCustomHead(old.details, old.customKind);
       before.push(toFixLine(old, old.id, oldPlain));
-      if (old.mallSkuCode) {
+      // 选品的行与按物品下单的行（ES38，挂着物品、没有 SKU）只能改数量：名称、单位跟着物品资料走
+      if (old.mallSkuCode || old.materialId !== null) {
         const next = { ...old, qtyMilli: x.qtyMilli };
         after.push(toFixLine(next, old.id, oldPlain));
         return next;

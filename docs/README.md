@@ -76,6 +76,7 @@
 - [`ERP_V8110.md`](ERP_V8110.md)：8.1.10 ERP 采购：核库转领用、急采后补合同
 - [`ERP_V8120.md`](ERP_V8120.md)：8.1.20 出入库台账（库存页面导入台账调整）
 - [`ERP_V819.md`](ERP_V819.md)：8.1.9 · ERP 供应链：零采备用金面板与库管入库
+- [`EVOLUTION.md`](EVOLUTION.md)：进化线：柚子从真实使用里自己找问题、自己改、自己评测（店主 2026-12-11 立项）
 - [`EXPENSES.md`](EXPENSES.md)：费用报销与备用金（v0.7.7 起，飞书需求 RQ-005）
 - [`FACE_V2.md`](FACE_V2.md)：人脸 2.0：真实的人脸录入、刷脸打卡与活体
 - [`FINANCE_V8021.md`](FINANCE_V8021.md)：8.0.21 设计 · 财务与合同做深
@@ -126,6 +127,7 @@
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
 - [`GF_V2_BATCH1.md`](GF_V2_BATCH1.md)：业财法 V2.0 第 1 批：授权回避、付款换户（A、B）
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
+- [`GROUP_DEAL_PRICE.md`](GROUP_DEAL_PRICE.md)：团队套餐每人优惠价、预订成交价与总价确认单（店主 2026-12-11）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）

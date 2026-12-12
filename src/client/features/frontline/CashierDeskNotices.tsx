@@ -3,7 +3,8 @@
  * ① 钟房还没结束的钟：列出哪位技师、哪个项目，还没上钟的可以就地勾「确实做完了」（和收款时「再按一次回车」共用一个确认）；
  * ② 点的菜还没上齐（不拦结账）；
  * ③ 还住着客房：有客房权限的就地退房（柚子的退房框：补挂房费、押金原路退）；
- * ④ 开着的房间使用单：按时长收费的就地「结束使用并挂房费」，不计费的结账后自动结束。
+ * ④ 开着的房间使用单：按时长收费的就地「结束使用并挂房费」，不计费的结账后自动结束；
+ * ⑤ 团队套餐按成交价收（店主 2026-12-11 TD7–TD10）：实到、保底、这次收几人保底差额，结完不能再发牌；不能结的原因。
  * 退房、结束使用的接口、操作编号与「结果待确认」都在柚子原来的两个框里（CloseStayById、EndUsageById），这里只负责打开、完了重新核对。
  * 有两类以上时合成一条「提醒（N）」，默认收起、只写每类一个短名，点开再看（CX59 G3：提醒一多，中栏明细被挤没）；展开时限高、自己滚。
  */
@@ -80,6 +81,7 @@ export function CashierDeskNotices({
   const priced = (p.usages ?? []).filter((u) => u.priced);
   const plain = (p.usages ?? []).filter((u) => !u.priced);
   const dishes = p.dishes ?? [];
+  const deals = (p.groupDeals ?? []).filter((g) => g.note || g.blockers.length > 0);
   const noRoomRight = <span className="text-[12px] text-ink-3">请有客房权限的同事处理</span>;
   const done = () => {
     setStayId(null);
@@ -87,6 +89,7 @@ export function CashierDeskNotices({
     onRoomDone();
   };
   const kinds = [
+    deals.length > 0 && '团队套餐',
     sessions.length > 0 && (waitingKey ? '技师没上钟' : '技师在钟上'),
     dishes.length > 0 && '菜没上齐',
     rooms.length > 0 && '客房没退',
@@ -115,6 +118,28 @@ export function CashierDeskNotices({
       )}
       {!folded && (
         <>
+          {deals.length > 0 && (
+            <NoticeList
+              testId="checkout-group-deal"
+              tone={deals.some((g) => g.blockers.length > 0) ? 'warning' : 'info'}
+              title={deals.some((g) => g.blockers.length > 0) ? '团队套餐：现在还不能结' : '团队套餐按成交价收（主手牌最后一起结）'}
+              items={deals.flatMap((g) => [
+                ...(g.note
+                  ? [
+                      {
+                        key: `${g.groupId}-note`,
+                        text: (
+                          <>
+                            团队「{g.teamName}」：{g.note}
+                          </>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...g.blockers.map((b, i) => ({ key: `${g.groupId}-b${i}`, text: <span className="font-semibold text-clay">{b}</span> })),
+              ])}
+            />
+          )}
           {sessions.length > 0 && (
             <NoticeList
               testId="checkout-sessions"

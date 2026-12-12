@@ -21,6 +21,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors'
 import { parse } from '../../lib/validate';
 import { derivedKey } from '../../lib/derived-key';
 import type { AutoDiscountRule } from '@shared/dining-meals';
+import { dealCoverOfVisit } from '../group-deal';
 import { consumeLineDiscountGrant } from '../../auth/grants';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
@@ -97,6 +98,9 @@ export async function discountLine(deps: Deps, lineId: number, raw: unknown, ctx
     const at = ctx.at ?? new Date();
     const { visit, line, current } = await lockLine(tx, visitId, lineId);
     if (line.ticketTypeId !== null) throw unprocessable('LINE_NOT_DISCOUNTABLE', '门票按在店时长计价，不能单项打折；要降价请改票种');
+    // 店主 2026-12-11 TD10：团队套餐内的按成交价收，不能再打折
+    const deal = await dealCoverOfVisit(tx, visit);
+    if (deal?.lines.has(lineId)) throw unprocessable('GROUP_DEAL_NO_DISCOUNT', `「${line.name}」在团队「${deal.teamName}」的套餐内，按成交价收，不能再打折`);
     const listAmount = Number(line.amount);
     const finalAmount = input.rate !== undefined ? discountedAmount(listAmount, input.rate) : input.finalAmount!;
     if (finalAmount >= listAmount) throw badRequest(`折后价要比原价 ${formatYuan(listAmount)} 低`);

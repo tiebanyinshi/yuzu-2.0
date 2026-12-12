@@ -236,8 +236,9 @@ export const PERMISSIONS = {
   'request.create': { roles: ['owner'], duties: ['request'] },
   /** 审核需求单、转采购单（看全部部门的需求单） */
   'request.review': { roles: ['owner'], duties: ['purchase', 'approve'] },
-  /** 核库（8.1.10，CK8–CK14）：看待核库的需求单与所需物品的总仓结存，有货的转领用、提议替代品、转采购 */
-  'request.stock': { roles: ['owner'], duties: ['stock'] },
+  /** 核库（8.1.10，CK8–CK14）：看待核库的需求单与所需物品的总仓结存，有货的转领用、提议替代品、转采购。
+   *  店主 2026-12-12（ES39）：核库是采购收到部门在商城下的单以后做的，部门只管下单——默认也给「采购经办」；库管照旧能核 */
+  'request.stock': { roles: ['owner'], duties: ['stock', 'purchase'] },
   // ── 审批中心（v0.7.30，docs/APPROVALS.md，默认值待确认）──
   /**
    * 用审批中心审批：待我审批、批量同意、设自己的代理人。能不能审某一张单还要看审批规则（岗位组或指定的人）；

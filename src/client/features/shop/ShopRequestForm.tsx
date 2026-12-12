@@ -5,7 +5,7 @@ import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import { PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type MallPaymentIntent, type RequestPriority } from '@shared/requests';
-import { missingDeptText, type ShopCartLine, type ShopCatalog, type ShopRoutePreview } from '@shared/shop';
+import { missingDeptText, type ShopCartLine, type ShopCatalog, type ShopMaterialCartLine, type ShopRoutePreview } from '@shared/shop';
 import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -230,6 +230,7 @@ export function RoutePreviewCard({
   priority,
   kind,
   lines,
+  materialLines = [],
   pickable = false,
 }: {
   pickable?: boolean;
@@ -239,9 +240,12 @@ export function RoutePreviewCard({
   priority: RequestPriority;
   kind: 'catalog' | 'custom';
   lines: readonly ShopCartLine[];
+  /** 按物品下单的行（ES38）：预览的核库节点按它们算 */
+  materialLines?: readonly ShopMaterialCartLine[];
 }) {
   const [open, setOpen] = useState(true);
   const lineParam = useMemo(() => (kind === 'catalog' ? lines.map((l) => `${l.skuId}:${l.qtyMilli}`).join(',') : ''), [kind, lines]);
+  const materialParam = useMemo(() => (kind === 'catalog' ? materialLines.map((l) => `${l.materialId}:${l.qtyMilli}`).join(',') : ''), [kind, materialLines]);
   const url = useMemo(() => {
     const qs = new URLSearchParams({
       storeId: String(storeId),
@@ -251,8 +255,9 @@ export function RoutePreviewCard({
     });
     if (departmentId && /^[1-9]\d*$/.test(departmentId)) qs.set('departmentId', departmentId);
     if (lineParam) qs.set('lines', lineParam);
+    if (materialParam) qs.set('materials', materialParam);
     return `/api/erp/shop/route-preview?${qs.toString()}`;
-  }, [storeId, departmentId, paymentIntent, priority, kind, lineParam]);
+  }, [storeId, departmentId, paymentIntent, priority, kind, lineParam, materialParam]);
 
   const q = useQuery({
     queryKey: ['shop', 'route-preview', url],

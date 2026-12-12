@@ -58,6 +58,15 @@ describe('groupOpLabel：只认三种团队接待请求', () => {
     const sign = { key: KEY, method: 'POST' as const, url: '/api/group-bookings/12/signatures', body: { clientKey: KEY, signerName: '王总', path: 'M1 1 L2 2', width: 600, height: 200 } };
     expect(groupOpLabel(sign)).toBe('负责人「王总」签字（团队预订 #12）');
   });
+  it('带每人成交价、保底人数、附加优惠的新建与导入照样认（店主 2026-12-11，TD2 / TD6）', () => {
+    expect(groupOpLabel({ ...create, body: { ...create.body, source: 'butler', dealPriceCents: 66000, minCount: 18, extras: ['包房 1 间，赠送'] } })).toBe(
+      '新建团队预订「柚子科技」（2026-12-04，5 人）',
+    );
+    const rows = [
+      { businessDate: '2026-12-05', teamName: '乙团', leaderName: '乙', leaderPhone: '', expectedCount: 3, packageCode: 'TJ-A', specialRequirements: '', dealPriceCents: 66000, minCount: 2 },
+    ];
+    expect(groupOpLabel({ key: KEY, method: 'POST', url: '/api/group-bookings/import', body: { clientKey: KEY, rows } })).toBe('导入 1 张团队预订（乙团）');
+  });
   it('伪造的：别的地址、PUT、多出字段、编号对不上、编号不是 UUID，都不认', () => {
     expect(groupOpLabel({ ...create, url: '/api/admin/permissions' })).toBeNull();
     expect(groupOpLabel({ ...create, method: 'PUT' })).toBeNull();

@@ -163,7 +163,7 @@ export async function recordFixItems(tx: Db, requestId: number, items: z.infer<t
   const kinds = new Map(
     (
       await tx<{ id: number; sku: boolean; custom: boolean }[]>`
-      SELECT id, mall_sku_code <> '' AS sku, custom_kind = 'custom' AS custom FROM purchase_request_lines WHERE request_id = ${requestId}`
+      SELECT id, (mall_sku_code <> '' OR material_id IS NOT NULL) AS sku, custom_kind = 'custom' AS custom FROM purchase_request_lines WHERE request_id = ${requestId}`
     ).map((k) => [Number(k.id), k]),
   );
   const [h] = await tx<FixHeader[]>`

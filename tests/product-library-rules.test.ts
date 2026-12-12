@@ -65,7 +65,7 @@ describe('内置类目清单', () => {
   });
 
   it('编码规则三段都在（页面、导出、文档写的是这一份）', () => {
-    expect(PRODUCT_RULES.map((g) => g.title)).toEqual(['SKU 编码', '类目', '建档']);
+    expect(PRODUCT_RULES.map((g) => g.title)).toEqual(['SKU 编码', '类目', '建档', '导入']);
     for (const g of PRODUCT_RULES) expect(g.lines.length).toBeGreaterThan(0);
   });
 });

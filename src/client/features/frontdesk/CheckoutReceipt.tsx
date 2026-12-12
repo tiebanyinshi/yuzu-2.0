@@ -71,7 +71,7 @@ function BillLines({ lines }: { lines: ReceiptLine[] }) {
               <span className="font-semibold break-words">{l.name}</span>
               <PerkMarks perks={l.perks} />
             </p>
-            <p className="text-[12px] text-ink-3">{[l.category, `${l.quantity} × ${formatYuan(l.unitPrice)}`, l.technician].filter(Boolean).join(' · ')}</p>
+            <p className="text-[12px] text-ink-3">{[l.skuCode, l.category, `${l.quantity} × ${formatYuan(l.unitPrice)}`, l.technician].filter(Boolean).join(' · ')}</p>
           </div>
           <div className="shrink-0 text-right">
             <Money cents={l.amount} className="font-bold" />

@@ -1116,6 +1116,9 @@ export function checkoutBlock(o: { p: CheckoutPreview | undefined; picked: numbe
       .join('、')}）：切到那张手牌，敲 /改票种 选上`;
   if ((o.p?.rooms ?? []).length > 0) return '还住着客房：先在明细上面的提醒里点「退房」，退完再结账';
   if ((o.p?.usages ?? []).some((u) => u.priced)) return '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」';
+  // 团队套餐（店主 2026-12-11 TD8、TD10）：主手牌不在这次里、套餐内的打过折或登了团购券，结账核对给了原因
+  const deal = (o.p?.groupDeals ?? []).flatMap((g) => g.blockers)[0];
+  if (deal) return deal;
   if (o.backfillBlocked) return '正在补录纸质单，先填好实际离店时间';
   if (!o.canCheckout) return '这个账号没有结账权限';
   return null;

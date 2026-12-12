@@ -14,8 +14,23 @@ import { uuid } from '../../lib/utils';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SIGN_URL = /^\/api\/group-bookings\/([1-9]\d{0,17})\/signatures$/;
 const CLOSE_URL = /^\/api\/group-bookings\/([1-9]\d{0,17})\/close$/;
-const CREATE_FIELDS = new Set(['clientKey', 'source', 'businessDate', 'teamName', 'leaderName', 'leaderPhone', 'expectedCount', 'packageId', 'payMode', 'specialRequirements']);
-const IMPORT_ROW_FIELDS = new Set(['businessDate', 'teamName', 'leaderName', 'leaderPhone', 'expectedCount', 'packageCode', 'specialRequirements']);
+// 每人成交价、保底人数、附加优惠（店主 2026-12-11，TD2 / TD3 / TD6 / TD11）
+const CREATE_FIELDS = new Set([
+  'clientKey',
+  'source',
+  'businessDate',
+  'teamName',
+  'leaderName',
+  'leaderPhone',
+  'expectedCount',
+  'packageId',
+  'payMode',
+  'specialRequirements',
+  'dealPriceCents',
+  'minCount',
+  'extras',
+]);
+const IMPORT_ROW_FIELDS = new Set(['businessDate', 'teamName', 'leaderName', 'leaderPhone', 'expectedCount', 'packageCode', 'specialRequirements', 'dealPriceCents', 'minCount']);
 const SIGN_FIELDS = new Set(['clientKey', 'signerName', 'path', 'width', 'height']);
 const CLOSE_FIELDS = new Set(['clientKey', 'action', 'reason']);
 

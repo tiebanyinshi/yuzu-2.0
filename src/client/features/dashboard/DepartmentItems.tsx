@@ -1,5 +1,6 @@
 // 经营总览的「部门项目明细」（8.0.15，docs/ORDERS_V8015.md 第 3 节）：部门构成往下拆到每个项目——数量、销售金额、占该部门的比例、
 // 优惠、退款、净额。数字与上面的「部门构成」、应收、净营业额是同一份快照、同一个口径；表尾把这几个数对给看的人。
+// 2026-12-11：项目后面写商品库的 SKU 编码；同一份数按商品库一级类目分组的在 ProductRoots.tsx。
 
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Download } from 'lucide-react';
@@ -119,7 +120,11 @@ export function DepartmentItemsCard({ report }: { report: ExecutiveReport }) {
                       g.items.map((i) => (
                         <tr key={i.name} className="border-t border-line/50" data-testid="overview-items-row">
                           <td className="py-1.5 pl-[22px] pr-2 text-ink-4">{g.category}</td>
-                          <td className="py-1.5 pr-2 font-semibold text-ink">{i.name}</td>
+                          <td className="py-1.5 pr-2">
+                            <span className="font-semibold text-ink">{i.name}</span>
+                            {/* 商品库的 SKU 编码（店主 2026-12-11）：对不上的不写 */}
+                            {(i.skuCodes ?? []).length > 0 && <span className="num ml-2 text-[12px] text-ink-3">{i.skuCodes!.join('、')}</span>}
+                          </td>
                           <td className={NUM}>{i.quantity}</td>
                           <td className={NUM}>
                             <Money cents={i.amount} />
