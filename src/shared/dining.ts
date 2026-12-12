@@ -21,6 +21,7 @@ import type { RoomSet } from './room-sets';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
 import type { DeviceErrorCode, DeviceStatus } from './devices';
 import type { KitchenPassMode, KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
+import type { CupLabelConfig } from './cup-label-print';
 
 export interface DiningRules {
   /** 餐饮功能：关闭时前台挂账与升级前完全一样，主导航没有「餐饮」（默认关闭） */
@@ -539,6 +540,9 @@ export interface DiningAdmin {
   printMode?: 'local' | 'network';
   /** 餐厅第 2 批：这家店的传菜方案与各自配的打印机 */
   pass?: KitchenPassConfig;
+  /** 水吧下单自动出杯贴（店主 2026-12-12）：这家店选的杯贴标签机；可以选的标签打印机 */
+  cupLabels?: CupLabelConfig;
+  labelPrinters?: KitchenPrinterOption[];
 }
 
 /** 餐厅第 2 批（ZB3、ZB15、ZB16）：这家店的传菜方案；打印机现在怎样看 printers 里同一台 */

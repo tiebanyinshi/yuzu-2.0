@@ -183,6 +183,7 @@ import { registerKitchenOverviewRoutes } from './modules/kitchen-overview';
 import { registerKitchenWasteRoutes } from './modules/kitchen-waste';
 import { registerCsReviewRoutes } from './modules/cs-reviews';
 import { registerKitchenPrintRoutes } from './modules/kitchen-print';
+import { registerCupLabelPrintRoutes } from './modules/cup-label-print';
 import { registerDining808Routes } from './modules/dining-808';
 import { registerDiningReceiptRoutes } from './modules/dining-receipt';
 import { registerEmenuRoutes } from './modules/emenu/routes';
@@ -606,6 +607,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerCsReviewRoutes(app, deps);
   // 餐厅第 1 批：厨房单的补打、不用打了，档口打一张试试（docs/DINING_BUFFET_ROOM.md 第 4 节）
   registerKitchenPrintRoutes(app, deps);
+  // 水吧下单自动出杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.4 节）：吧台页右栏的杯贴状态、补打、不用打了
+  registerCupLabelPrintRoutes(app, deps);
   registerDining808Routes(app, deps);
   // 8.1.7 点菜单（小票可视化）
   registerDiningReceiptRoutes(app, deps);

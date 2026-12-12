@@ -74,6 +74,7 @@ import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, regist
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriod } from '@shared/dining-meals';
 import { effectiveSaleWindows, isSalePeriod, normalizeSalePeriods, notInPeriodText, onSaleNow, salePeriodWindows, type SalePeriod } from '@shared/menu-rules';
 import { kitchenPassConfig, lockStationForParent, saveKitchenPass } from './kitchen-pass';
+import { cupLabelConfig, labelPrinterOptions, registerCupLabels, saveCupLabelConfig } from './cup-label-print';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
   const row = await settingRow<Partial<DiningRules>>(db, 'dining_rules');
@@ -274,6 +275,8 @@ export async function createKitchenItems(
     // 餐厅第 1、2 批（docs/DINING_BUFFET_ROOM.md 第 4、5 节）：这一单要出的厨房单（独立档口、总单、分档口一道菜一张、传菜口、区域），
     // 配了打印机的各登记一张；补录纸质单的菜早已上过，不出单
     await registerKitchenTickets(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id });
+    // 水吧下单自动出杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.4 节）：这一单有水吧的饮品、店里选了杯贴标签机的登记一张杯贴
+    await registerCupLabels(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id });
   }
   return orderNo;
 }
@@ -844,6 +847,9 @@ export async function diningAdmin(db: Db): Promise<DiningAdmin> {
     stations: await stationsWithCount(db),
     // 餐厅第 2 批：这家店的传菜方案与传菜口、区域打印机
     pass: await kitchenPassConfig(db),
+    // 水吧下单自动出杯贴（店主 2026-12-12）：这家店选的杯贴标签机、可以选的标签打印机
+    cupLabels: await cupLabelConfig(db),
+    labelPrinters: await labelPrinterOptions(db),
     items: items.map(({ prices, stationName, diningOutlet, diningGroup, ...r }) => {
       const { assigned, ...slot } = diningSlotOf({ outlet: diningOutlet, group: diningGroup, category: r.category, stationName }, outlets);
       return { ...r, price: defaultPrice(prices), slot, slotAssigned: assigned };
@@ -1037,6 +1043,12 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   // 餐厅第 2 批：这家店的传菜方案（不出 / 传菜口 / 区域）与各自配的打印机，整份换掉（与档口的出单打印机同一个权限）
   app.put('/api/admin/dining/pass', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     await sql.begin(async (tx) => saveKitchenPass(tx, req.body, ctxOf(req)));
+    return diningAdmin(sql);
+  });
+
+  // 水吧下单自动出杯贴（店主 2026-12-12）：这家店的杯贴打到哪台标签机（与传菜方案同一个权限）
+  app.put('/api/admin/dining/cup-printer', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
+    await sql.begin(async (tx) => saveCupLabelConfig(tx, req.body, ctxOf(req)));
     return diningAdmin(sql);
   });
 

@@ -5,18 +5,16 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { CupLabels } from '@shared/dining';
 import { guard, guardAny } from '../auth/guard';
-import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound } from '../lib/errors';
+import { conflict } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { businessDate, setTxTimeouts } from './frontdesk/index';
-import { kitchenBoard, resolveItemOutlet } from './dining';
+import { cupLabels } from './cup-label-data';
+import { kitchenBoard } from './dining';
 import { registerKitchenChanges } from './kitchen-print';
-import { loadDiningOutlets } from './dining-v8139';
 
 const FlagsInput = z
   .object({
@@ -110,71 +108,6 @@ export async function restoreAllLimits(deps: Deps, ctx: OpContext): Promise<{ re
     }
     return { restored: gone.length };
   });
-}
-
-/**
- * 杯贴（CM-21）：一单的饮品一杯一张——品名、做法与备注、第几杯、取餐号（8.2.19 水吧的取餐号，有的话）、手牌或桌号、下单时刻。
- * 只读；页面用浏览器打印（贴纸打印机当普通打印机用），退了的不打
- */
-export async function cupLabels(db: Db, orderNo: string): Promise<CupLabels> {
-  const raw = await db<
-    {
-      billLineId: number;
-      addonOf: number | null;
-      itemId: number | null;
-      name: string;
-      note: string;
-      quantity: number;
-      tagCode: string | null;
-      tableName: string | null;
-      createdAt: Date;
-      itemOutlet: string | null;
-      itemGroup: string | null;
-      itemCategory: string | null;
-      itemStation: string | null;
-    }[]
-  >`
-    SELECT bl.id AS bill_line_id, bl.addon_of, k.item_id, bl.name, k.note, k.quantity, h.code AS tag_code, dt.name AS table_name, k.created_at,
-           si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station
-    FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id
-    LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
-    LEFT JOIN visits v ON v.id = k.visit_id LEFT JOIN hand_tags h ON h.id = v.tag_id
-    LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
-    WHERE k.order_no = ${orderNo} AND k.store_id = ${currentStoreId()} AND k.status <> 'cancelled'
-    ORDER BY k.id`;
-  // 水吧的饮品：与厨房屏、点单页、取餐号同一个算法（没设点单分类的按「调酒」分类、「水吧」档口等推断；Codex 审查 e383bf9）
-  const outlets = await loadDiningOutlets(db);
-  const all = raw.map((r) => ({ ...r, outlet: resolveItemOutlet(r, outlets) }));
-  // 加料（bill_lines.addon_of，Codex 审查 e7132c4）：加料也进水吧的出品单，但不是一杯——不单独出杯贴，写进它那杯饮品的杯贴；
-  // 杯数只按饮品本身算。前台挂账（frontdesk/bills.ts）与桌台点单（tables.ts）都把加料记成挂在主菜那一行上的明细
-  const rows = all.filter((r) => r.addonOf === null);
-  if (!rows.length) throw notFound('这一单没有能打杯贴的饮品');
-  const addons = await db<{ addonOf: number; name: string; quantity: number }[]>`
-    SELECT addon_of, name, quantity FROM bill_lines WHERE addon_of IN ${db(rows.map((r) => r.billLineId))} AND status = 'active' ORDER BY id`;
-  const addonText = (r: (typeof rows)[number]) => {
-    const mine = addons.filter((a) => Number(a.addonOf) === Number(r.billLineId));
-    if (!mine.length) return '';
-    // 加料的份数是整行的（几杯一共加了几份）：能按杯平分的写每杯几份
-    return `加${mine.map((a) => (a.quantity % r.quantity === 0 ? (a.quantity / r.quantity > 1 ? `${a.name}×${a.quantity / r.quantity}` : a.name) : `${a.name}（共 ${a.quantity} 份）`)).join('、')}`;
-  };
-  // 一单里有水吧的饮品就只打水吧的（同一单可能还点了菜）；都没设点单分类的照全部打
-  const drinks = rows.some((r) => r.outlet === 'water') ? rows.filter((r) => r.outlet === 'water') : rows;
-  const [p] = await db<{ pickupNo: number }[]>`SELECT pickup_no FROM pickup_tickets WHERE order_no = ${orderNo}`;
-  const total = drinks.reduce((n, r) => n + r.quantity, 0);
-  const labels: CupLabels['labels'] = [];
-  for (const r of drinks) {
-    const note = [r.note, addonText(r)].filter(Boolean).join('，');
-    for (let i = 0; i < r.quantity; i += 1) labels.push({ name: r.name, note, seq: labels.length + 1 });
-  }
-  const first = drinks[0]!;
-  return {
-    orderNo,
-    pickupNo: p ? Number(p.pickupNo) : null,
-    where: first.tableName ? `桌 ${first.tableName}` : first.tagCode ? `手牌 ${first.tagCode}` : '',
-    createdAt: new Date(first.createdAt).toISOString(),
-    total,
-    labels,
-  };
 }
 
 export function registerDiningV8230Routes(app: FastifyInstance, deps: Deps) {
