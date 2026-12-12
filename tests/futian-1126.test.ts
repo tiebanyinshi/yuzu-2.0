@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DiningGroupSummary } from '../src/shared/dining';
 import type { RoomCenterBoard, RoomCheckoutPreview, RoomHistory } from '../src/shared/room-center';
 import { supplementSlipNo } from '../src/shared/backfill';
+import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { DEFAULT_ROOM_CENTER_RULES, roomTimeFee, type RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { TechnicianReport } from '../src/shared/technicians';
@@ -390,6 +391,36 @@ describe('FT-10 下钟后免房费 + FT-17 按时间计费（退房时结房费�
       SELECT c.amount, c.charged_minutes FROM room_fee_charges c JOIN room_registrations r ON r.id = c.registration_id WHERE r.visit_id = ${g!.visitId}`;
     expect(c).toEqual({ amount: 6000, chargedMinutes: 60 });
     expect((await history('S301')).rows.some((x) => x.kind === 'room_fee')).toBe(true);
+    // 重点观察：房态中心按时间计的房费（room_fee_charges）自检要认，不能报「房费与账单明细不符」；到期 2027-01-31；来源 demo 明细 768（缺陷键 room-center-room-fee-no-stay-charge）
+    const roomCharges = async (db: Parameters<typeof frontdeskChecks>[0] = ctx.sql) => (await frontdeskChecks(db)).find((x) => x.key === 'room_charges')!;
+    const ok = await roomCharges();
+    expect(ok.ok, ok.detail).toBe(true);
+    // 改坏能拦住（绕过账单保护直接改库，事务里核对后回滚）：房费那一行金额与房费记录不符、多出一行没有房费记录的客房明细
+    const [line] = await ctx.sql<{ id: number }[]>`SELECT c.bill_line_id AS id FROM room_fee_charges c JOIN room_registrations r ON r.id = c.registration_id WHERE r.visit_id = ${g!.visitId}`;
+    const rollback = new Error('rollback');
+    await expect(
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE bill_lines DISABLE TRIGGER bill_lines_guard`;
+        await tx`UPDATE bill_lines SET unit_price = unit_price + 1, amount = (unit_price + 1) * quantity WHERE id = ${line!.id}`;
+        const bad = await roomCharges(tx);
+        expect(bad.ok).toBe(false);
+        expect(bad.detail).toContain(`明细 ${line!.id}`);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    await expect(
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE bill_lines DISABLE TRIGGER bill_lines_guard`;
+        const [stray] = await tx<{ id: number }[]>`
+          INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
+          SELECT bill_id, 'room', item_id, tier, name, unit_price, quantity, amount, gen_random_uuid(), business_date, posted_by, posted_at FROM bill_lines WHERE id = ${line!.id}
+          RETURNING id`;
+        const bad = await roomCharges(tx);
+        expect(bad.ok).toBe(false);
+        expect(bad.detail).toContain(`明细 ${stray!.id}`);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
   });
 
   it('自定义免费 30 分钟：没退房直接到收银台——下钟 20 分钟不收，40 分钟收；同房后来加的客人不重复收', async () => {
