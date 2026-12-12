@@ -416,6 +416,18 @@ describe('需求 12「项目安排」一次出单', () => {
     await release('S402');
   });
 
+  // 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 43 节）：「自动排房」排的那几位带 autoRoom，房间历史、排房记录里写「自动排房」；手选的不写
+  it('自动排房排的行带 autoRoom：房间历史写「自动排房」，同一批手选的不写', async () => {
+    const [a, b] = [await enter(), await enter()];
+    const r = await batch([{ ...row(a.tagCode, 'S401', tech['01']!), autoRoom: true }, row(b.tagCode, 'S401', tech['02']!)]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const h = (await api(ctx.app, ctx.clerk, 'GET', on('S401', 'history'))).body as RoomHistory;
+    const reg = (tag: string) => h.rows.find((x) => x.kind === 'register' && x.text.includes(`手牌 ${tag}`))!.text;
+    expect(reg(a.tagCode)).toContain('自动排房');
+    expect(reg(b.tagCode)).not.toContain('自动排房');
+    await release('S401');
+  });
+
   it('同一张手牌两行、没在店的手牌、点钟的技师不空闲、一行都没有、超过上限：都拦下，写第几行', async () => {
     const [a, b] = [await enter(), await enter()];
     const dup = await batch([row(a.tagCode, 'S401', tech['01']!), row(a.tagCode, 'S403', tech['02']!)]);
