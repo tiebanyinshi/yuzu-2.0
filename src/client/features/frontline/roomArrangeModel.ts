@@ -32,6 +32,8 @@ export interface ArrangeRow {
   roomKey: string | null;
   /** 选的是有人在用的多人间、确认过同房加人（店主 2026-12-12）：出单时按同房加人提交 */
   join: boolean;
+  /** 房间是点「自动排房」排上的（店主 2026-12-12；记进排房记录，与房态中心的自动排房一样）；自己选的为 false */
+  autoRoom: boolean;
   /** 第二份文档需求 8：过夜，默认不过夜 */
   overnight: boolean;
   /** 留夜确认单（店主 2026-12-11，选填）：过夜时拍的，已传成附件、还没挂；出单成功以后挂到这一位的登记单上 */
@@ -49,6 +51,7 @@ export const blankRow = (id: string): ArrangeRow => ({
   techText: '',
   roomKey: null,
   join: false,
+  autoRoom: false,
   overnight: false,
   photos: [],
 });
@@ -74,6 +77,8 @@ export interface PlannedRow {
   /** 这一位的价钱；候排的是按默认档估的，补排技师时按技师定价挂账 */
   unit: number;
   overnight: boolean;
+  /** 房间是自动排房排上的 */
+  autoRoom: boolean;
 }
 
 export interface ArrangeEnv {
@@ -172,6 +177,102 @@ export function joinText(p: Pick<RoomPick, 'room' | 'mates'>): string {
   const left = (r.capacity ?? 0) - r.guests.length - p.mates;
   const who = tags.length ? `已有手牌 ${tags.join('、')}` : '有人在用';
   return `${who}${p.mates > 0 ? `，这一批又排了 ${p.mates} 位` : ''} · ${left > 0 ? `还能进 ${left} 位` : `已到核定 ${r.capacity} 人`}`;
+}
+
+// ───────────── 店主 2026-12-12：点一下「自动排房」（docs/CRM_ROOM_FLOW.md 第 43 节） ─────────────
+
+/** 自动排房另外要看的：后台「不加入自动排房」的房间（spaceId）、排队等房留着的房间留给了谁（visitId） */
+export interface AutoRoomEnv extends Pick<ArrangeEnv, 'items' | 'rooms' | 'now' | 'capacityCheck' | 'defaultMinutes'> {
+  excluded: readonly number[];
+  heldVisit: (r: RoomCard) => number | null;
+}
+
+/** 自动排上的一位：第几位、哪一间、为什么是这间（写在提示里） */
+export interface AutoPick {
+  row: number;
+  id: string;
+  roomKey: string;
+  why: string;
+}
+
+const capOf = (r: RoomCard) => (r.capacity && r.capacity > 0 ? r.capacity : null);
+
+/**
+ * 自动排房（店主 2026-12-12「点击自动排房，根据人数和空闲房间自动安排」）：给还没选房间的几位挑空房。
+ * 同一批来的尽量进同一间：先找一间放得下这几位的（这一批别的列已经选了、还有位置的那间排最前，再是留给这几位的、
+ * 核定人数够又最接近的），放不下再拆成最少的几间（每次挑能放进最多位的那间）；没填核定人数的房间最后才用。
+ * 每间房、每一位都照选房列表（roomPicks）同一个口径核对：项目做不做得了、空不空、预约撞不撞、休息大厅一床一位、核定人数
+ * （按核定人数拦关着时也照核定人数排，不往里多塞）；后台「不加入自动排房」的房间、留给别的客人的房间不排（这一批已经有人进了的除外）。
+ * only 给了的只排那一位（选房框里的「自动排房」），这一批别的列选了的房间还有位置就进那间。
+ */
+export function autoArrange(rows: readonly ArrangeRow[], env: AutoRoomEnv, only: string | null = null): { picks: AutoPick[]; left: RowProblem[] } {
+  const filled = (r: ArrangeRow) => !!(r.tag.trim() || r.guest || r.itemId !== null || r.techId !== null || r.techText.trim());
+  const itemOf = (r: ArrangeRow) => env.items.find((x) => x.id === r.itemId) ?? null;
+  const at = new Map<string, string | null>(rows.map((r) => [r.id, r.roomKey]));
+  const matesIn = (key: string) => [...at.values()].filter((k) => k === key).length;
+  let need = rows.map((r, i) => ({ r, row: i + 1, item: itemOf(r) })).filter((c) => c.r.roomKey === null && (only === null ? filled(c.r) : c.r.id === only));
+  const rooms = env.rooms.filter((r) => isServiceRoom(r) && r.department === 'kangmei');
+  const excluded = new Set(env.excluded);
+  const picks: AutoPick[] = [];
+  const put = (c: (typeof need)[number], room: RoomCard, why: string) => {
+    at.set(c.r.id, room.key);
+    picks.push({ row: c.row, id: c.r.id, roomKey: room.key, why });
+  };
+  /** 这间房按顺序能放进去的那几位（核定人数、休息大厅一床一位、项目、预约都照选房列表的口径） */
+  const fits = (room: RoomCard, list: typeof need) => {
+    const mates = matesIn(room.key);
+    // 有人在用的房间不自动排（多人间同房加人要点选这间再确认一次，第 42 节）；
+    // 还没人进的：后台不加入自动排房的、留给排队客人的（留给这一批的那位在下面先排）都不排
+    if (room.status === 'in_use') return [];
+    if (mates === 0 && ((room.spaceId !== null && excluded.has(room.spaceId)) || env.heldVisit(room) !== null)) return [];
+    const cap = capOf(room);
+    const got: typeof need = [];
+    for (const c of list) {
+      const n = mates + got.length;
+      if (cap !== null && n + 1 > cap) break;
+      if (roomBlock(room, c.item, n, env, {}) === null) got.push(c);
+    }
+    return got;
+  };
+  // 留给这一批里某一位的房（排队等房等到的）先给那一位，同来的几位再跟着进（下面按「同一间」排）
+  for (const c of need) {
+    const visitId = c.r.guest?.visitId;
+    const room = visitId !== undefined ? rooms.find((r) => env.heldVisit(r) === visitId && matesIn(r.key) === 0) : undefined;
+    if (room && room.status !== 'in_use' && roomBlock(room, c.item, 0, env, {}) === null) {
+      put(c, room, '留给这位客人（排队等到的）');
+      need = need.filter((x) => x !== c);
+    }
+  }
+  // 两轮：先用填了核定人数的（与休息大厅的床位），放不下的再用没填的（照「没填核定人数的排在后面」）
+  for (const capped of [true, false]) {
+    while (need.length) {
+      const options = rooms
+        .filter((r) => !capped || capOf(r) !== null || isLobbyBusinessType(r.businessType))
+        .map((room) => ({ room, got: fits(room, need), mates: matesIn(room.key) }))
+        .filter((o) => o.got.length > 0);
+      if (!options.length) break;
+      const all = options.filter((o) => o.got.length === need.length);
+      const rank = (a: (typeof options)[number], b: (typeof options)[number]) =>
+        Number(b.mates > 0) - Number(a.mates > 0) || (capOf(a.room) ?? Infinity) - (capOf(b.room) ?? Infinity) || a.room.code.localeCompare(b.room.code, 'zh-Hans-CN', { numeric: true });
+      const best = all.length ? [...all].sort(rank)[0]! : [...options].sort((a, b) => b.got.length - a.got.length || rank(a, b))[0]!;
+      const cap = capOf(best.room);
+      const together = best.got.length + best.mates;
+      const why =
+        best.mates > 0
+          ? `和这一批已经排在这间的 ${best.mates} 位同一间`
+          : cap !== null
+            ? cap === together
+              ? `${cap} 人间，刚好 ${together} 位`
+              : `${cap} 人间，够 ${together} 位里最小的`
+            : isLobbyBusinessType(best.room.businessType)
+              ? '空着的床位'
+              : '空闲（没填核定人数）';
+      for (const c of best.got) put(c, best.room, why);
+      need = need.filter((c) => !best.got.includes(c));
+    }
+  }
+  const left = need.map((c) => ({ row: c.row, text: c.item ? `没有空着、能做「${c.item.name}」的房间了` : '没有空着的房间了' }));
+  return { picks: picks.sort((a, b) => a.row - b.row), left };
 }
 
 /** 选房的两种分类：房型（房态页签的 key）、区域（楼层）；null 是不限 */
@@ -321,6 +422,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       sendTier: price.sendTier,
       unit,
       overnight: d.r.overnight && !isLobbyBusinessType(d.room.businessType),
+      autoRoom: d.r.autoRoom,
     });
   }
   return problems.length > 0 ? { plan: [], problems } : { plan, problems };

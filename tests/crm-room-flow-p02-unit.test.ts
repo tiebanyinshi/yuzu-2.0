@@ -7,7 +7,7 @@ import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import { autoDirtyDue, normalizeRoomCenterRules, roomDepartmentOf } from '../src/shared/room-center-rules';
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
-import { blankRow, planArrange, roomPicks, techByText, techHits, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
+import { autoArrange, blankRow, planArrange, roomPicks, techByText, techHits, type ArrangeEnv, type ArrangeRow, type AutoRoomEnv } from '../src/client/features/frontline/roomArrangeModel';
 import { bookingClash, notIdleText } from '../src/client/features/frontline/roomDeskCrm';
 
 const MIN = 60_000;
@@ -207,5 +207,85 @@ describe('需求 12「项目安排」逐行核对与轮钟', () => {
     expect(techHits(techs, '技师1').map((t) => t.id)).toEqual([1, 18]);
     const { problems } = planArrange([row(1, 's-S401', null, { techText: '99' })], env());
     expect(problems).toEqual([{ row: 1, text: expect.stringContaining('技师「99」还没选定') }]);
+  });
+
+  // 店主 2026-12-12「点击自动排房，根据人数和空闲房间自动安排」（docs/CRM_ROOM_FLOW.md 第 43 节）
+  describe('自动排房', () => {
+    const auto = (p: Partial<AutoRoomEnv> = {}): AutoRoomEnv => ({ ...env(), rooms: [...env().rooms, room('S405', null)], excluded: [], heldVisit: () => null, ...p });
+    const got = (r: ReturnType<typeof autoArrange>) => r.picks.map((p) => [p.row, p.roomKey, p.why]);
+
+    it('同来的几位进同一间：放得下的里面核定人数最接近的；一位的挑 1 人间；没填核定人数的、休闲娱乐的、在用的不排', () => {
+      expect(got(autoArrange([row(1, null), row(2, null)], auto()))).toEqual([
+        [1, 's-S401', '2 人间，刚好 2 位'],
+        [2, 's-S401', '2 人间，刚好 2 位'],
+      ]);
+      expect(got(autoArrange([row(1, null)], auto()))).toEqual([[1, 's-S403', '1 人间，刚好 1 位']]);
+    });
+
+    it('一间放不下就拆：先挑能放进最多位的，剩下的再挑；填了核定人数的都满了才用没填的', () => {
+      const r = autoArrange([row(1, null), row(2, null), row(3, null), row(4, null)], auto());
+      expect(got(r)).toEqual([
+        [1, 's-S401', '2 人间，刚好 2 位'],
+        [2, 's-S401', '2 人间，刚好 2 位'],
+        [3, 's-S403', '1 人间，刚好 1 位'],
+        [4, 's-S405', '空闲（没填核定人数）'],
+      ]);
+      expect(r.left).toEqual([]);
+      // 按核定人数拦关着也照核定人数排，不往 2 人间塞 3 位
+      expect(got(autoArrange([row(1, null), row(2, null), row(3, null)], auto({ capacityCheck: false })))[2]).toEqual([3, 's-S403', '1 人间，刚好 1 位']);
+    });
+
+    it('已经选了房的不动；单排一位（选房框里的自动排房）时进这一批已经选了、还有位置的那间', () => {
+      const rows = [row(1, 's-S401'), row(2, null), row(3, null)];
+      expect(got(autoArrange(rows, auto(), 'r2'))).toEqual([[2, 's-S401', '和这一批已经排在这间的 1 位同一间']]);
+      // 整批：第 2、3 位一间放得下（2 人间满了以后），照样先看已经有人的那间
+      expect(got(autoArrange(rows, auto()))).toEqual([
+        [2, 's-S401', '和这一批已经排在这间的 1 位同一间'],
+        [3, 's-S403', '1 人间，刚好 1 位'],
+      ]);
+      expect(autoArrange([row(1, 's-S401'), blankRow('x')], auto())).toEqual({ picks: [], left: [] });
+    });
+
+    it('后台不加入自动排房的、留给别的排队客人的不排；留给这一批某一位的先给他', () => {
+      expect(got(autoArrange([row(1, null), row(2, null)], auto({ excluded: [401] })))).toEqual([
+        [1, 's-S403', '1 人间，刚好 1 位'],
+        [2, 's-S405', '空闲（没填核定人数）'],
+      ]);
+      expect(got(autoArrange([row(1, null)], auto({ heldVisit: (r) => (r.code === 'S403' ? 99 : null) })))).toEqual([[1, 's-S401', '2 人间，够 1 位里最小的']]);
+      expect(got(autoArrange([row(1, null), row(2, null)], auto({ heldVisit: (r) => (r.code === 'S403' ? 2 : null) })))).toEqual([
+        [1, 's-S401', '2 人间，够 1 位里最小的'],
+        [2, 's-S403', '留给这位客人（排队等到的）'],
+      ]);
+    });
+
+    it('项目只在某几间做的只排那几间；一间都没有的写没排上', () => {
+      const only401 = { ...item, id: 2, name: '石床', roomSpaceIds: [401] } as ServiceItem;
+      const e = auto({ items: [item, only401] });
+      expect(got(autoArrange([row(1, null, null, { itemId: 2 })], e))).toEqual([[1, 's-S401', '2 人间，够 1 位里最小的']]);
+      const busy = auto({ items: [item, only401], rooms: env().rooms.map((r) => ({ ...r, status: 'in_use' }) as RoomCard) });
+      expect(autoArrange([row(1, null), row(2, null, null, { itemId: 2 })], busy)).toEqual({
+        picks: [],
+        left: [
+          { row: 1, text: '没有空着、能做「足疗」的房间了' },
+          { row: 2, text: '没有空着、能做「石床」的房间了' },
+        ],
+      });
+    });
+
+    it('有人在用、还没满的多人间不自动排（同房加人要点选这间再确认一次，第 42 节）', () => {
+      const busyPair = room('S406', 4, { status: 'in_use', guests: [{ tagCode: 'B1' }] as RoomCard['guests'] });
+      const e = auto({ rooms: [busyPair, room('S403', 1)] });
+      expect(roomPicks(e, item, []).find((p) => p.room.code === 'S406')).toMatchObject({ ok: true, join: true });
+      expect(got(autoArrange([row(1, null), row(2, null)], e))).toEqual([[1, 's-S403', '1 人间，刚好 1 位']]);
+      expect(autoArrange([row(1, 's-S406', null, { join: true }), row(2, null)], auto({ rooms: [busyPair] }), 'r2').left).toEqual([{ row: 2, text: '没有空着、能做「足疗」的房间了' }]);
+    });
+
+    it('自动排上的出单时带着标记（排房记录里写「自动排房」），自己选的不带', () => {
+      const { plan } = planArrange([row(1, 's-S401', null, { autoRoom: true }), row(2, 's-S403')], env());
+      expect(plan.map((p) => [p.row, p.autoRoom])).toEqual([
+        [1, true],
+        [2, false],
+      ]);
+    });
   });
 });

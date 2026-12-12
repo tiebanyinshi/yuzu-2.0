@@ -32,6 +32,7 @@ export function RoomPickerDialog({
   categories,
   value,
   onPick,
+  onAuto,
   onClose,
 }: {
   open: boolean;
@@ -43,6 +44,8 @@ export function RoomPickerDialog({
   value: string | null;
   /** 选好了：同房加人（pick.join）的是再确认过的 */
   onPick: (pick: RoomPick) => void;
+  /** 店主 2026-12-12：点「自动排房」按人数、空房替这一位挑一间（这一批别的列选了的房间还有位置就进那间；不排有人在用的） */
+  onAuto?: () => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState('');
@@ -73,9 +76,18 @@ export function RoomPickerDialog({
         open={open}
         onClose={onClose}
         title={title}
-        description="敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次"
+        description={`敲房号回车直接选，或按房型、区域点；灰的用不了，写着原因；有人在用的多人间没满的能接着安排，点了再确认一次${onAuto ? '；不想挑点「自动排房」，按人数和空房排一间' : ''}`}
         width="max-w-3xl"
-        footer={<Button onClick={onClose}>返回</Button>}
+        footer={
+          <>
+            {onAuto && (
+              <Button variant="primary" onClick={onAuto} data-testid="arrange-room-auto">
+                自动排房
+              </Button>
+            )}
+            <Button onClick={onClose}>返回</Button>
+          </>
+        }
       >
         <div data-testid="arrange-room-picker">
           <Input

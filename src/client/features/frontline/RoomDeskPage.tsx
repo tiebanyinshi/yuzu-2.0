@@ -1212,6 +1212,17 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。"
             >
               <div className="mt-2 flex flex-wrap gap-1.5">
+                {/* 店主 2026-12-12：点一下自动排房（按项目能做的房型、人数挑空房，直接填上），F8 照旧看候选 */}
+                {!order.join && (
+                  <button
+                    type="button"
+                    onClick={() => !op.locked && arrange.autoRoom()}
+                    className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-pine bg-pine-tint px-2.5 text-[12.5px] font-semibold text-pine"
+                    data-testid="room-order-auto"
+                  >
+                    自动排房
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void arrange.pickTech()}
@@ -1220,7 +1231,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 >
                   <Kbd>F2</Kbd> 选技师
                 </button>
-                {(['F3 出单员', 'F4 档次', 'F5 过夜', 'F6 开始', 'F7 备注', 'F8 排房', 'F10 人数', 'F11 VIP'] as const).map((x) => (
+                {(['F3 出单员', 'F4 档次', 'F5 过夜', 'F6 开始', 'F7 备注', 'F8 选房', 'F10 人数', 'F11 VIP'] as const).map((x) => (
                   <button
                     key={x}
                     type="button"
