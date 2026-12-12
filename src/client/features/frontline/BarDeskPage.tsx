@@ -5,7 +5,8 @@
  *
  * 需求方 2026-12-01 的选择：
  *   1 B 制作、待取餐两栏并排，已取、已撤收在页签（← → 换栏，↑↓ 选单，空格推进：开始做 → 做好了 → 已取餐）；
- *   2 A 下单自动出杯贴、补打漏打的（暂未开放）；F7 重打选中这一单的杯贴（现成的打印页 /print/cup-labels/<单号>）；
+ *   2 A 下单自动出杯贴（服务器直连打到后台选的那台标签机，docs/HARDWARE.md 第 11.4 节）、右栏列没打出来的、补打或「不用打了」（barCupLabels.tsx）；
+ *     F7 重打选中这一单的杯贴（现成的打印页 /print/cup-labels/<单号>）；
  *   3 A 一杯一行（下单时水吧的饮品一杯拆一行，同新版点单页），撤一杯只撤这一杯；
  *   4 A 撤饮品按状态：排队中直接撤，制作中选责任方，做好的、已取的经理当场授权（没超过小额上限的柚子不发授权，照柚子直接撤；提交审批暂未开放）；
  *   5 A 等多久标红照柚子一个数（后台「下单多少分钟还没出餐标红」，默认 15）；
@@ -26,13 +27,14 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, NavLink } from 'react-router';
+import type { CupLabelAlert, CupLabelStatus } from '@shared/cup-label-print';
 import type { DiningReceipt, KitchenItem, MenuDish } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { VOID_BLAME_LABELS } from '@shared/dining-v8115';
 import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -86,12 +88,22 @@ import {
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
 import { useBarOrder, whoOf, type BarTarget, type Flag, type Placed } from './barDeskOrder';
 import { usePickupBoard } from './barDeskQueries';
-import { CupLabelCard, GuestDrinks, HintCard, PartDetail, PickupPreview, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
+import { CupLabelCard, cupOpFor, sendCupOp, useCupPrintStatus, usePendingCupTickets } from './barCupLabels';
+import { GuestDrinks, HintCard, PartDetail, PickupPreview, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
 import { RecentCard } from './kitchenDeskSide';
 import { lineOfCup, useBarVoid, type VoidReq, type VoidWho } from './barDeskVoid';
 import { CartPanel, MenuGrid, PartCard, PickPanel, SheetView, sheetRows, StationChips, TicketCard, TicketGrid, type BarAct } from './barDeskViews';
 
 const SOON = '暂未开放';
+
+/** 下单以后提示里的杯贴一句：自动出到哪台，或为什么不自动出（右栏「杯贴」同一套判断） */
+function cupPlacedText(s: CupLabelStatus | null, selected: boolean): string {
+  const f7 = selected ? '要重打选中这一单按 F7' : '要重打在制作栏里选中这一单按 F7';
+  if (!s) return `杯贴见右栏「杯贴」，${f7}`;
+  if (s.localMode || !s.printer) return `杯贴不自动出（见右栏「杯贴」），${f7}`;
+  if (s.printer.problem || s.printer.status !== 'online') return `杯贴自动出到「${s.printer.name}」，那台现在打不了，恢复后补打（见右栏「杯贴」）`;
+  return `杯贴自动出到「${s.printer.name}」，${f7}`;
+}
 const OUTLET_PREF = 'yuzu.frontline.bar.outlet';
 /** 每个出品口看哪个档口（照旧版厨房屏只记在这台设备上；不用旧版的 yuzu.kitchen.station：后厨新版也读它） */
 const STATION_PREF = 'yuzu.frontline.bar.station';
@@ -157,6 +169,11 @@ function BarDesk() {
   const warn = board?.rules.warnMinutes ?? 15;
   const [pickBump, setPickBump] = useState(0);
   const pickups = usePickupBoard(canSee && !!session.dining, pickBump);
+  const [cupBump, setCupBump] = useState(0);
+  const cups = useCupPrintStatus(canSee && !!session.dining, pickBump + cupBump);
+  const cupPending = usePendingCupTickets(session.staff.id);
+  const missedCups = !!cups?.tickets.length;
+  const cupCard = <CupLabelCard status={cups} onChanged={() => setCupBump((n) => n + 1)} />;
 
   const [outlet, setOutletState] = useState<BarOutlet>(loadOutlet);
   const [stationPref, setStationPref] = useState<StationPref>(loadStations);
@@ -191,12 +208,7 @@ function BarDesk() {
     say({
       tone: /没标上|没认出来/.test(p.marks) ? 'err' : 'ok',
       title: `已下单 ${p.who} · ${parts.join('，')} · ${p.cups} 杯 · ${formatYuan(p.amount)}`,
-      sub: [
-        p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结',
-        p.outlets.includes('water') ? `杯贴下单自动出${SOON}，${p.orderNo ? '要打选中这一单按 F7' : '要打在制作栏里选中这一单按 F7'}` : '',
-        '进了制作栏，空格开始做',
-        p.marks,
-      ]
+      sub: [p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结', p.outlets.includes('water') ? cupPlacedText(cups, !!p.orderNo) : '', '进了制作栏，空格开始做', p.marks]
         .filter(Boolean)
         .join('；'),
     });
@@ -584,15 +596,35 @@ function BarDesk() {
     return true;
   };
 
-  /** F7：重打选中这一单的杯贴（现成的打印页，同右栏「打这一单杯贴」）；补打漏打的暂未开放 */
+  /** F7：选中的这一单在右栏「没打出来」里的，补打到标签机（同右栏「补打」）；别的重打这一单（现成的打印页，同右栏「打这一单杯贴」） */
   const printLabels = (t: BarCard | null) => {
     if (!t) return info('先选中水吧的一单再按 F7', '↑↓ 选单，或点一下');
     if (t.kind === 'part') return info('子项单不打杯贴', '套餐是餐厅的单，随套餐上');
     if (t.outlet === 'fruit') return info('果吧的单不打杯贴');
     if (t.state === 'gone') return info(`${labelOf(t)} 已经撤了，不打杯贴`);
+    const missed = cups?.tickets.find((x) => x.orderNo === t.orderNo);
+    if (missed) return void reprintMissed(t, missed);
     const w = window.open(`/print/cup-labels/${encodeURIComponent(t.orderNo)}?auto=1`, '_blank', 'popup,width=420,height=760');
     if (!w) return deny('打印窗口被浏览器拦下了', '请在地址栏右侧允许本站弹出窗口，再按一次 F7');
-    say({ tone: 'ok', title: `打 ${labelOf(t)} 的杯贴`, sub: `开了现成的打印页（浏览器打印）；补打漏打的${SOON}` });
+    say({ tone: 'ok', title: `打 ${labelOf(t)} 的杯贴`, sub: '开了现成的打印页（浏览器打印）；下单自动出没打出来的，在右栏「杯贴」里补打' });
+  };
+
+  /** 补打没打出来的那张（带操作编号、走「结果待确认」；没收到结果的只能在右栏原样重提） */
+  const reprintMissed = async (t: BarCard, missed: CupLabelAlert) => {
+    if (cupPending.has(missed.ticketId)) return deny(`${labelOf(t)} 的杯贴上次补打没收到结果`, '在右栏「杯贴」里点「原样重提」核对，不会多打');
+    try {
+      await sendCupOp(cupOpFor(missed, 'reprint', session.staff.id));
+      say({ tone: 'ok', title: `补打 ${labelOf(t)} 的杯贴（${missed.cups} 张）`, sub: cups?.printer ? `打到「${cups.printer.name}」` : '打到上一次那台标签机' });
+    } catch (e) {
+      const uncertain = e instanceof UncertainError;
+      say({
+        tone: uncertain ? 'wait' : 'err',
+        title: `补打 ${labelOf(t)} 的杯贴${uncertain ? '没收到结果' : '没成'}`,
+        sub: uncertain ? '记录留在本机：在右栏「杯贴」里原样重提，不会多打' : errorMessage(e),
+      });
+    } finally {
+      setCupBump((n) => n + 1);
+    }
   };
 
   // ───────────── 回车、F 键 ─────────────
@@ -1175,6 +1207,8 @@ function BarDesk() {
         </section>
         <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(240px,29cqw,360px)] lg:shrink-0 lg:overflow-y-auto" data-testid="bar-side">
           <RecentCard recent={recent} testId="bar-recent" empty="还没有操作；空格推进一单、Del 撤单、下单以后，这里写清做了什么。" />
+          {/* 有没打出来的杯贴：提到「刚刚」下面（水吧、果吧都显示），不压在叫号屏预览底下 */}
+          {missedCups && cupCard}
           {mode === 'idle' &&
             sel &&
             !sheet &&
@@ -1185,7 +1219,7 @@ function BarDesk() {
             ))}
           {mode === 'order' && ord.target && <GuestDrinks who={whoOf(ord.target)} list={guestList} labelOf={labelOf} />}
           {outlet === 'water' && <PickupPreview board={pickups ?? undefined} />}
-          {outlet === 'water' && <CupLabelCard />}
+          {outlet === 'water' && !missedCups && cupCard}
           {outlet === 'fruit' && <SideNote>果吧不发取餐号、不打杯贴、不送首杯（柚子只给水吧）；做好了送到客人那里，送到了按空格记已取</SideNote>}
           {busy && <SideNote>正在提交…</SideNote>}
         </aside>

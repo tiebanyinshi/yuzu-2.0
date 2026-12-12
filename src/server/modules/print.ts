@@ -16,13 +16,13 @@ import { PRINT_PRINTER_KINDS, printerKindOf, type CheckoutPrint, type CheckoutPr
 import { invoiceQrUrl, type CheckoutInvoiceQr } from '@shared/sales-invoices';
 import { guard } from '../auth/guard';
 import { readSnapshot, type Db } from '../db';
-import { buildCupLabels } from '../devices/cup-labels';
+import { buildCupLabels, cupLabelOptionsOf, labelSpecOf } from '../devices/cup-labels';
 import { buildCheckoutSlip, buildRefundSlip, buildSettlementSlip, buildShiftSlip, type SlipMeta } from '../devices/slips';
 import { ctxOf, type Deps } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { cancelJob, createDocJob, getStoreJob, listJobs } from './devices';
-import { cupLabels } from './dining-v8230';
+import { cupLabels } from './cup-label-data';
 import { getCheckout } from './frontdesk/checkout';
 import { loadFrontdeskRules } from './frontdesk';
 import { checkoutInvoiceable } from './sales-invoices';
@@ -116,7 +116,7 @@ interface PrinterOptions {
   labelHeightMm?: number;
 }
 /** 标签打印机的标签：没填的按登记时的默认（TSPL、40 × 30 毫米，devices.ts） */
-const labelOf = (o: PrinterOptions) => ({ widthMm: o.labelWidthMm ?? 40, heightMm: o.labelHeightMm ?? 30, language: o.labelLanguage === 'escpos' ? ('escpos' as const) : ('tspl' as const) });
+const labelOf = labelSpecOf;
 
 /** 「打到小票机 / 标签机」能选的打印机：启用的、配好了地址的小票打印机或标签打印机（按区域、编号），带这台排队、等恢复的张数 */
 export async function listPrinters(db: Db, kind: PrintPrinterKind = 'printer'): Promise<PrintPrinter[]> {
@@ -208,8 +208,7 @@ async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, options
     case 'cup_labels': {
       if (!can(req.actor, 'dining.kitchen') && !can(req.actor, 'dining.order')) throw forbidden();
       const d = await readSnapshot(sql, (tx) => cupLabels(tx, doc.orderNo));
-      const label = labelOf(options);
-      const payload = buildCupLabels(d, { labelLanguage: label.language, labelWidthMm: label.widthMm, labelHeightMm: label.heightMm, timeZone: config.timezone });
+      const payload = buildCupLabels(d, cupLabelOptionsOf(options, config.timezone));
       return { ref: d.orderNo, label: `杯贴 ${d.orderNo}（${d.labels.length} 张）`, payload };
     }
   }

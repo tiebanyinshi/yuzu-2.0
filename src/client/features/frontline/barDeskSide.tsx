@@ -145,26 +145,6 @@ export function PickupPreview({ board }: { board: PickupBoard | undefined }) {
   );
 }
 
-/** 杯贴（需求方第 2 条 A）：下单自动出、打印机断网记漏打与补打漏打的暂未开放；现在选中一单按 F7 或点「打这一单杯贴」（现成的打印页） */
-export function CupLabelCard() {
-  return (
-    <div className={card} data-testid="bar-cups">
-      <h2 className="mb-1 text-[13px] font-bold">杯贴</h2>
-      <ul className="grid gap-1 text-[12.5px] text-ink-2">
-        <li>
-          下单自动出（一杯一张写 1/2，打包的印「打包」）
-          <Soon />
-        </li>
-        <li>
-          打印机断网记漏打、右栏通知「杯贴没打出来」、补打漏打的
-          <Soon />
-        </li>
-        <li className="text-ink-3">现在：选中水吧的一单按 F7（或点「打这一单杯贴」）重打这一单，用现成的打印页；果吧不打杯贴</li>
-      </ul>
-    </div>
-  );
-}
-
 /** 点饮时：这位客人这会儿在吧台的单（找这位客人的饮品） */
 export function GuestDrinks({ who, list, labelOf }: { who: string; list: BarTicket[]; labelOf: (t: BarTicket) => string }) {
   return (

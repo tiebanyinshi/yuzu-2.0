@@ -50,6 +50,7 @@ import { useDiningZones, ZonesCard } from './ZonesCard';
 import { CategoryRulesCard } from './CategoryRulesCard';
 import { PrepItemsCard } from './PrepItemsCard';
 import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
+import { CupLabelPrinterCard } from './CupLabelPrinterCard';
 import { TableImportDialog } from './TableImportDialog';
 
 const adminKey = ['admin', 'dining'] as const;
@@ -75,7 +76,7 @@ export function DiningSection() {
   const tabs = diningAdminTabs(can);
   const has = (k: string) => tabs.some((t) => t.key === k);
   return (
-    <AdminPage section="dining" description="餐饮设置（出品与桌台规则、档口与出单、传菜单、平板点餐）、全部菜品、桌台。" tabs={tabs}>
+    <AdminPage section="dining" description="餐饮设置（出品与桌台规则、档口与出单、传菜单、水吧杯贴、平板点餐）、全部菜品、桌台。" tabs={tabs}>
       {has('settings') && (
         <SubPane tab="settings" className="space-y-5">
           <RulesCard />
@@ -83,6 +84,7 @@ export function DiningSection() {
           <CategoryRulesCard />
           <StationsCard />
           <KitchenPassSection />
+          <CupLabelPrinterSection />
           <GroupStationsSection />
           <TabletOpsCard />
           <BuffetTraysCard />
@@ -117,6 +119,14 @@ function KitchenPassSection() {
   const admin = useDiningAdmin();
   if (!admin.data) return <Skeleton className="h-32" />;
   return <KitchenPassCard data={admin.data} queryKey={adminKey} editable={canStations(can)} />;
+}
+
+/** 水吧下单自动出杯贴（店主 2026-12-12）：杯贴打到哪台标签机（与传菜单同一个权限） */
+function CupLabelPrinterSection() {
+  const can = useCan();
+  const admin = useDiningAdmin();
+  if (!admin.data) return <Skeleton className="h-24" />;
+  return <CupLabelPrinterCard data={admin.data} queryKey={adminKey} editable={canStations(can)} />;
 }
 
 /** 8.2.4：菜单分组的默认档口与核对列表 */
@@ -656,7 +666,11 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
         <Field
           label="出单打印机"
           htmlFor="station-printer"
-          hint={printers.length === 0 ? '还没有小票打印机：先在「设备」里添加网口打印机' : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打'}
+          hint={
+            printers.length === 0
+              ? '还没有小票打印机：先在「设备」里添加网口打印机'
+              : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打。水吧杯贴的标签机在本页「水吧杯贴」里另选'
+          }
         >
           <Select id="station-printer" value={printer} onChange={(e) => setPrinter(e.target.value)} data-testid="dining-station-printer">
             <option value="">不出纸单（只在厨房屏上）</option>
