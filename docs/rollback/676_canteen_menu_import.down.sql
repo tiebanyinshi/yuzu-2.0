@@ -12,4 +12,6 @@ ALTER TABLE canteen_menus DROP CONSTRAINT IF EXISTS canteen_menus_updated_by_one
 ALTER TABLE canteen_menus DROP CONSTRAINT IF EXISTS canteen_menus_updated_by_staff_fkey;
 ALTER TABLE canteen_menus DROP COLUMN IF EXISTS updated_by_staff;
 ALTER TABLE canteen_menus ALTER COLUMN updated_by SET NOT NULL;
+-- 676 给原有的 updated_by 一列加了注释（090 建表时没有），一起去掉：回到 676 以前的样子（tests/db-review-rollback.test.ts 核对注释清空）
+COMMENT ON COLUMN canteen_menus.updated_by IS NULL;
 DELETE FROM schema_migrations WHERE version = '676_canteen_menu_import.sql';
