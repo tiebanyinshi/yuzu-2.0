@@ -1,6 +1,6 @@
 ---
 name: yuzu-ui
-description: 柚子 yuzu 写或改页面、部件、样式、动效之前用：先读项目的界面规范（docs/UI_CRAFT.md 与 DESIGN / UI_V8016 / DEVICES 的相关几节），需要时只读地查 .claude/skills/ 下的 5 套原样 UI skill，冲突以项目为准；不用于服务端、接口、迁移。
+description: 柚子 yuzu 写、改、审、打磨页面、部件、样式、动效之前用（收银台、前台大屏、平板、手持机的界面；加动画、做过场、调手机端触控与屏幕适配、评审动效、给已有页面做体检与打磨都算）：先读项目的界面规范（docs/UI_CRAFT.md 与 DESIGN / UI_V8016 / DEVICES 的相关几节），需要时只读地查 .claude/skills/ 下的第三方 UI skill 副本（它们不自动触发，从这里进），冲突以项目为准。不用于服务端、接口、迁移。
 ---
 
 # yuzu 界面手艺
@@ -16,10 +16,12 @@ description: 柚子 yuzu 写或改页面、部件、样式、动效之前用：�
 
 ## 2. 什么时候查原样 skill（`.claude/skills/` 下，只读）
 
-- **ui-ux-pro-max**：拿不准某个交互细节（焦点、报错位置、触控间距、图表）时，用 `scripts/search.py "<2–5 个词>" --domain <领域>` 或 `--stack react` 只读检索；不用 `--persist`、`--tokens`、`--preview`、`--output-dir`（会往仓库写文件或引外部字体），`--design-system` 给的配色、字体不采纳。
+这几套是第三方的原样副本，2026-12-12 起都不自动触发（`docs/SKILLS.md` 第 3 节），要用时从这里按下面读对应的文件；用户点名 `/<名字>` 时也照本节的限制用。
+
+- **ui-ux-pro-max**：拿不准某个交互细节（焦点、报错位置、触控间距、图表）时，在它的目录里用 `scripts/search.py "<2–5 个词>" --domain <领域>` 或 `--stack react` 只读检索；不用 `--persist`、`--tokens`、`--preview`、`--output-dir`（会往仓库写文件或引外部字体），`--design-system` 给的配色、字体不采纳。
 - **impeccable**：审、打磨、加固已有页面时只读 `reference/` 下对应的一份（operate、harden、polish、clarify、adapt 最常用）；不跑脚本、不登录任何服务、不派子代理。
 - **hallmark**：只在用户点名时调用；不发主题印章、不建 `.hallmark/` 目录、不派子代理、不下载图片。它的 `references/gates.md` 可以只读查检查号。
-- **emil 5 项**（emil-design-eng、animate、choreograph、review-animations、mobile-native）：写或评审动效、手势、手机端细节时读；评审动效照 review-animations 的顺序（先删，再减，再换曲线）。
+- **emil 5 项**（emil-design-eng、animate、choreograph、review-animations、mobile-native）：写或评审动效、手势、手机端细节时读对应那份的 `SKILL.md`（animate、choreograph 另有 `RECIPES.md`）；评审动效照 review-animations 的顺序（先删，再减，再换曲线）。示例里的 Motion / Framer Motion 写法不照抄：柚子不引入动画库，用 `src/client/lib/motion.tsx` 的套件与 CSS（`docs/UI_V8016.md` 第 3 节）。
 - design-taste-frontend 只收了提炼（`UI_CRAFT.md` 里的出处 TASTE），没有原样副本，不去别处找。
 
 ## 3. 冲突时

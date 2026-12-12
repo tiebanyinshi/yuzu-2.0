@@ -1,8 +1,7 @@
 /**
  * 房态新版（RoomDeskPage）的「这一单」：刷了手牌以后一步步定项目、房间、技师，回车派钟（或先开房候排）。
  * 8.3.23 从页面里拿出来（页面文件快到 1500 行的上限）；算法照柚子的登记框（room-center/RegisterDialog.tsx），后端还会再核一遍。
- * 正在安排时的 F 键：F2 选技师、F3 出单员、F4 档次、F5 过夜、F6 开始时间、F7 备注、F8 自动排房（看候选）、F10 人数；
- * 店主 2026-12-12：「这一单」里另有「自动排房」按钮，点一下直接用推荐的那一间（autoRoom）。
+ * 正在安排时的 F 键：F2 选技师、F3 出单员、F4 档次、F5 过夜、F6 开始时间、F7 备注、F8 自动排房（看候选）、F10 人数。
  * CRM 房态流程优化 P01（店主 2026-12-08，docs/CRM_ROOM_FLOW.md）：需求 3 一次安排几位（人数、每位一张手牌，连着刷）、
  * 需求 5 自动排房（推荐的房号先填进输入框，回车确认）、需求 7 Esc 回到上一步（填过的都留着）。
  * 8.3.23 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
@@ -35,7 +34,7 @@ import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
 import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
-import { isMultiRoom, joinText, roomPicks, type RoomPick } from './roomArrangeModel';
+import { isMultiRoom, joinText, roomPicks, type RoomAuto, type RoomPick } from './roomArrangeModel';
 import { bindNightSlips } from './NightSlip';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
@@ -93,9 +92,6 @@ export type Order = {
   /** 房态优化需求 10：房间是自动排房推荐、照推荐用的（记进排房记录；之后照样能换房） */
   autoRoom: boolean;
 };
-
-/** 右下选房间那一问的标题开头（点「自动排房」时认它） */
-const ROOM_ASK = '选房间 · 自动排房';
 
 /** 一次安排几位最多几位（没填核定人数的房间也按这个数拦着，防敲错） */
 export const PARTY_MAX = 12;
@@ -240,9 +236,12 @@ export function useArrange(c: ArrangeCtx) {
   /**
    * 选房间 = 自动排房（需求 5）：按项目能做的房型、这几位的人数挑空房，最合适的一间先填进输入框，回车就用它；
    * 下面列候选（留给这位客人的排第一，再是选中的那间，再按核定人数够、又最接近的）。一间都没有时说「暂无符合条件的空闲房」。
-   * 候选也给「自动排房」按钮用：能用的空房按合适的先后排好，第一间是推荐的。
    */
-  const autoChoices = (cur: Order) => {
+  /**
+   * 自动排房的候选（需求 5、10）：回车、F8 与选房弹窗里的「自动排房」（店主 2026-12-12）同一个口径——
+   * 项目能做、空着、这一单的时段没有预约、没留给排队的别人、不在后台「不加入自动排房」里，按人数排好先后（rankRooms）
+   */
+  const autoRooms = (cur: Order) => {
     const it = items.find((i) => i.id === cur.itemId) ?? null;
     const waits = c.board?.waits;
     const mine = (r: Room) => heldFor(waits, r)?.visitId === cur.guest.visitId;
@@ -255,33 +254,18 @@ export function useArrange(c: ArrangeCtx) {
       canHost(r) && r.department !== 'leisure' && !(r.spaceId !== null && excluded.has(r.spaceId)) && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
     const party = comingOf(cur);
     const how = { check: capacityCheck, held: mine, prefer: sel?.key ?? null };
-    return { it, waits, minutes, nowMs, party, how, usable, list: rankRooms(rooms.filter(usable), party, how) };
-  };
-  /** 一间都排不上时说什么：空房都放不下这几位，或者没有空房（问要不要排队等房） */
-  const noRoom = (cur: Order, x: ReturnType<typeof autoChoices>) =>
-    rooms.some(x.usable) ? no('暂无符合条件的空闲房', `空着的房间都放不下 ${x.party} 位（按核定人数）；按 F10 改人数，或分开安排`) : offerWait(cur, x.it);
-  /**
-   * 点一下「自动排房」（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 43 节）：不问，直接用推荐的那一间（按项目能做的房型、这几位的人数挑），
-   * 回车照样确认派钟；不合适按 F8 看候选或敲房号换。右下正问着选房间时，等于选了推荐的那一间
-   */
-  const autoRoom = () => {
-    if (!order) return;
-    if (order.join && order.roomKey) return no('这一位进的是同一间房', '不换房；要换先按 Esc 退回到手牌取消，再选别的房间');
-    if (!order.itemId) return no('先定项目，再自动排房', '按项目能做的房型、人数挑空房');
-    const x = autoChoices(order);
-    const best = x.list[0];
-    if (!best) return void noRoom(order, x);
-    if (kit.ask?.title.startsWith(ROOM_ASK)) return kit.done(best.key);
-    setOrder((o) => (o ? { ...o, roomKey: best.key, back: null, autoRoom: true } : o));
-    no(`已自动排房：${roomName(best)}`, `${rankReason(best, x.party, x.how)}；回车确认，不合适按 F8 看候选或敲房号换`);
+    return { it, minutes, nowMs, party, how, list: rankRooms(rooms.filter(usable), party, how), any: rooms.some(usable) };
   };
   const pickRoom = async (cur: Order) => {
-    const x = autoChoices(cur);
-    const { it, waits, minutes, nowMs, party, how, list } = x;
-    if (!list.length) return noRoom(cur, x);
+    const { it, minutes, nowMs, party, how, list, any } = autoRooms(cur);
+    const waits = c.board?.waits;
+    if (!list.length) {
+      if (any) return no('暂无符合条件的空闲房', `空着的房间都放不下 ${party} 位（按核定人数）；按 F10 改人数，或分开安排`);
+      return offerWait(cur, it);
+    }
     const best = list[0]!;
     const v = await kit.askFor({
-      title: `${ROOM_ASK}${it ? ` · ${it.name}` : ''}${party > 1 ? ` · ${party} 位` : ''}`,
+      title: `选房间 · 自动排房${it ? ` · ${it.name}` : ''}${party > 1 ? ` · ${party} 位` : ''}`,
       prompt: `推荐 ${roomName(best)}（${rankReason(best, party, how)}），已填好，回车确认；换一间敲序号或房号`,
       confirmDigit: true,
       initial: best.code,
@@ -353,6 +337,15 @@ export function useArrange(c: ArrangeCtx) {
       },
     });
   };
+  /** 选房弹窗里的「自动排房」（店主 2026-12-12）：与回车、F8 推荐的是同一间；排不上的写为什么 */
+  const autoChoice = (cur: Order): RoomAuto => {
+    const { it, party, how, list, any } = autoRooms(cur);
+    const picks = roomChoices(cur);
+    const best = list.map((r) => picks.find((p) => p.room.key === r.key)).find((p) => p?.ok && !p.join);
+    if (best) return { pick: best, reason: rankReason(best.room, party, how) };
+    if (any) return { pick: null, reason: `暂无符合条件的空闲房：空着的都放不下 ${party} 位（按核定人数）；按 F10 改人数，或分开安排` };
+    return { pick: null, reason: it ? `没有能做「${it.name}」的空房：关了这个框按回车可以排队等房` : '现在没有空着的技师房、床位' };
+  };
   /** 敲了有人在用的多人间的房号：再确认一次同房加人（弹窗里点的在弹窗里确认） */
   const askJoin = async (p: RoomPick, cur: Order) =>
     (await kit.askFor({
@@ -378,10 +371,10 @@ export function useArrange(c: ArrangeCtx) {
     setPicking(null);
     window.setTimeout(() => c.focusInput?.(), 0);
   };
-  /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过 */
-  const chooseRoom = (p: RoomPick) => {
+  /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过；点「自动排房」的记自动排房（排房记录里写） */
+  const chooseRoom = (p: RoomPick, byAuto: boolean) => {
     endPick();
-    setOrder((o) => (o ? { ...o, roomKey: p.room.key, join: p.join, back: null, autoRoom: false } : o));
+    setOrder((o) => (o ? { ...o, roomKey: p.room.key, join: p.join, back: null, autoRoom: byAuto && !p.join } : o));
   };
   const chooseItem = (i: ServiceItem, tier: PriceTier | null) => {
     endPick();
@@ -728,9 +721,7 @@ export function useArrange(c: ArrangeCtx) {
         },
         {
           k: '房间',
-          v: room
-            ? `${roomName(room)}${order.join ? ` · 同房加人${room.guests.length ? `（已有手牌 ${room.guests.map((g) => g.tagCode).join('、')}）` : ''}` : order.autoRoom ? ' · 自动排房' : ''}`
-            : '还没定：点「自动排房」或回车，或敲房号',
+          v: room ? `${roomName(room)}${order.join ? ` · 同房加人${room.guests.length ? `（已有手牌 ${room.guests.map((g) => g.tagCode).join('、')}）` : ''}` : ''}` : '还没定：回车自动排房，或敲房号',
           ok: !!room,
           pick: () => openPick('room'),
         },
@@ -805,6 +796,7 @@ export function useArrange(c: ArrangeCtx) {
           rooms: () => roomChoices(order),
           categories: c.board?.categories ?? [],
           roomKey: order.roomKey,
+          auto: () => autoChoice(order),
           chooseRoom,
           items,
           rules,
@@ -822,7 +814,6 @@ export function useArrange(c: ArrangeCtx) {
     at: at ? ORDER_STEP_LABELS[at] : null,
     mainText: order?.back ? `回车保留「${ORDER_STEP_LABELS[order.back]}」，往下走` : mainText,
     pickItem,
-    autoRoom,
     chooseTech,
     pickTech,
     step,

@@ -8,10 +8,12 @@
  * 店主 2026-12-10：技师默认轮排，没人空的不拦，先开房候排（钟房补排技师）；点钟在技师框里敲工号回车；过夜是「不过夜 / 过夜」两个按钮。
  * 店主 2026-12-11：过夜的那一列可以拍「留夜确认单」（选填）：出单成功以后挂到那一位的登记单上，挂不上的在康美养生的房间详情里补传。
  * 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 42 节）：有人在用、还没满的多人间能选，选的时候再确认一次，出单按同房加人。
+ * 店主 2026-12-12（第 43 节）：「自动排房」——下面一个按钮给还没选房间的几位一起排（按人数与空闲房间，一起来的尽量排进一间），
+ * 每一位的选房弹窗里也有，点一下给这一位排（与整批排的是同一个结果）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Plus } from 'lucide-react';
+import { Plus, WandSparkles } from 'lucide-react';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { asksOvernight, NIGHT_SLIP, ROOM_BATCH_MAX, type RoomCard, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
@@ -28,10 +30,10 @@ import { useSession } from '../../lib/session';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ArrangeColumn } from './RoomArrangeColumn';
 import { bindNightSlips } from './NightSlip';
-import { autoArrange, blankRow, planArrange, roomPicks, type ArrangeRow, type AutoPick, type PlannedRow, type RowProblem } from './roomArrangeModel';
+import { autoArrange, blankRow, planArrange, roomPicks, type ArrangeRow, type PlannedRow, type RoomAuto, type RoomPick, type RowProblem } from './roomArrangeModel';
 import { ItemPickerDialog, RoomPickerDialog } from './roomArrangePickers';
 import { OpErrorNotice } from './roomDeskConflicts';
-import { canDo, dispatchable, byTechNo, fitsItem, heldFor, roomItemsFor, roomName, techLabel } from './roomDeskModel';
+import { canDo, dispatchable, byTechNo, fitsItem, roomItemsFor, roomName, techLabel } from './roomDeskModel';
 import { foundPosted, useClockroom, useRefreshRoomCenter, useRoomCenter } from './roomQueries';
 
 const BATCH_URL = '/api/room-center/arrange-batch';
@@ -54,8 +56,8 @@ export function RoomArrangePage() {
   const [problems, setProblems] = useState<RowProblem[]>([]);
   const [confirm, setConfirm] = useState<PlannedRow[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  /** 点「自动排房」的结果：排上的几位（哪一间、为什么）、没排上的几位；null 是没点过或之后又改过 */
-  const [autoNote, setAutoNote] = useState<{ picks: AutoPick[]; left: RowProblem[]; empty: string | null } | null>(null);
+  /** 点了「自动排房」：排进了哪几间、哪几位没排上（店主 2026-12-12） */
+  const [autoNote, setAutoNote] = useState<{ tone: 'success' | 'warning' | 'info'; title: string; lines: string[] } | null>(null);
   /** 正在给哪一位选房间 / 项目（弹窗） */
   const [picking, setPicking] = useState<{ id: string; what: 'room' | 'item' } | null>(null);
   /** 这一次提交的是哪几行（行的 id 与手牌）：出单成功只清这几行；过夜拍了留夜确认单的，出单成功以后挂到那一位的登记单上 */
@@ -81,7 +83,7 @@ export function RoomArrangePage() {
     setRows((list) => list.map((r) => (r.id === id ? { ...r, ...p } : r)));
     setProblems([]);
     setDone(null);
-    if ('roomKey' in p) setAutoNote(null);
+    setAutoNote(null);
   };
   const lookup = async (r: ArrangeRow) => {
     const tag = r.tag.trim();
@@ -107,30 +109,59 @@ export function RoomArrangePage() {
     now: serverNowMs(),
     pendingVisit: (visitId: number) => !!pendingFor(allPending, 'bill_post', visitId),
   });
-  /**
-   * 自动排房（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 43 节）：给还没选房间的几位（only 给了的只排那一位）按人数、空房挑房，
-   * 同来的尽量同一间；跳过后台「不加入自动排房」的房间与留给别的排队客人的房间。排上的写在那一列（「自动排房」），出单时记进排房记录
-   */
-  const autoRooms = (only: string | null = null) => {
-    if (!board) return;
-    const { picks, left } = autoArrange(rows, { ...env(), excluded: board.autoExcluded ?? [], heldVisit: (r) => heldFor(board.waits, r)?.visitId ?? null }, only);
-    if (picks.length) {
-      setRows((list) =>
-        list.map((r) => {
-          const p = picks.find((x) => x.id === r.id);
-          const room = p ? board.rooms.find((x) => x.key === p.roomKey) : undefined;
-          return p ? { ...r, roomKey: p.roomKey, join: false, autoRoom: true, ...(room && !asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}) } : r;
-        }),
-      );
-    }
+  /** 自动排房要另外看的：后台「不加入自动排房」的房间、排队等房留出来的房 */
+  const autoOpts = (include?: string) => ({ excluded: new Set(board?.autoExcluded ?? []), waits: board?.waits ?? [], include });
+  /** 房间定下来时：这间不记过夜的，过夜放开 */
+  const roomPatch = (room: RoomCard, join: boolean, autoRoom: boolean): Partial<ArrangeRow> => ({
+    roomKey: room.key,
+    join,
+    autoRoom,
+    ...(!asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}),
+  });
+  /** 下面的「自动排房」：还没选房间的几位一起排（刷了手牌或选了项目的；已经选了房间的不动） */
+  const autoAll = () => {
+    const { seats, misses, targets } = autoArrange(rows, env(), autoOpts());
     setProblems([]);
     setDone(null);
-    const empty =
-      picks.length || left.length ? null : rows.some((r) => r.tag.trim() || r.guest || r.itemId !== null) ? '每一位都选好房间了：要重排先点那一列房间旁边的 × 去掉' : '先刷手牌或选项目，再自动排房';
-    setAutoNote({ picks, left, empty });
+    if (targets === 0) {
+      return setAutoNote({
+        tone: 'info',
+        title: rows.some((r) => r.roomKey === null) ? '先刷手牌或选项目，再自动排房' : '每一位都已经选了房间：要重排，先点房间右边的 × 清掉',
+        lines: [],
+      });
+    }
+    setRows((list) =>
+      list.map((r) => {
+        const got = seats.get(r.id);
+        return got ? { ...r, ...roomPatch(got.room, false, true) } : r;
+      }),
+    );
+    // 按房间写：哪几位进了哪一间、为什么
+    const byRoom = new Map<string, { room: RoomCard; reason: string; who: number[] }>();
+    rows.forEach((r, i) => {
+      const got = seats.get(r.id);
+      if (!got) return;
+      const cur = byRoom.get(got.room.key) ?? { room: got.room, reason: got.reason, who: [] };
+      cur.who.push(i + 1);
+      byRoom.set(got.room.key, cur);
+    });
+    setAutoNote({
+      tone: misses.length ? 'warning' : 'success',
+      title: seats.size === 0 ? `${misses.length} 位都没排上（一单都还没出）` : `自动排好 ${seats.size} 位${misses.length ? `，${misses.length} 位没排上` : ''}：看一眼不合适的点房间换（还没出单）`,
+      lines: [...[...byRoom.values()].map((x) => `第 ${x.who.join('、')} 位 → ${roomName(x.room)}（${x.reason}）`), ...misses.map((m) => `第 ${m.row} 位：${m.text}`)],
+    });
+  };
+  /** 选房弹窗里的「自动排房」：与整批排的同一个结果，只填这一位 */
+  const autoFor = (row: ArrangeRow, picks: RoomPick[]): RoomAuto => {
+    const { seats, misses } = autoArrange(rows, env(), autoOpts(row.id));
+    const got = seats.get(row.id);
+    const pick = got ? (picks.find((p) => p.room.key === got.room.key && p.ok && !p.join) ?? null) : null;
+    if (pick && got) return { pick, reason: got.reason };
+    return { pick: null, reason: misses.find((m) => m.row === rows.indexOf(row) + 1)?.text ?? '没有能自动排的空房：手动选一间' };
   };
   const review = () => {
     setDone(null);
+    setAutoNote(null);
     const uploading = rows.flatMap((r, i) => (slipBusy.has(r.id) && r.overnight ? [{ row: i + 1, text: `${NIGHT_SLIP}还在上传，传完再出单（不拍也行：选填）` }] : []));
     if (uploading.length) return setProblems(uploading);
     const { plan, problems: found } = planArrange(rows, env());
@@ -158,6 +189,7 @@ export function RoomArrangePage() {
           overnight: p.overnight,
           // 店主 2026-12-12：有人在用的多人间，选房时确认过同房加人
           ...(p.join ? { join: true } : {}),
+          // 店主 2026-12-12：房间是「自动排房」排的，记进排房记录
           ...(p.autoRoom ? { autoRoom: true } : {}),
           expectedTotal: p.unit,
         })),
@@ -198,7 +230,6 @@ export function RoomArrangePage() {
       return left.length ? left : [nextRow(), nextRow()];
     });
     setProblems([]);
-    setAutoNote(null);
     setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：康美养生、钟房跟着更新`);
   };
 
@@ -235,6 +266,14 @@ export function RoomArrangePage() {
   const active = picking ? rows.find((r) => r.id === picking.id) : undefined;
   const activeN = active ? rows.indexOf(active) + 1 : 0;
   const activeRoom = active ? roomOf(active) : null;
+  const activePicks =
+    active && picking?.what === 'room'
+      ? roomPicks(
+          env(),
+          itemOf(active),
+          rows.filter((x) => x.id !== active.id).map((x) => x.roomKey),
+        )
+      : [];
   return (
     <div
       className="flex min-h-0 flex-col gap-3 p-4"
@@ -279,7 +318,7 @@ export function RoomArrangePage() {
           <Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd> 一次性出单
         </span>
         <span>复制：同项目、同房间再加一位（几位客人做一样的）</span>
-        <span>自动排房：给还没选房间的几位按人数挑空房，同来的尽量同一间</span>
+        <span>自动排房：没选房间的几位按人数挑空房，一起来的尽量排进一间</span>
         <span>一次最多 {ROOM_BATCH_MAX} 位，没填的空列不算</span>
       </p>
 
@@ -341,7 +380,7 @@ export function RoomArrangePage() {
 
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-[12.5px] text-ink-3">{rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length} 位已填</span>
-        <Button size="lg" className="ml-auto" onClick={() => autoRooms()} disabled={op.busy || op.locked} data-testid="arrange-auto">
+        <Button size="lg" className="ml-auto" icon={<WandSparkles className="size-4" aria-hidden />} onClick={autoAll} disabled={op.locked} data-testid="arrange-auto">
           自动排房
         </Button>
         <Button variant="primary" size="lg" loading={op.busy} onClick={review} disabled={op.locked} kbd="Ctrl+Enter" data-testid="arrange-submit">
@@ -349,7 +388,17 @@ export function RoomArrangePage() {
         </Button>
       </div>
 
-      {autoNote && <AutoNote note={autoNote} roomOf={(key) => board.rooms.find((x) => x.key === key)} />}
+      {autoNote && (
+        <Notice tone={autoNote.tone} title={autoNote.title} data-testid="arrange-auto-note">
+          {autoNote.lines.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-[13px]">
+              {autoNote.lines.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          )}
+        </Notice>
+      )}
       {problems.length > 0 && (
         <Notice tone="error" title={`有 ${problems.length} 位要改（标红的那几列），改好了再出单（一单都还没出）`} data-testid="arrange-problems">
           <ul className="mt-1 space-y-0.5 text-[13px]">
@@ -429,23 +478,12 @@ export function RoomArrangePage() {
         open={picking?.what === 'room' && !!active}
         title={`第 ${activeN} 位 · 选房间`}
         who={`第 ${activeN} 位${active?.guest ? `（手牌 ${active.guest.tagCode}）` : ''}`}
-        picks={
-          active
-            ? roomPicks(
-                env(),
-                itemOf(active),
-                rows.filter((x) => x.id !== active.id).map((x) => x.roomKey),
-              )
-            : []
-        }
+        picks={activePicks}
         categories={board.categories}
         value={active?.roomKey ?? null}
-        onPick={({ room, join }) => {
-          if (active) patch(active.id, { roomKey: room.key, join, autoRoom: false, ...(!asksOvernight(room.kind, room.businessType) ? { overnight: false } : {}) });
-          setPicking(null);
-        }}
-        onAuto={() => {
-          if (active) autoRooms(active.id);
+        auto={active && picking?.what === 'room' ? autoFor(active, activePicks) : null}
+        onPick={({ room, join }, byAuto) => {
+          if (active) patch(active.id, roomPatch(room, join, byAuto && !join));
           setPicking(null);
         }}
         onClose={() => setPicking(null)}
@@ -472,33 +510,5 @@ export function RoomArrangePage() {
         onClose={() => setPicking(null)}
       />
     </div>
-  );
-}
-
-/** 「自动排房」排了谁、进哪一间、为什么（同一间的几位写在一行）；没排上的写原因 */
-function AutoNote({ note, roomOf }: { note: { picks: AutoPick[]; left: RowProblem[]; empty: string | null }; roomOf: (key: string) => RoomCard | undefined }) {
-  if (note.empty) return <Notice tone="info" title={note.empty} data-testid="arrange-auto-note" />;
-  const groups = [...new Set(note.picks.map((p) => p.roomKey))].map((key) => ({ key, list: note.picks.filter((p) => p.roomKey === key) }));
-  const title = note.picks.length
-    ? `已自动排房 ${note.picks.length} 位${note.left.length ? `，${note.left.length} 位没排上` : ''}：不合适点那一列的房间换一间`
-    : `没排上：${note.left.length} 位都没有合适的空房`;
-  return (
-    <Notice tone={note.left.length ? 'warning' : 'success'} title={title} data-testid="arrange-auto-note">
-      <ul className="mt-1 space-y-0.5 text-[13px]">
-        {groups.map((g) => {
-          const room = roomOf(g.key);
-          return (
-            <li key={g.key}>
-              第 {g.list.map((p) => p.row).join('、')} 位 → {room ? roomName(room) : g.key}（{g.list[0]!.why}）
-            </li>
-          );
-        })}
-        {note.left.map((p) => (
-          <li key={`left-${p.row}`} className="text-clay">
-            第 {p.row} 位没排上：{p.text}
-          </li>
-        ))}
-      </ul>
-    </Notice>
   );
 }

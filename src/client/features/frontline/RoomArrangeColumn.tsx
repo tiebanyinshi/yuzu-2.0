@@ -146,7 +146,6 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                   {room.businessType}
                   {capacityText(room) ? ` · ${capacityText(room)}` : ''}
                   {r.join ? ' · 同房加人' : ''}
-                  {r.autoRoom ? ' · 自动排房' : ''}
                 </span>
               </span>
             ) : (

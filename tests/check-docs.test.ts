@@ -159,6 +159,19 @@ describe('文档检查', () => {
     expect(checkDocs(untitled.list, untitled.read).problems.some((p) => p.includes('没有一级标题'))).toBe(true);
   });
 
+  it('skill（第 6 项）：第三方副本（带 SOURCE.md）里的链接不查；不过硬条件的报出来（细节在 tests/check-skills.test.ts）', () => {
+    const vendored = {
+      '.claude/skills/upstream/SKILL.md': '---\nname: upstream\ndescription: x\ndisable-model-invocation: true\n---\n[上游的](../gone/SKILL.md)\n',
+      '.claude/skills/upstream/SOURCE.md': '# 来源\n',
+      '.claude/skills/upstream/LICENSE': 'MIT\n',
+    };
+    expect(problemsOf(vendored)).toEqual([]);
+    const loud = problemsOf({ ...vendored, '.claude/skills/upstream/SKILL.md': '---\nname: upstream\ndescription: x\n---\n[上游的](../gone/SKILL.md)\n' });
+    expect(loud).toHaveLength(1);
+    expect(loud[0]).toContain('skill 没过硬条件 1 处');
+    expect(loud[0]).toContain('disable-model-invocation');
+  });
+
   it('开发约定小节：缺了报出来；高风险、禁改的路径匹配不到文件报出来', () => {
     expect(devProfile(PROFILE)).toEqual({ 快测: ['npx vitest run tests/{target}.test.ts'], 门禁: ['npm test'], 高风险: ['src/server/migrations/', 'src/shared/money.ts'], 禁改: ['miniprogram/'] });
     expect(devProfile('# 没有这一节\n')).toBeNull();

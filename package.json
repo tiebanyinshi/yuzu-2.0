@@ -1,6 +1,6 @@
 {
   "name": "yuzu",
-  "version": "8.4.124",
+  "version": "8.4.126",
   "private": true,
   "description": "柚子 yuzu · 汤泉门店经营系统（会员充值、消费、撤销、流水与日结）",
   "type": "module",
@@ -22,6 +22,7 @@
     "lint": "oxlint src tests e2e e2e-canteen scripts",
     "check:code": "node scripts/check-code.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "check:skills": "node scripts/check-skills.mjs",
     "check:gov": "node scripts/check-governance.mjs",
     "check:bundle": "node scripts/check-bundle.mjs",
     "format": "prettier --write --cache --cache-strategy content --cache-location .cache/prettier/format.json --log-level warn \"src/**/*.{ts,tsx,js,mjs,cjs}\" \"tests/**/*.ts\" \"e2e/**/*.ts\" \"e2e-canteen/**/*.ts\" \"scripts/**/*.{ts,js,mjs,cjs}\" \"*.ts\"",
