@@ -411,6 +411,10 @@ export interface RoomTypeSyncResult {
   blocked: { name: string; reason: string }[];
   /** 备注里没写房号的房型：不建房间 */
   noRooms: string[];
+  /** 休息大厅按表里的排分区（店主 2026-12-12）：新建的分区、放进分区的床位数；表里没有休息大厅的没有这一项 */
+  hallZones?: { created: string[]; beds: number };
+  /** 客房按表建（店主 2026-12-12）：新建的、挂上 / 改房型 / 重新启用的、以新表为准停用的客房房间（房号），新建或改了房价的客房房型；表里没有客房的没有这一项 */
+  hotel?: { created: string[]; updated: string[]; removed: string[]; types: string[] };
 }
 
 /** 价目表「房间价格」切换生效建的新房间的业态（店主 2026-12-11）：房型名里含常用业态的用它（spa房 → SPA、足浴情侣房 → 足浴，取最长的），都不含用房型名（棋牌房、餐饮包房） */

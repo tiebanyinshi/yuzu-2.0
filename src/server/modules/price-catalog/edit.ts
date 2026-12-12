@@ -53,6 +53,7 @@ import { parse } from '../../lib/validate';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
 import { syncLeisureTables } from '../leisure';
 import { syncRoomTypesFromCatalog } from '../room-types-price';
+import { syncHallZonesFromCatalog, syncHotelRoomsFromCatalog } from '../room-catalog-sync';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
 import { ENTRY_COLUMNS, entriesOf, entryOf, priceCatalogOverview, rowOf } from './read';
 
@@ -515,7 +516,7 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
       req.log.error({ err: e }, 'price catalog activate: leisure sync failed');
       leisure = { types: [], created: [], blocked: [], skippedAll: `台位没自动建（${why(e)}）：请到休闲娱乐点「按价目表一键建」` };
     }
-    let rooms: RoomTypeSyncResult | null;
+    let rooms: RoomTypeSyncResult;
     try {
       rooms = await syncRoomTypesFromCatalog(deps, ctx);
     } catch (e) {
@@ -531,6 +532,19 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
         noRooms: [],
         blocked: [{ name: '房间价格', reason: `房型与房间没按房号建（${why(e)}）：请到「房态房型」里加` }],
       };
+    }
+    // 店主 2026-12-12：房型与房间写完以后，休息大厅按表里的排分区、客房按表建客房房间（各另起一个事务，没成不影响上面的）
+    try {
+      await syncHallZonesFromCatalog(deps, ctx, rooms);
+    } catch (e) {
+      req.log.error({ err: e }, 'price catalog activate: hall zones sync failed');
+      rooms.blocked.push({ name: '休息大厅分区', reason: `床位没按表里的排分区（${why(e)}）：请到「房态规则 → 休息大厅分区与床位」里分` });
+    }
+    try {
+      await syncHotelRoomsFromCatalog(deps, ctx, rooms);
+    } catch (e) {
+      req.log.error({ err: e }, 'price catalog activate: hotel rooms sync failed');
+      rooms.blocked.push({ name: '客房', reason: `客房房间没按表建（${why(e)}）：请到「客房 → 房间」里加` });
     }
     return { ...overview, leisure, rooms };
   });

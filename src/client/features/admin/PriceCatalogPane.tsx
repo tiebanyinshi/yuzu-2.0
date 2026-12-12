@@ -57,7 +57,7 @@ import { PriceLinksCard } from './PriceLinksCard';
 import { StoreLinkedPrices } from './StoreLinkedPrices';
 import { PriceDishPreview, priceImageUrl, uploadSheetImages } from './PriceDishPreview';
 import { invalidatePriceCaches, PENDING_TYPES } from './priceOps';
-import { LeisureSyncNotice, RoomSyncNotice } from './PriceActivateNotices';
+import { LeisureSyncNotice, RoomSyncNotice, roomSyncChanged } from './PriceActivateNotices';
 
 /** 价目表的查询都在这个前缀下：改了任何一处整体刷新（概要、条目、改动记录） */
 const overviewKey = ['admin', 'price-catalog'] as const;
@@ -503,12 +503,11 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       onDone(which);
       if (r.leisure) setLeisure(r.leisure);
       if (r.rooms) setRooms(r.rooms);
-      const roomsChanged = r.rooms
-        ? r.rooms.createdRooms.length + r.rooms.movedRooms.length + r.rooms.createdTypes.length + r.rooms.reactivatedTypes.length + r.rooms.groupedTypes.length + r.rooms.removedRooms.length > 0
-        : false;
+      const roomsChanged = r.rooms ? roomSyncChanged(r.rooms) : false;
       if (r.leisure?.created.length || r.leisure?.types.length || roomsChanged) {
         // 台位、计费、房型与房间变了：房态、休闲娱乐、空间台账跟着刷新
-        for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
+        for (const queryKey of [['usages'], ['room-center'], ['admin', 'room-categories'], ['admin', 'spaces'], ['admin', 'usage-rules'], ['admin', 'hall-zones'], ['rooms']])
+          void qc.invalidateQueries({ queryKey });
       }
     } catch (e) {
       setError(e instanceof UncertainError ? '结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要再点一次' : errorMessage(e));
