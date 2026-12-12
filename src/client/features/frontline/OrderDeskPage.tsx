@@ -68,6 +68,7 @@ import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSh
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
+import { cartHold, holdPartsText, sheetHold } from './orderDeskRoomSet';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
@@ -578,6 +579,8 @@ export function OrderDeskPage() {
       if (!row) return toast({ tone: 'info', title: '点菜单里没有能标的菜' });
       const p = sheet.pending.find((x) => x.billLineId === row.line.billLineId);
       if (!p) return toast({ tone: 'info', title: `「${row.line.name}」${STATE_LABELS[row.line.state]}，不能再标${FLAG_LABELS[f]}` });
+      // 包房套餐拆分等叫（RS4）：整套，还是其中一道（orderDeskRoomSet.ts）
+      if (f === 'hold' && p.parts?.length && (await sheetHold(kit.askFor, toast, row.line.name, p)) === 'done') return loadSheet(sheet.t, sheet);
       try {
         await api.post('/api/dining/items/flags', { ids: [p.id], [f]: !p[f] });
         toast({ tone: 'success', title: `「${row.line.name}」${p[f] ? (f === 'hold' ? '起菜了' : `不${FLAG_LABELS[f]}了`) : `标上${FLAG_LABELS[f]}`}` });
@@ -589,7 +592,8 @@ export function OrderDeskPage() {
     const l = cart[cur];
     if (!l) return toast({ tone: 'info', title: '先选中单里的一道菜', body: `↑ ↓ 或点一下，再按键标${FLAG_LABELS[f]}` });
     if (l.addonOf) return toast({ tone: 'info', title: '加料跟着主菜走', body: `选中上面的主菜再标${FLAG_LABELS[f]}` });
-    setCart(cart.map((x) => (x.key === l.key ? { ...x, [f]: !x[f] } : x)));
+    const room = f === 'hold' && dishOf(l.dishId)?.roomSet ? await cartHold(kit.askFor, toast, dishOf(l.dishId)!, l) : undefined;
+    if (room !== null) setCart(cartNow.current.map((x) => (x.key === l.key ? { ...x, ...(room ?? { [f]: !x[f] }) } : x)));
   };
   /** F7 整单等叫（再按一次全部取消）；点菜单开着时是把还没开始做的全部等叫 / 全部起菜 */
   const holdAll = async () => {
@@ -752,6 +756,7 @@ export function OrderDeskPage() {
       ...(l.methods?.length ? { methods: l.methods } : {}),
       ...(l.addonOf ? { addonOf: sent.findIndex((x) => x.key === l.addonOf) } : {}),
       ...sentFlags(l),
+      ...(l.holdParts?.length && !l.addonOf ? { holdParts: l.holdParts } : {}),
       ...(l.swaps?.length ? { swaps: l.swaps } : {}),
       ...(l.note ? { note: l.note } : {}),
       ...(l.customPrice ? { customPrice: l.customPrice } : {}),
@@ -1340,11 +1345,11 @@ export function OrderDeskPage() {
                   const priced = d?.priceMode === 'open' ? '时价' : l.weight && d ? `每斤 ${formatYuan(l.customPrice ?? tierPriceOf(d, l.tier))}` : '';
                   return small || priced ? <span className="mt-0.5 block text-[12.5px] text-ink-3">{[priced, small].filter(Boolean).join(' · ')}</span> : null;
                 })()}
-                {FLAGS.some((f) => l[f]) && (
+                {(FLAGS.some((f) => l[f]) || !!l.holdParts?.length) && (
                   <span className="mt-1 flex flex-wrap gap-1">
-                    {FLAGS.filter((f) => l[f]).map((f) => (
-                      <span key={f} className="rounded-full bg-yuzu-soft px-2 py-0.5 text-[12px] font-semibold text-yuzu-deep">
-                        {FLAG_LABELS[f]}
+                    {[...FLAGS.filter((f) => l[f]).map((f) => FLAG_LABELS[f]), holdPartsText(l.dish, l.holdParts)].filter(Boolean).map((t) => (
+                      <span key={t} className="rounded-full bg-yuzu-soft px-2 py-0.5 text-[12px] font-semibold text-yuzu-deep">
+                        {t}
                       </span>
                     ))}
                   </span>

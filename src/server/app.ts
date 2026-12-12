@@ -34,6 +34,7 @@ import { registerCatalogOfficialRoutes } from './modules/catalog-official';
 import { registerFrontdeskRoutes } from './modules/frontdesk/routes';
 import { registerCashierRequestRoutes } from './modules/frontdesk/index';
 import { registerDiningV8230Routes } from './modules/dining-v8230';
+import { registerPartHoldRoutes } from './modules/part-hold';
 import { registerDeptStockRoutes } from './modules/inventory/dept-stock';
 import { registerDocRoutes } from './modules/inventory/docs';
 import { registerInboundRoutes, registerInTransitRoutes } from './modules/inventory';
@@ -582,6 +583,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerCashierRequestRoutes(app, deps);
   // 8.2.30 出品单的等叫 / 加急 / 打包、沽清一键恢复（docs/V8230_CASHIER.md 第 4 节）
   registerDiningV8230Routes(app, deps);
+  // 包房套餐拆分等叫（店主 2026-12-12，docs/DINING_ROOM_SETS.md 第 5 节）
+  registerPartHoldRoutes(app, deps);
   // 柜况与智能柜锁（8.1.49，docs/LOCKERS_V8149.md）
   registerLockerRoutes(app, deps);
   registerTechnicianRoutes(app, deps);

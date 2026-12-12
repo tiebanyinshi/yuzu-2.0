@@ -580,6 +580,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '844_kitchen_waste_prep_validate.sql',
   '845_room_set_meals.sql',
   '846_room_set_meals_validate.sql',
+  '847_kitchen_part_hold.sql',
+  '848_kitchen_part_hold_validate.sql',
   '850_technician_listed.sql',
   '852_ticket_meal_rules.sql',
   '853_ticket_meal_rules_validate.sql',

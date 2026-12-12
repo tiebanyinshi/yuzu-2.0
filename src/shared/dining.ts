@@ -343,6 +343,8 @@ export interface KitchenPartTicket {
   stationId: number;
   stationName: string;
   status: KitchenPartStatus;
+  /** 包房套餐里这一道单独等叫着（2026-12-12，RS4）；没等叫的不带 */
+  hold?: boolean;
 }
 
 /** 厨房屏上子项单的一张：哪一单的哪个套餐、给谁 */
@@ -362,7 +364,7 @@ export interface KitchenPartItem extends KitchenPartTicket {
   startedAt: string | null;
   doneAt: string | null;
   visitClosed: boolean;
-  /** 8.2.30：套餐那一张在等叫（服务员点「起菜」之前子项也不做） */
+  /** 8.2.30：套餐那一张在等叫（服务员点「起菜」之前子项也不做）；2026-12-12 起包房套餐里这一道单独等叫着的也算 */
   hold: boolean;
 }
 
@@ -501,6 +503,18 @@ export interface PendingDish {
   takeaway?: boolean;
   servedQty?: number;
   addons?: { billLineId: number; name: string; quantity: number; amount: number }[];
+  /** 单独出的子项单（包房套餐的每一道、普通套餐在别的档口出的那几样；没退的），2026-12-12 起点菜单里一道道等叫 / 起菜；没有为 null */
+  parts?: PendingPart[] | null;
+}
+
+/** 还没上的套餐里单独出的一道（子项单） */
+export interface PendingPart {
+  id: number;
+  itemId: number;
+  name: string;
+  quantity: number;
+  status: KitchenPartStatus;
+  hold: boolean;
 }
 
 export interface DiningAdmin {

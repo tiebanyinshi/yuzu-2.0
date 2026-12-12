@@ -345,7 +345,10 @@ function RoomSetEditor({
                   type="button"
                   aria-pressed={on}
                   onClick={() => set({ zones: on ? f.zones.filter((x) => x !== z.id) : [...f.zones, z.id] })}
-                  className={cn('tap relative min-h-11 rounded-lg border px-3 text-[14px] font-semibold', on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2 hover:border-line-strong')}
+                  className={cn(
+                    'tap relative min-h-11 rounded-lg border px-3 text-[14px] font-semibold',
+                    on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+                  )}
                 >
                   {z.name}
                   {z.active ? '' : '（停用）'}
@@ -372,7 +375,10 @@ function RoomSetEditor({
                   type="button"
                   aria-pressed={on}
                   onClick={toggle}
-                  className={cn('tap relative min-h-11 rounded-lg border px-3 text-[14px] font-semibold', on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2 hover:border-line-strong')}
+                  className={cn(
+                    'tap relative min-h-11 rounded-lg border px-3 text-[14px] font-semibold',
+                    on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+                  )}
                 >
                   {SALE_PERIOD_LABELS[k]}
                 </button>

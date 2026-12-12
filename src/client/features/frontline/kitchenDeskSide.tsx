@@ -128,9 +128,11 @@ export function RowDetail({ r, now, board, acts }: { r: DeskRow; now: number; bo
         )}
         {k?.partTickets?.length ? (
           <>
-            <dt className="text-ink-3">别的档口</dt>
+            <dt className="text-ink-3">单独出的</dt>
             <dd>
-              {k.partTickets.map((t) => `${t.name}（${t.stationName} · ${t.status === 'done' ? '已出餐' : t.status === 'cooking' ? '在做' : t.status === 'cancelled' ? '已退' : '待做'}）`).join('、')}
+              {k.partTickets
+                .map((t) => `${t.name}（${t.stationName} · ${t.status === 'done' ? '已出餐' : t.status === 'cooking' ? '在做' : t.status === 'cancelled' ? '已退' : t.hold ? '等叫' : '待做'}）`)
+                .join('、')}
             </dd>
           </>
         ) : null}

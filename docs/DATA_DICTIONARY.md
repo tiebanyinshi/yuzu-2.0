@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 578 张表、6933 列。
+共 578 张表、6934 列。
 
 ## 目录
 
@@ -3705,6 +3705,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | cancelled_by | bigint |  | 是 |  | staff |  |
 | cancelled_at | timestamp with time zone |  | 是 |  |  |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
+| hold | boolean |  |  | false |  | 包房套餐拆分等叫（店主 2026-12-12，RS4）：这一道先不做，等服务员点「起菜」；只在单独出、待做的子项单上有（整套等叫在 kitchen_items.hold） |
 
 ### kitchen_items
 

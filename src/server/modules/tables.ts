@@ -54,6 +54,7 @@ import { applyPriceMode, PriceModeFields } from './dish-price-mode';
 import { applyTableCharges, tableChargesOf } from './table-charges';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
+import { pendingPartsColumn } from './part-hold';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
 import { activeBuffetAreas, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
@@ -196,7 +197,7 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
   // 8.1.17：写账单那一行的名字（多档的带档名）；带上它的加料（退菜时问要不要一起退）
   const pending = await db<PendingDish[]>`
     SELECT k.id, k.bill_line_id, k.item_id, l.name, k.quantity, k.note, k.status, k.rush_count, k.created_at, l.amount, l.posted_by, l.posted_at,
-           l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty
+           l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty, ${pendingPartsColumn(db)}
     FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
     WHERE k.table_session_id = ${id} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
   const moves = await db<TableSessionDetail['moves']>`

@@ -12,6 +12,7 @@
 
 import { z } from 'zod';
 import { composeLineNote, MAX_COMBO_SWAPS, MAX_DISH_METHODS, MAX_KITCHEN_NOTE, methodChoiceProblem, methodsExtra, pickedMethods, swapText, type DishSwapChoice } from '@shared/dishes';
+import { MAX_ROOM_SET_ITEMS } from '@shared/room-sets';
 import type { Db } from '../db';
 import { badRequest, unprocessable } from '../lib/errors';
 import { comboDefsOf, dishOptionsOf, type ComboDef, type DishOptionSet } from './dish-options';
@@ -52,23 +53,43 @@ const flag = z
   .nullish()
   .transform((v) => v || undefined)
   .optional();
-export const KitchenFlagFields = { hold: flag, urgent: flag, takeaway: flag };
+/**
+ * 包房套餐拆分等叫（店主 2026-12-12，RS4，docs/DINING_ROOM_SETS.md 第 5 节）：套餐里哪几道先等叫（套餐内容里的菜品编号，换过的写原来那一样）。
+ * 只有包房套餐能带；没带、空的当没带（幂等摘要不变）
+ */
+const holdParts = z
+  .array(z.number().int().positive(), '等叫的菜不对，请刷新后重试')
+  .max(MAX_ROOM_SET_ITEMS, '等叫的菜太多了')
+  .nullish()
+  .transform((v) => (v && v.length ? [...new Set(v)].sort((a, b) => a - b) : undefined))
+  .optional();
+export const KitchenFlagFields = { hold: flag, urgent: flag, takeaway: flag, holdParts };
 
 export interface KitchenFlags {
   hold: boolean;
   urgent: boolean;
   takeaway: boolean;
+  /** 包房套餐里先等叫的几道（套餐内容里的菜品编号）；不带为都不等 */
+  holdParts?: number[];
 }
 
 /**
  * 每一行下单时标的等叫、加急、打包：加料（配 主菜）跟着它的主菜一起等叫、一起加急、一起打包，自己标了的也算。
  * addonOf 是 planDishLines 给的主菜下标（同一次下单里）
  */
-export function kitchenFlagsOf(lines: readonly { hold?: boolean | undefined; urgent?: boolean | undefined; takeaway?: boolean | undefined }[], addonOf: readonly (number | null)[]): KitchenFlags[] {
+export function kitchenFlagsOf(
+  lines: readonly { hold?: boolean | undefined; urgent?: boolean | undefined; takeaway?: boolean | undefined; holdParts?: number[] | undefined }[],
+  addonOf: readonly (number | null)[],
+): KitchenFlags[] {
   return lines.map((l, i) => {
     const a = addonOf[i];
     const main = a === null || a === undefined ? undefined : lines[a];
-    return { hold: !!(l.hold || main?.hold), urgent: !!(l.urgent || main?.urgent), takeaway: !!(l.takeaway || main?.takeaway) };
+    return {
+      hold: !!(l.hold || main?.hold),
+      urgent: !!(l.urgent || main?.urgent),
+      takeaway: !!(l.takeaway || main?.takeaway),
+      ...(l.holdParts?.length ? { holdParts: l.holdParts } : {}),
+    };
   });
 }
 
@@ -90,6 +111,8 @@ export interface ComboPartPlan {
   stationId: number | null;
   /** 换过的：原来是哪一样（菜名） */
   swappedFrom: string | null;
+  /** 套餐内容里原来那一样的菜品编号（没换的与 itemId 一样；包房套餐拆分等叫按它对） */
+  fromItemId: number;
 }
 
 export interface DishLinePlan {
@@ -112,13 +135,13 @@ function planCombo(name: string, defs: ComboDef[], swaps: DishSwapChoice[]): { p
   const texts: string[] = [];
   const parts = defs.map((d): ComboPartPlan => {
     const choice = swaps.find((s) => s.from === d.itemId);
-    if (!choice) return { itemId: d.itemId, name: d.name, perCombo: d.quantity, stationId: d.stationId, swappedFrom: null };
+    if (!choice) return { itemId: d.itemId, name: d.name, perCombo: d.quantity, stationId: d.stationId, swappedFrom: null, fromItemId: d.itemId };
     const to = d.swappable ? d.swaps.find((w) => w.itemId === choice.to) : undefined;
     if (!to) throw unprocessable('DISH_SWAP_INVALID', `「${name}」里的「${d.name}」现在不能这样换了，请刷新后重新选`);
     if (!to.available) throw unprocessable('DISH_SWAP_INVALID', `「${to.name}」现在点不了（下架或档口停用），「${name}」请换别的`);
     extra += to.priceDiff;
     texts.push(swapText(d.name, to.name, to.priceDiff));
-    return { itemId: to.itemId, name: to.name, perCombo: d.quantity, stationId: to.stationId, swappedFrom: d.name };
+    return { itemId: to.itemId, name: to.name, perCombo: d.quantity, stationId: to.stationId, swappedFrom: d.name, fromItemId: d.itemId };
   });
   return { parts, extra, texts };
 }

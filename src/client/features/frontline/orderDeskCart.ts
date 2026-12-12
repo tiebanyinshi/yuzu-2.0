@@ -25,6 +25,8 @@ export type CartLine = {
   hold?: boolean;
   urgent?: boolean;
   takeaway?: boolean;
+  /** 包房套餐里单独等叫的几道（套餐内容里的菜品编号，2026-12-12 RS4） */
+  holdParts?: number[];
 };
 export type Flag = 'hold' | 'urgent' | 'takeaway';
 export const FLAG_LABELS: Record<Flag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
