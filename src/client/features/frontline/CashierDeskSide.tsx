@@ -124,7 +124,8 @@ export function CashierDeskTeam({
           </button>
         )}
         {v && open && (
-          <span className="flex items-center gap-1.5">
+          // 左栏窄（1024、1280 宽）放不下一行时计数折到下一行，不被栏边切掉（店主 2026-12-12 改名「买单不离场」以后更长）
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
             {mates.length > 1 && (
               // 全组离场 / 全部不管（I06 的全选 / 全不选，CX59 G4 改叫法；Ctrl+A 在两者之间切）
               <>
