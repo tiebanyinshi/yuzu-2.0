@@ -173,3 +173,41 @@ test.describe('空间台账：房型台账有问题的行', () => {
     expect(spaces.spaces.find((s) => s.code === `Q3${stamp}2`)).toBeUndefined();
   });
 });
+
+// 店主 2026-12-12（docs/CRM_ROOM_FLOW.md 第 46 节）：台账「停用的空间」多选删除——勾选、二次确认（勾上「页面上不能恢复」）以后不再列
+test.describe('空间台账：停用的空间多选删除', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  test('点「多选删除」勾上一间、确认删除以后停用列表与台账都不再有它', async ({ page }) => {
+    const code = `Q4${String(Date.now()).slice(-5)}`;
+    await page.goto('/login');
+    await page.fill('#username', 'linlan');
+    await page.fill('#password', 'yuzu2026');
+    await page.getByRole('button', { name: '登录' }).click();
+    await passPortal(page);
+    // 一间合成的停用空间（建好再停用）
+    type Ledger = { floors: { id: number; active: boolean }[]; spaces: { id: number; code: string; version: number; active: boolean }[] };
+    const ledger = async () => (await (await page.request.get('/api/admin/spaces')).json()) as Ledger;
+    const floorId = (await ledger()).floors.find((f) => f.active)!.id;
+    expect((await page.request.post('/api/admin/spaces', { data: { code, floorId, businessType: 'SPA', displayName: code } })).status()).toBe(200);
+    const made = (await ledger()).spaces.find((s) => s.code === code)!;
+    const off = await page.request.put(`/api/admin/spaces/${made.id}`, { data: { floorId, businessType: 'SPA', displayName: code, active: false, version: made.version } });
+    expect(off.status(), await off.text()).toBe(200);
+
+    await page.goto('/admin/spaces');
+    await page.getByTestId('spaces-inactive-toggle').click();
+    await expect(page.getByTestId(`spaces-inactive-${code}`)).toBeVisible();
+    await page.getByTestId('spaces-inactive-delete-pick').click();
+    await expect(page.getByTestId('spaces-inactive-delete-delete')).toBeDisabled();
+    await page.getByTestId(`spaces-inactive-delete-item-${code}`).check();
+    await expect(page.getByTestId('spaces-inactive-delete-count')).toHaveText('已选 1 个');
+    await page.getByTestId('spaces-inactive-delete-delete').click();
+    await expect(page.getByTestId('spaces-inactive-delete-dialog')).toContainText(code);
+    await expect(page.getByTestId('spaces-inactive-delete-confirm')).toBeDisabled();
+    await page.getByTestId('spaces-inactive-delete-sure').click();
+    await page.getByTestId('spaces-inactive-delete-confirm').click();
+    await expect(page.getByText('删除了 1 个停用的空间')).toBeVisible();
+    await expect(page.getByTestId(`spaces-inactive-${code}`)).toHaveCount(0);
+    expect((await ledger()).spaces.find((s) => s.code === code)).toBeUndefined();
+  });
+});
