@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 576 张表、6906 列。
+共 576 张表、6907 列。
 
 ## 目录
 
@@ -10083,9 +10083,10 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | published_at | timestamp with time zone |  | 是 |  |  |  |
 | version | integer |  |  | 1 |  |  |
 | last_client_key | uuid |  | 是 |  |  | 最后一次保存的操作编号：回复没收到时原样重提，返回同一个结果 |
-| updated_by | bigint |  |  |  | canteen_employees |  |
+| updated_by | bigint |  | 是 |  | canteen_employees | 最后保存的人（饭卡，canteen_employees.id）：员工小程序「厨房」里改菜单的同事；后台导入的为空（见 updated_by_staff），两者恰好有一个 |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| updated_by_staff | bigint |  | 是 |  | staff | 最后一次由后台「导入一周菜单」写的经办人（staff.id，店主 2026-12-12）；手机上再保存时清空、记回 updated_by |
 
 ### canteen_push_prefs
 

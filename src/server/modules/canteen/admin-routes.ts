@@ -14,6 +14,7 @@ import { enabledErpModules } from '../erp';
 import { canteenToday, checkinCsvRows, countCheckins, dailyCounts, listCheckins, voidCheckin } from './checkins';
 import { batchEmployees, createEmployee, listEmployees, updateEmployee } from './employees';
 import { feedbackCsvRows, listFeedback, markFeedbackRead, replyFeedback, unreadFeedbackCount } from './feedback';
+import { applyMenuImport, previewMenuImport } from './menu-import';
 import { listMenus, topDishes } from './menus';
 import { canteenDepartmentName, createCanteenDepartment, loadCanteenSettings, saveCanteenSettings } from './settings';
 
@@ -72,11 +73,15 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
     return updateEmployee(sql, id, req.body, ctxOf(req));
   });
 
-  // ── 菜单（只看） ──
+  // ── 菜单：看一周；导入厨房发的一周菜单表（店主 2026-12-12，先预览再导入，docs/CANTEEN.md 第 7.1 节） ──
   app.get('/api/erp/canteen/menus', manage, async (req) => {
     const q = req.query as { from?: string; to?: string };
     return listMenus(sql, q.from, q.to, { drafts: true });
   });
+  // 文件转成 base64 放在请求里（一周的菜单表几十 KB；上限 4 MB，与别的导入一样）
+  const importBody = { ...manage, bodyLimit: 4 * 1024 * 1024 };
+  app.post('/api/erp/canteen/menus/import/preview', importBody, async (req) => previewMenuImport(sql, req.body, config.timezone));
+  app.post('/api/erp/canteen/menus/import', importBody, async (req) => applyMenuImport(sql, req.body, ctxOf(req), config.timezone));
 
   // ── 用餐记录 ──
   // 页面一次最多列 2,000 条，合计照实给；列不下时页面提示导出表格（导出不截断）

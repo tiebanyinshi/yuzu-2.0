@@ -73,6 +73,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   staff_stores_saved: { label: '员工挂门店', tone: 'ember' },
   store_switched: { label: '换门店', tone: 'neutral' },
   canteen_employee: { label: '员工食堂名单', tone: 'pine' },
+  canteen_menu_import: { label: '导入饭堂菜单', tone: 'ember' },
   plan_saved: { label: '保存套餐', tone: 'neutral' },
   item_saved: { label: '保存项目', tone: 'neutral' },
   item_deleted: { label: '删除项目', tone: 'clay' },

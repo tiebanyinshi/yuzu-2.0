@@ -176,6 +176,58 @@ export interface CanteenMenu {
   myLikes: string[];
 }
 
+// ── 后台导入一周菜单（店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）──
+
+/** 后台导入能导哪几天：与手机上改菜单同一个范围（往前 7 天、往后 30 天，服务端 menus.ts 也照这两个数核对） */
+export const MENU_EDIT_BACK_DAYS = 7;
+export const MENU_EDIT_AHEAD_DAYS = 30;
+
+/** 预览里一份菜单要怎么处理：新建、换成表里的、和表里一样不用动、不导（超出能改的日子） */
+export type MenuImportStatus = 'create' | 'update' | 'same' | 'skip';
+
+export interface MenuImportItem {
+  date: string;
+  meal: Meal;
+  /** 表里这一餐的菜（category：表里左边写的类别，如「大荤」「汤」，只给预览看，不存） */
+  dishes: { name: string; category: string }[];
+  status: MenuImportStatus;
+  /** 原来的那一份（没有为 null）；lostLikes：要换掉的菜（表里没有同名的）上原来有几个赞，同名的菜留着编号、赞不丢 */
+  before: { dishes: string[]; note: string; published: boolean; updatedByName: string | null; lostLikes: number } | null;
+  /** 不导的原因（status 为 skip） */
+  reason: string | null;
+}
+
+export interface MenuImportIssue {
+  /** 表里第几行（从 1 起）；整张表的问题为 null */
+  row: number | null;
+  message: string;
+}
+
+export interface MenuImportPreview {
+  /** 表里第一天的日子，与这一天是怎么认出来的：页面上选的、表头的日子、标题、文件名 */
+  firstDate: string;
+  dateSource: 'input' | 'header' | 'title' | 'file';
+  /** 表里的几天（按列的先后） */
+  days: string[];
+  meals: Meal[];
+  /** 整张表的备注（写进每一份菜单的备注） */
+  note: string;
+  publish: boolean;
+  items: MenuImportItem[];
+  /** 读表时跳过的格子、截短的备注……（不挡导入，预览上列出来） */
+  issues: MenuImportIssue[];
+  counts: Record<MenuImportStatus, number>;
+  /** 预览算出的摘要：导入时带回来，预览以后菜单被改过、换了文件就对不上，拒绝（IMPORT_CHANGED） */
+  planHash: string;
+}
+
+export interface MenuImportResult {
+  firstDate: string;
+  counts: Record<MenuImportStatus, number>;
+  /** 这一次没有要改的：之前那一次已经生效（原样重提）或者本来就和表里一样 */
+  nothingToDo: boolean;
+}
+
 // ── 头像 ──
 
 export const AVATARS = ['🍊', '🍋', '🍑', '🍓', '🍉', '🍇', '🥝', '🍒', '🍍', '🥑', '🐱', '🐶', '🐼', '🐰', '🦊', '🐻', '🐨', '🐯', '🐸', '🐧', '🐥', '🦄', '🌻', '🍀'] as const;
