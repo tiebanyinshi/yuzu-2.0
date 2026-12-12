@@ -6,7 +6,8 @@
 //   · 客房：「大房间：G301」「小房间：G302-G308」→ 客房的房型（按名字认；没有的按表里的过夜价新建；以新表为准的把每晚房价改成表里的）与客房房间
 //     （挂上同号的「客房」空间；没有房间的新建，挂着别的房型的改过来，停用着的启用）。原来客房的房间要在「客房 → 房间」里一间间加、挂接，
 //     房态页「客房」页签只数这些房间，所以导入建了 G301–G308 的空间，房态页上还是演示的 W301–W306。
-//     以新表为准的停用表里没有的客房房间与表里没有的「客房」空间（W301…；有人住、有人用着的不停、写明原因；表里的一间都没建成的不停）。
+//     以新表为准的停用表里没有的客房房间与表里没有的「客房」空间（W301…；有人住、有人用着的不停、写明原因；表里的一间都没建成的不停）；
+//     停用的空间上挂着的（已停用的）房间一起取消挂接（挂着客房的空间不能停用，与后台改空间同一条）。
 //     客房功能没开的不做（没有「客房」页签）。钟点价（399/3小时）不另建房型：
 //     一间客房只有一个房型（按晚或按钟点二选一），写明在后台「客房 → 房型」里另设。
 // 各在自己的事务里做（与房型、台位一样，没做成不影响已经生效的价目表）。都已经一样的什么都不写。
@@ -307,6 +308,8 @@ export async function syncHotelRoomsFromCatalog(deps: Deps, ctx: OpContext, out:
     // 以新表为准：表里没有的客房房间停用，表里没有的「客房」空间一起停（有人住、有人用着的不停）。
     // 表里的客房一间都没建成的不停（不然客房全停了），写明
     const removed: string[] = [];
+    /** 随空间停用取消挂接的房间（房间已停用） */
+    const unlinked: string[] = [];
     const inPlace = keptRooms.size + created.length > 0;
     if (replace && !inPlace) blocked.push('表里的客房一间都没建成，原来的客房房间没停用');
     if (replace && inPlace) {
@@ -335,6 +338,10 @@ export async function syncHotelRoomsFromCatalog(deps: Deps, ctx: OpContext, out:
           continue;
         }
         await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id = ${sp.id}`;
+        // 挂着的房间（上面已停用，或原来就停用着的）一起取消挂接：挂着客房的空间不能停用（后台改空间同一条，先取消挂接），
+        // 不然 check「客房房间与空间台账挂接一致」判为挂接不符（2026-12-12 demo 启用价目草稿后 W301–W306 复现）
+        const off = await tx<{ roomNo: string }[]>`UPDATE rooms SET space_id = NULL, updated_at = now() WHERE space_id = ${sp.id} AND NOT active RETURNING room_no`;
+        unlinked.push(...off.map((r) => r.roomNo));
         if (!removed.includes(sp.code)) removed.push(sp.code);
       }
     }
@@ -354,6 +361,7 @@ export async function syncHotelRoomsFromCatalog(deps: Deps, ctx: OpContext, out:
             created.length ? `新建 ${created.join('、')}` : '',
             updated.length ? `挂上 / 改房型 / 启用 ${updated.join('、')}` : '',
             removed.length ? `停用表里没有的 ${removed.join('、')}` : '',
+            unlinked.length ? `取消挂接 ${unlinked.join('、')}` : '',
           ]
             .filter(Boolean)
             .join('；'),
@@ -364,6 +372,7 @@ export async function syncHotelRoomsFromCatalog(deps: Deps, ctx: OpContext, out:
         created,
         updated,
         removed,
+        unlinked,
       },
       ip: ctx.ip,
     });

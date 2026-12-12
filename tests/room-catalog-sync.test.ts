@@ -167,10 +167,15 @@ describe('切换生效：休息大厅按排分区、客房按表建（以新表�
       Q301: [true, '大房间', 69900, 'Q301', true],
       Q302: [true, '小房间', 59900, 'Q302', true],
       Q303: [true, '小房间', 59900, 'Q303', true],
-      W901: [false, '合成标间', 30000, 'W901', false],
+      // W901 停用、取消挂接（挂着客房的空间不能停用；原来留着挂在停用的空间上，check「客房房间与空间台账挂接一致」不过）
+      W901: [false, '合成标间', 30000, null, null],
       W903: [true, '合成标间', 30000, 'W903', true],
     });
     expect((await ctx.sql`SELECT active FROM spaces WHERE code = 'W902'`)[0]!.active).toBe(false);
+    expect((await ctx.sql`SELECT active FROM spaces WHERE code = 'W901'`)[0]!.active).toBe(false);
+    // 重点观察：价目表以新表为准停用客房空间后挂接仍一致（cli.js check）；到期 2027-02-10；来源 demo v8.4.115 升级被拦（2026-12-12）
+    const { spaceChecks } = await import('../src/server/modules/spaces');
+    expect((await spaceChecks(ctx.sql)).filter((c) => !c.ok)).toEqual([]);
     // 房态（客房）只剩表里的三间与有人住的 W903
     const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/rooms')).body as { rooms: { roomNo: string }[] };
     expect(board.rooms.map((x) => x.roomNo).sort()).toEqual(['Q301', 'Q302', 'Q303', 'W903']);
