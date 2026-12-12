@@ -4,7 +4,7 @@
 //     这家门店现在没有能下单报价的物品按物品下单（不指定供应商、没有价，提交后先核库：有货领用、没货平替、都没有再采购，ES38）
 //   · 清单 /erp/shop/cart → 提交 /erp/shop/checkout：业务信息一起填，生成一张采购需求单（来源「商城」）
 //   · 自主申请 /erp/shop/custom：物品资料里没有的（没录入的），写名称、规格、数量、理由
-//   · 我的采购需求 /erp/shop/mine（与 /erp/shop/mine/<单>）；需求池 /erp/shop/pool（采购、库管）；SKU 维护 /erp/shop/skus（采购；
+//   · 我的采购需求 /erp/shop/mine（与 /erp/shop/mine/<单>）；需求池 /erp/shop/pool（采购、库管）；部门只管下单，采购收到单以后核库（ES39）；SKU 维护 /erp/shop/skus（采购；
 //     店主 2026-12-10 起进得去信息管理的跳到 /erp/info?view=quotes，SKU 维护的「供应商报价」）
 // 清单存在本机（每个账号一份）；提交时服务端按 SKU 重新核对价格版本、能不能买、起订量。
 // 提交带操作编号：先在本机记下这一笔再发，结果不确定时可以原样重提、查回或确认作废（AGENTS.md「结果待确认」）。
@@ -253,7 +253,7 @@ export function ShopPage() {
       />
       <ErpPendingPanel
         types={['shop_master', 'mall_quote', 'mall_resubmit', 'mall_quote_act', 'mall_terminate', 'request_stock']}
-        // request_stock 只认商城里答复平替的那一类（ES38）；库管核库在 ERP 需求单页处理
+        // request_stock 只认商城里答复平替的那一类（ES38）；采购、库管核库在 ERP 需求单页处理
         filter={(op) => op.staffId === session.staff.id && (op.type !== 'request_stock' || SUBSTITUTE_URL_RE.test(op.url))}
         onFound={() => void qc.invalidateQueries({ queryKey: ['shop'] })}
         className="mb-4"
@@ -824,7 +824,7 @@ function ItemPage({ c, materialId, cart, setCart }: { c: ShopCatalog; materialId
             <p className="text-[14.5px] font-bold text-ink">按物品下单（不指定供应商）</p>
             <p className="mt-1 text-[12.5px] text-ink-2">
               {quoted ? '这家门店现在没有能下单的报价，' : '这样物品还没有供应商报价，'}
-              不用自主申请，填数量加进清单就能提。提交后库管先核库：仓库有的直接领给你们；没货的推荐能平替的现有物品，你们确认；都没有再由采购寻源下单。
+              不用自主申请，填数量加进清单就能提。提交后采购先核库：仓库有的直接领给你们；没货的推荐能平替的现有物品，你们确认；都没有再由采购寻源下单。
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-2">

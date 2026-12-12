@@ -1,6 +1,6 @@
 // 8.1.10 核库转领用（docs/ERP_V8110.md 第 2 节）：
 //   · 需求行上写总仓现在的结存（部门也看得到这几样，CK9、CK17）与核库结果（领用、替代、转采购）；
-//   · 库管的「核库」对话框：逐行选领用（填数量）、替代（选总仓有货的物料、按它的库存单位填数量）或转采购，
+//   · 核库的人（库管、采购，ES39）的「核库」对话框：逐行选领用（填数量）、替代（选总仓有货的物料、按它的库存单位填数量）或转采购，
 //     点「核库完成」时领用的行一起开一张部门领料单、马上生效（CK14）；
 //   · 部门答复替代：同意按提议领用，总仓不够了这一行改成转采购；不用就照原来买（CK15）。
 // 两样都带操作编号，走「结果待确认」（sendErpOp + 页面顶上的 ErpPendingPanel）。
@@ -69,7 +69,7 @@ export function LineStockInfo({ l, request }: { l: RequestLine; request: Purchas
                 }
               </Badge>
               <span className="text-ink-2">
-                库管提议用「{s.substitute.materialName}」×{' '}
+                提议用「{s.substitute.materialName}」×{' '}
                 <span className="num">
                   {formatQty(s.substitute.qtyMilli)} {s.substitute.unit}
                 </span>
@@ -128,7 +128,7 @@ export function SubstituteAnswer({ request, l }: { request: PurchaseRequest; l: 
   return (
     <div className="space-y-1.5 rounded-md border border-yuzu/40 bg-yuzu-tint/40 px-3 py-2" data-testid={`request-substitute-${l.lineNo}`}>
       <p className="text-[12.5px] text-ink-2">
-        库管提议用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
+        {l.stock.decidedByName || '核库的人'} 提议用「<span className="font-semibold">{sub.materialName}</span>」×{' '}
         <span className="num font-semibold">
           {formatQty(sub.qtyMilli)} {sub.unit}
         </span>{' '}
@@ -163,7 +163,7 @@ interface Draft {
   subQty: string;
 }
 
-/** 库管核库的对话框 */
+/** 核库的对话框（库管、采购都能核，ES39） */
 export function StockCheckDialog({ request, onClose }: { request: PurchaseRequest; onClose: () => void }) {
   const session = useSession();
   const toast = useToast();

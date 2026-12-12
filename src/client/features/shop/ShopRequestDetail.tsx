@@ -1,6 +1,6 @@
 // 采购商城：我的采购需求 / 需求池里的一张单（从 ShopPage.tsx 拆出来，地址 /erp/shop/mine/<单>、/erp/shop/pool/<单>）。
 //   · 进度节点、单头、每行的进度；退回的在原单补资料，不采购、撤回的按原单再提（8.1.51、8.2.38）
-//   · 每行的核库结果（ES38，店主 2026-12-12）：总仓现有、领用 / 平替 / 转采购；库管推荐了平替的，提单人、部门主管在行里直接答复（ShopStock.tsx）
+//   · 每行的核库结果（ES38，店主 2026-12-12）：总仓现有、领用 / 平替 / 转采购；采购核库推荐了平替的（ES39），提单人、部门主管在行里直接答复（ShopStock.tsx）
 
 import { Link, useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -165,11 +165,11 @@ export function RequestDetail({ id, cart, setCart, c }: { id: number; cart: Cart
           <Info k="主管确认" v={r.deptConfirm.state === 'pending' ? `等 ${r.deptConfirm.headName ?? '主管'}` : r.deptConfirm.state === 'confirmed' ? '已确认' : '不用'} />
         </dl>
       </Card>
-      {/* 库管提议了平替（ES38）：提单人、部门主管在下面的行里直接答复 */}
+      {/* 采购核库提议了平替（ES38 / ES39）：提单人、部门主管在下面的行里直接答复 */}
       {r.displayStatus === 'stock_confirming' && (
-        <Notice tone="warning" title="库管推荐了平替，等你们确认" data-testid="shop-stock-confirming">
+        <Notice tone="warning" title="采购推荐了平替，等你们确认" data-testid="shop-stock-confirming">
           {r.can.answerSubstitute
-            ? '仓库没有或不够的行，库管推荐了能平替的现有物品：在下面的行里选「就用平替」或「不用，照原来买」，都答复以后才进采购审核。'
+            ? '仓库没有或不够的行，采购推荐了能平替的现有物品：在下面的行里选「就用平替」或「不用，照原来买」，都答复以后才进采购审核。'
             : '提单人或部门主管答复以后才进采购审核。'}
         </Notice>
       )}

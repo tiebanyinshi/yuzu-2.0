@@ -132,7 +132,7 @@ export async function routePreview(deps: Deps, actor: Actor, raw: unknown): Prom
       hints.push({
         code: 'unpriced_material',
         tone: 'info',
-        text: `按物品下单的 ${byMaterial} 行没有价：先核库（仓库有的直接领用，没货的库管提议平替、你们确认），都没有再由采购寻源报价；预计金额不含这几行。`,
+        text: `按物品下单的 ${byMaterial} 行没有价：采购先核库（仓库有的直接领用，没货的提议平替、你们确认），都没有再由采购寻源报价；预计金额不含这几行。`,
       });
     }
 
@@ -141,9 +141,9 @@ export async function routePreview(deps: Deps, actor: Actor, raw: unknown): Prom
     } else if (!rules.stockCheckEnabled) {
       stockNode = { key: 'stock_check', label: '核库', role: '规则未开启核库', status: 'skipped' };
     } else if (hasCentralStock) {
-      stockNode = { key: 'stock_check', label: '核库', role: `库管（${rules.stockCheckHours} 小时时限）`, status: 'active' };
+      stockNode = { key: 'stock_check', label: '核库', role: `采购核库（${rules.stockCheckHours} 小时时限）`, status: 'active' };
     } else if (byMaterial > 0) {
-      stockNode = { key: 'stock_check', label: '核库', role: `库管：有货领用、没货提议平替（${rules.stockCheckHours} 小时时限）`, status: 'active' };
+      stockNode = { key: 'stock_check', label: '核库', role: `采购核库：有货领用、没货提议平替（${rules.stockCheckHours} 小时时限）`, status: 'active' };
     } else {
       stockNode = { key: 'stock_check', label: '核库', role: '总仓无结存，直进审核', status: 'skipped' };
     }

@@ -4,6 +4,7 @@
 //   · 核库：按物品下单的行总仓没货也进「待核库」；选了报价的行照旧只有总仓有货才核
 //   · 平替：替代品选项带分类（同类排前面）；部门在商城详情里看到平替、直接答复；同意了从总仓领用，不同意转采购
 //   · 补资料、退回必补项：按物品下单的行与选品的行一样只能改数量
+// 店主 2026-12-12（ES39）：「核库操作是采购收到这笔部门在商城下的单之后做的，部门只管下单」——下面的核库都由采购（zhouyi）做，部门核不了。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import type { ShopRoutePreview } from '../src/shared/shop';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
-let keeper: string; // 库管 lixiao：核库
+let keeper: string; // 库管 lixiao：照旧也能核库
 let buyer: string; // 采购 zhouyi：采购审核、SKU
 let boss: string; // 店主 linlan：SKU 审核上架
 let req: string; // 部门申购
@@ -48,7 +49,7 @@ const header = (over: Record<string, unknown> = {}) => ({
 });
 const order = (lines: unknown[], cookie = req, over: Record<string, unknown> = {}) => api(ctx.app, cookie, 'POST', '/api/erp/shop/requests', { ...header(over), kind: 'catalog', lines });
 const detail = (id: number, cookie = req) => ok<MallRequest>(api(ctx.app, cookie, 'GET', `/api/erp/shop/requests/${id}`));
-const check = (id: number, lines: unknown[]) => api(ctx.app, keeper, 'POST', `/api/erp/requests/${id}/stock-check`, { clientKey: randomUUID(), lines });
+const check = (id: number, lines: unknown[], cookie = buyer) => api(ctx.app, cookie, 'POST', `/api/erp/requests/${id}/stock-check`, { clientKey: randomUUID(), lines });
 const answer = (id: number, lineId: number, accept: boolean, cookie = req) => api(ctx.app, cookie, 'POST', `/api/erp/requests/${id}/lines/${lineId}/substitute`, { clientKey: randomUUID(), accept });
 
 beforeAll(async () => {
@@ -179,8 +180,24 @@ describe('按物品下单（ES38）', () => {
 });
 
 describe('核库推荐平替（ES38）', () => {
-  it('替代品选项带分类；库管提议平替 → 部门在商城里看到、只有本部门能答复；同意了从总仓领用、整单转领用', async () => {
-    const options = await ok<StockMaterialOption[]>(api(ctx.app, keeper, 'GET', '/api/erp/requests/stock-materials'));
+  it('核库是采购做（ES39）：采购收到部门在商城下的单就能核、待核库里看得到；部门只管下单、核不了；库管照旧能核', async () => {
+    const r = (await ok<{ request: MallRequest }>(order([{ materialId: mats.none.id, qtyMilli: q(1) }]), 201)).request;
+    const lineId = r.lines[0]!.id;
+    const queue = await ok<{ requests: { id: number; stockCheck: string }[]; me: { canStock: boolean } }>(api(ctx.app, buyer, 'GET', '/api/erp/requests?stock=open'));
+    expect(queue.me.canStock).toBe(true);
+    expect(queue.requests.find((x) => x.id === r.id)).toMatchObject({ stockCheck: 'pending' });
+    expect((await ok<{ canStockCheck: boolean }>(api(ctx.app, buyer, 'GET', `/api/erp/requests/${r.id}`))).canStockCheck).toBe(true);
+    // 部门只管下单：核不了
+    expect((await check(r.id, [{ lineId, decision: 'purchase' }], req)).status).toBe(403);
+    expect((await ok<{ canStockCheck: boolean }>(api(ctx.app, req, 'GET', `/api/erp/requests/${r.id}`))).canStockCheck).toBe(false);
+    // 库管照旧也能核（ERP 填的需求单还是库管核）
+    expect((await ok<{ canStockCheck: boolean }>(api(ctx.app, keeper, 'GET', `/api/erp/requests/${r.id}`))).canStockCheck).toBe(true);
+    await ok(check(r.id, [{ lineId, decision: 'purchase' }]));
+    expect((await detail(r.id)).lines[0]!.stock).toMatchObject({ decision: 'purchase', decidedByName: '周一（采购）' });
+  });
+
+  it('替代品选项带分类；采购核库提议平替 → 部门在商城里看到、只有本部门能答复；同意了从总仓领用、整单转领用', async () => {
+    const options = await ok<StockMaterialOption[]>(api(ctx.app, buyer, 'GET', '/api/erp/requests/stock-materials'));
     expect(options.find((o) => o.id === mats.sub.id)).toMatchObject({ category: 'ES38纸品', stockMilli: q(50) });
     expect(
       options.some((o) => o.id === mats.none.id),
@@ -195,7 +212,7 @@ describe('核库推荐平替（ES38）', () => {
 
     const seen = await detail(r.id);
     expect(seen).toMatchObject({ stockCheck: 'confirming', displayStatus: 'stock_confirming', can: { answerSubstitute: true } });
-    expect(seen.lines[0]!.stock).toMatchObject({ decision: 'substitute', substitute: { materialId: mats.sub.id, qtyMilli: q(10), unit: '包', state: 'pending' } });
+    expect(seen.lines[0]!.stock).toMatchObject({ decision: 'substitute', decidedByName: '周一（采购）', substitute: { materialId: mats.sub.id, qtyMilli: q(10), unit: '包', state: 'pending' } });
     // 别的部门看不到这张单，更答复不了
     expect((await answer(r.id, lineId, true, other)).status).toBe(403);
 
