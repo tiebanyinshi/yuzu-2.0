@@ -5,6 +5,7 @@
 //
 // 用法：npm run evolve:preflight -- --mode sense|dev [--quota-7d 0.42 --quota-5h 0.1 --resets-at 1765591200] [--rules-since <SHA>]
 //       加 --before-push：推送前复检，只跑代码新鲜、规则新鲜、迁移号三项
+//       加 --only rules：只跑规则新鲜一项（CI 的「规则新鲜（进化线）」用它：带「进化」标签的 PR 规则文件落后 main 就不过，E4）
 //       加 --offline：不连网（不 fetch、不读 GitHub），连网的几项写「未查」，不算通过
 //       加 --json / --markdown：机器可读的结果 / 能直接贴到台账 #441 的一段
 // 退出码：0 全部通过；1 有 ✗；2 没有 ✗ 但有「未查」的项（不算通过）。！只提醒、不拦。
@@ -204,20 +205,24 @@ export const CHECKS = {
   pause: '暂停',
 };
 export const BEFORE_PUSH_CHECKS = ['code', 'rules', 'migrations'];
+/** 落后 main 的规则文件怎么修（开工检查与 CI 的「规则新鲜（进化线）」共用这一句） */
+export const RULES_FIX = '修法：git fetch origin main && git merge origin/main（推过的分支不改写历史），读完这几份再推送';
 
 /**
- * 跑开工检查。opts = { mode: 'sense'|'dev', beforePush, offline, quota7d, quota5h, resetsAt, rulesSince }。
+ * 跑开工检查。opts = { mode: 'sense'|'dev', beforePush, offline, only, quota7d, quota5h, resetsAt, rulesSince }。
+ * only = 只跑这几项（CHECKS 的键）；给了就不看 beforePush 的默认三项。
  * 返回 { mode, beforePush, offline, mainBefore, mainAfter, branch, head, fingerprint, ruleFiles, rulesSinceFiles, tier, checks, exitCode }。
  */
 export function runPreflight(opts, deps = defaultDeps()) {
   const mode = opts.mode ?? 'sense';
   if (!['sense', 'dev'].includes(mode)) throw new Error(`--mode 只能是 sense 或 dev，收到「${mode}」`);
-  const wanted = opts.beforePush ? BEFORE_PUSH_CHECKS : Object.keys(CHECKS);
+  if (opts.only) for (const k of opts.only) if (!(k in CHECKS)) throw new Error(`--only 不认识「${k}」，只能是 ${Object.keys(CHECKS).join('、')}`);
+  const wanted = opts.only?.length ? opts.only : opts.beforePush ? BEFORE_PUSH_CHECKS : Object.keys(CHECKS);
   const checks = [];
   const add = (key, status, detail) => checks.push({ key, name: CHECKS[key], status, detail });
-  const res = { mode, beforePush: !!opts.beforePush, offline: !!opts.offline, checks };
+  const res = { mode, beforePush: !!opts.beforePush, offline: !!opts.offline, only: opts.only?.length ? [...opts.only] : null, checks };
 
-  // ── 代码新鲜 ──
+  // ── 代码新鲜（fetch 总要做：后面几项都取 origin/main） ──
   const before = deps.tryGit(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main']);
   res.mainBefore = before.ok ? before.out : null;
   let fetched = false;
@@ -233,7 +238,7 @@ export function runPreflight(opts, deps = defaultDeps()) {
   res.branch = deps.tryGit(['rev-parse', '--abbrev-ref', 'HEAD']).out || null;
   const main = res.mainAfter;
   const short = (s) => (s ? s.slice(0, 7) : '（没有）');
-  {
+  if (wanted.includes('code')) {
     const notes = [];
     if (res.mainBefore && main && res.mainBefore !== main) notes.push(`本机记录过期：${short(res.mainBefore)} → ${short(main)}`);
     if (!main) add('code', 'fail', `本机没有 origin/main${fetchErr ? `（fetch 失败：${fetchErr.split('\n')[0]}）` : ''}`);
@@ -255,7 +260,11 @@ export function runPreflight(opts, deps = defaultDeps()) {
   }
 
   // ── 规则新鲜 ──
-  if (main) {
+  if (!wanted.includes('rules')) {
+    // 不跑
+  } else if (!opts.offline && !fetched && !wanted.includes('code')) {
+    add('rules', 'fail', `git fetch origin main 失败：${(fetchErr ?? '').split('\n')[0]}——拿不到最新 main，核对不了规则`);
+  } else if (main) {
     const showMain = (path) => {
       const r = deps.tryGit(['show', `${main}:${path}`]);
       if (r.ok) return r.out;
@@ -283,6 +292,13 @@ export function runPreflight(opts, deps = defaultDeps()) {
           .filter(Boolean)
           .map((l) => l.slice(3).replace(/^.* -> /, '')),
       );
+      // 分叉以后 main 上改过的规则文件：本分支也改了它也算落后（本分支那份里没有 main 后来加的）
+      const mainChanged = new Set(
+        deps
+          .tryGit(['diff', '--name-only', `HEAD...${main}`, '--', ...files])
+          .out.split('\n')
+          .filter(Boolean),
+      );
       const mine = [];
       const stale = [];
       for (const e of entries) {
@@ -290,7 +306,7 @@ export function runPreflight(opts, deps = defaultDeps()) {
         // git show 会去掉末尾换行（trimEnd），这里比的时候也一样去掉
         const same = (local === null && e.content === null) || (local !== null && e.content !== null && local.trimEnd() === e.content.trimEnd());
         if (same) continue;
-        if (branchChanged.has(e.path) || dirty.has(e.path)) mine.push(e.path);
+        if ((branchChanged.has(e.path) || dirty.has(e.path)) && !mainChanged.has(e.path)) mine.push(e.path);
         else stale.push(e.path);
       }
       const missing = entries.filter((e) => e.content === null).map((e) => e.path);
@@ -298,7 +314,7 @@ export function runPreflight(opts, deps = defaultDeps()) {
       const extra = [];
       if (missing.length) extra.push(`origin/main 上还没有：${missing.join('、')}`);
       if (mine.length) extra.push(`本分支改动：${mine.join('、')}`);
-      if (stale.length) add('rules', 'fail', [`${fp}`, `本机这几份和 origin/main 不同、又不是本分支改的（规则是旧的）：${stale.join('、')}`, ...extra].join('；'));
+      if (stale.length) add('rules', 'fail', [`${fp}`, `这几份落后 origin/main（main 上改过、本分支还是旧的）：${stale.join('、')}`, RULES_FIX, ...extra].join('；'));
       else add('rules', mine.length || missing.length ? 'warn' : 'ok', [fp, ...extra].join('；'));
       if (opts.rulesSince) {
         const r = deps.tryGit(['diff', '--name-only', opts.rulesSince, main, '--', ...files]);
@@ -359,7 +375,9 @@ export function runPreflight(opts, deps = defaultDeps()) {
   }
 
   // ── 迁移号 ──
-  if (main) {
+  if (!wanted.includes('migrations')) {
+    // 不跑
+  } else if (main) {
     const added = deps
       .tryGit(['diff', '--name-only', '--diff-filter=A', `${main}...HEAD`, '--', MIGRATIONS_DIR])
       .out.split('\n')
@@ -450,7 +468,7 @@ function verdictLine(res) {
 }
 
 export function formatText(res) {
-  const head = `进化线开工检查 · ${res.beforePush ? '推送前复检' : `模式 ${res.mode}`}${res.offline ? ' · 不连网' : ''} · 分支 ${res.branch ?? '?'} · HEAD ${(res.head ?? '').slice(0, 7)}`;
+  const head = `进化线开工检查 · ${res.only ? `只查 ${res.only.map((k) => CHECKS[k]).join('、')}` : res.beforePush ? '推送前复检' : `模式 ${res.mode}`}${res.offline ? ' · 不连网' : ''} · 分支 ${res.branch ?? '?'} · HEAD ${(res.head ?? '').slice(0, 7)}`;
   return [head, ...res.checks.map((c) => `${MARK[c.status]} ${c.name}：${c.detail}`), verdictLine(res)].join('\n');
 }
 
@@ -486,7 +504,14 @@ export function parseArgs(argv) {
     else if (flag === '--quota-5h') opts.quota5h = num(flag, value());
     else if (flag === '--resets-at') opts.resetsAt = num(flag, value());
     else if (flag === '--rules-since') opts.rulesSince = value();
-    else throw new Error(`不认识的参数「${a}」`);
+    else if (flag === '--only') {
+      const v = value();
+      if (!v) throw new Error('--only 要写查哪几项，如 --only rules');
+      opts.only = v
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+    } else throw new Error(`不认识的参数「${a}」`);
   }
   return opts;
 }

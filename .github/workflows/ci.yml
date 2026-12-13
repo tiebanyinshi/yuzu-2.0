@@ -720,10 +720,36 @@ jobs:
             app.log
           retention-days: 7
 
+  # 进化线 E4（docs/EVOLUTION.md 第 3 节第 5 道闸）：带「进化」标签的 PR，分支上的规则文件（scripts/evolve-preflight.mjs 的清单：
+  # AGENTS.md「按任务去哪看」链接的 .md + EVOLUTION.md + yuzu-evolve skill）落后 main 就不过。只看 PR 自己的提交（不是 GitHub 合好的
+  # 合并提交——那个总包含 main，看不出落后）。别的 PR、main 上的推送、合并列车的候选提交（workflow_dispatch，本来就建在最新 main 上）都不跑。
+  # 标签要在开 PR 时带上；后加的，下一次推送或转待审时才查到（标签事件不触发 CI，免得加「上车」这类标签把整次 CI 打断重跑）。
+  rules-fresh:
+    name: 规则新鲜（进化线）
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, '进化')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0 # 要找分叉点、读 main 上的规则文件
+      - name: 规则文件有没有落后 main（没过：git fetch origin main && git merge origin/main）
+        run: |
+          set +e
+          out=$(node scripts/evolve-preflight.mjs --only rules 2>&1); code=$?
+          set -e
+          echo "$out"
+          { echo '### 规则新鲜（进化线）'; echo; echo '```'; echo "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=规则文件落后 main::$(echo "$out" | grep '^✗' | head -1)"
+            exit 1
+          fi
+
   # 整次 CI 的结论：写明是全量、按改动挑选还是草稿快检；该跑的 job 都要通过，按计划不跑的可以跳过
   result:
     name: CI 结论（${{ needs.plan.outputs.mode == 'full' && '全量' || (needs.plan.outputs.mode == 'draft' && '草稿快检' || '按改动挑选') }}）
-    needs: [plan, static, integration, test, e2e, e2e-summary, demo, upgrade, canteen, miniprogram, staffmp]
+    needs: [plan, static, integration, test, e2e, e2e-summary, demo, upgrade, canteen, miniprogram, staffmp, rules-fresh]
     # 新提交推上来、旧的这次被取消时不跑（否则旧提交上会多一个看着像失败的结论）；其余情况都跑
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -732,6 +758,7 @@ jobs:
       - name: 核对各 job 的结果
         env:
           RESULTS: ${{ toJSON(needs) }}
+          RULES_FRESH_PLANNED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, '进化') }}
         run: |
           node -e '
             const needs = JSON.parse(process.env.RESULTS);
@@ -745,6 +772,7 @@ jobs:
               canteen: plan.canteen === "true",
               miniprogram: plan.miniprogram === "true",
               staffmp: plan.staffmp === "true",
+              "rules-fresh": process.env.RULES_FRESH_PLANNED === "true", // 只在带「进化」标签的 PR 上跑
             };
             const bad = [];
             for (const [job, n] of Object.entries(needs)) {

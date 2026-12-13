@@ -142,6 +142,8 @@ describe('命令行参数', () => {
       resetsAt: 1797127200,
       beforePush: true,
     });
+    expect(p.parseArgs(['--only', 'rules']).only).toEqual(['rules']);
+    expect(() => p.parseArgs(['--only'])).toThrow();
     expect(() => p.parseArgs(['--quota-7d'])).toThrow();
     expect(() => p.parseArgs(['--what'])).toThrow();
   });
@@ -231,6 +233,43 @@ describe('代码新鲜、规则新鲜（真的 git）', () => {
     execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
     const behind = p.runPreflight({ mode: 'sense', beforePush: true }, deps);
     expect(item(behind, 'code')?.detail).toMatch(/git merge origin\/main/);
+  });
+
+  it('--only rules（CI 的「规则新鲜（进化线）」）：只落后 main 的普通提交不拦；规则文件落后就不过，并给出修法', () => {
+    const { seed, work, commit } = fixture();
+    const deps = { ...p.defaultDeps(work), gh: () => ({}), ghAll: () => [] };
+    commit(work, { 'src/a.ts': 'x\n' }, '本分支改代码');
+    commit(seed, { 'other.txt': '1\n' }, 'main 往前（不碰规则）');
+    execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
+    const ok = p.runPreflight({ mode: 'sense', only: ['rules'] }, deps);
+    expect(ok.checks.map((c: { key: string }) => c.key)).toEqual(['rules']);
+    expect(item(ok, 'rules')?.status).not.toBe('fail');
+    expect(ok.exitCode).toBe(0);
+
+    commit(seed, { 'guide/RULE.md': '规则 2\n' }, 'main 改规则');
+    execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
+    const stale = p.runPreflight({ mode: 'sense', only: ['rules'] }, deps);
+    expect(item(stale, 'rules')).toMatchObject({ status: 'fail' });
+    expect(item(stale, 'rules')?.detail).toMatch(/落后 origin\/main.*guide\/RULE\.md/);
+    expect(item(stale, 'rules')?.detail).toContain(p.RULES_FIX);
+    expect(stale.exitCode).toBe(1);
+    expect(p.formatText(stale)).toMatch(/只查 规则新鲜/);
+
+    // 照修法合了 main 就过
+    execFileSync('git', ['merge', '--quiet', '--no-edit', 'origin/main'], { cwd: work });
+    expect(p.runPreflight({ mode: 'sense', only: ['rules'] }, deps).exitCode).toBe(0);
+    expect(() => p.runPreflight({ mode: 'sense', only: ['what'] }, deps)).toThrow(/--only/);
+  });
+
+  it('本分支和 main 分叉以后都改了同一份规则：本分支那份缺 main 后来加的，算落后，不当「本分支改动」放过', () => {
+    const { seed, work, commit } = fixture();
+    const deps = { ...p.defaultDeps(work), gh: () => ({}), ghAll: () => [] };
+    commit(work, { 'guide/RULE.md': '规则 1（本分支改）\n' }, '本分支改规则');
+    commit(seed, { 'guide/RULE.md': '规则 1\n规则 2（main 加的）\n' }, 'main 也改');
+    execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed });
+    const r = p.runPreflight({ mode: 'sense', only: ['rules'] }, deps);
+    expect(item(r, 'rules')).toMatchObject({ status: 'fail' });
+    expect(item(r, 'rules')?.detail).toMatch(/guide\/RULE\.md/);
   });
 
   it('超过 1 MB 的规则文件照样读得出来，不当成「main 上没有」（PENDING_DECISIONS.md 有几百 KB，写脚本时踩过）', () => {
