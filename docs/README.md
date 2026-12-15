@@ -252,6 +252,11 @@
 - [`YUZU_REQ_V8115.md`](YUZU_REQ_V8115.md)：8.1.15 追加 ·《浴族系统需求汇总》：对照现状与做法
 - [`YUZU_REQ_V8117.md`](YUZU_REQ_V8117.md)：8.1.17 ·《浴族系统需求汇总》整体样式与没做完的部分
 - [`YUZU_REQ_V820.md`](YUZU_REQ_V820.md)：8.1.15–8.1.18 回测整改（《浴族系统 8.1.15–8.1.18 回测问题汇总与 PR 拆分》）
+- [`manual/01-WEEK1.md`](manual/01-WEEK1.md)：前台培训手册 ① 入职第一周：发牌和结账
+- [`manual/02-SKILLED.md`](manual/02-SKILLED.md)：前台培训手册 ② 熟练以后：在店变化与各种付款
+- [`manual/03-MANAGER.md`](manual/03-MANAGER.md)：前台培训手册 ③ 管理层：值班经理与前台主管
+- [`manual/04-SPECIAL-REQUESTS.md`](manual/04-SPECIAL-REQUESTS.md)：前台培训手册 ④ 客人有特殊要求怎么办
+- [`manual/README.md`](manual/README.md)：前台培训手册 · 总目录
 
 ## 部署、发版与环境
 
