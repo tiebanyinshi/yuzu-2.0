@@ -1,5 +1,6 @@
 // 1206-01（店主 2026-12-06《1206 需求》第 1 条）：收银台补单挂上的要技师的项目、没选技师的只记账、不派钟——
-// 不进钟房「待派钟」、钟房不能补派；选了技师的照旧建钟单；只有补单接口认 techNone。
+// 不进钟房「待派钟」、钟房不能补派；选了技师的照旧建钟单（带 noKitchen 的补单记成已下钟，见 tests/cashier-supplement-done-1216.test.ts）；
+// 只有补单接口认 techNone（升级前在途的 techLater 店主 2026-12-16 起同样按 techNone 记）。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
@@ -96,13 +97,18 @@ test('1206-01 收银台补单：没选技师的技师项目只记账、不派钟
     expect(b.sessions.filter((s) => s.visitId === v).map((s) => s.techNo)).toEqual(['11']);
     expect(b.pending.filter((p) => p.visitId === v)).toEqual([]);
   });
-  await step('升级前在途的 techLater 请求照旧进「待派钟」；别的入口带 techNone 一律拒绝', async () => {
+  await step('升级前在途的 techLater 请求：店主 2026-12-16 起按 techNone 记成只记账、不派钟，原样重提拿回第一次的结果；别的入口带 techNone、techLater 一律拒绝', async () => {
     const v = await enter();
-    const later = await post(v, { lines: [{ itemId: foot, quantity: 1 }], expectedTotal: 12800, techLater: true });
+    const body = { clientKey: randomUUID(), customLines: [], lines: [{ itemId: foot, quantity: 1 }], expectedTotal: 12800, techLater: true };
+    const later = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, body);
     expect(later.status, JSON.stringify(later.body)).toBe(200);
-    const [line] = await linesOf(v);
-    expect(line!.noDispatch).toBe(false);
-    expect((await board()).pending.map((p) => p.lineId)).toContain(line!.id);
+    const [line, ...rest] = await linesOf(v);
+    expect(rest).toEqual([]);
+    expect(line!.noDispatch).toBe(true);
+    expect((await board()).pending.filter((p) => p.visitId === v)).toEqual([]);
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, body);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(await linesOf(v)).toHaveLength(1);
 
     const { postCharges } = await import('../src/server/modules/frontdesk/bills');
     await expect(
@@ -110,6 +116,15 @@ test('1206-01 收银台补单：没选技师的技师项目只记账、不派钟
         { sql: ctx.sql, config: ctx.config } as never,
         v,
         { clientKey: randomUUID(), lines: [{ itemId: foot, quantity: 1 }], customLines: [], expectedTotal: 12800, techNone: true },
+        { actor: { id: ctx.clerkId } } as never,
+        {},
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      postCharges(
+        { sql: ctx.sql, config: ctx.config } as never,
+        v,
+        { clientKey: randomUUID(), lines: [{ itemId: foot, quantity: 1 }], customLines: [], expectedTotal: 12800, techLater: true },
         { actor: { id: ctx.clerkId } } as never,
         {},
       ),

@@ -97,7 +97,7 @@ export function CashierDeskPage() {
   const [recordsId, setRecordsId] = useState<number | null>(null);
   const [paying, setPaying] = useState(false);
   const [result, setResult] = useState<CheckoutDetail | null>(null);
-  const [supplement, setSupplement] = useState<null | 'add' | 'buy'>(null);
+  const [supplement, setSupplement] = useState(false);
   /** 找客人（姓名、手机尾号）、发放签赠：柚子原来的两个对话框 */
   const [finding, setFinding] = useState(false);
   const [giftDlg, setGiftDlg] = useState(false);
@@ -323,7 +323,7 @@ export function CashierDeskPage() {
 
   /** 开始收款前清掉上一笔的收款状态（结账、外出收预付共用） */
   const resetPay = () => {
-    setSupplement(null);
+    setSupplement(false);
     setLineOp(null);
     goTab('lines');
     setPayM(null);
@@ -463,8 +463,8 @@ export function CashierDeskPage() {
   }
   const { cmdMatches, setCmdCur, cmdPick } = useCmdSearch(cmd); // 「/」敲命令（cashierDeskQuickbar.ts）
   /**
-   * 命令栏直接加项目（照 demo，需求方 2026-11-30 定：和补单台、买角两种都留）：打开手牌后敲的是纯字母或汉字就当项目搜，带数字的照旧当牌号。
-   * 只有不用选技师、只有一个价格档的项目能直接加；别的进补单台。和柚子收银台补单一样只记账、不出厨房单。
+   * 命令栏直接加项目（照 demo，需求方 2026-11-30 定：和补单台都留；「买角」店主 2026-12-16 去掉）：打开手牌后敲的是纯字母或汉字就当项目搜，带数字的照旧当牌号。
+   * 只有不用选技师、只有一个价格档的项目能直接加；别的进补单台。和补单台一样只记账、不出厨房单（收银台一律只记账，店主 2026-12-16）。
    */
   const [itemQ, setItemQ] = useState('');
   const [itemCur, setItemCur] = useState(0);
@@ -490,7 +490,7 @@ export function CashierDeskPage() {
       toast({ tone: 'info', title: `「${i.name}」要选${i.technicianRequired ? '技师' : '规格'}`, body: '在补单台里选' });
       if (!leavePay()) return;
       goTab('lines');
-      return setSupplement('add');
+      return setSupplement(true);
     }
     // 补录纸质单开着：按纸质单上的时间挂（同补单台）；单号、时间没填好先不挂
     if (backfill.state.active && !backfill.request) return toast({ tone: 'error', title: `补录信息没填好：${backfill.problem ?? ''}`, body: '在顶上的补录条里填好再加' });
@@ -514,7 +514,7 @@ export function CashierDeskPage() {
     if (ticketSel) return start === 'void' ? toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' }) : void cmdTicket(v); // 8.3.32：门票打折、赠送、改价走门票的那一问
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
     goTab('lines');
-    setSupplement(null);
+    setSupplement(false);
     setLineOp({ id: curLine.id, start });
   };
   const runCmd = (id: string) => {
@@ -566,10 +566,10 @@ export function CashierDeskPage() {
     if (id === 'single') return mates.find((m) => m.visitId === v.id)?.master ? void teamLeave.start(v, onlyThis) : onlyThis();
     if (id === 'leave') return void (ticks.leave ? payKey() : teamLeave.start(v, onlyThis));
     if (id === 'together' || id === 'none') return checkAll(id === 'together');
-    if (id === 'add' || id === 'buy') {
+    if (id === 'add') {
       if (!leavePay()) return;
       goTab('lines');
-      return setSupplement(id);
+      return setSupplement(true);
     }
     if (id === 'remove') return void cmdRemove(v);
     if (id === 'round') return cmdRound();
@@ -792,7 +792,7 @@ export function CashierDeskPage() {
     setQ('');
     setItemQ('');
     setCmd('');
-    setSupplement(null);
+    setSupplement(false);
     select(null);
     toast({ tone: 'success', title: '放下了这一组，这次不买单', body: codes ? `滴过的手牌（${codes}）都清掉了，账照旧挂在手牌上；可以接着滴下一批` : undefined });
   };
@@ -846,7 +846,7 @@ export function CashierDeskPage() {
     setQ('');
     setCursor(0);
     setResult(null);
-    setSupplement(null);
+    setSupplement(false);
     if (t.visit) select(t.visit.id);
     inputRef.current?.blur();
   };
@@ -870,7 +870,7 @@ export function CashierDeskPage() {
         // 补单台开着：键都归它。只有焦点不在补单台里时，Esc 由页面来关（照 demo「Esc 一层层退」；原来这时按 Esc 没反应）
         if (e.key === 'Escape' && !(e.target instanceof Node && desk.contains(e.target))) {
           e.preventDefault();
-          setSupplement(null);
+          setSupplement(false);
         }
         return;
       }
@@ -1179,7 +1179,7 @@ export function CashierDeskPage() {
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
-    gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
+    gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: supplement && !!open },
     snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
     set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
     act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag },

@@ -112,7 +112,6 @@
     "vipMemberOnly": false,
     "overtimeGraceMinutes": 15,
     "overtimeSurchargeHourlyCents": 0,
-    "buyCodes": [],
     "lineDiscountFloors": { "cashier": 90, "duty": 70, "lead": 50, "owner": 0 },
     "compLimits": { "duty": 20000, "lead": 100000 },
     "tagDepositDefaultCents": 10000,

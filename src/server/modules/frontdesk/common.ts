@@ -21,7 +21,9 @@ export { nextDocNo, setTxTimeouts };
 
 export async function loadFrontdeskRules(db: Db): Promise<FrontdeskRules> {
   const row = await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules');
-  return { ...DEFAULT_FRONTDESK_RULES, ...row?.value };
+  // 店主 2026-12-16 去掉收银台「买角」：升级前存下的买角代号（buyCodes）不再带给页面；下次保存前台规则时按规则格式丢掉
+  const { buyCodes: _dropped, ...value } = (row?.value ?? {}) as Partial<FrontdeskRules> & { buyCodes?: unknown };
+  return { ...DEFAULT_FRONTDESK_RULES, ...value };
 }
 
 /** 前台按会员业务同一套营业日（例如凌晨 6 点切换），跨夜在店的客人归入入场时的营业日 */

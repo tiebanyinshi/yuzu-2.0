@@ -151,13 +151,15 @@ test('等级与档位严格对应（RE04）', async ({ step }) => {
     await newTech('48', { grade: 'premium' });
     for (const no of ['46', '47', '48']) expect((await signIn(no)).status).toBe(200);
     const v = await enter();
+    // 后台关掉「挂账必须选技师」时前台不选技师的进「待派钟」（收银台补单 2026-12-16 起一律不派钟，不再用 techLater 造待派钟）
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { requireTechnician: false })).status).toBe(200);
     const posted = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, {
       clientKey: randomUUID(),
       lines: [{ itemId: oil, quantity: 1, tier: 'professional' }],
       expectedTotal: 29800,
-      techLater: true,
     });
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { requireTechnician: true })).status).toBe(200);
     const [line] = await ctx.sql<{ id: number }[]>`SELECT l.id FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${v}`;
     const assign = (no: string) =>
       api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/lines/${line!.id}/assign`, { clientKey: randomUUID(), startNow: false, technicianId: tech[no], callType: 'designated' });

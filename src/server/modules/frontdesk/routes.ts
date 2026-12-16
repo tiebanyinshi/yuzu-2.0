@@ -5,7 +5,7 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { BUY_CODE_PATTERN, CABINET_PARITIES, MAX_BATCH_VISITS, MAX_BUY_CODES, MAX_CHECKIN_GUESTS, type BuyCode } from '@shared/frontdesk';
+import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
@@ -13,7 +13,6 @@ import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { MAX_COMP_LIMIT_CENTS } from '@shared/line-discount';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { ROUND_OFF_MODES } from '@shared/frontdesk-billing';
-import { PRICE_TIERS } from '@shared/catalog';
 import { MAX_MASSAGE_GIFT_EVERY, massageGiftBareOptions, type MassageGiftRules } from '@shared/cashier-gifts';
 import { checkoutDaySummary } from '../settlement';
 import type { Deps } from '../../lib/context';
@@ -126,17 +125,6 @@ const RulesInput = z.object({
     .int('金额必须是整数（分）')
     .min(0, '金额不能为负')
     .max(MAX_OVERTIME_HOURLY_CENTS, `每小时最多 ¥${MAX_OVERTIME_HOURLY_CENTS / 100}`),
-  // 8.1.44 买角：数字代号 → 价目项目与价格档（清单待业务提供，默认空）；代号不能重复，项目在保存时逐条核对
-  buyCodes: z
-    .array(
-      z.object({
-        code: z.string('请填写数字代号').regex(BUY_CODE_PATTERN, '数字代号是 1–4 位数字'),
-        itemId: z.number().int().positive('请选择项目'),
-        tier: z.enum(PRICE_TIERS, '价格档不正确'),
-      }),
-    )
-    .max(MAX_BUY_CODES, `数字代号最多 ${MAX_BUY_CODES} 条`)
-    .refine((list) => new Set(list.map((c) => c.code)).size === list.length, '数字代号有重复'),
   // 8.2.1 单项打折：每一档最低收原价的百分之几（0 = 能免单）；高一档的下限不能比低一档还高
   lineDiscountFloors: z
     .object({ cashier: floorPct, duty: floorPct, lead: floorPct, owner: floorPct })
@@ -209,17 +197,6 @@ async function assertGiftBareTickets(tx: Tx, g: Pick<MassageGiftRules, 'bare12hC
       throw badRequest(`${hours} 小时裸票选的门票（编码 ${code}）不是在用的、不含餐的 ${hours} 小时票，请重新选择`);
     }
   }
-}
-
-/** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */
-async function assertBuyCodeItems(tx: Tx, codes: readonly BuyCode[]) {
-  if (codes.length === 0) return;
-  const rows = await tx<{ itemId: number; tier: string }[]>`
-    SELECT p.item_id, p.tier FROM service_item_prices p JOIN service_items i ON i.id = p.item_id
-    WHERE i.active AND p.item_id IN ${tx([...new Set(codes.map((c) => c.itemId))])}`;
-  const ok = new Set(rows.map((r) => `${r.itemId}:${r.tier}`));
-  const bad = codes.find((c) => !ok.has(`${c.itemId}:${c.tier}`));
-  if (bad) throw badRequest(`数字代号 ${bad.code} 对的项目已停用或没有这一档价格，请重新选择`);
 }
 
 export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
@@ -310,8 +287,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/charges', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     // 8.1.17（BW-3）：发卡台「加项目」里进厨房的菜按出品口的下单权限核对（与点单页同一个函数）
-    // 1205-08：补单台需要技师的项目可以先不选技师（techLater），交给钟房派钟
-    return postCharges(deps, id, req.body as PostInputData, ctxOf(req), { outlets: true, allowNoKitchen: true, allowTechLater: true });
+    // 收银台补单（8.2.33、1206-01；2026-12-16 收银台一律只记账）：只有这里认 noKitchen、techNone
+    return postCharges(deps, id, req.body as PostInputData, ctxOf(req), { outlets: true, supplement: true });
   });
 
   // 8.1.17（BW-4）：康美部能退水吧、果吧的菜——有任一项「退菜：某出品口」的也进得来，逐行按出品口核对（dining-v8117.ts）
@@ -622,7 +599,6 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       loadFrontdeskRules,
       async (before, tx) => {
         const after = parse(RulesInput, { ...before, ...patch });
-        if (patch.buyCodes) await assertBuyCodeItems(tx, after.buyCodes);
         if (patch.massageGift) await assertGiftBareTickets(tx, after.massageGift);
         return after;
       },

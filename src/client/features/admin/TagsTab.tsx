@@ -43,7 +43,6 @@ import { BlacklistPane } from '../frontdesk/blacklist';
 import { ReaderStatusLine, useCardReader, type CardMessage } from '../frontdesk/TagCardInput';
 import { SubPane } from '../../components/SubNav';
 import { AdminPage } from './AdminShell';
-import { BuyCodesCard } from './BuyCodesCard';
 import { CashierRulesCard } from './CashierRulesCard';
 import { BillingRulesCard } from './BillingRulesCard';
 import { MassageGiftCard } from './MassageGiftCard';
@@ -113,14 +112,6 @@ export function TagsTab() {
             onSaved={() => {
               refresh();
               toast({ tone: 'success', title: '按摩礼遇已保存' });
-            }}
-          />
-          {/* 8.1.44 收银台买角：数字代号 → 项目（清单待业务提供） */}
-          <BuyCodesCard
-            rules={rules.data}
-            onSaved={() => {
-              refresh();
-              toast({ tone: 'success', title: '买角代号已保存' });
             }}
           />
         </SubPane>

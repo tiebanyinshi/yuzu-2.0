@@ -50,8 +50,8 @@ export const CMDS: readonly Cmd[] = [
   { id: 'checks', name: '自检', key: '' },
   { id: 'risk', name: '风险手牌', key: '' },
   { id: 'find', name: '找客人', key: '' },
-  { id: 'add', name: '补单', key: '' },
-  { id: 'buy', name: '买角', key: '' },
+  // 店主 2026-12-16：「买角」去掉、并进补单台（收银台一律只记账），旧叫法照样敲得到补单
+  { id: 'add', name: '补单', key: '', alias: ['买角'] },
   { id: 'backfill', name: '补录纸质单', key: '' },
   { id: 'merge', name: '加入本单', key: '', alias: ['并单'] },
   { id: 'remove', name: '移出同行', key: '', alias: ['移除手牌'] },

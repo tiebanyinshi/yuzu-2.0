@@ -175,8 +175,9 @@ export function CashierDeskBill({
   /** 操作记录里的撤销（8.3.30 I17）：我是谁、点了哪一条 */
   me: number;
   undo: (u: NonNullable<VisitHistoryEvent['undo']>, text: string) => void;
-  supplement: null | 'add' | 'buy';
-  setSupplement: (x: null | 'add' | 'buy') => void;
+  /** 补单台开着（8.2.33；店主 2026-12-16「买角」并进来以后只有这一个） */
+  supplement: boolean;
+  setSupplement: (open: boolean) => void;
   paying: boolean;
   op: ReturnType<typeof useFrontdeskOp<CheckoutDetail>>;
   finish: (detail: CheckoutDetail) => void;
@@ -470,13 +471,10 @@ export function CashierDeskBill({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <AddItemsDialog
             open
-            inline
             visit={v}
-            buyCodes={supplement === 'buy' ? (board.data?.rules.buyCodes ?? []) : undefined}
-            noKitchen={supplement === 'add'}
-            onClose={() => setSupplement(null)}
+            onClose={() => setSupplement(false)}
             onDone={(x) => {
-              setSupplement(null);
+              setSupplement(false);
               refresh([x.id]);
               toast({ tone: 'success', title: `已挂到 ${x.tag.code}` });
             }}

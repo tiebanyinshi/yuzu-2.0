@@ -65,11 +65,6 @@ export interface FrontdeskRules {
    */
   overtimeSurchargeHourlyCents: number;
   /**
-   * 买角（8.1.44《前台系统开发》第 9 条）：收银台敲数字代号挂项目——代号 → 价目项目与价格档。编码规则与清单待业务提供，
-   * 默认一条都没有（收银台「买角」写明还没配置）；在后台「手牌与前台」维护
-   */
-  buyCodes: BuyCode[];
-  /**
    * 单项打折（8.2.1，docs/V8221_CASHIER.md 第 1 节）：每一档最低能打到收原价的百分之几（待店主确认，默认前台收银 90、值班经理 70、
    * 部门负责人 50、店主 0 = 能免单）；在后台「手牌与前台」改
    */
@@ -155,15 +150,6 @@ export function idleMinutesOf(t: { visit: unknown; lastReleasedAt: string | null
   return Math.max(0, Math.floor((nowMs - new Date(t.lastReleasedAt).getTime()) / 60_000));
 }
 
-/** 买角的一条数字代号：1–4 位数字 → 价目项目（与价格档）；价格照挂账时项目的当前价 */
-export interface BuyCode {
-  code: string;
-  itemId: number;
-  tier: import('./catalog').PriceTier;
-}
-export const BUY_CODE_PATTERN = /^[0-9]{1,4}$/;
-export const MAX_BUY_CODES = 200;
-
 /**
  * 前台看板带给页面的规则：前台规则加上 VIP 柜的当场授权开关（8.0.4 起这个开关存在「会员权益 → VIP 柜」，
  * 看板只读带出来，发牌、换牌时页面据此决定能不能请人授权）
@@ -179,7 +165,6 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   lostTagFeeCents: 20000,
   overtimeGraceMinutes: 15,
   overtimeSurchargeHourlyCents: 0,
-  buyCodes: [],
   lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
   compLimits: { duty: 20_000, lead: 100_000 },
   tagDepositDefaultCents: 10000,

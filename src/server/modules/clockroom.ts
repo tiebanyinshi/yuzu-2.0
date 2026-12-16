@@ -361,20 +361,23 @@ export async function attachSessions(
     const minutes = options.dispatch?.minutes ?? perClock(l.itemId) * l.quantity;
     const item = durations.get(l.itemId)!;
 
-    if (options.backfill) {
-      // 补录的纸质单：服务早已做完，直接记为已下钟，不动排位
+    if (options.backfill || options.supplement) {
+      // 补录的纸质单：服务早已做完，直接记为已下钟，不动排位（按纸质单上的时刻上钟）；
+      // 收银台补单（店主 2026-12-16）：客人做完了才补挂，同样记为已下钟、不动排位，上钟时刻按挂账这一刻倒推计划时长
       const sessionNo = await nextDocNo(tx, 'technician_session', 'ZD', date);
+      const startedAt = options.backfill ? at : new Date(at.getTime() - minutes * 60_000);
+      const endedAt = options.backfill ? new Date(Math.min(at.getTime() + minutes * 60_000, Date.now())) : at;
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO technician_sessions (session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, business_date,
                                          created_by, created_at, started_by, started_at, ended_by, ended_at)
         VALUES (${sessionNo}, ${t.id}, ${args.visitId}, ${l.itemId}, ${l.callType}, ${l.quantity}, ${minutes}, 'done', ${date},
-                ${actor.id}, ${at}, ${actor.id}, ${at}, ${actor.id}, ${new Date(Math.min(at.getTime() + minutes * 60_000, Date.now()))})
+                ${actor.id}, ${at}, ${actor.id}, ${startedAt}, ${actor.id}, ${endedAt})
         RETURNING id`;
       await logEvent(tx, {
         technicianId: t.id,
         sessionId: row!.id,
         kind: 'dispatch',
-        detail: { item: item.name, clocks: l.quantity, callType: l.callType, tag: args.tagCode, backfill: true },
+        detail: { item: item.name, clocks: l.quantity, callType: l.callType, tag: args.tagCode, ...(options.backfill ? { backfill: true } : { supplement: true }) },
         staffId: actor.id,
         businessDate: today,
         at: new Date(),
