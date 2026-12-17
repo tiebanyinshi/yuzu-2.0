@@ -257,6 +257,9 @@
 - [`YUZU_REQ_V8115.md`](YUZU_REQ_V8115.md)：8.1.15 追加 ·《浴族系统需求汇总》：对照现状与做法
 - [`YUZU_REQ_V8117.md`](YUZU_REQ_V8117.md)：8.1.17 ·《浴族系统需求汇总》整体样式与没做完的部分
 - [`YUZU_REQ_V820.md`](YUZU_REQ_V820.md)：8.1.15–8.1.18 回测整改（《浴族系统 8.1.15–8.1.18 回测问题汇总与 PR 拆分》）
+- [`training/FRONTDESK_CASHIER.md`](training/FRONTDESK_CASHIER.md)：前台培训手册 · 收银岗（收银台）
+- [`training/FRONTDESK_ISSUER.md`](training/FRONTDESK_ISSUER.md)：前台培训手册 · 发牌岗（发卡台）
+- [`training/README.md`](training/README.md)：前台员工培训手册与待确认的现场做法
 
 ## 部署、发版与环境
 
