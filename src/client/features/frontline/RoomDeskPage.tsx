@@ -783,8 +783,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     if (!seen) no('这一笔已经处理过了', '顶上的「结果待确认」里已经没有这一笔');
   };
   /** 选中这间房的详情里已经列着的「结果待确认」（ResumeBox 不重复列） */
-  const detailKeys =
-    sel && !order ? [state.op, moves.op, hotel.ops.open, hotel.ops.end, hotel.ops.cancel, hotel.ops.checkin, hotel.ops.close, orderOp].flatMap((o) => (o.pending ? [o.pending.key] : [])) : [];
+  const detailKeys = sel && !order ? [state.op, moves.op, ...Object.values(hotel.ops), orderOp].flatMap((o) => (o.pending ? [o.pending.key] : [])) : [];
 
   /** 这间房的状态用不上这个键时，说一句能用哪几个（roomDeskModel.ts 的 stateHintOf） */
   const stateHint = stateHintOf;
@@ -867,7 +866,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           `${roomName(sel)}开着${sel.usage ? `（开房的手牌 ${sel.usage.tagCode}）` : ''}`,
           keyed('给房里的客人安排康美项目：按 F8 或刷他的手牌；点单输 dd；结束按 F6', '安排康美项目点「安排康美项目」；点单点「点单」；结束点「结束计费」'),
         );
-      if (sel.usage) return no(`${roomName(sel)}在开单计时`, keyed('结束按 F6；开错了输 cf 撤单', '结束点「结束计费」；开错了点「撤单」'));
+      if (sel.usage) return hotel.usageEnter(sel, keyed('结束按 F6；开错了输 cf 撤单', '结束点「结束计费」；开错了点「撤单」'));
       if (sel.hotel) return no(`${roomName(sel)}有客人在住`, keyed('退房按 F6；续住、押金、换房新版不做', '退房点「退房」；续住、押金、换房新版不做'));
       return ops.guestMenu(sel);
     }
@@ -1420,11 +1419,12 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 }
               >
                 <PendingPanel op={state.op} onResolved={() => state.resolved()} />
-                <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
-                <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />
-                <HotelPending op={hotel.ops.cancel} onResolved={() => refresh()} />
-                <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
-                <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
+                {[hotel.ops.open, hotel.ops.end, hotel.ops.cancel, hotel.ops.people].map((o, i) => (
+                  <HotelPending key={i} op={o} onResolved={() => refresh()} />
+                ))}
+                {[hotel.ops.checkin, hotel.ops.close].map((o, i) => (
+                  <HotelPending key={i} op={o} onResolved={() => refresh()} />
+                ))}
                 <OpErrorNotice state={state.op.state} onRoom={openAlertRoom} />
                 {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
                 <HotelPending op={guestOp} onResolved={() => refresh()} />

@@ -53,6 +53,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     staffName: c.staffName,
     pick: (f) => (f.type === 'usage_open' ? f.usage : null),
   });
+  const people = useFrontdeskOp<UsageDetail>({ type: 'usage_guest', visitId: null, usageId: usage?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'usage_guest' ? f.usage : null) });
   const end = useFrontdeskOp<UsageDetail>({ type: 'usage_end', visitId: null, usageId: usage?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'usage_end' ? f.usage : null) });
   const cancel = useFrontdeskOp<UsageDetail>({
     type: 'usage_cancel',
@@ -177,6 +178,46 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     c.say(`${roomName(r)}撤单了，回到空闲`, `${u.usageNo} · 手牌 ${u.tagCode}；已经挂的费用要到收银台按明细作废`, r.key);
   };
   /** 包房 F6：结束计费（再确认一次）；费用按柚子的规则算，挂到手牌。轰趴房里还有没做完的钟的，提醒一句（钟照做，做完房间才空） */
+  /**
+   * 在计时的单回车：按人按小时的（电竞房、拼豆房，房间价格表 5e-3b）问加人、移出、换付费人；别的照旧提示结束、撤单怎么做
+   */
+  const usageEnter = async (r: Room, hint: string) => {
+    const u = r.usage;
+    if (!u) return;
+    if (!u.people) return c.no(`${roomName(r)}在开单计时`, hint);
+    if (!guard()) return;
+    const here = u.people.filter((p) => p.leftAt === null);
+    const v = await c.kit.askFor({
+      title: `${roomName(r)} · 按人按小时 · ${here.length} 位`,
+      prompt: `付费人 ${here.find((p) => p.payer)?.tagCode ?? '—'}；房费每人一段，都挂付费人。${hint}`,
+      options: [
+        { label: '加人', sub: '刷手牌，从现在起算', value: 'join' },
+        ...here.filter((p) => !p.payer).map((p) => ({ label: `移出 ${p.tagCode}`, sub: '这一位从现在起停', value: `leave:${p.visitId}` })),
+        ...here.filter((p) => !p.payer).map((p) => ({ label: `改由 ${p.tagCode} 付`, sub: '房费挂到这张手牌', value: `payer:${p.visitId}` })),
+      ],
+    });
+    if (!v) return;
+    let url = `/api/usages/${u.id}/guests`;
+    let body: Record<string, unknown> = {};
+    let summary = '';
+    if (v === 'join') {
+      const tag = await askTag(`加人 · ${roomName(r)}`);
+      if (!tag) return;
+      body = { tagCode: tag };
+      summary = `加人（手牌 ${tag}）`;
+    } else {
+      const [act, id] = v.split(':');
+      const who = here.find((p) => String(p.visitId) === id);
+      if (!who) return;
+      url = act === 'leave' ? `/api/usages/${u.id}/guests/leave` : `/api/usages/${u.id}/payer`;
+      body = { visitId: who.visitId };
+      summary = act === 'leave' ? `移出手牌 ${who.tagCode}` : `改由手牌 ${who.tagCode} 付`;
+    }
+    const done = await people.submit((key) => ({ url, body: { clientKey: key, ...body }, tagCodes: [`房 ${r.code}`], summary, amount: null }));
+    if (!done) return;
+    c.refresh();
+    c.say(`${roomName(r)}：${summary}`, `现在 ${(done.people ?? []).filter((p) => p.leftAt === null).length} 位；房费在结束计费时按人算`, r.key);
+  };
   const endUsage = async (r: Room) => {
     if (!guard()) return;
     if (!r.usage) return c.no(`${roomName(r)}没有在计时的单`);
@@ -347,5 +388,5 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     c.say(`${roomName(r)}退房，转待清`, p.dueAmount > 0 ? `补的房费 ${formatYuan(p.dueAmount)} 挂到手牌 ${stay.tagCode}` : undefined, r.key);
   };
 
-  return { openUsage, endUsage, cancelUsage, checkIn, checkOut, housekeep, revertState, ops: { open, end, cancel, checkin, close } };
+  return { openUsage, usageEnter, endUsage, cancelUsage, checkIn, checkOut, housekeep, revertState, ops: { open, end, cancel, checkin, close, people } };
 }
