@@ -24,6 +24,7 @@ import { loadRoomPriceTable, recordRoomPriceChange } from './room-price-table';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
+import { unbindTerminalsOfRoomsTx } from './room-terminal-unbind';
 
 interface SpaceRow {
   id: number;
@@ -199,7 +200,10 @@ export async function applyRoomCell(deps: Deps, categoryId: number, raw: unknown
     const moveIds = p.move.map((m) => idOf(m.code));
     if (moveIds.length) await tx`UPDATE spaces SET room_category_id = ${categoryId}, business_type = ${bt || tx`business_type`}, version = version + 1, updated_at = now() WHERE id IN ${tx(moveIds)}`;
     const disableIds = p.disable.map(idOf);
-    if (disableIds.length) await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id IN ${tx(disableIds)}`;
+    if (disableIds.length) {
+      await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id IN ${tx(disableIds)}`;
+      await unbindTerminalsOfRoomsTx(tx, disableIds, { actorId: ctx.actor.id, at: ctx.at ?? new Date(), ip: ctx.ip, reason: '价格表停用房间' });
+    }
     await tx`UPDATE room_categories SET version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now() WHERE id = ${categoryId}`;
     const before = [...p.keep, ...p.disable].sort();
     await recordRoomPriceChange(

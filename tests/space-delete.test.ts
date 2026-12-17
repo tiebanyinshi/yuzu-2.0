@@ -183,6 +183,10 @@ describe('《房间与房价》导入「以新表为准」', () => {
     await category('删测房型丙', true);
     const [cat] = await ctx.sql<{ id: number }[]>`SELECT id FROM room_categories WHERE name = '删测房型丙'`;
     await ctx.sql`UPDATE spaces SET room_category_id = ${cat!.id}, active = true WHERE code = 'D303'`;
+    // 删掉的房间绑着包房终端：一起解绑（5e-3d）
+    const [rt] = await ctx.sql<{ id: number }[]>`INSERT INTO staff (username, display_name, role, password_hash) VALUES ('rtd303', '终端 D303', 'room_terminal', 'x') RETURNING id`;
+    const [term] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_terminals (staff_id, space_id, created_by) VALUES (${rt!.id}, ${(await rowOf('D303')).id}, ${ctx.ownerId}) RETURNING id`;
     const csv = TPL_CSV(['删测恢复房,技师服务,D302,单人间']);
     const p = (await preview(csv)).body;
     expect(p.replace.removeTypes).toContain('删测房型丙');
@@ -191,6 +195,8 @@ describe('《房间与房价》导入「以新表为准」', () => {
     expect(w.status, JSON.stringify(w.body)).toBe(201);
     expect(w.body.import.removedTypes).toBe(p.replace.removeTypes.length);
     expect(await rowOf('D303')).toMatchObject({ active: false, deleted: true });
+    expect(await ctx.sql`SELECT active FROM room_terminals WHERE id = ${term!.id}`).toEqual([{ active: false }]);
+    expect(await ctx.sql`SELECT detail->>'reason' AS reason FROM audit_logs WHERE action = 'room_terminal_unbind' AND target_id = ${String(term!.id)}`).toEqual([{ reason: '房间与房价导入删房间' }]);
     expect(await categoryRow(Number(cat!.id))).toMatchObject({ active: false, deleted: true });
     const admin = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
     expect(admin.categories.map((c) => c.name)).not.toContain('删测房型丙');

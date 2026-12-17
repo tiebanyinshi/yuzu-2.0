@@ -45,6 +45,7 @@ import { loadRoomPriceTable, recordRoomPriceChange, writePlanCols } from './room
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
+import { unbindTerminalsOfRoomsTx } from './room-terminal-unbind';
 
 const FileFields = {
   fileName: z.string('请选择文件').trim().min(1, '请选择文件').max(200, '文件名太长'),
@@ -335,7 +336,10 @@ export async function applyRoomPriceImport(deps: Deps, raw: unknown, ctx: OpCont
         }
       }
     const disabledRooms = p.disabledRooms.map((r) => Number(state.spaces.get(r.code)!.id));
-    if (disabledRooms.length) await tx`UPDATE spaces SET active = false, deleted_at = ${at}, deleted_by = ${actor}, version = version + 1, updated_at = ${at} WHERE id IN ${tx(disabledRooms)}`;
+    if (disabledRooms.length) {
+      await tx`UPDATE spaces SET active = false, deleted_at = ${at}, deleted_by = ${actor}, version = version + 1, updated_at = ${at} WHERE id IN ${tx(disabledRooms)}`;
+      await unbindTerminalsOfRoomsTx(tx, disabledRooms, { actorId: actor, at, ip: ctx.ip, reason: '价格表导入删房间' });
+    }
     const goneRows = [...state.categoryOf.values()].filter((cid) => !matchedOld.has(cid));
     if (goneRows.length) {
       await tx`UPDATE room_categories SET active = false, deleted_at = ${at}, deleted_by = ${actor}, version = version + 1, updated_by = ${actor}, updated_at = ${at} WHERE id IN ${tx(goneRows)}`;

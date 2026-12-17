@@ -45,6 +45,7 @@ import { feePlansByCategory, writeFeePlan } from './room-fee-plans';
 import { lockLedger } from './spaces';
 import { ZoneChoiceInput } from './space-import-zones';
 import { loadUsageRules } from './usages';
+import { unbindTerminalsOfRoomsTx } from './room-terminal-unbind';
 
 /** 「以新表为准」管的两类房型（客房按入住单、大厅类按床位，不在这里删，SL6） */
 const REPLACE_SOURCES = ['service', 'party'];
@@ -485,8 +486,11 @@ export async function applyRoomTypeImport(
     // 以新表为准：文件里没有的删掉（店主 2026-12-12，迁移 987：停用并记删除，台账、停用列表都不再列）
     for (const c of removeTypes)
       await tx`UPDATE room_categories SET active = false, deleted_at = now(), deleted_by = ${actor.id}, version = version + 1, updated_by = ${actor.id}, updated_at = now() WHERE id = ${c.id}`;
-    if (removeRooms.length)
-      await tx`UPDATE spaces SET active = false, deleted_at = now(), deleted_by = ${actor.id}, version = version + 1, updated_at = now() WHERE id IN ${tx(removeRooms.map((x) => Number(x.id)))}`;
+    if (removeRooms.length) {
+      const ids = removeRooms.map((x) => Number(x.id));
+      await tx`UPDATE spaces SET active = false, deleted_at = now(), deleted_by = ${actor.id}, version = version + 1, updated_at = now() WHERE id IN ${tx(ids)}`;
+      await unbindTerminalsOfRoomsTx(tx, ids, { actorId: actor.id, at: new Date(), ip, reason: '房间与房价导入删房间' });
+    }
     // 导入记录只追加：条数都算好以后一次写
     const [imp] = await tx<{ id: number }[]>`
       INSERT INTO room_type_imports (mode, file_name, file_sha256, type_count, created_types, updated_types, unchanged_types, removed_types,

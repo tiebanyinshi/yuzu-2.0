@@ -19,6 +19,7 @@ import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
+import { unbindTerminalsOfRoomsTx } from './room-terminal-unbind';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
 import { lockLedger, spaceLedger } from './spaces';
@@ -76,6 +77,8 @@ export async function deleteSpaces(deps: Deps, raw: unknown, ctx: OpContext): Pr
     await tx`
       UPDATE spaces SET deleted_at = ${ctx.at ?? new Date()}, deleted_by = ${ctx.actor.id}, version = version + 1, updated_at = now()
       WHERE id IN ${tx(todoIds)}`;
+    // 停用时已经解绑；这次改动以前停用、还绑着终端的，删的时候补上（5e-3d）
+    await unbindTerminalsOfRoomsTx(tx, todoIds, { actorId: ctx.actor.id, at: ctx.at ?? new Date(), ip: ctx.ip, reason: '空间台账删除' });
     const codes = todo.map((r) => r.code);
     await writeAudit(tx, {
       staffId: ctx.actor.id,

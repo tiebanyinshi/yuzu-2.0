@@ -78,6 +78,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { openUsageIn } from './usages';
 import { createHotelRooms, hotelTarget } from './room-hotel-link';
 import { lockCategories } from './table-types';
+import { unbindTerminalsOfRoomsTx } from './room-terminal-unbind';
 import { hashRequest } from '../lib/idempotency';
 import { ctxOf } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
@@ -629,6 +630,7 @@ async function updateSpace(deps: Deps, id: number, raw: unknown, ctx: OpContext)
              area_centi_m2 = ${s.areaCentiM2}, display_name = ${s.displayName}, name_en = ${s.nameEn}, sellable = ${s.sellable},
              source_label = ${s.sourceLabel}, note = ${s.note}, active = ${s.active}, version = version + 1, updated_at = now()
       WHERE id = ${id}`;
+    if (!s.active && cur.active) await unbindTerminalsOfRoomsTx(tx, [id], { actorId: ctx.actor.id, at: new Date(), ip: ctx.ip, reason: '空间台账停用' });
     const changes = [
       cur.displayName !== s.displayName ? `显示名「${cur.displayName}」→「${s.displayName}」` : '',
       cur.businessType !== s.businessType ? `业态 ${cur.businessType} → ${s.businessType}` : '',
