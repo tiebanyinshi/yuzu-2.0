@@ -108,12 +108,22 @@ describe('房间停用、删除时终端一起解绑（5e-3d）', () => {
     expect((await unbindAudits(t)).map((a) => a.reason)).toEqual(['空间台账停用']);
   });
 
+  it('兜底：房间已停用、终端那一行还在用（这次以前停的旧数据），终端当没绑', async () => {
+    await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, active, created_by) VALUES ('U398', ${floor}, '足浴', 'U398', true, ${ctx.ownerId})`;
+    const t = await bindLegacy('rtu398', 'U398');
+    const cookie = await login(ctx.app, 'rtu398');
+    expect((await api<TerminalView>(ctx.app, cookie, 'GET', '/api/room-terminal')).body.terminal).toMatchObject({ id: t, byDevice: false });
+    await ctx.sql`UPDATE spaces SET active = false WHERE code = 'U398'`;
+    expect((await api<TerminalView>(ctx.app, cookie, 'GET', '/api/room-terminal')).body.terminal).toBeNull();
+    expect((await terminalRow(t)).active).toBe(true);
+  });
+
   it('删除停用的空间：以前停用、还绑着的终端补上解绑；已经解绑的不再记', async () => {
     await ctx.sql`INSERT INTO spaces (code, floor_id, business_type, display_name, active, created_by) VALUES ('U399', ${floor}, '足浴', 'U399', false, ${ctx.ownerId})`;
     const stale = await bindLegacy('rtu399', 'U399');
     const pick = async (c: string) => (await ctx.sql<{ id: number; version: number }[]>`SELECT id, version FROM spaces WHERE code = ${c}`).map((r) => ({ id: Number(r.id), version: r.version }))[0]!;
     const [u301] = await ctx.sql<{ id: number }[]>`SELECT id FROM room_terminals WHERE space_id = ${(await spaceOf('U301')).id}`;
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/delete', { spaces: [await pick('U399'), await pick('U301')] });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/delete', { spaces: [await pick('U399'), await pick('U301'), await pick('U398')] });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await terminalRow(stale)).active).toBe(false);
     expect((await unbindAudits(stale)).map((a) => a.reason)).toEqual(['空间台账删除']);

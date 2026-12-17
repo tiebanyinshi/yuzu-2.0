@@ -101,11 +101,13 @@ export const deviceOf = (req: FastifyRequest) => deviceHashOf(req.cookies[ROOM_T
  * 这台设备绑的终端（只认本店、还在用的）；没绑为 null。
  * 按设备绑的：登录的账号（终端号）+ 这台设备的钥匙；旧做法（device_hash 为空）只认账号——一个账号有旧做法的那一行时绑不了设备（bindDevice 拦），两种不会同时有
  */
+/** 房间已停用、删除的当没绑（5e-3d 兜底：这次以前停用、还没解绑的旧数据） */
 async function boundOf(db: Db, actor: Actor, device: string | null): Promise<Bound | null> {
   const [t] = await db<Bound[]>`
-    SELECT id, space_id, note, device_hash IS NOT NULL AS by_device FROM room_terminals
-    WHERE staff_id = ${actor.id} AND active AND store_id = ${currentStoreId()} AND (device_hash IS NULL OR device_hash = ${device})
-    ORDER BY device_hash NULLS FIRST LIMIT 1`;
+    SELECT t.id, t.space_id, t.note, t.device_hash IS NOT NULL AS by_device FROM room_terminals t
+    JOIN spaces s ON s.id = t.space_id AND s.active AND s.deleted_at IS NULL
+    WHERE t.staff_id = ${actor.id} AND t.active AND t.store_id = ${currentStoreId()} AND (t.device_hash IS NULL OR t.device_hash = ${device})
+    ORDER BY t.device_hash NULLS FIRST LIMIT 1`;
   return t ? { id: Number(t.id), spaceId: Number(t.spaceId), note: t.note, byDevice: t.byDevice } : null;
 }
 
