@@ -102,7 +102,7 @@ export interface FloorMapUsage {
   /** 价目表「轰趴房」写了这间的房号（2026-12-11）：结束时按这几档算，在 pricing 之前 */
   catalog?: PartyRoomPriceView | null;
   /** 房间价格表 5e-3a：按价格表开的轰趴房（开单选的档、按此刻算的应收），在 catalog、pricing 之前；平面图不带 */
-  price?: { tierHours: number; amount: number | null; text: string | null } | null;
+  price?: { tierHours: number | null; amount: number | null; text: string | null } | null;
 }
 
 /** 页面估算房费用的计费（每小时价、开台费按此刻的价目） */

@@ -263,7 +263,18 @@ export interface UsageDetail {
    * 房间价格表 5e-3a（FJ10）：「新房费计价」打开以后开的轰趴房按价格表收——开单选的档、能选的几档、按此刻（结束了的按结束那刻）算的应收与怎么算的。
    * 有它的不看 catalog、pricing；升级前的服务端没有
    */
-  price?: { tierHours: number; tiers: PartyTier[]; amount: number | null; text: string | null; round: string | null } | null;
+  price?: { tierHours: number | null; tiers: PartyTier[]; amount: number | null; text: string | null; round: string | null } | null;
+  /** 5e-3b（JG8）：按人按小时的房里登记的每张手牌一段（登记先后）；付费人那一位 payer；不是按人按小时的为空 */
+  people?: UsageGuestView[] | null;
+}
+
+/** 按人按小时的使用单里一张手牌的一段（5e-3b）：从登记起算、移出停 */
+export interface UsageGuestView {
+  visitId: number;
+  tagCode: string;
+  payer: boolean;
+  joinedAt: string;
+  leftAt: string | null;
 }
 
 /** 价格表「只卖套餐」的一档：几小时、多少钱（分） */

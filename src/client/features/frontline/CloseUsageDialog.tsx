@@ -85,7 +85,8 @@ function CloseUsageDialog({ usage, space, mode, onClose, onDone }: { usage: Floo
           usage.price ? (
             <Notice tone="info" title={`结束时按价格表挂房费：到现在约 ${usage.price.amount === null ? '—' : formatYuan(usage.price.amount)}`}>
               <p data-testid="usage-close-fee">
-                开单选的 {usage.price.tierHours} 小时档，超了自动升档、只升不降（{usage.price.text ?? '算不了，请值班经理核对价格表'}）；用了多久按确认结束那一刻算，挂到手牌 {usage.tagCode} 的账单上。
+                {usage.price.tierHours === null ? '按人按小时，房里登记的每张手牌一段' : `开单选的 ${usage.price.tierHours} 小时档，超了自动升档、只升不降`}（
+                {usage.price.text ?? '算不了，请值班经理核对价格表'}）；用了多久按确认结束那一刻算，挂到付费人的手牌账单上。
               </p>
             </Notice>
           ) : catalogFee && usage.catalog ? (

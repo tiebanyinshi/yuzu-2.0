@@ -38,6 +38,7 @@ export type FrontdeskOpType =
   | 'usage_open'
   | 'usage_end'
   | 'usage_cancel'
+  | 'usage_guest'
   | 'checkout_refund'
   | 'booking_create'
   | 'booking_change'
@@ -186,6 +187,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   usage_open: '开单使用',
   usage_end: '结束使用',
   usage_cancel: '撤使用单',
+  usage_guest: '加人、移出、换付费人',
   checkout_refund: '退款单',
   cashier_request: '收银申请',
   cashier_void_approve: '批准反结账申请',

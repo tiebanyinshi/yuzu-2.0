@@ -298,6 +298,8 @@ export type AuditAction =
   | 'usage_open'
   | 'usage_end'
   | 'usage_cancel'
+  // 房间价格表 5e-3b：按人按小时的使用单加人、移出、换付费人（detail.action 写哪一样）
+  | 'usage_guest'
   | 'booking_create'
   | 'booking_confirm'
   | 'booking_reschedule'

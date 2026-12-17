@@ -729,7 +729,7 @@ export type FrontdeskOpLookup =
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }
   | { found: true; type: 'table_open' | 'table_post' | 'table_return'; session: import('./dining').TableSessionDetail }
   | { found: true; type: 'room_checkin' | 'room_extend' | 'room_deposit' | 'room_refund' | 'room_close'; stay: import('./rooms').StayDetail }
-  | { found: true; type: 'usage_open' | 'usage_end' | 'usage_cancel'; usage: import('./usages').UsageDetail }
+  | { found: true; type: 'usage_open' | 'usage_end' | 'usage_cancel' | 'usage_guest'; usage: import('./usages').UsageDetail }
   | { found: true; type: 'checkout_refund'; refund: import('./checkout').RefundDetail }
   /** 收银申请（8.2.30）：提交、批准反结账申请的编号都查回这张申请 */
   | { found: true; type: 'cashier_request' | 'cashier_void_approve'; request: import('./cashier-v8230').CashierRequestView }

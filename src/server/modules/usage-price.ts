@@ -1,11 +1,12 @@
 // 房间价格表 5e-3a（店主 2026-12-16，docs/ROOM_PRICE_TABLE.md 第 4.3 节、第 8 节第 5 条，PENDING_DECISIONS FJ10）：轰趴房的价只在价格表。
+// 5e-3b（JG8、第 4.5 节）：电竞房、拼豆房按人按小时——价格表那一行是「按人按小时」的使用单记同一份快照，房里的手牌一人一段（usage-guests.ts）。
 //   · 门店打开「新房费计价」以后开的轰趴房（价格表那一行是「只卖套餐」的），开单时选一档，使用单记下那一刻的收法快照与选的档（迁移 1008）；
 //   · 结束时照快照算：选的那一档，超了自动升档，只升不降（与计费单同一份算法 @shared/room-fee-run-quote，第 4.3 节）；
 //   · 打开以前开的、开关关着开的照旧按价目表「轰趴房」那几档或业态计费收完（FJ47）。
 // 只读，不加锁；开单、结束在 usages.ts 各自的事务里调。
 import { newRoomFeeApplies } from '@shared/room-center-rules';
 import { feeRunQuoteOf, type FeeRunQuote } from '@shared/room-fee-run-quote';
-import type { RoomPricePlanFull } from '@shared/room-price-plan';
+import { roomPriceQuote, type PlanQuote, type RoomPricePlanFull } from '@shared/room-price-plan';
 import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
 import { loadRoomCenterRules } from './room-center-fees';
@@ -41,7 +42,9 @@ export async function partyPlansOf(db: Db, spaceIds: readonly number[], at: Date
   for (const r of rows) {
     if (r.categoryId === null) continue;
     const source = feeSourceOf(Number(r.categoryId), prices, plans);
-    if (source?.kind === 'price' && source.price.plan.mode === 'package' && source.price.plan.tiers.length > 0) {
+    // 只卖套餐（轰趴房，5e-3a）与按人按小时（电竞房、拼豆房，5e-3b）
+    const plan = source?.kind === 'price' ? source.price.plan : null;
+    if (plan && ((plan.mode === 'package' && plan.tiers.length > 0) || plan.mode === 'person') && source?.kind === 'price') {
       out.set(Number(r.id), { plan: source.price.plan, department: source.price.department, categoryId: Number(r.categoryId) });
     }
   }
@@ -52,6 +55,27 @@ export async function partyPlansOf(db: Db, spaceIds: readonly number[], at: Date
 export function tierForMinutes(plan: RoomPricePlanFull, minutes: number): number {
   const tiers = [...plan.tiers].sort((a, b) => a.hours - b.hours);
   return (tiers.find((t) => t.hours * 60 >= minutes) ?? tiers.at(-1)!).hours;
+}
+
+/**
+ * 按人按小时（5e-3b，JG8、第 4.5 节）：房里登记的每张手牌一段（从登记起算、移出停），按价格表那一行到 at 算，一段一行。
+ * 算不了返回原因；返回的每一行带手牌号（band）
+ */
+export async function personPriceQuote(
+  db: Db,
+  plan: RoomPricePlanFull,
+  bands: readonly { tagCode: string; joinedAt: string | Date; leftAt: string | Date | null }[],
+  at: Date,
+): Promise<PlanQuote | string> {
+  return roomPriceQuote(
+    plan,
+    {
+      mode: 'person',
+      bands: bands.map((b) => ({ band: b.tagCode, startMs: new Date(b.joinedAt).getTime(), endMs: b.leftAt === null ? null : new Date(b.leftAt).getTime() })),
+    },
+    at.getTime(),
+    await feeClock(db),
+  );
 }
 
 /** 带快照的使用单到 at 这一刻应收多少（开单到 at，选的档、超了升档）；算不了返回原因 */

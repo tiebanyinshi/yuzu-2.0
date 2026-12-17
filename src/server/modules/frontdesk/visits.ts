@@ -1318,8 +1318,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     return { found: true as const, type: row.opType as 'room_checkin' | 'room_extend' | 'room_deposit' | 'room_refund' | 'room_close', stay: await getStay(db, row.refId) };
   }
   // 派对房等的使用单（v0.7.19）：开单、结束、撤单查回这张使用单
-  if (row.opType === 'usage_open' || row.opType === 'usage_end' || row.opType === 'usage_cancel') {
-    return { found: true as const, type: row.opType as 'usage_open' | 'usage_end' | 'usage_cancel', usage: await getUsage(db, row.refId) };
+  if (row.opType === 'usage_open' || row.opType === 'usage_end' || row.opType === 'usage_cancel' || row.opType === 'usage_guest') {
+    return { found: true as const, type: row.opType as 'usage_open' | 'usage_end' | 'usage_cancel' | 'usage_guest', usage: await getUsage(db, row.refId) };
   }
   // 退款单（v0.7.20）：查回这张退款单
   if (row.opType === 'checkout_refund') return { found: true as const, type: 'checkout_refund' as const, refund: await getRefund(db, row.refId) };

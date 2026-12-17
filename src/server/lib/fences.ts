@@ -49,6 +49,8 @@ export const FENCED_OPS = [
   'usage_open',
   'usage_end',
   'usage_cancel',
+  // 房间价格表 5e-3b（迁移 1009）：按人按小时的使用单加人、移出、换付费人
+  'usage_guest',
   // 退款单（v0.7.20，离店后部分退款）
   'checkout_refund',
   // 券与会员权益（v0.7.20）：编号记在各自的表上（client_key），不进 idempotency_keys
