@@ -445,12 +445,14 @@ export async function openUsageTx(
     WHERE u.space_id = ${space.id} AND u.status = 'open'`;
   if (busy) throw conflict('USAGE_TAKEN', `${space.code} 正在使用（${busy.usageNo}，手牌 ${busy.tagCode}），先结束这张再开单`);
   // 8.3.47（休1，店主按原型定）：一张手牌在「休闲娱乐」的业态（后台选的 leisureTypes，一键建时自动加上）里同时只开一台；
-  // 别的业态（派对房等）照旧不管，没选休闲娱乐业态的门店也照旧——派对房里的客人能不能同时开一台桌球待店主确认（docs/PENDING_DECISIONS.md）
+  // 5e-3b 起加进别人那一台（按人按小时）的也算；别的业态（派对房等）照旧不管，没选休闲娱乐业态的门店也照旧——派对房里的客人能不能同时开一台桌球待店主确认（docs/PENDING_DECISIONS.md）
   const leisure = rules.leisureTypes ?? [];
   if (leisure.includes(space.businessType)) {
     const [mine] = await tx<{ usageNo: string; spaceCode: string }[]>`
       SELECT u.usage_no, sp.code AS space_code FROM space_usages u JOIN spaces sp ON sp.id = u.space_id
-      WHERE u.visit_id = ${visit!.id} AND u.status = 'open' AND sp.business_type IN ${tx(leisure)} ORDER BY u.id LIMIT 1`;
+      WHERE u.status = 'open' AND sp.business_type IN ${tx(leisure)}
+        AND (u.visit_id = ${visit!.id} OR EXISTS (SELECT 1 FROM space_usage_guests g WHERE g.usage_id = u.id AND g.visit_id = ${visit!.id} AND g.left_at IS NULL))
+      ORDER BY u.id LIMIT 1`;
     if (mine) {
       throw conflict('TAG_USAGE_OPEN', `手牌 ${input.tagCode} 已经在用一台了（${mine.spaceCode}，${mine.usageNo}），先结束那一台`, { spaceCode: mine.spaceCode, usageNo: mine.usageNo });
     }
@@ -586,7 +588,7 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
         usageNo: u.usageNo,
         space: u.spaceCode,
         ...(fee ? { minutes: fee.minutes, chargedMinutes: fee.chargedMinutes, fee: fee.amount, openFee: fee.openFee } : {}),
-        ...(fee && 'tiers' in fee ? (snapshot ? { priceTable: true, tiers: fee.tiers } : { catalog: catalog!.name, tiers: fee.tiers }) : {}),
+        ...(fee && 'tiers' in fee ? (snapshot || person ? { priceTable: true, tiers: fee.tiers } : { catalog: catalog!.name, tiers: fee.tiers }) : {}),
       },
       ip: ctx.ip,
       businessDate: date,
@@ -766,7 +768,7 @@ async function chargePricedUsage(
 }
 
 /**
- * 房间价格表 5e-3b（JG8、第 4.5 节）：按人按小时，房里登记的每张手牌一段（从登记起算、移出停，还在的到结束那一刻），一段一行挂付费人的账单。
+ * 房间价格表 5e-3b（JG8、第 4.5 节）：按人按小时，房里登记的每张手牌一段（从登记起算、移出停，还在的到结束那一刻），按人算、合成一行挂付费人的账单。
  * 来访、账单、使用单都已锁（付费人那一位）。不另收开台费；畅玩券怎么算待店主定（这里照旧看付费人那张票，与原来一样）
  */
 async function chargePersonUsage(tx: Tx, a: UsageCharge & { plan: UsagePriceSnapshot['plan'] }): Promise<{ minutes: number; chargedMinutes: number; amount: number; openFee: number; tiers: string }> {
@@ -775,20 +777,38 @@ async function chargePersonUsage(tx: Tx, a: UsageCharge & { plan: UsagePriceSnap
   const people = (await guestsOf(tx, [usage.id])).get(usage.id) ?? [];
   const q = await personPriceQuote(tx, a.plan, people, a.at);
   if (typeof q === 'string') throw conflict('USAGE_PRICE_PLAN', `${usage.spaceCode}：${q}`);
-  const lines = q.lines
-    .filter((l) => l.kind === 'person' && l.amount > 0)
-    .map((l) => ({
-      kind: 'fee' as const,
-      itemId: null,
-      tier: null,
-      name: usageLineName(usage.businessType, usage.spaceCode, `房费 ${l.text.split(' ')[0]}`),
-      unitPrice: l.amount,
-      quantity: 1,
-      amount: l.amount,
-      charged: l.count * 60,
-    }));
-  await postUsageLines(tx, a, lines, minutes);
-  return { minutes, chargedMinutes: lines.reduce((n, l) => n + l.charged, 0), amount: q.amount, openFee: 0, tiers: `${lines.length} 位` };
+  // 每位一段按人算，合成一行挂付费人（space_usage_charges 一张使用单一条房费）；每一段怎么算记在审计与使用单的估价说明里
+  const billed = q.lines.filter((l) => l.kind === 'person' && l.amount > 0);
+  const chargedMinutes = billed.reduce((n, l) => n + l.count * 60, 0);
+  await postUsageLines(
+    tx,
+    a,
+    q.amount > 0
+      ? [
+          {
+            kind: 'fee',
+            itemId: null,
+            tier: null,
+            name: usageLineName(usage.businessType, usage.spaceCode, `房费（按人 ${billed.length} 位）`),
+            unitPrice: q.amount,
+            quantity: 1,
+            amount: q.amount,
+            charged: chargedMinutes,
+          },
+        ]
+      : [],
+    minutes,
+  );
+  return {
+    minutes,
+    chargedMinutes,
+    amount: q.amount,
+    openFee: 0,
+    tiers: billed
+      .map((l) => l.text)
+      .join('；')
+      .slice(0, 400),
+  };
 }
 
 /**
