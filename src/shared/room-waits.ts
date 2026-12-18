@@ -172,6 +172,11 @@ export interface RoomWaitView {
   /** 留给这位客人的房间（看板上房间卡片的 key：s<空间编号>） */
   heldSpaceId: number | null;
   heldAt: string | null;
+  /**
+   * 这一次留房的编号（排队经过里最后一行「留房」的编号；升级前留的房没有那一行，为 0）。
+   * 点「已通知客人」时带上：放回排队又留了房以后，迟到的、重提的旧请求对不上，不会记到新的这次留房上
+   */
+  holdId: number;
   createdAt: string;
   /** 这一次留房以后，员工点了「已通知客人」的时刻与人（店主 2026-12-18 PW4）；没点过、或还没留房为 null */
   informedAt: string | null;

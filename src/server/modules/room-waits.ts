@@ -335,14 +335,20 @@ export async function cancelWait(deps: Deps, id: number, ctx: OpContext): Promis
   await settleQuietly(deps, at);
 }
 
+/** 这位客人最后一次留房那一行的编号（w 是 room_waits；升级前留的房没有那一行，为 0） */
+const lastHoldId = (db: Db) => db`coalesce((SELECT max(h.id) FROM room_wait_events h WHERE h.wait_id = w.id AND h.kind = 'hold'), 0)`;
 /** 最后一次留房以后点过「已通知客人」的那一条（e 是 room_wait_events；升级前留的房没有留房那一行，之后点的都算） */
 const informedSinceHold = (db: Db) => db`e.kind = 'informed' AND e.id > coalesce((SELECT max(h.id) FROM room_wait_events h WHERE h.wait_id = e.wait_id AND h.kind = 'hold'), 0)`;
 
+/** 「已通知客人」带上页面看到的那一次留房（看板上的 holdId） */
+const InformedInput = z.object({ holdId: z.number().int().min(0) });
+
 /**
  * 员工已当面告诉客人房间留好了（PW4）：只记一笔（谁、几点），不改房间、不派钟。只锁这一位的排队行（与取消一样）。
- * 同一次留房点过的再点原样返回；不是留了房的（已经安排、取消、放回排队）拒绝
+ * 请求带页面看到的那一次留房（holdId），记在那一次上：同一次留房点过的再点原样返回；
+ * 不是留了房的（已经安排、取消、放回排队）拒绝；放回以后又留了房的，旧的那次对不上也拒绝（迟到、重提的请求不记到新留的房上）
  */
-export async function markWaitInformed(deps: Deps, id: number, ctx: OpContext): Promise<void> {
+export async function markWaitInformed(deps: Deps, id: number, holdId: number, ctx: OpContext): Promise<void> {
   const at = ctx.at ?? new Date();
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -353,6 +359,11 @@ export async function markWaitInformed(deps: Deps, id: number, ctx: OpContext): 
     if (!w) throw notFound('这条排队不在了，请刷新');
     if (w.status !== 'held' || w.heldSpaceId === null) {
       throw conflict('WAIT_NOT_HELD', `手牌 ${w.tagCode} 的房间已经不留了（已安排、取消、客人离店或放回排队），请刷新后看「排队等房」那一条`);
+    }
+    // 锁住排队行以后再读这一次留房：留房、放回都先锁这一行，读到的不会再变
+    const [cur] = await tx<{ holdId: number }[]>`SELECT ${lastHoldId(tx)} AS hold_id FROM room_waits w WHERE w.id = ${id}`;
+    if (Number(cur!.holdId) !== holdId) {
+      throw conflict('WAIT_HOLD_CHANGED', `手牌 ${w.tagCode} 留的房换过了（放回排队后又留了一次），请看「排队等房」那一行现在留的是哪间，告诉客人以后再点`);
     }
     const [again] = await tx`SELECT 1 FROM room_wait_events e WHERE e.wait_id = ${id} AND ${informedSinceHold(tx)} LIMIT 1`;
     if (again) return;
@@ -518,7 +529,7 @@ export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWa
     })[]
   >`
     SELECT w.id, w.visit_id, h.code AS tag_code, m.name AS member_name, v.guest_label, w.item_id, i.name AS item_name, w.tier, w.status, w.held_space_id, w.held_at, w.created_at,
-           inf.created_at AS informed_at, inf.informed_by
+           ${lastHoldId(db)} AS hold_id, inf.created_at AS informed_at, inf.informed_by
     FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = w.item_id
     LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN LATERAL (
@@ -536,6 +547,7 @@ export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWa
     guest: showGuests ? (memberName ?? (guestLabel || null)) : null,
     heldSpaceId: r.heldSpaceId === null ? null : Number(r.heldSpaceId),
     heldAt: r.heldAt ? new Date(r.heldAt).toISOString() : null,
+    holdId: Number(r.holdId),
     createdAt: new Date(r.createdAt).toISOString(),
     informedAt: r.informedAt ? new Date(r.informedAt).toISOString() : null,
     informedBy: r.informedAt ? r.informedBy : null,
@@ -581,7 +593,7 @@ export function registerRoomWaitRoutes(app: FastifyInstance, deps: Deps, h: { po
   });
   // 员工已当面告诉客人（PW4）：与排队、取消同一组权限
   app.post('/api/room-center/waits/:id/informed', { preHandler: h.post }, async (req) => {
-    await markWaitInformed(deps, parse(idParam, req.params).id, ctxOf(req));
+    await markWaitInformed(deps, parse(idParam, req.params).id, parse(InformedInput, req.body).holdId, ctxOf(req));
     return h.board(req);
   });
   // 「结果待确认」：按排队的编号只读查回、确认作废（与排队同一组权限）

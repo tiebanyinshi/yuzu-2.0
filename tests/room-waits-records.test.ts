@@ -1,9 +1,11 @@
 // 排队等房：排队记录、实时看排队、轮到了提醒员工去告诉客人（店主 2026-12-18，docs/ROOM_WAITS.md 第 8 节，PW1–PW8），接上数据库走一遍：
 //   · 房间留给排队的客人那一刻记一行经过（留房），给能派钟、能打扫的员工发站内信，写清手牌、留的哪间、客人现在在哪；
-//   · 员工点「已通知客人」只记一笔（谁、几点），点两次只记一次；房间不留了的拒绝；放回排队以后再留到房要重新通知；
+//   · 员工点「已通知客人」只记一笔（谁、几点），点两次只记一次；房间不留了的拒绝；放回排队以后再留到房要重新通知，
+//     请求带着看到的那一次留房，回包丢了重提的旧请求不记到新留的房上；
 //   · 进了留的房间记一行经过（进房）；「记录查询」的排队记录一位客人排一次一行，点开按时间列每一步；只看一间房列留过这间的；
 //   · 升级前就有的排队（没有经过）照 room_waits 原来几列出记录。
-// 拦的是：留到房没人知道、通知过的放回再留还显示已通知、点两次记两笔、排队记录漏了放回或通知、别的房间的排队混进只看一间房。全部是合成数据。
+// 拦的是：留到房没人知道、通知过的放回再留还显示已通知、重提的旧请求把新留的房记成已通知、点两次记两笔、排队记录漏了放回或通知、
+// 别的房间的排队混进只看一间房、升级前留的房点不了「已通知客人」。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
@@ -59,10 +61,12 @@ const vacate = async (code: string) => {
 };
 const wait = (visitId: number, itemId: number) => api(ctx.app, ctx.clerk, 'POST', '/api/room-center/waits', { clientKey: randomUUID(), visitId, itemId, tier: null });
 const waitsOf = async () => (await board()).waits;
-const informed = (id: number) => api<RoomCenterBoard>(ctx.app, ctx.clerk, 'POST', `/api/room-center/waits/${id}/informed`, {});
+const informed = (id: number, holdId: number) => api<RoomCenterBoard>(ctx.app, ctx.clerk, 'POST', `/api/room-center/waits/${id}/informed`, { holdId });
+/** 看板上这一位现在的那一次留房 */
+const holdOf = async (id: number) => (await waitsOf()).find((w) => w.id === id)!.holdId;
 const eventsOf = (waitId: number) =>
-  ctx.sql<{ kind: string; spaceId: number | null; staffId: number | null; detail: Record<string, unknown> }[]>`
-    SELECT kind, space_id, staff_id, detail FROM room_wait_events WHERE wait_id = ${waitId} ORDER BY id`;
+  ctx.sql<{ id: number; kind: string; spaceId: number | null; staffId: number | null; detail: Record<string, unknown> }[]>`
+    SELECT id::int AS id, kind, space_id, staff_id, detail FROM room_wait_events WHERE wait_id = ${waitId} ORDER BY id`;
 const noticesOf = (waitId: number) =>
   ctx.sql<{ staffId: number; title: string; body: string }[]>`
     SELECT staff_id, title, body FROM oa_notifications WHERE ref_type = 'room_wait' AND ref_id = ${waitId} ORDER BY staff_id`;
@@ -95,6 +99,7 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
   let a: { visitId: number; tagCode: string };
   let b: { visitId: number; tagCode: string };
   let aWait = 0;
+  let firstHold = 0;
   let bWait = 0;
   /** 记录查询的起止（查询串里 from= 后面那一段：「营业日&to=自然日的今天」） */
   let span = '';
@@ -118,8 +123,10 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
       [a.tagCode, 'waiting', null],
       [b.tagCode, 'waiting', null],
     ]);
-    // 还没留到房：不能点「已通知客人」
-    const early = await informed(aWait);
+    // 还没留到房：不能点「已通知客人」；不带看到的那一次留房的，参数不对
+    expect(ws[0]!.holdId).toBe(0);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/waits/${aWait}/informed`, {})).status).toBe(400);
+    const early = await informed(aWait, 0);
     expect(early.status).toBe(409);
     expect((early.body as unknown as { error: { code: string } }).error.code).toBe('WAIT_NOT_HELD');
     expect(await noticesOf(aWait)).toEqual([]);
@@ -132,6 +139,7 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
     expect(w).toMatchObject({ id: aWait, status: 'held', heldSpaceId: spaceId.S301, informedAt: null, informedBy: null });
     const ev = await eventsOf(aWait);
     expect(ev).toHaveLength(1);
+    expect(w!.holdId).toBe(ev[0]!.id);
     expect(ev[0]).toMatchObject({ kind: 'hold', spaceId: spaceId.S301, staffId: null });
     expect(ev[0]!.detail).toMatchObject({ position: 1, where: 'H201' });
     expect(Number(ev[0]!.detail.notified)).toBeGreaterThan(0);
@@ -144,28 +152,38 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
   });
 
   await step('点「已通知客人」：记谁、几点，看板上那一行写上；再点一次原样返回、只记一笔；写审计', async () => {
-    const r = await informed(aWait);
+    firstHold = await holdOf(aWait);
+    const r = await informed(aWait, firstHold);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const w = r.body.waits.find((x) => x.id === aWait)!;
     expect(w.informedAt).not.toBeNull();
     expect(w.informedBy).toBeTruthy();
-    expect((await informed(aWait)).status).toBe(200);
+    expect((await informed(aWait, firstHold)).status).toBe(200);
     expect((await eventsOf(aWait)).filter((e) => e.kind === 'informed')).toEqual([expect.objectContaining({ spaceId: spaceId.S301, staffId: ctx.clerkId })]);
     const audit = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = 'room_wait' AND detail->>'op' = 'informed'`;
     expect(audit).toHaveLength(1);
     expect(audit[0]!.detail).toMatchObject({ waitId: aWait, tagCode: a.tagCode, spaceId: spaceId.S301 });
   });
 
-  await step('留着的 S301 进了维修：放回排队（记一行放回），点「已通知客人」被拒；修好再留，要重新通知', async () => {
+  await step('留着的 S301 进了维修：放回排队（记一行放回），点「已通知客人」被拒；修好再留，要重新通知，旧的那次重提不记到新留的房上', async () => {
     expect((await act('S301', 'maintenance', { reason: '合成：灯坏了', expectedAt: new Date(Date.now() + 3 * 3600_000).toISOString() })).status).toBe(200);
     await sweepRoomWaits({ sql: ctx.sql, config: ctx.config });
     expect((await waitsOf())[0]).toMatchObject({ id: aWait, status: 'waiting', informedAt: null });
-    const refused = await informed(aWait);
+    const refused = await informed(aWait, firstHold);
     expect(refused.status).toBe(409);
     expect((await act('S301', 'restore')).status).toBe(200);
     await sweepRoomWaits({ sql: ctx.sql, config: ctx.config });
     expect((await waitsOf())[0]).toMatchObject({ id: aWait, status: 'held', heldSpaceId: spaceId.S301, informedAt: null });
     expect((await eventsOf(aWait)).map((e) => e.kind)).toEqual(['hold', 'informed', 'release', 'hold']);
+    // 第一次点的回包丢了、页面重提：对不上这一次留房，拒绝，看板照旧写还没通知
+    const late = await informed(aWait, firstHold);
+    expect(late.status).toBe(409);
+    expect((late.body as unknown as { error: { code: string } }).error.code).toBe('WAIT_HOLD_CHANGED');
+    expect((await waitsOf())[0]).toMatchObject({ id: aWait, informedAt: null });
+    const secondHold = await holdOf(aWait);
+    expect(secondHold).toBeGreaterThan(firstHold);
+    expect((await informed(aWait, secondHold)).status).toBe(200);
+    expect((await eventsOf(aWait)).map((e) => e.kind)).toEqual(['hold', 'informed', 'release', 'hold', 'informed']);
     // 同一位客人的排队归一条站内信：没看的刷新那一条，不多发
     expect((await noticesOf(aWait)).filter((n) => n.staffId === ctx.clerkId)).toHaveLength(1);
   });
@@ -177,6 +195,7 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
       ['informed', spaceId.S301],
       ['release', spaceId.S301],
       ['hold', spaceId.S301],
+      ['informed', spaceId.S301],
       ['done', spaceId.S301],
     ]);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/waits/${bWait}/cancel`, {})).status).toBe(200);
@@ -194,7 +213,7 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
     expect(rowA.action).toBe('排队等房 · 合成 SPA 排队');
     expect(rowA.text).toContain(`手牌 ${a.tagCode} 排第 1 位等「合成 SPA 排队」`);
     expect(rowA.text).toContain('进了 S301');
-    expect(rowA.detail.map((d) => d.label)).toEqual(['排队', '留房', '已通知客人', '放回排队', '留房', '进房', '等房']);
+    expect(rowA.detail.map((d) => d.label)).toEqual(['排队', '留房', '已通知客人', '放回排队', '留房', '已通知客人', '进房', '等房']);
     expect(rowA.detail[1]!.value).toContain('客人在 H201');
     const rowB = r.rows[0]!;
     expect(rowB.text).toContain(`手牌 ${b.tagCode} 排第 2 位`);
@@ -223,5 +242,18 @@ test('排队到了提醒员工去告诉客人、已通知客人、排队记录',
     expect(r.rows[0]!.detail.map((d) => d.label)).toEqual(['排队', '留房', '进房', '等房']);
     expect(r.rows[0]!.text).toContain('等了 15 分钟留到 S302');
     expect(await eventsOf(Number(row!.id))).toEqual([]);
+  });
+
+  await step('升级前就留了房、还没进房的：看板上这一次留房记为 0，带 0 点「已通知客人」记得上', async () => {
+    const d = await enter();
+    const [row] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_waits (client_key, visit_id, item_id, status, held_space_id, held_at, created_by, created_at)
+      VALUES (${randomUUID()}, ${d.visitId}, ${spa}, 'held', ${spaceId.S302!}, now() - interval '3 minutes', ${ctx.clerkId}, now() - interval '10 minutes')
+      RETURNING id`;
+    const id = Number(row!.id);
+    expect((await waitsOf()).find((w) => w.id === id)).toMatchObject({ status: 'held', heldSpaceId: spaceId.S302, holdId: 0, informedAt: null });
+    expect((await informed(id, 0)).status).toBe(200);
+    expect((await waitsOf()).find((w) => w.id === id)?.informedAt).not.toBeNull();
+    expect((await eventsOf(id)).map((e) => e.kind)).toEqual(['informed']);
   });
 });

@@ -129,7 +129,10 @@ function WaitPending({ visitId, staffName, onResolved }: { visitId: number; staf
   return <PendingPanel op={op} onResolved={onResolved} />;
 }
 
-/** 排队那一条上的两个写操作（房态页用）：取消排队、已通知客人。都按这一行做，点两次和点一次一样，所以没有「结果待确认」 */
+/**
+ * 排队那一条上的两个写操作（房态页用）：取消排队、已通知客人。都按这一行做，点两次和点一次一样，所以没有「结果待确认」；
+ * 已通知客人还带上看到的那一次留房，放回又留了房以后重提的旧请求服务端拒绝（WAIT_HOLD_CHANGED）
+ */
 export function useWaitWrites(o: {
   ask: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   refresh: (board?: RoomCenterBoard | null) => void;
@@ -140,12 +143,12 @@ export function useWaitWrites(o: {
   const { ask, refresh, no, fail, setBusy } = o;
   /**
    * 员工已当面告诉客人房间留好了（店主 2026-12-18 PW4）：只记一笔（谁、几点），不改房间、不派钟。
-   * 同一次留房点过的再点照样答记上了；房间已经不留了的服务端拒绝（WAIT_NOT_HELD）
+   * 同一次留房点过的再点照样答记上了；房间已经不留了的（WAIT_NOT_HELD）、换过房的（WAIT_HOLD_CHANGED）服务端拒绝
    */
   const informWait = async (w: RoomWaitView) => {
     setBusy(w.id);
     try {
-      refresh(await api.post<RoomCenterBoard>(`/api/room-center/waits/${w.id}/informed`, {}));
+      refresh(await api.post<RoomCenterBoard>(`/api/room-center/waits/${w.id}/informed`, { holdId: w.holdId }));
       no(`已记下：手牌 ${w.tagCode} 知道房间留好了`, '接着点「安排」派技师');
     } catch (e) {
       if (isRejected(e)) return fail('没记上「已通知客人」', e);
