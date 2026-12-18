@@ -72,7 +72,7 @@ interface GroupRow {
   version: number;
 }
 
-interface CategoryRow {
+export interface CategoryRow {
   id: number;
   name: string;
   source: RoomSource;
@@ -86,7 +86,7 @@ interface CategoryRow {
   updatedByName: string | null;
 }
 
-interface PlanCols {
+export interface PlanCols {
   categoryId: number;
   mode: RoomFeePlan['mode'] | null;
   priceMode: RoomPricePlan['mode'] | null;
@@ -109,7 +109,7 @@ interface PlanCols {
 
 const num = (v: number | string | null) => (v === null ? null : Number(v));
 
-const planOfCols = (p: PlanCols): RoomPricePlanFull | null =>
+export const planOfCols = (p: PlanCols): RoomPricePlanFull | null =>
   p.priceMode === null
     ? null
     : fullPricePlan({
@@ -431,7 +431,7 @@ export async function writePlanCols(tx: Db, categoryId: number, plan: RoomPriceP
 }
 
 /** 在锁里读几个房型与它们的收费方案（已取房型的咨询锁；id 升序 FOR UPDATE） */
-async function lockRows(tx: Db, ids: number[]): Promise<{ cats: Map<number, CategoryRow>; plans: Map<number, PlanCols> }> {
+export async function lockRows(tx: Db, ids: number[]): Promise<{ cats: Map<number, CategoryRow>; plans: Map<number, PlanCols> }> {
   const sorted = [...new Set(ids)].sort((a, b) => a - b);
   if (!sorted.length) return { cats: new Map(), plans: new Map() };
   const cats = await tx<CategoryRow[]>`

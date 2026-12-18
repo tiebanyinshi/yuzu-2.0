@@ -1,9 +1,9 @@
 // 价格表上的几个对话框（店主 2026-12-16，docs/ROOM_PRICE_TABLE.md 第 3 节；5d-2）：组头、一行（收费与更多设置）、改房号（先预览再确认）、
-// 单间设置、一起改、改动记录（能改回去）、试算（照现在的价算，只算不记）。写入都带看到的版本号，服务端在锁里核对；
+// 删一行（先列出一起停用的房号再确认，店主 2026-12-18）、单间设置、一起改、改动记录（能改回去）、试算（照现在的价算，只算不记）。写入都带看到的版本号，服务端在锁里核对；
 // 没收到结果的（断网、超时）不自动重提：提示「可能已经生效」，重新读价格表再看（配置写入靠版本号挡重提，不会做两遍）。
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, X } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
 import { OPEN_ASK_LABELS, OPEN_ASKS, type OpenAsk } from '@shared/room-fees';
 import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
@@ -168,7 +168,7 @@ export function GroupDialog({ group, onClose, onSaved }: { group: RoomGroupView 
         </div>
         {group && (
           <div className="flex items-center justify-between rounded-xl bg-paper-2 px-3 py-2">
-            <span className="text-[12.5px] text-ink-3">组里还有房型时不能删；先把房型挪走或删掉</span>
+            <span className="text-[12.5px] text-ink-3">组里还有房型时不能删；先把房型挪走，或在每一行的「改」里删掉</span>
             <Button size="sm" variant="ghost" onClick={remove} disabled={group.rows.length > 0} data-testid="rpt-group-delete">
               删这个房间类型
             </Button>
@@ -325,7 +325,22 @@ function MoreFields({ more, onChange, mode }: { more: RoomPriceMore; onChange: (
 
 // ───────────────────────── 一行 ─────────────────────────
 
-export function RowDialog({ row, groupId, groups, onClose, onSaved }: { row: RoomPriceRowView | null; groupId: number | null; groups: RoomGroupView[]; onClose: () => void; onSaved: Saved }) {
+export function RowDialog({
+  row,
+  groupId,
+  groups,
+  onClose,
+  onSaved,
+  onDelete,
+}: {
+  row: RoomPriceRowView | null;
+  groupId: number | null;
+  groups: RoomGroupView[];
+  onClose: () => void;
+  onSaved: Saved;
+  /** 改已有的一行时给：关掉这个框、打开「删这一行」的确认 */
+  onDelete?: () => void;
+}) {
   const [name, setName] = useState(row?.name ?? '');
   const [capacity, setCapacity] = useState(row?.capacity === null || row?.capacity === undefined ? '' : String(row.capacity));
   const [remark, setRemark] = useState(row?.remark ?? '');
@@ -402,7 +417,89 @@ export function RowDialog({ row, groupId, groups, onClose, onSaved }: { row: Roo
           </Button>
           {showMore && <MoreFields more={more} onChange={setMore} mode={plan.mode} />}
         </div>
+        {row && onDelete && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper-2 px-3 py-2">
+            <span className="text-[12.5px] text-ink-3">不要这一行了：房号一起停用，以前的单据、报表照旧</span>
+            <Button size="sm" variant="dangerOutline" icon={<Trash2 className="size-4" />} onClick={onDelete} data-testid="rpt-row-delete">
+              删这一行
+            </Button>
+          </div>
+        )}
       </fieldset>
+    </Dialog>
+  );
+}
+
+// ───────────────────────── 删一行 ─────────────────────────
+
+/** 删这一行：先看一起停用哪几间、有没有拦住的（有人在用、挂着客房房间），确认了才删；带看到的版本号与那几间 */
+export function RowDeleteDialog({ row, onClose, onSaved }: { row: RoomPriceRowView; onClose: () => void; onSaved: Saved }) {
+  const look = useQuery({
+    queryKey: ['admin', 'room-price-row-delete', row.categoryId, row.version],
+    queryFn: () => api.post<RoomCellPlan>(`/api/admin/room-price-table/rows/${row.categoryId}/delete/preview`, {}),
+    gcTime: 0,
+    retry: false,
+  });
+  const s = useSubmit();
+  const p = look.data;
+  const blocked = p?.blocked ?? [];
+  const problem = look.isPending ? '正在看这一行有哪几间房' : look.isError ? '没看成这一行有哪几间房，请关掉再试' : blocked.length ? '先处理上面标红的房间' : null;
+  const remove = () =>
+    void s
+      .run(async () => {
+        const r = await api.post<{ table: RoomPriceTableView }>(`/api/admin/room-price-table/rows/${row.categoryId}/delete`, {
+          version: row.version,
+          planVersion: row.planVersion,
+          disable: p!.disable,
+        });
+        onSaved(r.table);
+      }, `「${row.name}」已删`)
+      .then((ok) => ok && onClose());
+  return (
+    <Dialog
+      open
+      onClose={s.busy ? () => {} : onClose}
+      width="max-w-lg"
+      title={`删这一行 · ${row.name}`}
+      description="删了以后价格表、房态、前台选房都不再有这一行；以前的单据、报表照旧显示原来的房号和房费。删了不能恢复，要再用就在组里「加一行」。"
+      footer={
+        <>
+          {problem && (
+            <span className="mr-auto self-center text-[13px] text-clay" data-testid="rpt-row-delete-problem">
+              {problem}
+            </span>
+          )}
+          <Button variant="ghost" onClick={onClose} disabled={s.busy}>
+            不删了
+          </Button>
+          <Button variant="danger" icon={<Trash2 className="size-4" />} loading={s.busy} disabled={!!problem} onClick={remove} data-testid="rpt-row-delete-confirm">
+            确认删这一行
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-[13px]" data-testid="rpt-row-delete-dialog">
+        {s.error && <Notice tone="error">{s.error}</Notice>}
+        {look.isError && <Notice tone="error">{errorMessage(look.error)}</Notice>}
+        {p && (
+          <div className="space-y-1.5 rounded-xl bg-paper-2 px-4 py-3" aria-live="polite" data-testid="rpt-row-delete-plan">
+            {blocked.map((b, i) => (
+              <p key={i} className="font-semibold text-clay">
+                {b.reason}
+              </p>
+            ))}
+            {p.disable.length > 0 ? (
+              <>
+                <p>房号一起停用：{p.disable.join('、')}</p>
+                <p className="text-ink-3">停用的房以后写进别的行的「改房号」，按原来那间恢复。</p>
+              </>
+            ) : (
+              <p className="text-ink-2">这一行没有房号，只删这一行。</p>
+            )}
+            {row.plan && <p className="text-ink-3">现在的收费：{planText(row.plan)}（改动记录里留着）</p>}
+          </div>
+        )}
+      </div>
     </Dialog>
   );
 }

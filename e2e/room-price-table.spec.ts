@@ -1,7 +1,7 @@
 // 「房间 → 价格表」（店主 2026-12-16，docs/ROOM_PRICE_TABLE.md 第 3 节，5d-2）浏览器验收：
 // 新建一个房间类型（自编名字），页面上加一行按小时（起开 188/2 小时、之后 88、封顶 799/12 小时），表上照店里的写法显示；
 // 改房号先预览再确认（新建两间、放在演示库的第一层）；点房号开单间设置改显示名，房号旁带小点；
-// 试算 3 小时 15 分收 ¥364；改一行再从改动记录改回去。做完把这一行停用、删掉房间类型。
+// 试算 3 小时 15 分收 ¥364；改一行再从改动记录改回去；在「改」里删这一行（确认框列出一起停用的两间，店主 2026-12-18）。做完删掉房间类型。
 // 5d-5：导出的第二张「单间设置」改了再导回，预览列出改了哪些（只预览，1920、1280）。
 // 账号：店主 linlan，密码 yuzu2026（仅独立演示库）。
 import { randomUUID } from 'node:crypto';
@@ -118,8 +118,22 @@ test('价格表：加一行、改房号、单间设置、试算、改动记录�
     await expect(last).toContainText('已改回', { timeout: 10_000 });
     await page.keyboard.press('Escape');
     await expect(tr.locator('td').nth(2)).toHaveText('4');
+
+    // 删这一行：「改」里点「删这一行」，确认框列出一起停用的两间；确认以后这一行与两间都不在价格表上
+    await tr.getByTestId(`rpt-edit-${row}`).click();
+    await page.getByTestId('rpt-row-delete').click();
+    await expect(page.getByTestId('rpt-row-dialog')).toHaveCount(0);
+    const dd = page.getByTestId('rpt-row-delete-dialog');
+    await expect(dd.getByTestId('rpt-row-delete-plan')).toContainText(`房号一起停用：${codes.join('、')}`);
+    await expect(page.getByTestId('rpt-row-delete-problem')).toHaveCount(0);
+    await page.getByTestId('rpt-row-delete-confirm').click();
+    await expect(dd).toHaveCount(0);
+    await expect(tr).toHaveCount(0);
+    await expect(section).toContainText('这一组还没有房型');
+    const after = await call<RoomPriceTableView>(page, 'get', '/api/admin/room-price-table');
+    expect(after.groups.flatMap((g) => g.rows).some((r) => r.categoryId === categoryId)).toBe(false);
   } finally {
-    // 收拾：停用这两间与这一行，删掉房间类型
+    // 收拾（上面没走到删这一行时）：停用这两间与这一行，删掉房间类型
     const t = await call<RoomPriceTableView>(page, 'get', '/api/admin/room-price-table');
     const r = t.groups.flatMap((g) => g.rows).find((x) => x.name === row);
     if (r) {

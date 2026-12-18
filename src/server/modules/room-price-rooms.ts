@@ -3,6 +3,8 @@
 //     改房号先预览、再确认：新建哪几间（区域默认跟这一行别的房间一样）、从哪一行移过来、停用哪几间、恢复哪几间（停用或删了的同一房号按原来那间恢复，迁移 987）；
 //     有人在用的不能移、不能停，整格不写。确认时带回预览看到的样子，在锁里重算一遍，对不上拒绝（期间有人改过）。
 //   · 单间设置：显示名、几人间、楼层区域、点单开关；停用走房号格子；「不参加自动排房」照旧用房态规则的接口（room-center-futian.ts，FJ22）。
+//   · 删一行（店主 2026-12-18）：这一行标删除（停用 + 删除标记，迁移 987），这一行的房照房号格子清空的算法一起停用；
+//     有人在用、挂着客房房间的整笔拒绝。确认时带回看到的那几间，在锁里重算，对不上拒绝。
 // 配置写入不带操作编号（与房型树改房号、归房型一样）：带房型、空间的版本号，锁住以后核对。
 // 锁顺序（docs/LOCKING.md「房间价格表」）：台账咨询锁（lockLedger）→ 房型咨询锁（lockCategories）→ 这一行与涉及的别的行（房型 id 升序 FOR UPDATE）
 //   → 涉及的空间（id 升序 FOR UPDATE）→ 再核对有没有人在用 → 写入 → 改动记录与审计。与房型树「房间归房型」同序（台账锁 → 房型锁 → 空间）。
@@ -17,10 +19,11 @@ import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
+import { setTxTimeouts } from '../lib/tx';
 import type { Db } from '../db';
 import { idParam, parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
-import { loadRoomPriceTable, priceTableSpaces, recordRoomPriceChange } from './room-price-table';
+import { loadRoomPriceTable, lockRows, planOfCols, priceTableSpaces, recordRoomPriceChange } from './room-price-table';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
@@ -266,6 +269,81 @@ export async function applyRoomCell(deps: Deps, categoryId: number, raw: unknown
   });
 }
 
+// ───────────────────────── 删一行 ─────────────────────────
+
+const RowDeleteInput = z.object({
+  version: z.number('缺少版本号，请刷新').int().min(1),
+  /** 收费方案的版本号；这一行还没有收费方案的为 null */
+  planVersion: z.number('缺少版本号，请刷新').int().min(1).nullable(),
+  /** 确认框里看到的、要一起停用的房号；与锁里重算的对不上拒绝 */
+  disable: z.array(z.string()).max(2000),
+});
+
+/** 删这一行之前看一下：要一起停用哪几间、有没有拦住的（只读、不加锁；与房号格子清空同一个算法） */
+export async function previewRowDelete(deps: Deps, categoryId: number): Promise<RoomCellPlan> {
+  return (await planCell(deps, deps.sql, categoryId, { rooms: '', floorId: null, zoneId: null })).plan;
+}
+
+/**
+ * 删一行：这一行的房一起停用（与改房号清空一样，停用的同一房号以后写回来按原来那间恢复），房型标删除（停用 + 删除标记，迁移 987：
+ * 价格表、房态、选房都不再有它，历史单据、报表照旧显示；删了的不恢复，名字可以给新的一行用）。
+ * 锁顺序与改房号同序：台账咨询锁 → 房型咨询锁 → 这一行与它的收费方案（带两个版本号）→ 先算一遍知道涉及哪些空间，再锁这些空间（id 升序）
+ * → 锁住以后重算：有人在用、挂着客房房间的整笔拒绝，跟确认时看到的那几间不一样拒绝 → 停用房、删这一行 → 改动记录与审计
+ */
+export async function deleteRoomPriceRow(deps: Deps, categoryId: number, raw: unknown, ctx: OpContext): Promise<RoomCellPlan> {
+  const input = parse(RowDeleteInput, raw);
+  return deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockLedger(tx);
+    await lockCategories(tx);
+    const { cats, plans } = await lockRows(tx, [categoryId]);
+    const c = cats.get(categoryId);
+    if (!c) throw notFound('这一行不存在或已删除，请刷新');
+    const fee = plans.get(categoryId);
+    if (input.version !== Number(c.version) || input.planVersion !== (fee ? Number(fee.version) : null)) {
+      throw conflict('ROOM_PRICE_ROW_STALE', `「${c.name}」刚被别人改过，请刷新后看一下再删`);
+    }
+    const blank = { rooms: '', floorId: null, zoneId: null };
+    const first = await planCell(deps, tx, categoryId, blank);
+    const ids = [...first.spaces.values()].map((s) => Number(s.id)).sort((a, b) => a - b);
+    if (ids.length) await tx`SELECT id FROM spaces WHERE id IN ${tx(ids)} ORDER BY id FOR UPDATE`;
+    const s = await planCell(deps, tx, categoryId, blank);
+    const p = s.plan;
+    if (p.blocked.length) throw conflict('ROOM_ROW_DELETE_BLOCKED', `「${c.name}」先不能删：${p.blocked.map((b) => b.reason).join('；')}`, { blocked: p.blocked });
+    if (!sameList(input.disable, p.disable)) throw conflict('ROOM_CELL_CHANGED', `「${c.name}」的房号刚被别人动过，跟确认时看到的不一样，这次没有删；请刷新后重新确认`);
+    const at = ctx.at ?? new Date();
+    const disableIds = p.disable.map((code) => Number(s.spaces.get(code)!.id));
+    if (disableIds.length) await tx`UPDATE spaces SET active = false, version = version + 1, updated_at = now() WHERE id IN ${tx(disableIds)}`;
+    await tx`
+      UPDATE room_categories SET active = false, deleted_at = ${at}, deleted_by = ${ctx.actor.id}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
+      WHERE id = ${categoryId}`;
+    // 改动记录留下删之前的名称、房号、收费：要再建一行时照着填
+    const plan = fee ? planOfCols(fee) : null;
+    await recordRoomPriceChange(
+      tx,
+      {
+        groupId: c.groupId === null ? null : Number(c.groupId),
+        categoryId,
+        action: 'delete',
+        fields: ['房间名称', '房号', '收费'],
+        before: { 房间名称: c.name, 房号: p.disable, 收费: plan },
+        after: { 房间名称: null, 房号: [], 收费: null },
+        note: (p.disable.length ? `删这一行，房号 ${p.disable.join('、')} 一起停用` : '删这一行').slice(0, 200),
+      },
+      ctx,
+    );
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'room_price_table',
+      targetType: 'room_category',
+      targetId: categoryId,
+      detail: { summary: `价格表删一行「${c.name}」${p.disable.length ? `，停用 ${p.disable.length} 间` : ''}`, rooms: p.disable, plan },
+      ip: ctx.ip,
+    });
+    return p;
+  });
+}
+
 // ───────────────────────── 单间设置 ─────────────────────────
 
 const RoomInput = z.object({
@@ -319,6 +397,11 @@ export function registerRoomPriceRoomRoutes(app: FastifyInstance, deps: Deps): v
   app.post('/api/admin/room-price-table/rows/:id/rooms/preview', { preHandler: admin }, async (req) => previewRoomCell(deps, parse(idParam, req.params).id, req.body));
   app.put('/api/admin/room-price-table/rows/:id/rooms', { preHandler: admin }, async (req) => {
     const plan = await applyRoomCell(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
+    return { plan, table: await loadRoomPriceTable(deps) };
+  });
+  app.post('/api/admin/room-price-table/rows/:id/delete/preview', { preHandler: admin }, async (req) => previewRowDelete(deps, parse(idParam, req.params).id));
+  app.post('/api/admin/room-price-table/rows/:id/delete', { preHandler: admin }, async (req) => {
+    const plan = await deleteRoomPriceRow(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return { plan, table: await loadRoomPriceTable(deps) };
   });
   app.put('/api/admin/room-price-table/spaces/:id', { preHandler: admin }, async (req) => {

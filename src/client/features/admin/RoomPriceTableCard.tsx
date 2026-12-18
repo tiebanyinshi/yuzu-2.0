@@ -1,6 +1,7 @@
 // 后台「房间 → 价格表」（店主 2026-12-16，docs/ROOM_PRICE_TABLE.md 第 3 节，JG1、JG2；5d-2）：
 // 样子跟店里的 Excel 一样——一组一个房间类型、一行一个房型；房间名称、人数、房号、怎么收、起开、之后每小时、封顶 / 过夜、备注。
-//   · 点一行改这一行（收费、更多设置）；房号格子点「改房号」先预览再确认；点房号打开单间设置（跟这一行不一样的带小点）；
+//   · 点一行改这一行（收费、更多设置）；「改」里能删这一行（先列出一起停用的房号再确认，店主 2026-12-18）；
+//     房号格子点「改房号」先预览再确认；点房号打开单间设置（跟这一行不一样的带小点）；
 //   · 勾几行「一起改」同一列；「改动记录」能改回去；「试算」照现在的价算、只算不记；
 //   · 不动钱：新收法这一批只存，结账照旧（门店打开「新房费计价」、5e 接上以后才按这里收）。
 // 读 GET /api/admin/room-price-table；写的接口在 room-price-table.ts、room-price-rooms.ts，带看到的版本号。
@@ -16,13 +17,14 @@ import { cn } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
 import { RoomPriceImportDialog } from './RoomPriceImportDialog';
-import { BatchDialog, ChangesDialog, GroupDialog, RoomCellDialog, RoomSpaceDialog, RowDialog, TryDialog } from './RoomPriceDialogs';
+import { BatchDialog, ChangesDialog, GroupDialog, RoomCellDialog, RoomSpaceDialog, RowDeleteDialog, RowDialog, TryDialog } from './RoomPriceDialogs';
 
 export const ROOM_PRICE_TABLE_KEY = ['admin', 'room-price-table'] as const;
 
 type Open =
   | { kind: 'group'; group: RoomGroupView | null }
   | { kind: 'row'; row: RoomPriceRowView | null; groupId: number | null }
+  | { kind: 'delete'; row: RoomPriceRowView }
   | { kind: 'cell'; row: RoomPriceRowView }
   | { kind: 'space'; row: RoomPriceRowView; room: RoomPriceRoomView }
   | { kind: 'batch' }
@@ -40,6 +42,8 @@ export function RoomPriceTableCard() {
   const [open, setOpen] = useState<Open>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const saved = (t: RoomPriceTableView) => qc.setQueryData(ROOM_PRICE_TABLE_KEY, t);
+  /** 「改」框里点「删这一行」：关掉改的框，打开删的确认 */
+  const editingRow = open?.kind === 'row' ? open.row : null;
   const allRows = useMemo(() => (q.data ? [...q.data.groups.flatMap((g) => g.rows), ...q.data.ungrouped] : []), [q.data]);
   const pickedRows = allRows.filter((r) => picked.has(r.categoryId));
   const toggle = (id: number) =>
@@ -222,7 +226,17 @@ export function RoomPriceTableCard() {
       {q.data && q.data.groups.length === 0 && <Notice tone="info">还没有房间类型：点「新建房间类型」，或导入店里的价格表。</Notice>}
 
       {open?.kind === 'group' && <GroupDialog group={open.group} onClose={() => setOpen(null)} onSaved={saved} />}
-      {open?.kind === 'row' && q.data && <RowDialog row={open.row} groupId={open.groupId} groups={q.data.groups} onClose={() => setOpen(null)} onSaved={saved} />}
+      {open?.kind === 'row' && q.data && (
+        <RowDialog
+          row={open.row}
+          groupId={open.groupId}
+          groups={q.data.groups}
+          onClose={() => setOpen(null)}
+          onSaved={saved}
+          onDelete={editingRow ? () => setOpen({ kind: 'delete', row: editingRow }) : undefined}
+        />
+      )}
+      {open?.kind === 'delete' && <RowDeleteDialog row={open.row} onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'cell' && <RoomCellDialog row={open.row} onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'space' && <RoomSpaceDialog row={open.row} room={open.room} onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'batch' && (
