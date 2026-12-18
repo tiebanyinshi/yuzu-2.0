@@ -136,16 +136,21 @@ export function bookedSoon(room: RoomCard | undefined, now: number): boolean {
 
 // ───────────── 开台备注、结束那一问（新老页面合并补的，docs/FRONTLINE_MERGE.md：照旧版的开单框、结束框） ─────────────
 
-/** 计费在后台哪里设（照旧版开单框、服务端 USAGE_PRICE_ITEM 的说法） */
-export const USAGE_RULES_PLACE = '后台「房间 → 规则 → 派对房等」';
+/**
+ * 台位在后台哪里配（店主 2026-12-18：「这里的台位要在后台那里配置」）：加台位类型、加台位、改收费都在「房间 → 台位」，
+ * 休闲娱乐页不再有「按价目表一键建」
+ */
+export const TABLE_SETUP_PLACE = '后台「房间 → 台位」';
+/** 那一页的地址（有「系统设置」的店主、店长点得过去） */
+export const TABLE_SETUP_PATH = '/admin/rooms/tables';
 
 /**
  * 这一类结束时不按时长收钱的原因和去哪设：没设计费的结束不收费；设了计费、但项目停用了或没有价格的（看板上 pricing 为空），
- * 结束会被服务端拦下（USAGE_PRICE_ITEM），不能写成「不收费」。canSetup：店主（settings.manage）另写「按价目表一键建」
+ * 结束会被服务端拦下（USAGE_PRICE_ITEM），不能写成「不收费」
  */
-export function noFeeText(s: { businessType: string; priced: boolean }, canSetup = false): string {
-  if (s.priced) return `${s.businessType}的计费项目停用了或没有价格，结束会被拦下：请店主到${USAGE_RULES_PLACE}改计费`;
-  return `${s.businessType}还没有设定计费，结束不收费；要按时长收，请店主在${USAGE_RULES_PLACE}设计费项目${canSetup ? '，或点页头「按价目表一键建」' : ''}`;
+export function noFeeText(s: { businessType: string; priced: boolean }): string {
+  if (s.priced) return `${s.businessType}的计费项目停用了或没有价格，结束会被拦下：请店主到${TABLE_SETUP_PLACE}改收费`;
+  return `${s.businessType}还没有设定计费，结束不收费；要按时长收，请店主到${TABLE_SETUP_PLACE}改收费`;
 }
 
 /** 撤单原因、备注像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
@@ -155,10 +160,10 @@ export const looksLikeScan = (raw: string) => {
 };
 
 /** 开台前问的那一句备注（选填，直接回车不写）；这一类结束不按时长收钱的，在这里写清楚去哪设（旧版开单框的提醒） */
-export function noteAsk(t: Space, tag: string, canSetup: boolean) {
+export function noteAsk(t: Space, tag: string) {
   return {
     title: `开台 · ${t.code} · 手牌 ${tag}`,
-    prompt: `备注（选填，例如 生日会、等朋友），直接回车不写、开台${t.pricing ? '' : `\n${noFeeText(t, canSetup)}`}`,
+    prompt: `备注（选填，例如 生日会、等朋友），直接回车不写、开台${t.pricing ? '' : `\n${noFeeText(t)}`}`,
     placeholder: '备注，回车开台',
     fallback: '',
   };
@@ -259,7 +264,7 @@ export function leisureCardLookup(canLookup: boolean, lookup: (uid: string) => P
   };
 }
 
-/** 问的不是手牌（开哪一台、确认占用、结束、撤单原因、一键建……）时滴卡：不读，只提示这一句 */
+/** 问的不是手牌（开哪一台、确认占用、结束、撤单原因……）时滴卡：不读，只提示这一句 */
 export const leisureSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
 
 /**

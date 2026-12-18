@@ -4,7 +4,7 @@
 //      敲一样都对不上的有提示；F2 提示在这一页没有用；
 //   ② 完整流程（会开台、结束，只在门店电脑跑）：自己的业态、台位、计费 → 刷手牌（敲牌号）→ 右下问开哪一台，回车开第一台 →
 //      问备注（选填）→ 再刷一次 → 问结束计时（写人数、收费项目、金额、备注）→ 选 1 结束 → 「今天结束的」有这一条；再开一台按 F8 撤单（写原因，不收费）；
-//      没设计费的一类：写去哪设（后台「房间 → 规则 → 派对房等」），结束不收费、提醒场次费到收银台挂（新老页面合并补的，docs/FRONTLINE_MERGE.md）；
+//      没设计费的一类：写去哪设（后台「房间 → 台位」），结束不收费、提醒场次费到收银台挂（新老页面合并补的，docs/FRONTLINE_MERGE.md）；
 //      底部常显读卡器连没连上（共用的 ReaderStatusLine）；
 //      结束以后的「待清」选中按 F9 清洁完成，台位不走待查、直接空闲（店主 2026-12-15）；
 //   ③ 只能打扫的岗位（后勤 lixiao：有「客房打扫、维修」，没有「客房入住、退房」）：店主 2026-12-15 起进得去台位页，只能改房态——
@@ -291,10 +291,11 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       await page.goto(NEW_URL);
       const unpriced = page.getByTestId('leisure-unpriced');
       await expect(unpriced).toContainText(`${TYPE}还没有设定计费`);
-      await expect(unpriced).toContainText('房间 → 规则 → 派对房等');
-      // 店主另写「按价目表一键建」，并能点去后台
-      await expect(unpriced).toContainText('按价目表一键建');
-      await expect(page.getByTestId('leisure-unpriced-link')).toHaveAttribute('href', '/admin/rooms/rules');
+      await expect(unpriced).toContainText('房间 → 台位');
+      // 店主 2026-12-18：台位在后台配，前台没有「按价目表一键建」；店主能点去后台「房间 → 台位」
+      await expect(unpriced).not.toContainText('一键建');
+      await expect(page.getByTestId('leisure-setup')).toHaveCount(0);
+      await expect(page.getByTestId('leisure-unpriced-link')).toHaveAttribute('href', '/admin/rooms/tables');
 
       await typeEnter(page, tag);
       const ask = page.getByTestId('leisure-ask');
@@ -302,7 +303,7 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       await page.keyboard.press('Enter');
       await expect(ask).toContainText('备注（选填');
       await expect(ask).toContainText('还没有设定计费');
-      await expect(ask).toContainText('房间 → 规则 → 派对房等');
+      await expect(ask).toContainText('房间 → 台位');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tag}`);
 

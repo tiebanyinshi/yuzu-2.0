@@ -22,24 +22,24 @@ const space = (over: Partial<Space> = {}): Space => ({
 });
 
 test('休闲娱乐 · 没设计费写去哪设', async ({ step }) => {
-  await step('没设计费：结束不收费，写后台「房间 → 规则 → 派对房等」；店主另写一键建', () => {
-    expect(noFeeText({ businessType: '桌球', priced: false })).toBe('桌球还没有设定计费，结束不收费；要按时长收，请店主在后台「房间 → 规则 → 派对房等」设计费项目');
-    expect(noFeeText({ businessType: '桌球', priced: false }, true)).toContain('或点页头「按价目表一键建」');
+  await step('没设计费：结束不收费，写去后台「房间 → 台位」改收费；前台不再有「按价目表一键建」（店主 2026-12-18）', () => {
+    expect(noFeeText({ businessType: '桌球', priced: false })).toBe('桌球还没有设定计费，结束不收费；要按时长收，请店主到后台「房间 → 台位」改收费');
+    expect(noFeeText({ businessType: '桌球', priced: false })).not.toContain('一键建');
   });
   await step('设了计费、项目停用了或没有价格：不写「不收费」，写结束会被拦下（同服务端 USAGE_PRICE_ITEM）', () => {
-    const t = noFeeText({ businessType: '桌球', priced: true }, true);
-    expect(t).toBe('桌球的计费项目停用了或没有价格，结束会被拦下：请店主到后台「房间 → 规则 → 派对房等」改计费');
+    const t = noFeeText({ businessType: '桌球', priced: true });
+    expect(t).toBe('桌球的计费项目停用了或没有价格，结束会被拦下：请店主到后台「房间 → 台位」改收费');
     expect(t).not.toContain('不收费');
   });
 });
 
 test('休闲娱乐 · 开台备注', async ({ step }) => {
   await step('问一句：标题有台号和手牌，直接回车不写；没设计费的写去哪设', () => {
-    const a = noteAsk(space(), 'A8071', false);
+    const a = noteAsk(space(), 'A8071');
     expect(a).toMatchObject({ title: '开台 · NB03 · 手牌 A8071', fallback: '' });
     expect(a.prompt).toContain('备注（选填');
     expect(a.prompt).not.toContain('房间 → 规则 → 派对房等');
-    expect(noteAsk(space({ priced: false, pricing: null }), 'A8071', false).prompt).toContain('网吧还没有设定计费');
+    expect(noteAsk(space({ priced: false, pricing: null }), 'A8071').prompt).toContain('网吧还没有设定计费');
   });
   await step('最多 100 字；像刷到的卡号不当备注；短的数字、带中文的照样能写', () => {
     expect(usageNoteProblem('')).toBeNull();

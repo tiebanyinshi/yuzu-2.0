@@ -147,15 +147,12 @@ export function DetailBox({
   room,
   now,
   acts,
-  canSetup = false,
   children,
 }: {
   space: Space;
   room: RoomCard | undefined;
   now: number;
   acts: { key: string; name: string; on: boolean; why: string }[];
-  /** 店主：没设计费的另写「按价目表一键建」 */
-  canSetup?: boolean;
   children?: ReactNode;
 }) {
   const st = statusOf(s, room);
@@ -189,7 +186,7 @@ export function DetailBox({
                 </span>
               </Row>
             ) : (
-              <Row k="收费">{noFeeText({ businessType: s.businessType, priced: u.priced }, canSetup)}</Row>
+              <Row k="收费">{noFeeText({ businessType: s.businessType, priced: u.priced })}</Row>
             )}
             <dt className={cn('text-ink-3', TALL_ONLY)}>使用单</dt>
             <dd className={cn('min-w-0 text-ink', TALL_ONLY)}>{u.usageNo}</dd>
@@ -200,7 +197,7 @@ export function DetailBox({
           </>
         ) : (
           <>
-            <Row k="价格">{p ? pricingText(p, formatYuan) : noFeeText(s, canSetup)}</Row>
+            <Row k="价格">{p ? pricingText(p, formatYuan) : noFeeText(s)}</Row>
             {/* 店主 2026-12-15：台位不在房态页上，收拾、报修就在这一页按键 */}
             {st === 'dirty' && <Row k="房态">待清：上一位用完还没收拾（能开台；收拾完{keyed('按 F9', '点')}「清洁完成」）</Row>}
             {st === 'inspect' && <Row k="房态">待查：收拾好了，查房员还没看（能开台；看过{keyed('按 F9', '点')}「查房完成」）</Row>}

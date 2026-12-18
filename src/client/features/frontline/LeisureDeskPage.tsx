@@ -50,13 +50,13 @@ import {
   matchSpace,
   noFeeText,
   noteAsk,
+  TABLE_SETUP_PATH,
+  TABLE_SETUP_PLACE,
   tableStateActs,
-  USAGE_RULES_PLACE,
   usageNoteProblem,
   type Space,
   type TableStateKey,
 } from './leisureDeskModel';
-import { useLeisureSetup } from './leisureDeskSetup';
 import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
 import { askNote, createDigitHold, REPAIR_CHOICES } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
@@ -134,6 +134,7 @@ export function LeisureDeskPage() {
   const canOp = can('room.operate');
   // 店主 2026-12-15：台位的清洁完成、查房完成、标待清、维修、恢复照房态的权限（客房打扫、维修），只能打扫的岗位也能做
   const canHousekeep = can('room.housekeep');
+  // 台位在后台「房间 → 台位」配（店主 2026-12-18）：能改的（系统设置）这一页给个去那里的链接，别的岗位只写请店长去配
   const canSetup = can('settings.manage');
 
   const boardQ = useQuery({ queryKey: boardKey, queryFn: () => api.get<UsageBoard>('/api/usages/board'), enabled: canRead });
@@ -276,18 +277,6 @@ export function LeisureDeskPage() {
     toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body });
   };
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
-  // 店主「按价目表一键建」：就地问建在哪一层、确认建哪几种，不弹窗（接口现成：/api/admin/leisure/plan、/setup）
-  const setup = useLeisureSetup({
-    kit,
-    enabled: canSetup,
-    blocked: () => !!kit.ask && (no(keyed('先完成右下这一步，或按 Esc 返回', '先完成右边这一步，或点「返回」')), true),
-    say: (title, body, tone) => say(title, body, null, tone),
-    onDone: () => {
-      void qc.invalidateQueries({ queryKey: ['usages'] });
-      void qc.invalidateQueries({ queryKey: roomCenterKey });
-      void qc.invalidateQueries({ queryKey: roomsKey });
-    },
-  });
   /** 选中一台（在别的类别里就换过去） */
   const locate = (s: Space) => {
     setType(s.businessType);
@@ -422,7 +411,7 @@ export function LeisureDeskPage() {
     // 备注（选填，照旧版开单框）：问完再挂操作编号，Esc 不开；太长、像刷到的卡号的重新问
     let note = '';
     for (;;) {
-      const v = await kit.askFor(noteAsk(t, tag, canSetup));
+      const v = await kit.askFor(noteAsk(t, tag));
       if (v === null) return;
       const why = usageNoteProblem(v);
       if (!why) {
@@ -445,13 +434,7 @@ export function LeisureDeskPage() {
     locate(t);
     say(
       `${u.spaceCode} 开台了：手牌 ${u.tagCode}，从 ${formatTime(u.openedAt)} 开始计时`,
-      [
-        t.pricing ? pricingText(t.pricing, formatYuan) : noFeeText(t, canSetup),
-        note ? `备注 ${note}` : '',
-        '再刷一次手牌结束',
-        useReserved ? '占用了已预订的台（已记审计）' : '',
-        `使用单 ${u.usageNo}`,
-      ]
+      [t.pricing ? pricingText(t.pricing, formatYuan) : noFeeText(t), note ? `备注 ${note}` : '', '再刷一次手牌结束', useReserved ? '占用了已预订的台（已记审计）' : '', `使用单 ${u.usageNo}`]
         .filter(Boolean)
         .join('；'),
       t.id,
@@ -864,17 +847,6 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && (canHousekeep ? ' · 只能改房态' : ' · 只能看')}
         </span>
-        {canSetup && (
-          <button
-            type="button"
-            onClick={() => void setup.run()}
-            className="tap relative text-[12.5px] font-semibold text-pine underline-offset-2 hover:underline lg:ml-auto"
-            data-testid="leisure-setup"
-            title="照价目表「娱乐价格」建台位与计费（店主）"
-          >
-            按价目表一键建
-          </button>
-        )}
       </header>
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：类别页签、计费说明、台位卡片 */}
@@ -918,10 +890,10 @@ export function LeisureDeskPage() {
                 <span>{`${current} ${pricingText(spaces[0]!.pricing, formatYuan)}，不足一个按一个`}</span>
               ) : (
                 <span className="font-semibold text-ember-deep" data-testid="leisure-unpriced">
-                  {noFeeText(spaces[0]!, canSetup)}
+                  {noFeeText(spaces[0]!)}
                   {canSetup && (
-                    <NavLink to="/admin/rooms/rules" className="ml-2 text-pine underline-offset-2 hover:underline" data-testid="leisure-unpriced-link">
-                      去{USAGE_RULES_PLACE}
+                    <NavLink to={TABLE_SETUP_PATH} className="ml-2 text-pine underline-offset-2 hover:underline" data-testid="leisure-unpriced-link">
+                      去{TABLE_SETUP_PLACE}
                     </NavLink>
                   )}
                 </span>
@@ -952,9 +924,16 @@ export function LeisureDeskPage() {
               <Skeleton className="h-40" />
             ) : types.length === 0 ? (
               <Notice tone="info" title="还没有休闲娱乐的台位" data-testid="leisure-empty">
-                {canSetup
-                  ? '点页头「按价目表一键建」，按价目表「娱乐价格」建网吧、桌球的台位与计费；空间台账里已经有台球、足球这些的，到后台「房间 → 价格表」下面「原来的配置」的房型树「休闲娱乐 → 台位」选哪些业态算台位。'
-                  : '请店主在休闲娱乐页按价目表一键建台位与计费，或在后台「房间 → 价格表」下面「原来的配置」的房型树「台位」选哪些业态算台位。'}
+                {canSetup ? (
+                  <>
+                    台位在{TABLE_SETUP_PLACE}配：点「加台位类型」，写名字（台球、PS5……）、台位号和收费，保存以后这里就有。
+                    <NavLink to={TABLE_SETUP_PATH} className="ml-2 font-semibold text-pine underline-offset-2 hover:underline" data-testid="leisure-empty-link">
+                      去{TABLE_SETUP_PLACE}
+                    </NavLink>
+                  </>
+                ) : (
+                  `台位在${TABLE_SETUP_PLACE}配，请店长去加台位类型、台位号和收费。`
+                )}
               </Notice>
             ) : (
               <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2.5" data-testid="leisure-spaces">
@@ -990,7 +969,7 @@ export function LeisureDeskPage() {
               no(`选中了刚才那一台：${s.code}`);
             }}
           />
-          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} />}
+          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} />}
           <TodayBox list={today} />
           <RulesBox />
         </aside>
