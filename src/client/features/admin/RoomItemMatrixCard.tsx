@@ -1,7 +1,7 @@
 // 后台「房间 → 项目与房间」（店主 2026-12-15 FJ24、FJ35，docs/ROOM_BILLING_1215.md 第 5 节）：一张表——横着是房型（技师服务的房间、休息大厅），
 // 店主 2026-12-16 JG9（docs/ROOM_PRICE_TABLE.md 第 5 节，5d-4）起一列一个房间类型（价格表的组）：改一格，这一组里的房型一起改（还没归组的旧房型照旧一个一列）；
 // 组里几个房型原来设得不一样的，列头标「不一样」，改了就都照这一列。
-// 竖着是项目分类，每格「首选 / 能做 / 不能做」。房型能做的项目、首选的项目都存在房态中心规则里（按房型编号）；没设过的房型不限（全都能做）。
+// 竖着是项目分类（店主 2026-12-18 起是按摩项目分类，在「价目与套餐 → 按摩项目分类」里加、改名、归项目，docs/ITEM_ROOM_GROUPS.md；没归类的项目照原来的分类单列一行），每格「首选 / 能做 / 不能做」。房型能做的项目、首选的项目都存在房态中心规则里（按房型编号）；没设过的房型不限（全都能做）。
 // 一行点开是这一类里的单个项目：项目自己配了可用房型、房间的（例外）照项目的，在这里单独设或改回跟分类（原来在「价目与套餐 → 消费项目」里配）。
 // 前台先选房间只列能做的项目；先选项目只列能做的房间，首选的排前面；自动排房先排首选的，首选都满了推一间能做的、前台确认才排进去。
 
@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
 import type { RoomCategoriesAdmin } from '@shared/room-center';
 import type { RoomPriceTableView } from '@shared/room-groups';
-import { pickedRooms, ROOM_FIT_LABELS, suggestedItemCategories, type ItemRooms, type RoomFitLevel } from '@shared/room-waits';
+import { pickedRooms, ROOM_FIT_LABELS, roomGroupOf, suggestedItemCategories, type ItemRooms, type RoomFitLevel } from '@shared/room-waits';
 import type { Catalog, ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useCatalog } from '../../lib/queries';
@@ -20,6 +20,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
+import { useItemRoomGroups } from './ItemRoomGroupsPane';
 import { hostsItems } from './roomItemCategories';
 
 const KEY = ['admin', 'room-categories'] as const;
@@ -75,6 +76,8 @@ export function RoomItemMatrixCard() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RoomCategoriesAdmin>('/api/admin/room-categories') });
   const table = useQuery({ queryKey: TABLE_KEY, queryFn: () => api.get<RoomPriceTableView>('/api/admin/room-price-table') });
   const catalog = useCatalog(true);
+  // 有生效的全品类价目表时只列价目表里的项目（店主 2026-12-18「只列价目表的，其余停用」，XF7）；取不到（没权限等）照旧全列
+  const priceItems = useItemRoomGroups().data;
   const [edits, setEdits] = useState<Record<string, Column>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [itemDialog, setItemDialog] = useState<ServiceItem | null>(null);
@@ -103,7 +106,11 @@ export function RoomItemMatrixCard() {
     const saved = [...Object.values(d.itemCategories).flat(), ...Object.values(d.itemPreferred).flat()];
     return [...new Set([...d.itemCategoryOptions, ...saved])];
   }, [d]);
-  const items = useMemo(() => (catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired), [catalog.data]);
+  const items = useMemo(() => {
+    const listed = priceItems?.priceList ? new Set(priceItems.items.map((i) => i.id)) : null;
+    return (catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired && (listed === null || listed.has(i.id)));
+  }, [catalog.data, priceItems]);
+  const outside = priceItems?.priceList ? priceItems.outside.length : 0;
   if (q.isError) return <Notice tone="error" title={errorMessage(q.error)} />;
   if (!d) return <Skeleton className="h-64" />;
   /** 一列现在的样子：组里第一个房型存的；组里几个不一样的看 mixed */
@@ -167,8 +174,10 @@ export function RoomItemMatrixCard() {
       </div>
       <p className="text-[13px] text-ink-2">
         每格选「首选 / 能做 / 不能做」。前台先选房间只列能做的项目；先选项目只列能做的房间，首选的排前面；自动排房先排首选的房型，首选都满了推一间能做的、前台确认才排进去。
-        没设过的房型写着「不限」，全都能做。只管以后新安排的，已经在做的不动。{!editable && '改要「系统设置」权限。'}
+        没设过的房型写着「不限」，全都能做。只管以后新安排的，已经在做的不动。行是按摩项目分类：加分类、改名、排先后、调整项目归哪一类在「价目与套餐 → 按摩项目分类」里。
+        {!editable && '改要「系统设置」权限。'}
       </p>
+      {outside > 0 && <Notice tone="info" title={`还有 ${outside} 个在用的技师项目不在全品类价目表里，这里不列：在「价目与套餐 → 按摩项目分类」最下面停用`} data-testid="rim-outside" />}
       {hint && <Notice tone="info" title={hint} />}
       {error && <Notice tone="error" title={error} data-testid="rim-error" />}
       {types.length === 0 ? (
@@ -206,7 +215,7 @@ export function RoomItemMatrixCard() {
             ))}
           </div>
           {rows.map((cat) => {
-            const mine = items.filter((i) => i.category.trim() === cat);
+            const mine = items.filter((i) => roomGroupOf(i) === cat);
             const expanded = open === cat;
             return (
               <div key={cat} className="border-t border-line" data-testid={`rim-row-${cat}`}>

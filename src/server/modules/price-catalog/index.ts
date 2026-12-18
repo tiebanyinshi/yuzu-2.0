@@ -31,8 +31,11 @@ import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, r
 import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
 import { alignPriceItemCategories } from './materialize';
 import type { Db, Tx } from '../../db';
+import { usageItemIds } from './audit';
 // 商品库（modules/product-library）读门票、餐段连同它们的门店编码用 storeLinkedRows
 export { activePriceCatalog, alignPriceItemCategories, backfillPriceItemCodes, backfillStoreLinkedCodes, storeLinkedRows };
+// 按摩项目分类（modules/item-room-groups，XF7）认价目表里的项目、停用不在价目表里的：读条目、门店锁、「开单即占用」在用的项目
+export { entriesOf, lockStoreCatalog, usageItemIds };
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),

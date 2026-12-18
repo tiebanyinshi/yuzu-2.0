@@ -74,12 +74,15 @@ type FitRow = {
   catalogCategoryCode: string | null;
   catalogCategoryName: string | null;
   massageRoomTypes: string[] | null;
+  /** 按摩项目分类的名称（迁移 1022）：没归的为 null，照 category */
+  roomGroup: string | null;
 };
 const fitOf = (r: FitRow): ItemFit => ({
   catalogCategory: r.catalogCategoryCode ? { code: r.catalogCategoryCode, name: r.catalogCategoryName ?? '' } : null,
   massageRoomTypes: r.massageRoomTypes,
   ...roomsOf(r),
   category: r.category,
+  roomGroup: r.roomGroup ?? null,
   technicianRequired: r.technicianRequired,
 });
 
@@ -171,7 +174,9 @@ export async function assertItemsFitRoom(tx: Tx, a: { spaceId: number; businessT
   const ids = [...new Set(a.itemIds)];
   if (!ids.length) return;
   const items = await tx<(FitRow & { name: string })[]>`
-    SELECT name, category, technician_required, room_category_ids, room_space_ids, catalog_category_code, catalog_category_name, massage_room_types FROM service_items WHERE id IN ${tx(ids)} ORDER BY id`;
+    SELECT i.name, i.category, i.technician_required, i.room_category_ids, i.room_space_ids, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
+      g.name AS room_group
+    FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id WHERE i.id IN ${tx(ids)} ORDER BY i.id`;
   const [cats, rules] = await Promise.all([activeCategories(tx), loadRoomCenterRules(tx)]);
   const slot = slotOf(rules, itemColumnResolver(cats), a.spaceId, categoryResolver(cats)(a), a.businessType);
   const bad = items.find((i) => !itemFitsRoom(fitOf(i), slot));
@@ -187,7 +192,9 @@ export async function itemIdsFittingSpace(db: Db, spaceId: number, itemIds: read
   const [sp] = await db<{ businessType: string; roomCategoryId: number | null }[]>`SELECT business_type, room_category_id FROM spaces WHERE id = ${spaceId}`;
   if (!sp) return new Set();
   const items = await db<(FitRow & { id: number; name: string })[]>`
-    SELECT id, name, category, technician_required, room_category_ids, room_space_ids, catalog_category_code, catalog_category_name, massage_room_types FROM service_items WHERE id IN ${db(ids)}`;
+    SELECT i.id, i.name, i.category, i.technician_required, i.room_category_ids, i.room_space_ids, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
+      g.name AS room_group
+    FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id WHERE i.id IN ${db(ids)}`;
   const [cats, rules] = await Promise.all([activeCategories(db), loadRoomCenterRules(db)]);
   const categoryId = categoryResolver(cats)({ businessType: sp.businessType, roomCategoryId: sp.roomCategoryId === null ? null : Number(sp.roomCategoryId) });
   const slot = slotOf(rules, itemColumnResolver(cats), spaceId, categoryId, sp.businessType);
@@ -374,8 +381,10 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
     FROM visits v WHERE v.id = w.visit_id AND w.store_id = ${store} AND w.status IN ('waiting', 'held') AND v.status <> 'open'`;
   const waits = await db<(FitRow & { id: number; status: 'waiting' | 'held'; heldSpaceId: number | null; visitId: number; tagCode: string; itemName: string })[]>`
     SELECT w.id, w.status, w.held_space_id, w.visit_id, h.code AS tag_code, i.name AS item_name,
-           i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types
+           i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
+           g.name AS room_group
     FROM room_waits w JOIN service_items i ON i.id = w.item_id JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id
+      LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);

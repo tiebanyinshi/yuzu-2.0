@@ -67,6 +67,7 @@ import { idParam, parse } from '../lib/validate';
 import { monthDayTime, readBookings } from './bookings';
 import { openCleanTasks, registerCleanRoutes } from './room-clean';
 import { findGuestPendingBookings } from './room-center-bookings';
+import { itemCategoryOptions } from './item-room-groups';
 import { loadCredits, registerCreditRoutes } from './room-credits';
 import { loadOpenReminders, registerReminderRoutes } from './room-reminders';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
@@ -226,14 +227,6 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
     feePlans: await loadFeePlans(db),
     hotel,
   };
-}
-
-/** 能勾给房型的项目分类（需求 4）：在用、要技师的收银项目的分类，按项目排在最前的那一个排 */
-async function itemCategoryOptions(db: Db): Promise<string[]> {
-  const rows = await db<{ category: string }[]>`
-    SELECT btrim(category) AS category FROM service_items WHERE active AND technician_required AND btrim(category) <> ''
-    GROUP BY 1 ORDER BY min(coalesce(catalog_sort, sort_order)), 1`;
-  return rows.map((r) => r.category);
 }
 
 const categoryList = () =>

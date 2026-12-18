@@ -1526,6 +1526,9 @@ const CHANGE_ACTIONS = [
   'kitchen_pass_saved',
   'dining_zone_saved',
   'dining_zone_deleted',
+  'item_room_group_saved',
+  'item_room_group_deleted',
+  'item_room_group_assigned',
   'dining_category_rules_saved',
   'items_station_updated',
   'items_slot_updated',
@@ -1650,6 +1653,12 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return typeof detail.summary === 'string' ? detail.summary : '保存了分区';
     case 'dining_zone_deleted':
       return typeof detail.summary === 'string' ? detail.summary : '删除了分区';
+    case 'item_room_group_saved':
+      return typeof detail.summary === 'string' ? detail.summary : '保存了按摩项目分类';
+    case 'item_room_group_deleted':
+      return typeof detail.summary === 'string' ? detail.summary : '删除了按摩项目分类';
+    case 'item_room_group_assigned':
+      return typeof detail.summary === 'string' ? detail.summary : '调整了项目归哪个按摩项目分类';
     case 'dining_category_rules_saved':
       return typeof detail.summary === 'string' ? detail.summary : '保存了分类在哪能点';
     case 'items_station_updated':

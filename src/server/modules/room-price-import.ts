@@ -81,6 +81,7 @@ import {
 import { loadRoomPriceTable, recordRoomPriceChange, writePlanCols } from './room-price-table';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
+import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { lockCategories } from './table-types';
 
 const FileFields = {
@@ -558,6 +559,9 @@ export async function applyRoomPriceImport(deps: Deps, raw: unknown, ctx: OpCont
     const at = ctx.at ?? new Date();
     const actor = ctx.actor.id;
 
+    // 组头派技师（JG57）：导入可能删组、把行挪到别的组、新组按名字给默认的派不派；写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝
+    const dispatching = await groupDispatchIds(tx);
+
     // ⓪ 表里没有的房间类型先停用并标删除，再建新的：只差大小写的（系统里「Spa房」、表里「SPA房」）腾出名字，不撞房间类型唯一索引
     const goneGroups = state.table.groups.filter((g) => !parsed.groups.some((x) => x.name === g.name)).map((g) => g.id);
     if (goneGroups.length)
@@ -756,6 +760,7 @@ export async function applyRoomPriceImport(deps: Deps, raw: unknown, ctx: OpCont
       await tx`UPDATE spaces SET capacity = ${fc.capacity}, version = version + 1, updated_at = ${at} WHERE id = ${state.spaces.get(fc.code)!.id} AND capacity IS NULL`;
     // ④-2 第二张表「单间设置」（5d-5）：锁里重算的那一份
     if (settingsPlan) await writeRoomSettings(tx, settingsPlan, { ...ctx, at }, note);
+    await assertSessionsKept(tx, dispatching);
 
     // ⑤ 导入记录（只追加）、操作编号、审计
     const rowsCount = parsed.groups.reduce((n, g) => n + g.rows.length, 0);

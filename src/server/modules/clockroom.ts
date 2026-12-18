@@ -43,6 +43,7 @@ import { endPauseLocked, pausedSql } from './clockroom-pause';
 import type { SessionLine, SessionPostOptions } from './clockroom-types';
 import { crossedIntoNext, shiftEndMark } from './clockroom-shift-end';
 import { armMobileDispatchTx } from './clockroom-mobile-timeout';
+import { groupDispatchOf, groupDispatchSql } from './room-dispatch';
 import { notifyClockEventTx } from './tech-mobile';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
@@ -221,9 +222,11 @@ export async function lockServiceSpace(tx: Tx, spaceId: number): Promise<Service
   if (!sp) throw notFound('房间不存在，请刷新后重新选择');
   const name = spaceLabel(sp.code, sp.displayName);
   if (!sp.active) throw conflict('SPACE_INACTIVE', `房间 ${name} 已停用，请换一间`);
-  // 休息大厅的床位也能派钟（福田店 FT-16：大厅开单选床位），开着的轰趴房也能；与空间台账改业态、每日自检同一条（takesSessions，#680）
-  if (!takesSessions(sp.businessType, isPartyHostType(sp.businessType) && (await partyOpen(tx, sp.id)))) {
-    throw unprocessable('SPACE_NOT_SERVICE', `${name} 是「${sp.businessType}」，不是技师服务的房间（${TECHNICIAN_BUSINESS_TYPES.join('、')}），请换一间`);
+  // 休息大厅的床位也能派钟（福田店 FT-16：大厅开单选床位），开着的轰趴房也能，价格表组头选了「派」技师的房也能（JG57）；
+  // 与空间台账改业态、每日自检同一条（takesSessions，#680）。组头在锁住这一间以后另起一句读（room-dispatch.ts 的锁）
+  const allowed = takesSessions(sp.businessType, isPartyHostType(sp.businessType) && (await partyOpen(tx, sp.id))) || (await groupDispatchOf(tx, sp.id));
+  if (!allowed) {
+    throw unprocessable('SPACE_NOT_SERVICE', `${name} 是「${sp.businessType}」，不是技师服务的房间（${TECHNICIAN_BUSINESS_TYPES.join('、')}，或价格表里房间类型选了「派」技师的），请换一间`);
   }
   if (!sp.sellable) throw conflict('SPACE_NOT_SELLABLE', `房间 ${name} 在空间台账里不可售，请换一间`);
   // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：占用的房间不能派钟、不能换进来（设占用时锁空间一行，与这里的共享锁排队）；
@@ -1022,7 +1025,7 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
   return clockroomBoard(deps.sql, deps);
 }
 
-/** 派钟、换房间时可选的技师房：在用、可售的技师服务类空间，带现在的占用（客人在店、还没结束的钟单） */
+/** 派钟、换房间时可选的技师房：在用、可售的技师服务类空间与价格表组头选了「派」技师的房（JG57），带现在的占用（客人在店、还没结束的钟单） */
 export async function clockSpaces(db: Db): Promise<ClockSpace[]> {
   return db<ClockSpace[]>`
     SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, f.code AS floor_code, z.name AS zone_name, sp.business_type, sp.capacity,
@@ -1031,7 +1034,7 @@ export async function clockSpaces(db: Db): Promise<ClockSpace[]> {
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id LEFT JOIN zones z ON z.id = sp.zone_id
     LEFT JOIN technician_sessions s ON s.space_id = sp.id AND s.status IN ('waiting', 'serving')
       AND EXISTS (SELECT 1 FROM visits v WHERE v.id = s.visit_id AND v.status = 'open')
-    WHERE sp.active AND sp.sellable AND sp.business_type IN ${db([...TECHNICIAN_BUSINESS_TYPES])} AND sp.store_id = ${currentStoreId()}
+    WHERE sp.active AND sp.sellable AND (sp.business_type IN ${db([...TECHNICIAN_BUSINESS_TYPES])} OR ${groupDispatchSql(db)}) AND sp.store_id = ${currentStoreId()}
     GROUP BY sp.id, f.code, f.sort_order, z.name
     ORDER BY f.sort_order, f.code, sp.code`;
 }

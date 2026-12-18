@@ -852,10 +852,11 @@ export const hostsTechnicians = (kind: RoomSource, businessType: string, wormhol
 export const isPartyHostType = (businessType: string): boolean => /轰趴|派对/.test(businessType);
 /**
  * 钟单能记在哪种空间（派钟、换房间时核对，空间台账停用与改业态时拦，每日自检照这一条核对，#680）：技师服务类业态、
- * 休息大厅的床位（福田店 FT-16：大厅开单选床位）、开着使用单的轰趴房（第 59 节）。partyOpen 是这间有没有开着的使用单
+ * 休息大厅的床位（福田店 FT-16：大厅开单选床位）、开着使用单的轰趴房（第 59 节）。partyOpen 是这间有没有开着的使用单。
+ * groupDispatch：价格表的房间类型组头「开房派不派技师」选了「派」（店主 2026-12-18，JG57；服务端 room-dispatch.ts 查）——只加不减
  */
-export const takesSessions = (businessType: string, partyOpen: boolean): boolean =>
-  isTechnicianBusinessType(businessType) || isLobbyBusinessType(businessType) || (partyOpen && isPartyHostType(businessType));
+export const takesSessions = (businessType: string, partyOpen: boolean, groupDispatch = false): boolean =>
+  groupDispatch || isTechnicianBusinessType(businessType) || isLobbyBusinessType(businessType) || (partyOpen && isPartyHostType(businessType));
 /**
  * 能给房里的客人登记康美项目的轰趴房：开单即占用（kind party）、业态是轰趴房、不是虫洞位。
  * 要先开单计时（房费照使用单收），登记只是给在场的客人派技师——下钟就不占这间（同休息大厅），整间什么时候空看使用单（RF106）

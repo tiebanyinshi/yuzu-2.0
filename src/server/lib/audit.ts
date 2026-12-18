@@ -248,6 +248,10 @@ export type AuditAction =
   // 菜单配置第 2 批：分区（增改、停用、自助开关、排序、删除）
   | 'dining_zone_saved'
   | 'dining_zone_deleted'
+  // 按摩项目分类（店主 2026-12-18，docs/ITEM_ROOM_GROUPS.md）：新加、改名、排先后、删除，项目归哪一类
+  | 'item_room_group_saved'
+  | 'item_room_group_deleted'
+  | 'item_room_group_assigned'
   // 菜单配置第 3a 批：分类在各分区能不能点
   | 'dining_category_rules_saved'
   | 'table_open'

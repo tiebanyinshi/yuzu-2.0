@@ -14,6 +14,7 @@ import { guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { loadUsageRules, partyRoomViews, usagePricingViews } from './usages';
 import { outlineRev } from './floorplans';
+import { groupDispatchSql } from './room-dispatch';
 import { currentStoreId } from '../lib/store-context';
 import { plannedEndIso } from '@shared/clockroom';
 
@@ -24,7 +25,8 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     SELECT sp.id, sp.code, f.code AS floor_code, f.name AS floor_name, sp.zone_id, z.name AS zone_name, sp.business_type, sp.capacity, sp.area_centi_m2,
            sp.display_name, sp.sellable, sp.active,
            coalesce((SELECT array_agg(a.alias ORDER BY a.id) FROM space_aliases a WHERE a.space_id = sp.id AND a.active), '{}') AS aliases,
-           (SELECT r.id FROM rooms r WHERE r.space_id = sp.id) AS room_id
+           (SELECT r.id FROM rooms r WHERE r.space_id = sp.id) AS room_id,
+           ${groupDispatchSql(db)} AS group_dispatch
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id LEFT JOIN zones z ON z.id = sp.zone_id
     WHERE sp.store_id = ${currentStoreId()}
     ORDER BY f.sort_order, f.code, sp.code`;

@@ -71,6 +71,7 @@ import { poolTechnician } from './pool';
 import { releaseQueued } from './room-center-queue';
 import { settleQuietly } from './room-waits';
 import { LIVE_RECHECK_MS, waitForCallChange, wakeCallWatchers } from './room-terminal-live';
+import { groupDispatchOf, groupDispatchSql } from './room-dispatch';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const reasonOf = (label: string, max: number) => z.string(`请填写${label}`).trim().min(2, `${label}至少 2 个字`).max(max, `${label}最多 ${max} 字`);
@@ -346,15 +347,25 @@ async function deviceState(db: Db, actor: Actor, bindable: BindWindow): Promise<
 }
 
 /**
- * 绑房间时的房型与房号：本店在用的技师服务房间，按房态中心的房型分（按房号直接指定的房型在先，没指定的按业态归第一个管它的在用房型，
+ * 绑房间时的房型与房号：本店在用的技师服务房间（含价格表组头选了「派」技师的房，JG57），按房态中心的房型分（按房号直接指定的房型在先，没指定的按业态归第一个管它的在用房型，
  * 与房态中心 categoryOfRoom 一样）；没归到房型的按业态分。已经有终端的房间带上那台在不在线（换成这台要确认）
  */
 export async function bindOptions(db: Db, actor: Actor, bindable: BindWindow): Promise<TerminalBindOptions> {
   const store = currentStoreId();
   const rows = await db<
-    (RoomRow & { categoryId: number | null; categoryName: string | null; categorySort: number | null; terminalId: number | null; lastSeenAt: string | null; online: boolean; legacy: boolean })[]
+    (RoomRow & {
+      categoryId: number | null;
+      categoryName: string | null;
+      categorySort: number | null;
+      terminalId: number | null;
+      lastSeenAt: string | null;
+      online: boolean;
+      legacy: boolean;
+      groupDispatch: boolean;
+    })[]
   >`
     SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, f.code AS floor_code,
+           ${groupDispatchSql(db)} AS group_dispatch,
            c.id AS category_id, c.name AS category_name, c.sort_order AS category_sort,
            rt.id AS terminal_id, rt.last_seen_at,
            coalesce(rt.last_seen_at > now() - make_interval(secs => ${TERMINAL_OFFLINE_SECONDS}), false) AS online,
@@ -373,7 +384,8 @@ export async function bindOptions(db: Db, actor: Actor, bindable: BindWindow): P
   for (const r of rows) {
     // 座位屏（技师板块第 6 批，JF17）：休息大厅的床位也能绑，按排分（L1 排……，与房态中心一样），排在技师房后面
     const lobby = isLobbyBusinessType(r.businessType);
-    if (!isTechnicianBusinessType(r.businessType) && !lobby) continue;
+    // 价格表组头选了「派」技师的房（JG57）与技师服务类业态一样能绑
+    if (!isTechnicianBusinessType(r.businessType) && !r.groupDispatch && !lobby) continue;
     const row = lobby ? (lobbyRowOf(r.code) ?? '') : '';
     const key = lobby ? `lobby:${row}` : r.categoryId !== null ? `c${Number(r.categoryId)}` : `t:${r.businessType}`;
     const order: [number, number, number] = lobby
@@ -449,8 +461,11 @@ export async function bindDevice(deps: Deps, raw: unknown, ctx: OpContext, binda
         FROM spaces WHERE id = ${input.spaceId} AND store_id = ${store} FOR UPDATE`;
       if (!sp) throw notFound('房间不存在');
       // 座位屏（技师板块第 6 批，JF17）：休息大厅的床位也能绑
-      if (!sp.active || sp.deleted || !(isTechnicianBusinessType(sp.businessType) || isLobbyBusinessType(sp.businessType))) {
-        throw unprocessable('NOT_TECHNICIAN_ROOM', '只能绑在用的技师服务房间（按摩、足浴、SPA 等）或休息大厅的床位（座位屏）', { field: 'spaceId' });
+      // 价格表组头选了「派」技师的房（JG57）也能绑；锁住这一间以后再读组头
+      if (!sp.active || sp.deleted || !(isTechnicianBusinessType(sp.businessType) || isLobbyBusinessType(sp.businessType) || (await groupDispatchOf(tx, input.spaceId)))) {
+        throw unprocessable('NOT_TECHNICIAN_ROOM', '只能绑在用的技师服务房间（按摩、足浴、SPA 等，或价格表里房间类型选了「派」技师的）或休息大厅的床位（座位屏）', {
+          field: 'spaceId',
+        });
       }
       const room = spaceLabel(sp.code, sp.displayName);
       // 这间房原来的终端、这台设备（Cookie 里上一次的钥匙）原来绑的房间（可能在别的门店）：都锁住再看。

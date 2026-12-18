@@ -145,7 +145,7 @@ export function GroupDialog({ group, onClose, onSaved }: { group: RoomGroupView 
               ]}
             />
           </Field>
-          <Field label="开房派不派技师">
+          <Field label="开房派不派技师" hint="选「派」，钟房能把钟派进这一组的房；业态是 SPA、按摩、踩背、头疗、足浴、投影足浴的不选也能派">
             <Segmented<'yes' | 'no'>
               ariaLabel="开房派不派技师"
               value={d.dispatchTechnician ? 'yes' : 'no'}

@@ -98,7 +98,8 @@ const ItemRoomsInput = z.object({
 
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
-  i.technician_required, i.no_service_fee, i.room_category_ids, i.room_space_ids, i.massage_room_types, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
+  i.technician_required, i.no_service_fee, i.room_category_ids, i.room_space_ids, i.massage_room_types, i.room_group_id::int AS room_group_id,
+  (SELECT g.name FROM item_room_groups g WHERE g.id = i.room_group_id) AS room_group, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
   i.dish_deleted_at IS NOT NULL AS deleted, (i.station_id IS NOT NULL AND NOT i.technician_required) AS dish, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL

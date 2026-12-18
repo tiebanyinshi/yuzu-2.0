@@ -786,6 +786,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1019_kangmei_room_sessions.sql',
   '1020_room_block.sql',
   '1021_room_block_validate.sql',
+  '1022_item_room_groups.sql',
+  '1023_item_room_groups_validate.sql',
   '1025_room_wait_events.sql',
 ];
 

@@ -56,6 +56,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
 import { lockLedger } from './spaces';
+import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { loadUsageRules } from './usages';
 
 // ───────────────────────── 读 ─────────────────────────
@@ -526,6 +527,8 @@ export async function saveRoomGroup(deps: Deps, id: number | null, raw: unknown,
       if (version !== Number(cur.version)) throw conflict('ROOM_GROUP_STALE', `房间类型「${cur.name}」刚被别人改过，请刷新后再改`);
       const d = diffValues(groupValues(headOf(cur)), groupValues(head));
       if (!d.fields.length && (sortOrder === undefined || sortOrder === Number(cur.sortOrder))) return id;
+      // 改成「不派」技师、改业态以后房归到别的组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝（room-dispatch.ts）
+      const dispatching = await groupDispatchIds(tx);
       await tx`
         UPDATE room_groups SET name = ${head.name}, department = ${head.department ?? ''}, dispatch_technician = ${head.dispatchTechnician},
                business_type = ${head.businessType}, board_tab = ${head.boardTab}, product_category_code = ${head.productCategoryCode},
@@ -533,6 +536,7 @@ export async function saveRoomGroup(deps: Deps, id: number | null, raw: unknown,
         WHERE id = ${id}`;
       await syncMembers(tx, id, head, ctx);
       if (head.businessType !== cur.businessType) await syncGroupBusinessType(tx, deps, id, head.businessType);
+      await assertSessionsKept(tx, dispatching);
       if (d.fields.length) {
         await recordRoomPriceChange(tx, { groupId: id, categoryId: null, action: 'edit', ...d }, ctx);
         await writeAudit(tx, {
@@ -691,7 +695,10 @@ export async function saveRoomPriceRow(deps: Deps, categoryId: number, raw: unkn
         throw conflict('ROOM_PRICE_ROW_STALE', `「${c.name}」刚被别人改过，请刷新后再改`);
       }
       const plan = input.plan ? checkPlan(input.plan, input.name) : null;
+      // 从派技师的组换到不派的组、不归组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝
+      const dispatching = await groupDispatchIds(tx);
       const fields = await applyRow(tx, c, p, { name: input.name, capacity: input.capacity, remark: input.remark, plan, more: input.more, groupId: input.groupId }, groups, 'edit', ctx);
+      await assertSessionsKept(tx, dispatching);
       if (fields.length)
         await writeAudit(tx, {
           staffId: ctx.actor.id,

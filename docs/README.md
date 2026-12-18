@@ -142,6 +142,7 @@
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
+- [`ITEM_ROOM_GROUPS.md`](ITEM_ROOM_GROUPS.md)：按摩项目分类（店主 2026-12-18）
 - [`KIDS_REGISTRATION.md`](KIDS_REGISTRATION.md)：发卡台登记 1 米以下儿童（店主 2026-12-17）
 - [`KITCHEN_ATTENTION.md`](KITCHEN_ATTENTION.md)：后厨出单机「注意项」与吧台去掉旧版取餐叫号
 - [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05；8.4.7 加损耗快记、备菜到期）

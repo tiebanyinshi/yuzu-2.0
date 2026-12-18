@@ -83,6 +83,8 @@ export interface FloorMapSpace {
   aliases: string[];
   /** 挂接的客房房间 */
   roomId: number | null;
+  /** 价格表组头选了「派」技师（JG57）：与技师服务类业态一样按钟单显示；旧数据、没带的当不派 */
+  groupDispatch?: boolean;
 }
 
 /** 派对房等一张开着的使用单（v0.7.19，只带手牌号） */
@@ -136,10 +138,13 @@ export interface FloorMapData {
   statusOnly?: boolean;
 }
 
-export function spaceKind(businessType: string, usageTypes: readonly string[] = []): FloorMapKind {
+export function spaceKind(businessType: string, usageTypes: readonly string[] = [], groupDispatch = false): FloorMapKind {
   if (businessType === ROOM_BUSINESS_TYPE) return 'room';
   if (isTechnicianBusinessType(businessType)) return 'technician';
-  return usageTypes.includes(businessType) ? 'usage' : 'other';
+  // 开单即占用的业态（棋牌、轰趴……）组头选了「派」也照使用单显示：开单、结束使用、取消照旧在这里，派进来的钟单照钟单算服务中（与开着的轰趴房一样）
+  if (usageTypes.includes(businessType)) return 'usage';
+  // 价格表组头选了「派」技师的房（JG57）与技师服务类业态一样按钟单算空闲、服务中
+  return groupDispatch ? 'technician' : 'other';
 }
 
 export interface SpaceStatus {
@@ -165,7 +170,7 @@ export function spaceStatus(
   usages: readonly FloorMapUsage[] = [],
   usageTypes: readonly string[] = [],
 ): SpaceStatus {
-  const kind = spaceKind(space.businessType, usageTypes);
+  const kind = spaceKind(space.businessType, usageTypes, space.groupDispatch === true);
   const mine = sessions.filter((s) => s.spaceId === space.id);
   const usage = usages.find((u) => u.spaceId === space.id) ?? null;
   const occupancy = mine.length ? (space.capacity ? `${mine.length}/${space.capacity}` : String(mine.length)) : null;
