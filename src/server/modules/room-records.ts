@@ -8,7 +8,9 @@
 //   · 清扫记录：按分配时刻，一键分配与手动指派，做到哪一步（清扫中 / 已完成 / 已改派 / 没打扫就结束）。
 // 只读。日期是门店时区的自然日，一次最多 31 天、1000 行。
 // 店主 2026-12-13（docs/CRM_ROOM_FLOW.md 第 48 节）：带上 space（空间编号）只查这一间房——房态页选中房间点「房态记录」用；
-//   按编号比，不按房号「包含」（查 S50 不会带出 S501）；只看一间房时 kind=all 四类合在一起按时间倒排，每行带类别。
+//   按编号比，不按房号「包含」（查 S50 不会带出 S501）；只看一间房时 kind=all 几类合在一起按时间倒排，每行带类别。
+// 店主 2026-12-18（docs/ROOM_WAITS.md 第 8 节，PW6、PW8）：加第五类「排队记录」——一位客人排一次一行，按排队的时刻查；
+//   经过读 room_wait_events（留房、放回、已通知客人、进房），排队、取消、离店读 room_waits；升级前的排队照 room_waits 原来几列补出留房、进房。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -39,6 +41,7 @@ import type { Deps } from '../lib/context';
 import { unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { dateSchema, parse } from '../lib/validate';
+import { WAIT_STEP_LABELS, clockText, waitRecordSummary, type WaitRecordStatus, type WaitStep, type WaitStepKind } from '@shared/room-waits';
 import { eventText } from './room-center';
 import { remindersBetween } from './room-reminders';
 
@@ -53,7 +56,7 @@ export const RecordsQuery = z
     /** 只看这一间房（空间编号） */
     space: z.coerce.number('房间编号不正确').int('房间编号不正确').positive('房间编号不正确').optional(),
   })
-  .refine((q) => q.kind !== ROOM_RECORD_ALL || q.space !== undefined, { path: ['kind'], message: '四类合在一起只能看一间房：全店请分开查排房、下单、提醒、清扫' });
+  .refine((q) => q.kind !== ROOM_RECORD_ALL || q.space !== undefined, { path: ['kind'], message: '几类合在一起只能看一间房：全店请分开查排房、下单、提醒、清扫、排队' });
 
 const ARRANGE_KINDS: readonly RoomEventKind[] = ['register', 'move_out', 'move_in', 'checkout', 'merge', 'unmerge', 'revoke', 'assign', 'amend'];
 // 开始计费、撤销计费（第 3 批 3b，FJ41）进下单这一类，与房费在一起
@@ -134,7 +137,7 @@ async function eventRows(db: Db, as: RoomRecordKind, kinds: readonly RoomEventKi
     if (d.vip) detail.push({ label: 'VIP 队列', value: typeof d.vipLevel === 'number' && d.vipLevel > 0 ? `是（L${d.vipLevel}）` : '是' });
     if (d.autoRoom) detail.push({ label: '排房方式', value: '自动排房（系统推荐的房间）' });
     return {
-      // 登记既是排房也是下单：四类合在一起时两行各有各的 key
+      // 登记既是排房也是下单：几类合在一起时两行各有各的 key
       key: `e${e.id}${as === 'order' ? 'o' : ''}`,
       kind: as,
       at: new Date(e.createdAt).toISOString(),
@@ -287,6 +290,91 @@ async function cleanRows(db: Db, { from, to, tz, space, limit }: Range): Promise
   });
 }
 
+/**
+ * 排队记录（PW6）：一位客人排一次一行，按排队的时刻查。只看一间房的，列留过这间、进了这间的排队。
+ * 升级前的排队（迁移 1025 以前）没有经过：照 room_waits 的最后一次留房、结束补出留房、进房（PW8）
+ */
+async function waitRows(db: Db, { from, to, tz, space, limit }: Range): Promise<RoomRecordRow[]> {
+  const waits = await db<
+    {
+      id: number;
+      status: WaitRecordStatus;
+      tagCode: string;
+      itemName: string;
+      createdAt: Date;
+      createdBy: string;
+      heldAt: Date | null;
+      heldRoom: string | null;
+      endedAt: Date | null;
+      endedBy: string | null;
+      position: number;
+    }[]
+  >`
+    SELECT w.id, w.status, h.code AS tag_code, i.name AS item_name, w.created_at, cb.display_name AS created_by,
+           w.held_at, coalesce(hs.bed_no, hs.code) AS held_room, w.ended_at, eb.display_name AS ended_by,
+           1 + (SELECT count(*)::int FROM room_waits o
+                WHERE o.store_id = w.store_id AND o.id < w.id AND (o.ended_at IS NULL OR o.ended_at > w.created_at)) AS position
+    FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = w.item_id
+    JOIN staff cb ON cb.id = w.created_by LEFT JOIN staff eb ON eb.id = w.ended_by LEFT JOIN spaces hs ON hs.id = w.held_space_id
+    WHERE w.store_id = ${currentStoreId()}
+      AND w.created_at >= (${from}::date)::timestamp AT TIME ZONE ${tz} AND w.created_at < ((${to}::date) + 1)::timestamp AT TIME ZONE ${tz}
+      AND (${space}::bigint IS NULL OR w.held_space_id = ${space}::bigint
+           OR EXISTS (SELECT 1 FROM room_wait_events e WHERE e.wait_id = w.id AND e.space_id = ${space}::bigint))
+    ORDER BY w.created_at DESC, w.id DESC LIMIT ${limit}`;
+  if (!waits.length) return [];
+  const events = await db<
+    { waitId: number; kind: Exclude<WaitStepKind, 'create' | 'cancelled' | 'left'>; createdAt: Date; room: string | null; staff: string | null; detail: Record<string, unknown> }[]
+  >`
+    SELECT e.wait_id, e.kind, e.created_at, coalesce(sp.bed_no, sp.code) AS room, st.display_name AS staff, e.detail
+    FROM room_wait_events e LEFT JOIN spaces sp ON sp.id = e.space_id LEFT JOIN staff st ON st.id = e.staff_id
+    WHERE e.wait_id IN ${db(waits.map((w) => w.id))} ORDER BY e.id`;
+  const byWait = new Map<number, (typeof events)[number][]>();
+  for (const e of events) byWait.set(Number(e.waitId), [...(byWait.get(Number(e.waitId)) ?? []), e]);
+  const iso = (d: Date) => new Date(d).toISOString();
+  const day = (d: Date) => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(new Date(d));
+  const now = Date.now();
+  return waits.map((w) => {
+    const own = byWait.get(Number(w.id)) ?? [];
+    const steps: (WaitStep & { note: string })[] = [{ kind: 'create', at: iso(w.createdAt), room: null, staff: w.createdBy, note: `排第 ${w.position} 位` }];
+    for (const e of own) {
+      const d = e.detail ?? {};
+      const note =
+        e.kind === 'hold'
+          ? [typeof d.where === 'string' && d.where ? `客人在 ${d.where}` : '客人不在房间、床位上', typeof d.notified === 'number' ? `提醒了 ${d.notified} 位员工` : ''].filter(Boolean).join('，')
+          : '';
+      steps.push({ kind: e.kind, at: iso(e.createdAt), room: e.room, staff: e.staff, note });
+    }
+    // 升级前的排队：没有经过，按 room_waits 记的最后一次留房、进房补出来
+    if (!own.some((e) => e.kind === 'hold') && w.heldAt) steps.push({ kind: 'hold', at: iso(w.heldAt), room: w.heldRoom, staff: null, note: '' });
+    if (w.endedAt && w.status !== 'done') steps.push({ kind: w.status === 'cancelled' ? 'cancelled' : 'left', at: iso(w.endedAt), room: null, staff: w.endedBy, note: '' });
+    if (w.endedAt && w.status === 'done' && !own.some((e) => e.kind === 'done')) steps.push({ kind: 'done', at: iso(w.endedAt), room: w.heldRoom, staff: w.endedBy, note: '' });
+    steps.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+    const sum = waitRecordSummary(
+      { tagCode: w.tagCode, itemName: w.itemName, position: w.position, status: w.status, createdAt: iso(w.createdAt), endedAt: w.endedAt ? iso(w.endedAt) : null, steps },
+      now,
+    );
+    return {
+      key: `w${w.id}`,
+      kind: 'wait' as const,
+      at: iso(w.createdAt),
+      action: `排队等房 · ${w.itemName}`,
+      room: sum.room,
+      tags: [w.tagCode],
+      operator: w.createdBy,
+      text: sum.text,
+      result: sum.result,
+      detail: [
+        // 详情左边一栏窄（88px）：左边写哪一步，时刻写在右边
+        ...steps.map((x) => ({
+          label: WAIT_STEP_LABELS[x.kind],
+          value: [day(new Date(x.at)), x.room, x.staff ?? '系统', x.note].filter(Boolean).join(' · '),
+        })),
+        { label: '等房', value: `${sum.waitedMinutes} 分钟${steps.some((x) => x.kind === 'hold') ? `（排队到 ${clockText(steps.find((x) => x.kind === 'hold')!.at, tz)} 留到房）` : ''}` },
+      ],
+    };
+  });
+}
+
 /** 新的在上；同一时刻的按 key 排，顺序固定 */
 const newestFirst = (rows: RoomRecordRow[]) => rows.sort((x, y) => new Date(y.at).getTime() - new Date(x.at).getTime() || y.key.localeCompare(x.key));
 
@@ -294,10 +382,11 @@ const newestFirst = (rows: RoomRecordRow[]) => rows.sort((x, y) => new Date(y.at
 function kindRows(db: Db, kind: RoomRecordKind, range: Range): Promise<RoomRecordRow[]> {
   if (kind === 'arrange') return eventRows(db, 'arrange', ARRANGE_KINDS, range);
   if (kind === 'order') return Promise.all([eventRows(db, 'order', ORDER_KINDS, range), lineOpRows(db, range)]).then(([a, b]) => newestFirst([...a, ...b]).slice(0, range.limit));
+  if (kind === 'wait') return waitRows(db, range);
   return kind === 'remind' ? remindRows(db, range) : cleanRows(db, range);
 }
 
-/** 查一种记录（先按日期取、再按房间、手牌、操作人筛）；带 space 只查那一间房，这时 kind=all 四类合在一起 */
+/** 查一种记录（先按日期取、再按房间、手牌、操作人筛）；带 space 只查那一间房，这时 kind=all 几类合在一起 */
 export async function roomRecords(db: Db, deps: Pick<Deps, 'config'>, raw: unknown): Promise<RoomRecordsResult> {
   const q = parse(RecordsQuery, raw);
   rangeOf(q.from, q.to);
@@ -311,7 +400,7 @@ export async function roomRecords(db: Db, deps: Pick<Deps, 'config'>, raw: unkno
 
 export function recordsCsv(r: RoomRecordsResult, tz: string): string {
   const at = (iso: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hour12: false, timeZone: tz }).format(new Date(iso));
-  // 四类合在一起导出时多一列「类别」
+  // 几类合在一起导出时多一列「类别」
   const mixed = r.kind === ROOM_RECORD_ALL;
   return toCsv([
     ['时间', ...(mixed ? ['类别'] : []), '动作', '房间', '手牌', '操作人', '内容', '结果', '详情'],

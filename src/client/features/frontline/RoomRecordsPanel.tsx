@@ -3,7 +3,8 @@
  * 操作人、结果，点一行看详情，能导出 CSV。数据都是现成的留痕（房间事件、客人提醒、清扫任务），一次最多查 31 天、列 1000 行。
  * 两种用法（店主 2026-12-13）：
  *   · 全店（RoomRecordsAll）：按营业日起止、房号、手牌、操作人查，一次看一种——房态页页头「记录查询」的窗口与 /crm/room-records 这一页；
- *   · 只看一间房（RoomRecordsOne）：房态页选中房间点「房态记录」——四类合在一起按时间倒排，能只看一类，今天 / 近 7 天 / 近 31 天。
+ *   · 只看一间房（RoomRecordsOne）：房态页选中房间点「房态记录」——几类合在一起按时间倒排，能只看一类，今天 / 近 7 天 / 近 31 天。
+ *   · 店主 2026-12-18 加第五类「排队记录」（docs/ROOM_WAITS.md 第 8 节，PW6）：一位客人排一次一行，点开按时间列每一步。
  * RoomRecordsDialog 把这两种装进弹窗，盖在房态页上，关掉还在原来的地方。
  */
 import { useState } from 'react';
@@ -29,7 +30,7 @@ import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Input, Notice, Segmented } from '../../components/ui';
 
-/** 只看哪一间房：空间编号（没挂空间台账的客房为 null，四类记录里都没有它）、显示的名字、是不是客房 */
+/** 只看哪一间房：空间编号（没挂空间台账的客房为 null，这几类记录里都没有它）、显示的名字、是不是客房 */
 export interface RecordsRoom {
   spaceId: number | null;
   name: string;
@@ -39,7 +40,7 @@ export interface RecordsRoom {
 const list = (params: Record<string, string>) => api.get<RoomRecordsResult>(`/api/room-center/records/list?${new URLSearchParams(params)}`);
 const exportCsv = (params: Record<string, string>) => downloadUrl(`/api/room-center/records/export.csv?${new URLSearchParams(params)}`);
 
-const KIND_TONES: Record<RoomRecordKind, 'pine' | 'lake' | 'yuzu' | 'neutral'> = { arrange: 'pine', order: 'lake', remind: 'yuzu', clean: 'neutral' };
+const KIND_TONES: Record<RoomRecordKind, 'pine' | 'lake' | 'yuzu' | 'neutral' | 'moss'> = { arrange: 'pine', order: 'lake', remind: 'yuzu', clean: 'neutral', wait: 'moss' };
 
 const COLUMNS = {
   at: { key: 'at', header: '时间', cell: (r) => formatDateTime(r.at), className: 'whitespace-nowrap' },
@@ -176,7 +177,7 @@ export function RoomRecordsAll() {
 }
 
 const RANGE_LABELS: Record<number, string> = { 1: '今天' };
-/** 只看一间房的页签：全部在前，后面四类 */
+/** 只看一间房的页签：全部在前，后面各类 */
 const SCOPES: RoomRecordScope[] = [ROOM_RECORD_ALL, ...ROOM_RECORD_KINDS];
 const rangeLabel = (days: number) => RANGE_LABELS[days] ?? `近 ${days} 天`;
 const pill = (on: boolean) =>
@@ -185,14 +186,14 @@ const pill = (on: boolean) =>
     on ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2 hover:border-line-strong',
   );
 
-/** 只看一间房：四类合在一起按时间倒排（新的在上），能只看一类；今天 / 近 7 天 / 近 31 天 */
+/** 只看一间房：几类合在一起按时间倒排（新的在上），能只看一类；今天 / 近 7 天 / 近 31 天 */
 export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
   const { today, calendarToday } = useBusinessDays();
   const [kind, setKind] = useState<RoomRecordScope>(ROOM_RECORD_ALL);
   const [days, setDays] = useState<number>(RECORD_RANGE_DAYS[0]);
   const [open, setOpen] = useState<RoomRecordRow | null>(null);
   const range = recentRecordRange(today, calendarToday, days);
-  // 一次把四类都取来，页签在这边筛：换页签不用再等，每一类有几条也数得出来
+  // 一次把几类都取来，页签在这边筛：换页签不用再等，每一类有几条也数得出来
   const params = room.spaceId === null ? null : { kind: ROOM_RECORD_ALL, space: String(room.spaceId), from: range.from, to: range.to };
   const q = useQuery({ queryKey: ['room-center', 'records-list', params], queryFn: () => list(params!), enabled: !!params, retry: false });
   const all = params ? q.data?.rows : [];
@@ -239,12 +240,12 @@ export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
       </div>
       {room.hotel && (
         <Notice tone="info" title="客房的入住、换房、退房、房费与改房态在「客房详情」里看" data-testid="rr-hotel-note">
-          关掉这个窗口，选中这间客房输 ls；这里列的是排房、下单、提醒、清扫
+          关掉这个窗口，选中这间客房输 ls；这里列的是排房、下单、提醒、清扫、排队
         </Notice>
       )}
       {!params && (
-        <Notice tone="info" title={`${room.name}没有挂到空间台账，没有这四类记录`} data-testid="rr-no-space">
-          排房、下单、提醒、清扫都按空间台账里的房间记；挂上以后做的会列在这里
+        <Notice tone="info" title={`${room.name}没有挂到空间台账，没有这几类记录`} data-testid="rr-no-space">
+          排房、下单、提醒、清扫、排队都按空间台账里的房间记；挂上以后做的会列在这里
         </Notice>
       )}
       {problem && <Notice tone="error" title={problem} />}

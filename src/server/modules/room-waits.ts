@@ -12,6 +12,8 @@
 //   取消、离店 = 只锁排队行；确认作废 = 只取操作编号的咨询锁。
 // 「结果待确认」（Codex #291 第 1 轮）：页面提交前本机保存原编号与原请求；超时、断网、服务器出错时按编号查回（/api/room-center/wait-ops/:key）、
 //   按原内容重提或确认作废（作废登记 room_wait，原请求之后即使到达也整笔不做，OP_ABANDONED）。
+// 排队记录与提醒员工通知客人（店主 2026-12-18，docs/ROOM_WAITS.md 第 8 节，PW1–PW8）：留房、放回排队、已通知客人、进房各记一行经过
+//   （room_wait_events，只追加）；留房那一笔给能派钟、能打扫的员工发站内信（不自动叫客人，PW1）；员工告诉了客人在房态页点「已通知客人」。
 
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
@@ -19,7 +21,8 @@ import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { hostsTechnicians, roomKindOf } from '@shared/room-center';
 import { itemCategoriesOf, itemPreferredOf, newRoomFeeApplies } from '@shared/room-center-rules';
-import { itemFitsRoom, itemNotFitText, planHolds, type ItemFit, type ItemRoomOptions, type ItemRooms, type RoomSlot, type RoomWaitView } from '@shared/room-waits';
+import { itemFitsRoom, itemNotFitText, planHolds, whereText, type ItemFit, type ItemRoomOptions, type ItemRooms, type RoomSlot, type RoomWaitView } from '@shared/room-waits';
+import type { Permission } from '@shared/permissions';
 import type { Db, Sql, Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -35,6 +38,8 @@ import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts } from './
 import { loadRoomCenterRules } from './room-center-fees';
 import { pricePlansByCategory } from './room-fee-plans';
 import { loadUsageRules } from './usages';
+import { notify } from './oa/index';
+import { storeStaffWith } from './room-reminders';
 
 export const WaitInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -42,6 +47,19 @@ export const WaitInput = z.object({
   itemId: z.number('请选择项目').int().positive('请选择项目'),
   tier: z.enum(PRICE_TIERS, '档次不正确').nullable().default(null),
 });
+
+/** 排队经过的几步（迁移 1025）；排队、取消、离店读 room_waits 自己的几列 */
+type WaitEventKind = 'hold' | 'release' | 'informed' | 'done';
+
+/** 记一步经过（只追加）。staffId 为空 = 系统（每分钟的扫描、写操作以后顺手留的房） */
+async function logWaitEvent(tx: Tx, e: { waitId: number; kind: WaitEventKind; spaceId: number | null; staffId: number | null; at: Date; detail?: Record<string, unknown> }) {
+  await tx`
+    INSERT INTO room_wait_events (wait_id, kind, space_id, staff_id, detail, created_at)
+    VALUES (${e.waitId}, ${e.kind}, ${e.spaceId}, ${e.staffId}, ${tx.json((e.detail ?? {}) as never)}, ${e.at})`;
+}
+
+/** 留到房提醒谁（PW2，待确认）：和客人提醒（叫醒服务）同一批人——能派钟的（前台、钟房）、能打扫的（楼面） */
+const WAIT_NOTIFY_TARGETS: readonly Permission[] = ['technician.dispatch', 'room.housekeep'];
 
 const roomsOf = (r: { roomCategoryIds: number[] | null; roomSpaceIds: number[] | null }): ItemRooms => ({
   roomCategoryIds: (r.roomCategoryIds ?? []).map(Number),
@@ -142,6 +160,7 @@ export async function takeHeldRoom(tx: Tx, a: { spaceId: number; label: string; 
     throw conflict('ROOM_HELD', `${a.label} 留给了排队等房的手牌 ${held.tagCode}：先给这位客人安排，或在「排队等房」里取消以后再用这间`);
   }
   await tx`UPDATE room_waits SET status = 'done', ended_at = ${a.at}, ended_by = ${a.actorId} WHERE id = ${held.id}`;
+  await logWaitEvent(tx, { waitId: Number(held.id), kind: 'done', spaceId: a.spaceId, staffId: a.actorId, at: a.at });
 }
 
 /**
@@ -206,9 +225,10 @@ export async function assertSessionFitsSpace(tx: Tx, sessionId: number, spaceId:
 export async function claimRoomForItem(tx: Tx, a: { spaceId: number; businessType: string; roomCategoryId: number | null; label: string; itemId: number; visitId: number; at: Date; actorId: number }) {
   await assertItemsFitRoom(tx, { spaceId: a.spaceId, businessType: a.businessType, roomCategoryId: a.roomCategoryId, label: a.label, itemIds: [a.itemId] });
   await takeHeldRoom(tx, { spaceId: a.spaceId, label: a.label, visitIds: [a.visitId], at: a.at, actorId: a.actorId });
-  await tx`
+  const ended = await tx<{ id: number }[]>`
     UPDATE room_waits SET status = 'done', ended_at = ${a.at}, ended_by = ${a.actorId}
-    WHERE visit_id = ${a.visitId} AND status IN ('waiting', 'held') AND item_id = ${a.itemId}`;
+    WHERE visit_id = ${a.visitId} AND status IN ('waiting', 'held') AND item_id = ${a.itemId} RETURNING id`;
+  for (const w of ended) await logWaitEvent(tx, { waitId: Number(w.id), kind: 'done', spaceId: a.spaceId, staffId: a.actorId, at: a.at });
 }
 
 /** 排队：没有能做这个项目的空房时（前台在房态中心点「排队」）。返回排队编号；排进去以后马上按排队先后留一次房 */
@@ -308,6 +328,40 @@ export async function cancelWait(deps: Deps, id: number, ctx: OpContext): Promis
   await settleQuietly(deps, at);
 }
 
+/** 最后一次留房以后点过「已通知客人」的那一条（e 是 room_wait_events；升级前留的房没有留房那一行，之后点的都算） */
+const informedSinceHold = (db: Db) => db`e.kind = 'informed' AND e.id > coalesce((SELECT max(h.id) FROM room_wait_events h WHERE h.wait_id = e.wait_id AND h.kind = 'hold'), 0)`;
+
+/**
+ * 员工已当面告诉客人房间留好了（PW4）：只记一笔（谁、几点），不改房间、不派钟。只锁这一位的排队行（与取消一样）。
+ * 同一次留房点过的再点原样返回；不是留了房的（已经安排、取消、放回排队）拒绝
+ */
+export async function markWaitInformed(deps: Deps, id: number, ctx: OpContext): Promise<void> {
+  const at = ctx.at ?? new Date();
+  await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    const [w] = await tx<{ status: string; visitId: number; heldSpaceId: number | null; tagCode: string }[]>`
+      SELECT w.status, w.visit_id, w.held_space_id, h.code AS tag_code
+      FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id
+      WHERE w.id = ${id} AND w.store_id = ${currentStoreId()} FOR UPDATE OF w`;
+    if (!w) throw notFound('这条排队不在了，请刷新');
+    if (w.status !== 'held' || w.heldSpaceId === null) {
+      throw conflict('WAIT_NOT_HELD', `手牌 ${w.tagCode} 的房间已经不留了（已安排、取消、客人离店或放回排队），请刷新后看「排队等房」那一条`);
+    }
+    const [again] = await tx`SELECT 1 FROM room_wait_events e WHERE e.wait_id = ${id} AND ${informedSinceHold(tx)} LIMIT 1`;
+    if (again) return;
+    const spaceId = Number(w.heldSpaceId);
+    await logWaitEvent(tx, { waitId: id, kind: 'informed', spaceId, staffId: ctx.actor.id, at });
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'room_wait',
+      targetType: 'visit',
+      targetId: Number(w.visitId),
+      detail: { op: 'informed', waitId: id, tagCode: w.tagCode, spaceId },
+      ip: ctx.ip,
+    });
+  });
+}
+
 /**
  * 按排队先后留房（本店）：客人已离店的拿掉；留着的房间不空了的放回排队；空房按排队先后留给项目对得上、排最前的那位。
  * 读事实不加锁，每一间房的留、放回各一笔事务：锁房态行以后再核对一次（那时同一间房上的登记、换房都排在后面）。返回这次留了几间
@@ -318,9 +372,10 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   await db`
     UPDATE room_waits w SET status = 'left', ended_at = ${at}
     FROM visits v WHERE v.id = w.visit_id AND w.store_id = ${store} AND w.status IN ('waiting', 'held') AND v.status <> 'open'`;
-  const waits = await db<(FitRow & { id: number; status: 'waiting' | 'held'; heldSpaceId: number | null })[]>`
-    SELECT w.id, w.status, w.held_space_id, i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types
-    FROM room_waits w JOIN service_items i ON i.id = w.item_id
+  const waits = await db<(FitRow & { id: number; status: 'waiting' | 'held'; heldSpaceId: number | null; visitId: number; tagCode: string; itemName: string })[]>`
+    SELECT w.id, w.status, w.held_space_id, w.visit_id, h.code AS tag_code, i.name AS item_name,
+           i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types
+    FROM room_waits w JOIN service_items i ON i.id = w.item_id JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id
     WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);
@@ -356,11 +411,36 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
           await lockRoomStates(tx, [spaceId]);
           const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
           if (now && freeForWait(now, usage.businessTypes, rules.wormhole.businessTypes)) return;
-          await tx`UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}`;
+          const back = await tx`UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}`;
+          if (back.count) await logWaitEvent(tx, { waitId: Number(w.id), kind: 'release', spaceId, staffId: null, at });
         });
       },
       (w) => `放回等房 ${w.id}`,
     );
+  // 客人现在在哪（PW3）：读的时候登记在哪间房、哪张床位（房态中心的登记单 / 钟单）；都不在的为 null
+  const whereOf = (visitId: number): string | null => {
+    for (const f of facts.values()) if (f.guests.some((g) => Number(g.visit.id) === visitId)) return f.space.code;
+    return null;
+  };
+  // 留到房：记一行经过，给员工发站内信去告诉客人（PW1、PW2；同一位客人的排队归一条，没看的再留到房就刷新那一条）
+  const announceHold = async (tx: Tx, h: { waitId: number; spaceId: number; room: string; at: Date }) => {
+    const i = waits.findIndex((x) => Number(x.id) === h.waitId);
+    const w = waits[i]!;
+    const where = whereOf(Number(w.visitId));
+    const targets = await storeStaffWith(tx, WAIT_NOTIFY_TARGETS);
+    await logWaitEvent(tx, { waitId: h.waitId, kind: 'hold', spaceId: h.spaceId, staffId: null, at: h.at, detail: { position: i + 1, notified: targets.length, where } });
+    await notify(
+      tx,
+      targets.map((t) => t.id),
+      {
+        kind: 'system',
+        title: `${h.room} 空出来了：去告诉手牌 ${w.tagCode}`,
+        body: `排队第 ${i + 1} 位的手牌 ${w.tagCode}（${w.itemName}）等到房了，${h.room} 留给这位客人。${whereText(where)}。告诉客人以后，在房态中心上方「排队等房」那一条点「已通知客人」，再点「安排」派技师；房间不留了（放回排队、取消、客人离店）以那一条为准。`,
+        link: '/crm/room-center',
+        ref: { type: 'room_wait', id: h.waitId },
+      },
+    );
+  };
   // 空着的房间按排队先后留给等房的客人
   const hold = () => {
     const slots: RoomSlot[] = [...facts.values()]
@@ -383,6 +463,8 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
             UPDATE room_waits SET status = 'held', held_space_id = ${spaceId}, held_at = ${at}
             WHERE id = ${waitId} AND status = 'waiting'
               AND NOT EXISTS (SELECT 1 FROM room_waits o WHERE o.held_space_id = ${spaceId} AND o.status = 'held')`;
+          if (!rows.count) return 0;
+          await announceHold(tx, { waitId, spaceId, room: now.space.code, at });
           return rows.count;
         });
       },
@@ -417,10 +499,23 @@ export async function sweepRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = ne
 
 /** 看板上排队等房的客人（还排着的、留了房的），按排队先后；showGuests 为 false 时不给客人称呼 */
 export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWaitView[]> {
-  const rows = await db<(Omit<RoomWaitView, 'position' | 'guest' | 'heldAt' | 'createdAt'> & { memberName: string | null; guestLabel: string | null; heldAt: Date | null; createdAt: Date })[]>`
-    SELECT w.id, w.visit_id, h.code AS tag_code, m.name AS member_name, v.guest_label, w.item_id, i.name AS item_name, w.tier, w.status, w.held_space_id, w.held_at, w.created_at
+  const rows = await db<
+    (Omit<RoomWaitView, 'position' | 'guest' | 'heldAt' | 'createdAt' | 'informedAt'> & {
+      memberName: string | null;
+      guestLabel: string | null;
+      heldAt: Date | null;
+      createdAt: Date;
+      informedAt: Date | null;
+    })[]
+  >`
+    SELECT w.id, w.visit_id, h.code AS tag_code, m.name AS member_name, v.guest_label, w.item_id, i.name AS item_name, w.tier, w.status, w.held_space_id, w.held_at, w.created_at,
+           inf.created_at AS informed_at, inf.informed_by
     FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = w.item_id
     LEFT JOIN members m ON m.id = v.member_id
+    LEFT JOIN LATERAL (
+      SELECT e.created_at, s.display_name AS informed_by FROM room_wait_events e JOIN staff s ON s.id = e.staff_id
+      WHERE e.wait_id = w.id AND ${informedSinceHold(db)} ORDER BY e.id DESC LIMIT 1
+    ) inf ON w.status = 'held'
     WHERE w.store_id = ${currentStoreId()} AND w.status IN ('waiting', 'held') AND v.status = 'open' ORDER BY w.id`;
   return rows.map(({ memberName, guestLabel, ...r }, i) => ({
     ...r,
@@ -433,6 +528,8 @@ export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWa
     heldSpaceId: r.heldSpaceId === null ? null : Number(r.heldSpaceId),
     heldAt: r.heldAt ? new Date(r.heldAt).toISOString() : null,
     createdAt: new Date(r.createdAt).toISOString(),
+    informedAt: r.informedAt ? new Date(r.informedAt).toISOString() : null,
+    informedBy: r.informedAt ? r.informedBy : null,
   }));
 }
 
@@ -471,6 +568,11 @@ export function registerRoomWaitRoutes(app: FastifyInstance, deps: Deps, h: { po
   });
   app.post('/api/room-center/waits/:id/cancel', { preHandler: h.post }, async (req) => {
     await cancelWait(deps, parse(idParam, req.params).id, ctxOf(req));
+    return h.board(req);
+  });
+  // 员工已当面告诉客人（PW4）：与排队、取消同一组权限
+  app.post('/api/room-center/waits/:id/informed', { preHandler: h.post }, async (req) => {
+    await markWaitInformed(deps, parse(idParam, req.params).id, ctxOf(req));
     return h.board(req);
   });
   // 「结果待确认」：按排队的编号只读查回、确认作废（与排队同一组权限）

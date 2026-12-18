@@ -33,7 +33,7 @@ import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type R
 import { normalizeTagCode } from '@shared/frontdesk';
 import { toHalfWidth } from '@shared/halfwidth';
 import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
-import { api, errorMessage, isRejected } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -86,7 +86,7 @@ import { newOrder, useArrange } from './roomDeskArrange';
 import { OrderPickDialogs } from './roomArrangePickers';
 import { attachNightSlip, NightSlipDraft } from './NightSlip';
 import { seatsLeft } from './roomDeskCrm';
-import { WaitPendings, WaitsBar } from './RoomDeskWaits';
+import { WaitPendings, WaitsBar, useWaitWrites } from './RoomDeskWaits';
 import type { RoomWaitView } from '@shared/room-waits';
 import { hallOrder } from './roomDeskHall';
 import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
@@ -377,28 +377,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       setWaitBusy(null);
     }
   };
-  /** 取消排队：留给这位客人的房间接着留给下一位 */
-  const cancelWait = async (w: RoomWaitView) => {
-    const v = await kit.askFor({
-      title: `取消手牌 ${w.tagCode} 的排队等房？`,
-      prompt: '回车取消；Esc 不取消',
-      confirmDigit: true,
-      options: [{ label: '取消排队', sub: w.heldSpaceId ? '留给这位客人的房间接着留给下一位' : w.itemName, value: 'yes' }],
-    });
-    if (v !== 'yes') return;
-    setWaitBusy(w.id);
-    try {
-      refresh(await api.post<RoomCenterBoard>(`/api/room-center/waits/${w.id}/cancel`, {}));
-      no(`手牌 ${w.tagCode} 不再排队等房`);
-    } catch (e) {
-      if (isRejected(e)) return fail('排队没取消成', e);
-      // 超时、断网、服务器出错：取消上没有不确定（取消是按这一行的，取消过的再点一次照样答取消了，不会出错）
-      refresh();
-      no(`手牌 ${w.tagCode} 的排队取消上没有还不确定（${errorMessage(e)}）`, '看页面上方「排队等房」里还有没有这一位；还在的再点一次「取消」');
-    } finally {
-      setWaitBusy(null);
-    }
-  };
+  // 取消排队、已通知客人（店主 2026-12-18 PW4）：在 RoomDeskWaits.tsx
+  const { cancelWait, informWait } = useWaitWrites({ ask: kit.askFor, refresh, no, fail, setBusy: setWaitBusy });
 
   /** 休闲娱乐「房间」页刷到手牌（leisureTag，定义在下面，选中一间以后再做的那一段旁边）：输入框、刷卡都经它 */
   const leisureTagNow = useRef<(tag: string, g: RoomGuestLookup | null) => boolean>(() => false);
@@ -1269,7 +1249,16 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               />
               {d12.bars}
               {board && dept === 'kangmei' && (
-                <WaitsBar waits={board.waits} rooms={rooms} now={now} busyId={waitBusy} readOnly={board.statusOnly} onArrange={(w, r) => void arrangeWait(w, r)} onCancel={(w) => void cancelWait(w)} />
+                <WaitsBar
+                  waits={board.waits}
+                  rooms={rooms}
+                  now={now}
+                  busyId={waitBusy}
+                  readOnly={board.statusOnly}
+                  onArrange={(w, r) => void arrangeWait(w, r)}
+                  onCancel={(w) => void cancelWait(w)}
+                  onInformed={(w) => void informWait(w)}
+                />
               )}
               {board && !board.statusOnly && <WaitPendings exceptVisitId={order?.guest.visitId ?? null} staffName={session.staff.displayName} onResolved={() => refresh()} />}
               {dept === 'kangmei' && <LooseClocksBar loose={loose} now={now} />}

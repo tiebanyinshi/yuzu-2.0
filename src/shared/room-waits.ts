@@ -167,8 +167,90 @@ export interface RoomWaitView {
   heldSpaceId: number | null;
   heldAt: string | null;
   createdAt: string;
+  /** 这一次留房以后，员工点了「已通知客人」的时刻与人（店主 2026-12-18 PW4）；没点过、或还没留房为 null */
+  informedAt: string | null;
+  informedBy: string | null;
 }
 
+/** 两个时刻之间隔了几分钟（不足 1 分钟算 0，倒过来的算 0） */
+const minutesBetween = (from: string, now: number) => Math.max(0, Math.floor((now - new Date(from).getTime()) / 60_000));
+
 /** 排队等房那一行的写法：「H012 · 足疗 60 分钟 · 等了 12 分钟」 */
-export const waitText = (w: Pick<RoomWaitView, 'tagCode' | 'itemName' | 'createdAt'>, now: number) =>
-  `${w.tagCode} · ${w.itemName} · 等了 ${Math.max(0, Math.floor((now - new Date(w.createdAt).getTime()) / 60_000))} 分钟`;
+export const waitText = (w: Pick<RoomWaitView, 'tagCode' | 'itemName' | 'createdAt'>, now: number) => `${w.tagCode} · ${w.itemName} · 等了 ${minutesBetween(w.createdAt, now)} 分钟`;
+
+// ───────────────────────── 排队记录与提醒员工通知客人（店主 2026-12-18，docs/ROOM_WAITS.md 第 8 节，PW1–PW8） ─────────────────────────
+
+/** 门店时区的「14:05」 */
+export const clockText = (iso: string, timeZone: string) => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }).format(new Date(iso));
+
+/** 留房满几分钟还没通知客人、也没安排，那一行变红（PW5，待确认） */
+export const WAIT_INFORM_ALERT_MINUTES = 5;
+
+/**
+ * 留了房的那一行怎么提醒员工（PW5、PW7）：留了几分钟、通知了没有；满 WAIT_INFORM_ALERT_MINUTES 分钟还没通知的算慢（变红）。
+ * 不是留了房的返回 null
+ */
+export function heldNotice(w: Pick<RoomWaitView, 'status' | 'heldAt' | 'informedAt' | 'informedBy'>, now: number, timeZone: string): { minutes: number; text: string; late: boolean } | null {
+  if (w.status !== 'held' || !w.heldAt) return null;
+  const minutes = minutesBetween(w.heldAt, now);
+  if (w.informedAt) return { minutes, text: `${w.informedBy ?? ''} ${clockText(w.informedAt, timeZone)} 已通知客人`.trim(), late: false };
+  const late = minutes >= WAIT_INFORM_ALERT_MINUTES;
+  return { minutes, text: minutes < 1 ? '刚留出来，还没通知客人' : `已留 ${minutes} 分钟，还没通知客人`, late };
+}
+
+/** 客人现在在哪（PW3）：登记在哪间房、哪张床位；都不在的按手牌找 */
+export const whereText = (room: string | null) => (room ? `客人现在在 ${room}` : '客人不在房间、床位上，按手牌找');
+
+/** 排队经过的一步（room_wait_events 的 kind，加上 room_waits 自己记的排队、取消、离店） */
+export type WaitStepKind = 'create' | 'hold' | 'release' | 'informed' | 'done' | 'cancelled' | 'left';
+export const WAIT_STEP_LABELS: Record<WaitStepKind, string> = {
+  create: '排队',
+  hold: '留房',
+  release: '放回排队',
+  informed: '已通知客人',
+  done: '进房',
+  cancelled: '取消排队',
+  left: '客人离店',
+};
+
+/** 排队结束了没有、怎么结束的（room_waits.status） */
+export type WaitRecordStatus = 'waiting' | 'held' | 'done' | 'cancelled' | 'left';
+
+export interface WaitStep {
+  kind: WaitStepKind;
+  at: string;
+  /** 哪间房（留房、放回、进房、已通知时留的那间） */
+  room: string | null;
+  /** 谁（系统做的为空） */
+  staff: string | null;
+}
+
+/** 排队记录一行的结果（PW6）：排着 / 留了房（通知了没有）/ 已进房 / 已取消 / 已离店 */
+export function waitResultText(status: WaitRecordStatus, informed: boolean): string {
+  if (status === 'waiting') return '排着';
+  if (status === 'held') return informed ? '留了房，已通知客人' : '留了房，还没通知客人';
+  return status === 'done' ? '已进房' : status === 'cancelled' ? '已取消' : '已离店';
+}
+
+/**
+ * 排队记录的一行（PW6）：一位客人排一次。steps 按时间先后；最后一次留房以后有「已通知客人」才算通知了。
+ * 等了多久 = 排队到第一次留房（没留过房的到结束，还排着的到现在）
+ */
+export function waitRecordSummary(
+  w: { tagCode: string; itemName: string; position: number; status: WaitRecordStatus; createdAt: string; endedAt: string | null; steps: readonly WaitStep[] },
+  now: number,
+): { text: string; result: string; room: string; waitedMinutes: number; informed: boolean } {
+  const lastHold = w.steps.reduce((i, s, k) => (s.kind === 'hold' ? k : i), -1);
+  const informed = lastHold >= 0 && w.steps.slice(lastHold + 1).some((s) => s.kind === 'informed');
+  const firstHold = w.steps.find((s) => s.kind === 'hold');
+  const end = firstHold?.at ?? w.endedAt;
+  const waitedMinutes = minutesBetween(w.createdAt, end ? new Date(end).getTime() : now);
+  const done = [...w.steps].reverse().find((s) => s.kind === 'done');
+  const held = lastHold >= 0 ? w.steps[lastHold]!.room : null;
+  const room = done?.room ?? held ?? '';
+  const parts = [`手牌 ${w.tagCode} 排第 ${w.position} 位等「${w.itemName}」`];
+  if (firstHold) parts.push(`等了 ${waitedMinutes} 分钟留到 ${firstHold.room ?? '房间'}`);
+  else parts.push(w.status === 'waiting' ? `已等 ${waitedMinutes} 分钟` : `等了 ${waitedMinutes} 分钟没留到房`);
+  if (done?.room) parts.push(`进了 ${done.room}`);
+  return { text: parts.join('，'), result: waitResultText(w.status, informed), room, waitedMinutes, informed };
+}

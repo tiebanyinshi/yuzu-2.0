@@ -145,7 +145,7 @@ test.describe('前端线 · 房态 · 记录查询的入口（店主 2026-12-13�
     await expect(dialog.getByTestId('rr-only-room')).toContainText(`只看 ${code}`);
     await expect(dialog.getByTestId('room-records-one')).toBeVisible();
     await expect(dialog.getByTestId('room-records')).toHaveCount(0);
-    for (const k of ['all', 'arrange', 'order', 'remind', 'clean']) await expect(dialog.getByTestId(`rr-kind-${k}`), k).toBeVisible();
+    for (const k of ['all', 'arrange', 'order', 'remind', 'clean', 'wait']) await expect(dialog.getByTestId(`rr-kind-${k}`), k).toBeVisible();
     await expect(dialog.getByTestId('rr-days-1')).toHaveAttribute('aria-pressed', 'true');
     await expect(dialog.locator('[data-testid^="rr-table"]')).toBeVisible();
     // 近 7 天：再按这一间查一次

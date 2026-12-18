@@ -225,13 +225,14 @@ export function planInspectAssign(
 
 // ───────────────────────── 需求 9 记录查询 ─────────────────────────
 
-export const ROOM_RECORD_KINDS = ['arrange', 'order', 'remind', 'clean'] as const;
+// 排队记录（wait）：店主 2026-12-18「要加排队记录」（docs/ROOM_WAITS.md 第 8 节，PW6）
+export const ROOM_RECORD_KINDS = ['arrange', 'order', 'remind', 'clean', 'wait'] as const;
 export type RoomRecordKind = (typeof ROOM_RECORD_KINDS)[number];
-export const ROOM_RECORD_KIND_LABELS: Record<RoomRecordKind, string> = { arrange: '排房记录', order: '下单记录', remind: '提醒记录', clean: '清扫记录' };
+export const ROOM_RECORD_KIND_LABELS: Record<RoomRecordKind, string> = { arrange: '排房记录', order: '下单记录', remind: '提醒记录', clean: '清扫记录', wait: '排队记录' };
 /** 只看一间房时每行前面写的类别（两个字） */
-export const ROOM_RECORD_SHORT_LABELS: Record<RoomRecordKind, string> = { arrange: '排房', order: '下单', remind: '提醒', clean: '清扫' };
+export const ROOM_RECORD_SHORT_LABELS: Record<RoomRecordKind, string> = { arrange: '排房', order: '下单', remind: '提醒', clean: '清扫', wait: '排队' };
 /**
- * 四类合在一起（店主 2026-12-13，docs/CRM_ROOM_FLOW.md 第 48 节）：只给「只看一间房」用——一间房一天没几条，合起来按时间看这间房发生了什么；
+ * 几类合在一起（店主 2026-12-13，docs/CRM_ROOM_FLOW.md 第 48 节）：只给「只看一间房」用——一间房一天没几条，合起来按时间看这间房发生了什么；
  * 全店不合（量大，各类要看的也不一样）
  */
 export const ROOM_RECORD_ALL = 'all';
