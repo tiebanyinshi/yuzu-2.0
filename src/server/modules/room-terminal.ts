@@ -1031,23 +1031,27 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
   // 后台：钟房看、处理；解绑要「维护技师名册」（绑定在设备上做，店主 2026-12-14）
   const dispatch = guard('technician.dispatch');
   const manage = guard('technician.manage');
-  const callers = guardAny('technician.dispatch', 'frontdesk.operate', 'room.operate');
+  const callers = guardAny('technician.dispatch', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch');
   const admin = (req: FastifyRequest) => adminView(deps, can(req.actor, 'technician.manage'));
 
   app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate') }, async (req) => admin(req));
   // 康美养生页的呼叫弹窗（12.13 第 2 条）：带上次的 version 与 wait=1 时，名单没变就等（最多 20 秒），一有变化马上回
-  app.get('/api/room-terminals/calls/live', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate') }, async (req, reply) => {
-    const q = parse(LiveQuery, req.query ?? {});
-    const deadline = Date.now() + (q.wait === '1' ? LIVE_CALL_WAIT_SECONDS * 1000 : 0);
-    let gone = false;
-    reply.raw.once('close', () => (gone = true));
-    for (;;) {
-      const live = await liveCalls(sql);
-      const left = deadline - Date.now();
-      if (live.version !== q.since || left <= 0 || gone) return live;
-      await waitForCallChange(Math.min(LIVE_RECHECK_MS, left));
-    }
-  });
+  app.get(
+    '/api/room-terminals/calls/live',
+    { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch') },
+    async (req, reply) => {
+      const q = parse(LiveQuery, req.query ?? {});
+      const deadline = Date.now() + (q.wait === '1' ? LIVE_CALL_WAIT_SECONDS * 1000 : 0);
+      let gone = false;
+      reply.raw.once('close', () => (gone = true));
+      for (;;) {
+        const live = await liveCalls(sql);
+        const left = deadline - Date.now();
+        if (live.version !== q.since || left <= 0 || gone) return live;
+        await waitForCallChange(Math.min(LIVE_RECHECK_MS, left));
+      }
+    },
+  );
   app.post('/api/room-terminals/:id/unbind', { preHandler: manage }, async (req) => {
     await unbindTerminal(deps, id(req), ctxOf(req));
     return admin(req);

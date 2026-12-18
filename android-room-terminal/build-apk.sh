@@ -6,12 +6,12 @@ set -euo pipefail
 #   bash android-room-terminal/build-apk.sh demo   （演示服 https://demo.yuzusystem.xyz/room-terminal）
 #
 # 说明：
-# - Shell v2.0.0 内置 Mozilla GeckoView 128 ESR (arm64-v8a)，彻底摆脱国产 Android 11 商显板老旧系统 WebView (Chrome 83) 白屏问题；
+# - Shell v2.1.0 内置 Mozilla GeckoView 128 ESR (arm64-v8a)，彻底摆脱国产 Android 11 商显板老旧系统 WebView (Chrome 83) 白屏问题，并内置「呼叫服务顾问」透明底栏快捷入口；
 # - 依赖缓存存放于本机 ~/.android-dev-tools/cache/geckoview-128（不进 Git），缺失时脚本自动断点续传拉取。
 
 ENV_MODE="${1:-prod}"
-VERSION_NAME="2.0.0"
-VERSION_CODE="900200"
+VERSION_NAME="2.1.0"
+VERSION_CODE="900210"
 GECKOVIEW_VERSION="128.0.20240725162350"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"

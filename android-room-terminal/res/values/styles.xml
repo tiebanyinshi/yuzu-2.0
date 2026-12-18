@@ -7,6 +7,18 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 
+    <!-- 透明底部轻提示浮层主题：点击电视底栏「呼叫服务顾问」不遮挡大屏画面、无切屏闪烁 -->
+    <style name="Theme.YuzuCallOverlay" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
     <color name="yuzu_paper">#F6F3EC</color>
     <color name="yuzu_pine">#24493A</color>
     <color name="yuzu_accent">#F2C230</color>

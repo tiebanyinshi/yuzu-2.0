@@ -94,7 +94,7 @@ import { useFeeRevokeGrant } from './roomDeskFeeGrant';
 import { LooseClocksBar, useLooseClocks } from './roomDeskLoose';
 import { roomOrderTarget, useRoomOrderOutlets } from './roomOutlets';
 import { useCartPicker } from './roomCartPicker';
-import { RoomCallAlerts } from './RoomCallAlerts';
+import { RoomCallAlerts, canViewRoomCalls } from './RoomCallAlerts';
 import { RoomRecordsDialog, type RecordsRoom } from './RoomRecordsPanel';
 import {
   askNote,
@@ -1213,8 +1213,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="room-desk">
-      {/* 12.13 第 2 条：包房呼叫服务顾问，右上角弹窗、只能人工关（康美养生；休闲娱乐的房间没有包房终端） */}
-      {dept !== 'leisure' && (can('technician.dispatch') || can('technician.manage') || can('frontdesk.operate') || can('room.operate')) && <RoomCallAlerts />}
+      {/* 12.13 第 2 条 / 12.18 方案 B1：包房呼叫服务顾问，仅康美养生页右上角弹窗并响提示音、只能人工关 */}
+      {dept !== 'leisure' && canViewRoomCalls(can) && <RoomCallAlerts />}
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
         {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
         <h1 className="text-[16px] font-bold" data-testid="room-desk-title">

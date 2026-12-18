@@ -5,12 +5,12 @@
 //   左：这间房里还没结束的钟；中：选中的那一张——待上钟的刷工牌、核对客人手牌、上钟并播报，上钟中的大倒计时（按服务器时间）与操作；
 //   右：提交给钟房的申请、呼叫服务的进度。
 // 加钟、下钟（12.13 第 1 条，docs/TECH_1213.md 第 2 节）确认后 5 秒才发（这段时间点「撤销」什么都不发）；换技师 / 换项目 / 换房只提交申请，钟房确认（BT1）；
-// 呼叫服务 12.13 起只有一个「呼叫服务顾问」（TO2），康美养生页右上角弹窗；
+// 呼叫服务 12.18 起迁移至电视桌面底栏快捷入口（方案 B1，CallAdvisorActivity），包房终端「按摩安排」页不再显示呼叫按钮；康美养生页右上角弹窗并响提示音；
 // 退钟、加项目终端上没有，由钟房直接办（BT11）；
 // 暂停的时间不计入提成（BT2）；不显示提成（BT3）。写操作不做乐观更新：没收到结果的进上方「结果待确认」，只能原样重提。
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { BellRing, Clock3, DoorOpen, Hand, LogOut, Pause, Play, Plus, ReceiptText, RefreshCw, Repeat2, TimerOff, TriangleAlert, UserRound } from 'lucide-react';
+import { Clock3, DoorOpen, Hand, LogOut, Pause, Play, Plus, ReceiptText, RefreshCw, Repeat2, TimerOff, TriangleAlert, UserRound } from 'lucide-react';
 import { Navigate } from 'react-router';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { isLobbyBusinessType } from '@shared/room-center';
@@ -19,13 +19,11 @@ import { EXTEND_MODE_LABELS, extensionOptionsFor, type ExtendMode } from '@share
 import { formatYuan } from '@shared/money';
 import type { PoolTechnician } from '@shared/pool';
 import {
-  CALL_BUTTON_LABEL,
   EXTEND_UNDO_SECONDS,
   PAUSE_REASONS,
   SERVICE_CALL_STATUS_LABELS,
   SERVICE_CALL_TARGET_LABELS,
   TERMINAL_SUBMIT_KINDS,
-  UNIFIED_CALL_NOTES,
   TERMINAL_REQUEST_LABELS,
   TERMINAL_REQUEST_REASONS,
   TERMINAL_REQUEST_STATUS_LABELS,
@@ -44,7 +42,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Spinner } from '../../components/ui';
 import { Dialog } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
-import { bindOps, callOp, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
+import { bindOps, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
 import { BindPanel } from './BindPanel';
 
 const POLL_MS = 5_000;
@@ -83,7 +81,7 @@ export function RoomTerminalPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
-  const [dialog, setDialog] = useState<null | 'extend' | 'finish' | 'pause' | 'call' | 'bill' | 'more'>(null);
+  const [dialog, setDialog] = useState<null | 'extend' | 'finish' | 'pause' | 'bill' | 'more'>(null);
   // 加钟、下钟确认后的 5 秒倒计时（同一时刻只有一个）
   const [undo, setUndo] = useState<
     { kind: 'finish'; session: TerminalSession; left: number } | { kind: 'extend'; session: TerminalSession; left: number; extendMode: ExtendMode; minutes: number; amount: number } | null
@@ -287,7 +285,7 @@ export function RoomTerminalPage() {
               <div>
                 <Hand className="mx-auto size-10" aria-hidden />
                 <p className="mt-3 text-[15px]">这间房现在没有钟</p>
-                <p className="mt-1 text-[13px]">需要服务可以点右边的「呼叫服务」</p>
+                <p className="mt-1 text-[13px]">钟房派好钟以后会出现在这里</p>
               </div>
             </div>
           ) : current.status === 'waiting' ? (
@@ -316,10 +314,7 @@ export function RoomTerminalPage() {
         </main>
 
         <aside className="flex min-h-0 flex-col border-l border-line bg-paper-2">
-          <div className="grid grid-cols-1 gap-2 p-3 xl:grid-cols-2">
-            <Button size="lg" variant="secondary" icon={<BellRing className="size-4" aria-hidden />} onClick={() => setDialog('call')} data-testid="rt-call">
-              呼叫服务顾问
-            </Button>
+          <div className="grid grid-cols-1 gap-2 p-3">
             <Button size="lg" variant="secondary" icon={<ReceiptText className="size-4" aria-hidden />} onClick={() => setDialog('bill')} data-testid="rt-bill">
               只读账单
             </Button>
@@ -363,11 +358,9 @@ export function RoomTerminalPage() {
                 </ul>
               )}
             </section>
-            <section>
-              <h2 className="pb-2 text-[13px] font-semibold text-ink-3">呼叫</h2>
-              {view.calls.length === 0 ? (
-                <p className="text-[12.5px] text-ink-3">没有。</p>
-              ) : (
+            {view.calls.length > 0 && (
+              <section>
+                <h2 className="pb-2 text-[13px] font-semibold text-ink-3">呼叫</h2>
                 <ul className="space-y-2">
                   {view.calls.map((c) => (
                     <li key={c.id} className="flex items-center justify-between gap-2 rounded-md bg-card px-3 py-2 text-[13px]" data-testid={`rt-call-${c.id}`}>
@@ -395,8 +388,8 @@ export function RoomTerminalPage() {
                     </li>
                   ))}
                 </ul>
-              )}
-            </section>
+              </section>
+            )}
           </div>
         </aside>
       </div>
@@ -444,11 +437,6 @@ export function RoomTerminalPage() {
           onConfirm={async (kind, reason, detail) => (await send(requestOp(current.id, kind, reason, detail, staffId), `已提交「${TERMINAL_REQUEST_LABELS[kind]}」，等钟房确认`)) && setDialog(null)}
         />
       )}
-      <CallDialog
-        open={dialog === 'call'}
-        onClose={() => setDialog(null)}
-        onConfirm={async (note) => (await send(callOp(note, staffId), `已${CALL_BUTTON_LABEL}，服务顾问马上来`)) && setDialog(null)}
-      />
       <BillDialog open={dialog === 'bill'} onClose={() => setDialog(null)} />
     </Shell>
   );
@@ -986,47 +974,6 @@ function RequestDialog({
           <Input id="rt-req-detail" value={detail} maxLength={60} onChange={(e) => setDetail(e.target.value)} />
         </Field>
       </div>
-    </Dialog>
-  );
-}
-
-/** 呼叫服务（12.13 第 2 条，TO2）：不分类别，只有一个「呼叫服务顾问」；说明选填 */
-function CallDialog({ open, onClose, onConfirm }: { open: boolean; onClose: () => void; onConfirm: (note: string) => Promise<unknown> }) {
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (open) setNote('');
-  }, [open]);
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title={CALL_BUTTON_LABEL}
-      description="前台「康美养生」页马上弹出提示，服务顾问过来处理"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            不呼叫
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            onClick={async () => {
-              setBusy(true);
-              await onConfirm(note.trim());
-              setBusy(false);
-            }}
-            data-testid="rt-call-confirm"
-          >
-            {CALL_BUTTON_LABEL}
-          </Button>
-        </>
-      }
-    >
-      <Field label="说明（选填）" htmlFor="rt-call-note">
-        <ReasonPicker options={UNIFIED_CALL_NOTES} value={note} onChange={setNote} />
-        <Input id="rt-call-note" className="mt-2" value={note} maxLength={40} onChange={(e) => setNote(e.target.value)} />
-      </Field>
     </Dialog>
   );
 }

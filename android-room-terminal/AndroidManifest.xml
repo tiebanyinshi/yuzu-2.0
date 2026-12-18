@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.yuzu.roomterminal"
-    android:versionCode="900200"
-    android:versionName="2.0.0">
+    android:versionCode="900210"
+    android:versionName="2.1.0">
 
     <uses-sdk
         android:minSdkVersion="24"
@@ -59,6 +59,31 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- 电视底栏一键呼叫入口（方案 B1）：同包共享登录与房间绑定 Cookie，透明底部窄条提示「已呼叫服务」不占用大屏 -->
+        <activity
+            android:name=".CallAdvisorActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_call_advisor"
+            android:label="呼叫服务顾问"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:roundIcon="@mipmap/ic_call_advisor"
+            android:taskAffinity="com.yuzu.roomterminal.call"
+            android:theme="@style/Theme.YuzuCallOverlay">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="com.yuzu.roomterminal.action.CALL_ADVISOR" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
