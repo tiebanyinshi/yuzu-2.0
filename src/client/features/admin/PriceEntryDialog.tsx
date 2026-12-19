@@ -284,7 +284,7 @@ export function PriceEntryDialog({
       <div className="grid gap-4 sm:grid-cols-2" data-testid="price-entry-form">
         {creating && (
           <>
-            <Field label="工作表" htmlFor="pe-sheet" hint="零点菜品不在这里加：在「餐饮 → 菜品管理」新增或上传《菜品SKU》表">
+            <Field label="工作表" htmlFor="pe-sheet" hint="房间价格在「房间 → 价格表」维护；零点菜品在「餐饮 → 菜品管理」维护">
               <Select id="pe-sheet" value={form.sheet} onChange={(e) => changeSheet(e.target.value as PriceSheet)} data-testid="price-entry-sheet">
                 {PRICE_ADDABLE_SHEETS.map((s) => (
                   <option key={s} value={s}>
@@ -404,7 +404,7 @@ export function PriceEntryDialog({
             <Input id="pe-duration" inputMode="numeric" value={form.duration} onChange={(e) => set('duration', e.target.value)} />
           </Field>
         )}
-        {(form.sheet === 'entertainment' || form.sheet === 'room') && (
+        {form.sheet === 'entertainment' && (
           <>
             <Field label={extraLabel} htmlFor="pe-extra">
               <div className="grid grid-cols-2 gap-2">
@@ -412,18 +412,8 @@ export function PriceEntryDialog({
                 <Input aria-label="每次多少分钟" placeholder="每次分钟（60）" inputMode="numeric" value={form.extraMinutes} onChange={(e) => set('extraMinutes', e.target.value)} />
               </div>
             </Field>
-            <Field label={form.sheet === 'entertainment' ? '台位数' : '总间数'} htmlFor="pe-units">
+            <Field label="台位数" htmlFor="pe-units">
               <Input id="pe-units" inputMode="numeric" value={form.units} onChange={(e) => set('units', e.target.value)} />
-            </Field>
-          </>
-        )}
-        {form.sheet === 'room' && (
-          <>
-            <Field label="封顶价" htmlFor="pe-cap">
-              <MoneyInput id="pe-cap" value={form.cap} onChange={(e) => set('cap', e.target.value)} />
-            </Field>
-            <Field label="房号" htmlFor="pe-rooms" hint="空格隔开：S301 S302 S303">
-              <Input id="pe-rooms" value={form.rooms} onChange={(e) => set('rooms', e.target.value)} />
             </Field>
           </>
         )}

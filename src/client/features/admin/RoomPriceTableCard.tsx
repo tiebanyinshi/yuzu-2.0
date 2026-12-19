@@ -4,10 +4,11 @@
 //   · 勾几行「一起改」同一列；「改动记录」能改回去；「试算」照现在的价算、只算不记；
 //   · 不动钱：新收法这一批只存，结账照旧（门店打开「新房费计价」、5e 接上以后才按这里收）。
 // 读 GET /api/admin/room-price-table；写的接口在 room-price-table.ts、room-price-rooms.ts，带看到的版本号。
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock3, Download, FileUp, History, Layers, Plus } from 'lucide-react';
-import { DEPARTMENT_NAMES } from '@shared/room-center-rules';
+import { DEPARTMENT_NAMES, type RoomCenterRules } from '@shared/room-center-rules';
 import { planCells } from '@shared/room-price-table';
 import { ROOM_PRICE_MODE_LABELS } from '@shared/room-price-plan';
 import { ROOM_PRICE_TABLE_FILE, type RoomGroupView, type RoomPriceRoomView, type RoomPriceRowView, type RoomPriceTableView } from '@shared/room-groups';
@@ -15,6 +16,7 @@ import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
+import { RoomListImportDialog } from './RoomListImportDialog';
 import { RoomPriceImportDialog } from './RoomPriceImportDialog';
 import { BatchDialog, ChangesDialog, GroupDialog, RoomCellDialog, RoomSpaceDialog, RowDialog, TryDialog } from './RoomPriceDialogs';
 
@@ -29,6 +31,7 @@ type Open =
   | { kind: 'changes'; row: RoomPriceRowView | null }
   | { kind: 'try' }
   | { kind: 'import' }
+  | { kind: 'room-list' }
   | null;
 
 /** 跟这一行不一样的单间（显示名、几人间、点单开关、不参加自动排房）：房号旁带小点 */
@@ -36,9 +39,20 @@ const differs = (row: RoomPriceRowView, room: RoomPriceRoomView) => !!room.displ
 
 export function RoomPriceTableCard() {
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const q = useQuery({ queryKey: ROOM_PRICE_TABLE_KEY, queryFn: () => api.get<RoomPriceTableView>('/api/admin/room-price-table') });
+  const rulesQ = useQuery({ queryKey: ['admin', 'room-center-rules'], queryFn: () => api.get<RoomCenterRules>('/api/admin/room-center-rules') });
+  const newRoomFeeEnabled = Boolean(rulesQ.data?.newRoomFee?.enabled);
   const [open, setOpen] = useState<Open>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    if (params.get('import') === 'room-list') {
+      setOpen({ kind: 'room-list' });
+      const next = new URLSearchParams(params);
+      next.delete('import');
+      setParams(next, { replace: true });
+    }
+  }, [params, setParams]);
   const saved = (t: RoomPriceTableView) => qc.setQueryData(ROOM_PRICE_TABLE_KEY, t);
   const allRows = useMemo(() => (q.data ? [...q.data.groups.flatMap((g) => g.rows), ...q.data.ungrouped] : []), [q.data]);
   const pickedRows = allRows.filter((r) => picked.has(r.categoryId));
@@ -155,6 +169,9 @@ export function RoomPriceTableCard() {
               导出
             </Button>
           </a>
+          <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />} onClick={() => setOpen({ kind: 'room-list' })} data-testid="rpt-room-list-import">
+            导入房间列表
+          </Button>
           <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />} onClick={() => setOpen({ kind: 'import' })} data-testid="rpt-import">
             导入
           </Button>
@@ -181,7 +198,8 @@ export function RoomPriceTableCard() {
         </div>
       </div>
       <p className="text-[13px] text-ink-2">
-        一组一个房间类型、一行一个房型，跟店里的价格表一样。改了马上生效，只管之后开始计费的房。新的收法这一批先只配，结账照旧；门店打开「新房费计价」以后才按这里收。
+        一组一个房间类型、一行一个房型，跟店里的价格表一样。改了马上生效，只管之后开始计费的房。
+        {newRoomFeeEnabled ? '已开启「新房费计价」，当前价格表直接生效计费。' : '未开启「新房费计价」，目前先存配置；门店打开「新房费计价」以后才按这里收。'}
       </p>
       {q.isError && <Notice tone="error">价格表没有取回来，请刷新重试。</Notice>}
       {!q.data && !q.isError && table([], '价格表')}
@@ -237,7 +255,8 @@ export function RoomPriceTableCard() {
       )}
       {open?.kind === 'changes' && <ChangesDialog row={open.row} onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'import' && <RoomPriceImportDialog onClose={() => setOpen(null)} onSaved={saved} />}
-      {open?.kind === 'try' && <TryDialog rows={allRows.filter((r) => r.plan)} onClose={() => setOpen(null)} />}
+      {open?.kind === 'room-list' && <RoomListImportDialog onClose={() => setOpen(null)} onSaved={saved} />}
+      {open?.kind === 'try' && <TryDialog rows={allRows.filter((r) => r.plan)} newRoomFeeEnabled={newRoomFeeEnabled} onClose={() => setOpen(null)} />}
     </Card>
   );
 }

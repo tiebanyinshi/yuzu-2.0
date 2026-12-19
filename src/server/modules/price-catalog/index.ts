@@ -216,9 +216,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       });
     }
     if (old) await tx`DELETE FROM price_catalog_sets WHERE id = ${old.id}`;
-    // 以新表为准导进了「房间价格」（迁移 984）：原来切换生效时按它停用表里没有的房间；店主 2026-12-13（TZ2）起价目表不再建、停房间
-    // （在空间台账导入），这一项照旧记下、不再有别的作用
-    const replaceRooms = (!append && (!f.sheet || f.sheet === 'room')) || (old?.replaceRooms ?? false);
+    // 以新表为准导进了「房间价格」已退休（2026-12-19 整合到「CRM 设置 → 房间 → 价格表」）：新起草的不再标记 replaceRooms
+    const replaceRooms = old?.replaceRooms ?? false;
     const stem = baseTitle.replace(/（(导入|追加)[^）]*）$/, '') || '价目表';
     const title = (
       f.title || (append ? `${stem}（追加${f.sheet ? PRICE_SHEET_NAMES[f.sheet] : ''}）` : f.sheet ? `${stem}（导入${PRICE_SHEET_NAMES[f.sheet]}）` : `价目表 ${f.fileName.replace(/\.xlsx$/i, '')}`)

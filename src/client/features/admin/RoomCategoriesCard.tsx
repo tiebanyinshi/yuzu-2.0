@@ -24,7 +24,6 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
-import { PriceSheetLink } from './AdminShell';
 import { CategoryDialog } from './RoomCategoryDialog';
 import { RoomCountDialog } from './RoomCountDialog';
 import { RoomNamesDialog } from './RoomNamesDialog';
@@ -223,7 +222,6 @@ export function RoomCategoriesCard() {
         </Button>
       </div>
       {ledger.data ? <SpaceLedgerBar ledger={ledger.data} onOpen={(spaceId) => setDialog({ kind: 'space', spaceId })} /> : ledger.isError ? null : <Skeleton className="h-6" />}
-      <PriceSheetLink sheet="room" />
       <p className="text-[13px] text-ink-2">左边点开：板块 → 大类 → 房型 → 房间（休闲娱乐下的「台位」是台球、PS5 这些按台开的）；右边看详情、就地改。</p>
       {d.unmapped.length > 0 && (
         <Notice tone="warning" title="这些业态的房间还没归到房型：房态页上只在「全部」里，没有页签" data-testid="room-categories-unmapped">

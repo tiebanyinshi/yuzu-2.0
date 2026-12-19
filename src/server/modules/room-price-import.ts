@@ -79,6 +79,7 @@ import {
   type SettingsSheet,
 } from './room-price-settings';
 import { loadRoomPriceTable, recordRoomPriceChange, writePlanCols } from './room-price-table';
+import { registerRoomListImportRoutes } from './room-list-import';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
 import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
@@ -853,4 +854,5 @@ export function registerRoomPriceImportRoutes(app: FastifyInstance, deps: Deps):
     reply.code(r.replayed ? 200 : 201);
     return { ...r, table: await loadRoomPriceTable(deps) };
   });
+  registerRoomListImportRoutes(app, deps);
 }

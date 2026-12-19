@@ -95,7 +95,7 @@ const admin: RoomCategoriesAdmin = {
 const shape = (nodes: readonly RoomTreeNode[], depth = 0): string[] => nodes.flatMap((n) => [`${'  '.repeat(depth)}${n.id} ${n.count}`, ...shape(n.children, depth + 1)]);
 
 test('buildRoomTree', async ({ step }) => {
-  await step('板块 → 大类（两个以上房型）→ 房型 → 房间（按房号排）；休闲娱乐下台位；没归到房型的、停用的房型在最后', () => {
+  await step('板块 → 大类（两个以上房型）→ 房型 → 房间（按房号排）；休闲娱乐下台位；没归到房型的在最后，停用的房型不再显示', () => {
     expect(shape(buildRoomTree(admin))).toEqual([
       'dept:kangmei 7',
       '  group:kangmei:按摩房 3',
@@ -123,8 +123,6 @@ test('buildRoomTree', async ({ step }) => {
       '      space:19 0',
       'unplaced 1',
       '  space:20 0',
-      'inactive 1',
-      '  cat:6 0',
     ]);
     const tree = buildRoomTree(admin);
     expect(tree.find((n) => n.id === 'dept:leisure')!.children.find((n) => n.kind === 'category' && n.category.id === 7)).toMatchObject({ split: true });
@@ -159,7 +157,6 @@ describe('filterRoomTree、roomTreePath、visibleRoomTree', () => {
         'cat:5@2<dept:kangmei',
         'dept:leisure@1<-',
         'unplaced@1<-',
-        'inactive@1<-',
       ]);
     });
   });

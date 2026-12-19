@@ -5,10 +5,9 @@
 // 写法与 parse.ts 的读法一一对应：「39/2h」「加钟/19.9」「399/2H起开」「超时199/H」「999封顶」「6小时：999」「S301-S339」……
 
 import { massageTypeLabel } from '@shared/massage-rooms';
-import { PRICE_SHEETS, PRICE_SHEET_NAMES, STORED_VALUE_SHEET_NAME, type PriceCatalogEntry, type PriceSheet, type PriceVariant } from '@shared/price-catalog';
+import { PRICE_SHEETS, PRICE_SHEET_NAMES, STORED_VALUE_SHEET_NAME, type PriceCatalogEntry, type PriceSheet } from '@shared/price-catalog';
 import type { WbCell, WbSheet } from '../../lib/xlsx';
 import { STORE_LINKED_KIND_LABELS, type StoreLinkedRow } from '@shared/price-store-linked';
-import { roomCodesNoFour } from './parse';
 
 type Cell = WbCell | string | number | null;
 
@@ -113,76 +112,7 @@ function entertainmentRows(entries: PriceCatalogEntry[]): Cell[][] {
   });
 }
 
-// ───────────────────────── 房间价格 ─────────────────────────
-
-/**
- * 《价目表 1119》的表头：第四列（超时、封顶、钟点房价）与第六列（说明）表头空着，照原表（TZ1）。
- * 2026-12-11 那一版八列的（区域、CRM模块、房间备注）导入照样认，不再给模板：房间在空间台账导入（TZ2）
- */
-const ROOM_SHEET_HEAD = ['房型', '总数', '收费参考', '', '备注', ''];
-
-/** 房间备注：导入时的原文还对得上房号的照原样写（几人间、按楼层写的都在里面），页面上改过房号的按房号重写 */
-function roomNoteOf(e: PriceCatalogEntry): string {
-  const note = e.roomNote ?? '';
-  const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
-  return note && same([...new Set(roomCodesNoFour(note))], e.roomNumbers) ? note : roomsText(e.roomNumbers);
-}
-
-/**
- * 原来的版式（parse.ts 的 roomSheet）：备注第一行认房号，后面几行是说明（存进这一项的备注），第六列不读。
- * 所以第一行写房号（导入时的原文第一行就对得上房号的照写），说明写在下面几行
- */
-function roomNoteLines(e: PriceCatalogEntry): string {
-  const first = roomNoteOf(e).split('\n')[0] ?? '';
-  const codes = [...new Set(roomCodesNoFour(first))];
-  const line = codes.length === e.roomNumbers.length && codes.every((c) => e.roomNumbers.includes(c)) ? first : roomsText(e.roomNumbers);
-  return [line, e.note].filter(Boolean).join('\n');
-}
-
-/** 一项房型 → 表里的几行：[房型, 总数, 收费参考, （超时、封顶、钟点房）, 备注（房号）, （说明）, 项目编码] */
-function roomEntryRows(e: PriceCatalogEntry): Cell[][] {
-  const units = e.unitsCount !== null ? `${e.unitsCount}间` : '';
-  const y = (c: number | null) => (c === null ? '' : String(yuan(c)));
-  if (/轰趴/.test(e.name)) {
-    // 一个面积一行：6 / 12 小时与包天的价、面积（房号）几人位
-    const groups = new Map<string, PriceVariant[]>();
-    for (const v of e.variants) {
-      const size = /^(\d+)平 /.exec(v.label)?.[1] ?? '';
-      groups.set(size, [...(groups.get(size) ?? []), v]);
-    }
-    return [...groups].map(([size, vs], i) => {
-      const prices = vs.map((v) => (v.minutes === null ? `包天：${y(v.priceCents)}` : `${v.minutes / 60}小时：${y(v.priceCents)}`)).join('\n');
-      const seats = vs.find((v) => v.seats)?.seats;
-      const rooms = roomsText(vs.find((v) => v.roomNumbers?.length)?.roomNumbers ?? []);
-      const desc = [size ? `${size}平${rooms ? `（${rooms})` : ''}` : rooms, seats ? `${seats}人位` : ''].filter(Boolean).join(' ');
-      return [e.name, i === 0 ? units : '', prices, '', desc, i === 0 ? e.note : '', i === 0 ? code(e) : ''];
-    });
-  }
-  if (/餐饮包房/.test(e.name)) {
-    const lines = [
-      ...e.variants.filter((v) => v.unit === '位').map((v) => `${y(v.priceCents)}元/位`),
-      // 低消照导入时记下的原话（「低销：6888元起」）；页面上改了价的用新价
-      ...e.variants.filter((v) => v.label === '低消').map((v) => (v.note && v.note.includes(String(y(v.priceCents))) ? v.note : `低消：${y(v.priceCents)}元起`)),
-      ...(e.extraPriceCents !== null ? [`超出按照${y(e.extraPriceCents)}元/小时收费。`] : []),
-    ];
-    return [[e.name, units, lines.join('\n'), '', roomNoteOf(e), e.note, code(e)]];
-  }
-  if (/客房/.test(e.name)) {
-    const nights = e.variants.filter((v) => v.unit === '晚').map((v) => `${v.label.replace(/\s*过夜$/, '')} ${y(v.priceCents)}/晚`.trim());
-    const hours = e.variants.filter((v) => v.unit !== '晚' && v.minutes !== null).map((v) => `${y(v.priceCents)}/${v.minutes! / 60}小时`);
-    return [[e.name, units, nights.join('\n'), hours.join('\n'), roomNoteOf(e), e.note, code(e)]];
-  }
-  // 没有价格的（休息大厅「不收费」）写回「不收费」，再导入照样认
-  const start = e.priceCents === null ? '不收费' : e.durationMinutes !== null ? `${y(e.priceCents)}/${dur(e.durationMinutes)}起开` : y(e.priceCents);
-  const rule = [
-    e.extraPriceCents !== null && e.extraMinutes ? `超时${y(e.extraPriceCents)}/${e.extraMinutes === 60 ? '' : e.extraMinutes / 60}H` : '',
-    ...e.variants.filter((v) => v.minutes !== null).map((v) => `${y(v.priceCents)}/${v.minutes! / 60}H`),
-    e.capCents !== null ? `${y(e.capCents)}封顶` : '',
-  ].filter(Boolean);
-  return [[e.name, units, start, rule.join('\n'), roomNoteLines(e), '', code(e)]];
-}
-
-const roomRows = (entries: PriceCatalogEntry[]) => live(entries, 'room').flatMap(roomEntryRows);
+// ───────────────────────── 房间价格（2026-12-19 已整合到「CRM 设置 → 房间 → 价格表」，不再导出） ─────────────────────────
 
 // ───────────────────────── 按摩及助浴价格 ─────────────────────────
 
@@ -255,9 +185,6 @@ export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], stor
       rows: [banner(title, h.length), head(h), ...entertainmentRows(entries).map((r) => row(cut(r)))],
       merges: [`A1:${colEnd(h.length)}1`],
     };
-  }
-  if (sheet === 'room') {
-    return { name, widths: [12, 8, 26, 20, 40, 30, 12], rows: [head(withCode(ROOM_SHEET_HEAD)), ...roomRows(entries).map((r) => row(cut(r)))] };
   }
   return { name, widths: [10, 6, 22, 10, 8, 8, 8, 30, 30, 30, 16, 20, 30, 12], rows: [head(withCode(MASSAGE_HEAD)), ...massageRows(entries).map((r) => row(cut(r)))] };
 }

@@ -7,8 +7,8 @@ export type Row = (string | number | null)[];
 export const priceSheet = (name: string, rows: Row[], merges: string[] = []): WbSheet => ({ name, widths: [10], rows: rows.map((cells) => ({ cells })), merges });
 
 /**
- * 照《价目表 1119》的版式：门店 9 + 服务费、娱乐 8、房间 9、按摩（9 个板块各一项以上），外加不读的「储值政策」。
- * 零点菜品那张 3c 起不在价目表里（菜在菜品管理导《菜品SKU》表）；over 里给了默认没有的表（如 OLD_DISH_SHEET）就加在后面
+ * 照《价目表 1119》的版式：门店 9 + 服务费、娱乐 8、按摩（9 个板块各一项以上），外加不读的「储值政策」。
+ * 零点菜品（3c）与房间价格（2026-12-19 整合到「CRM 设置 → 房间 → 价格表」）都不在默认价目表里；over 里给了默认没有的表（如 OLD_DISH_SHEET、OLD_ROOM_SHEET）就加在后面
  */
 export function priceWorkbook(over: Partial<Record<string, WbSheet>> = {}): string {
   const sheets: WbSheet[] = [
@@ -43,31 +43,6 @@ export function priceWorkbook(over: Partial<Record<string, WbSheet>> = {}): stri
       ['大厅电竞', 18, '39/2h', '加钟/19.9'],
     ]),
     priceSheet(
-      '房间价格',
-      [
-        ['房型', '总数', '收费参考', null, '备注'],
-        ['spa房', '35间', '399/2H起开', '超时199/H\n999封顶过夜', 'S301-S339，共计35间房'],
-        ['按摩房', '30间', '299/2H起开', '超时199/H\n499封顶过夜', 'M301-M330'],
-        ['足浴情侣房', '6间', '299/2H起开', '超时199/H\n599封顶过夜', 'F301-306'],
-        ['足浴棋牌房', '6间', '399/2H起开', '超时199/H\n999封顶过夜', 'F308-313'],
-        ['足浴投影房', '2间', '299/2H起开', '超时199/H\n599封顶过夜', 'F315-316 '],
-        ['棋牌房', '5间', '299/2H起开', '超时199/H\n699/8H\n999封顶', 'Q301 Q302 Q303 Q305 Q306'],
-        ['客房', '7间', '小房间 599/晚  \n大房间 699/晚 ', '399/3小时 \n499/3小时 ', 'R01-R07 '],
-        ['轰趴房', '9间', '6小时：999\n12小时 ：1599', null, '  70平（H203-209) 4人位', '开瓶费：白酒800元/支'],
-        [null, null, '6小时：899\n12小时 ：1299', null, '40平（H210)'],
-        [null, null, '6小时：2399\n12小时 ：2000', '包天：5000', '100平（H202) 5人位'],
-        [null, null, '6小时：2999\n12小时 ：2599', '包天：6000', '150平（H201) 5人位'],
-        [
-          '餐饮包房',
-          '5间',
-          '688元/位（只限餐饮）\n988元/位（只限餐饮）\n1288元/位（只限餐饮）\n低销：6888元起\n次日11：00退房，超出按照588元/小时收费。',
-          '或者套餐低消',
-          '2楼：V999、V888 4楼：V777、V666、V555',
-        ],
-      ],
-      ['A9:A12', 'B9:B12', 'F9:F12'],
-    ),
-    priceSheet(
       '按摩及助浴价格',
       [
         ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路'],
@@ -89,6 +64,13 @@ export function priceWorkbook(over: Partial<Record<string, WbSheet>> = {}): stri
   for (const [name, extra] of Object.entries(over)) if (extra && !sheets.some((s) => s.name === name)) sheets.push(extra);
   return buildWorkbook(sheets).toString('base64');
 }
+
+/** 以前的「房间价格」表（2026-12-19 起整合到「CRM 设置 → 房间 → 价格表」，全品类价目表不再读它） */
+export const OLD_ROOM_SHEET: WbSheet = priceSheet('房间价格', [
+  ['房型', '总数', '收费参考', null, '备注'],
+  ['spa房', '35间', '399/2H起开', '超时199/H\n999封顶过夜', 'S301-S339，共计35间房'],
+  ['按摩房', '30间', '299/2H起开', '超时199/H\n499封顶过夜', 'M301-M330'],
+]);
 
 /** 以前的「零点菜品价格」表（菜品 SKU 表第 3 批 3c 起价目表不再读它，只提示去菜品管理）：旧文件的用例用 */
 export const OLD_DISH_SHEET: WbSheet = priceSheet(

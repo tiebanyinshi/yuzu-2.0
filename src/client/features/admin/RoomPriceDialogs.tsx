@@ -778,7 +778,7 @@ const localText = (ms: number, timeZone: string) => {
   return parts.replace(' ', 'T');
 };
 
-export function TryDialog({ rows, onClose }: { rows: RoomPriceRowView[]; onClose: () => void }) {
+export function TryDialog({ rows, newRoomFeeEnabled = false, onClose }: { rows: RoomPriceRowView[]; newRoomFeeEnabled?: boolean; onClose: () => void }) {
   const session = useSession();
   const timeZone = displayTimeZone();
   const clock = { timeZone, businessStartHour: session.rules.businessDayStartHour };
@@ -824,7 +824,7 @@ export function TryDialog({ rows, onClose }: { rows: RoomPriceRowView[]; onClose
       onClose={onClose}
       width="max-w-xl"
       title="试算"
-      description="照价格表现在的价算，只算不记。新收法这一批先只配，结账照旧。"
+      description={newRoomFeeEnabled ? '照价格表现在的价算，只算不记。已开启「新房费计价」，当前价格表直接生效计费。' : '照价格表现在的价算，只算不记。未开启「新房费计价」，门店打开后才按这里收。'}
       footer={
         <Button variant="primary" onClick={onClose}>
           关闭

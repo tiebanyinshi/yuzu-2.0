@@ -344,7 +344,8 @@ function TypesCard() {
   const [editing, setEditing] = useState<RoomType | 'new' | null>(null);
   if (!admin.data) return <Skeleton className="h-40" />;
   const editable = can('catalog.manage');
-  const types = admin.data.types;
+  // 店主 2026-12-19：停用的房型不再显示，需要时新建
+  const types = admin.data.types.filter((t) => t.active);
   return (
     <Card className="p-5" data-testid="rooms-types">
       <SectionTitle
@@ -572,7 +573,9 @@ function RoomsCard() {
   const [editing, setEditing] = useState<Room | 'new' | null>(null);
   if (!admin.data) return <Skeleton className="h-40" />;
   const editable = can('catalog.manage');
-  const { rooms, types, spaces, spaceRequired } = admin.data;
+  const { types, spaces, spaceRequired } = admin.data;
+  // 店主 2026-12-19：停用的房间不再显示，需要时新建
+  const rooms = admin.data.rooms.filter((r) => r.active);
   const typeName = (id: number) => types.find((t) => t.id === id)?.name ?? '';
   const unlinked = rooms.filter((r) => r.active && r.spaceId === null).length;
   return (
