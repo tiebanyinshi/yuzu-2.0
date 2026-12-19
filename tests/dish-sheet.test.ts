@@ -119,15 +119,23 @@ test('菜品 SKU 表：导出', async ({ step }) => {
     expect(byName.get('柠檬茶')!['其他包房']).toBe('√');
     expect(byName.get('柠檬茶')!['分类']).toBe('手作饮料');
   });
-  await step('导出的文件原样传回去：没有问题、没有要改的、不调先后（切换前后一样）', async () => {
+  await step('导出的文件原样传回去：没有问题、菜一道不改、不调先后（切换前后一样）；名单里没菜用的分类去掉（第 4.2 节），再传一次就没有要改的', async () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/api/dining/dishes/sheet.xlsx', headers: { cookie: ctx.owner } });
-    const p = await preview({ fileName: '菜品SKU表.xlsx', xlsxBase64: r.rawPayload.toString('base64') });
+    const file = { fileName: '菜品SKU表.xlsx', xlsxBase64: r.rawPayload.toString('base64') };
+    const p = await preview(file);
     expect(p.status, JSON.stringify(p.body)).toBe(200);
     expect(p.body.issues).toEqual([]);
     expect(p.body.changes).toEqual([]);
     expect(p.body.reordered).toBe(0);
     expect(p.body.exportedAt).toBeTruthy();
-    expect(code(await apply(p.body))).toBe('IMPORT_NOTHING');
+    // 默认名单里的「酒水」「糖水」「调酒」没有菜用
+    expect(p.body.groups).toEqual({ restaurant: ['餐饮'], water: ['手作饮料'] });
+    const a = await apply(p.body);
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect(a.body.changed).toBe(0);
+    const again = await preview(file);
+    expect(again.body.groups).toEqual({});
+    expect(code(await apply(again.body))).toBe('IMPORT_NOTHING');
   });
   await step('商品库还没发编码的菜（刚建的、还没归类的）：编码空着的那一行按菜名对上，不当成新菜、不报重名', async () => {
     const { header, rows } = await exported();

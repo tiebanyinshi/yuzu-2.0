@@ -87,9 +87,12 @@ export type GroupedOutlet = (typeof GROUPED_OUTLETS)[number];
 export type DiningOutletGroups = Record<GroupedOutlet, string[]>;
 /** 默认的小分类（8.1.7 写死的名单，CF1） */
 export const DEFAULT_OUTLET_GROUPS: DiningOutletGroups = { restaurant: ['餐饮', '酒水'], water: ['手作饮料', '糖水', '调酒'] };
-/** 小分类最多 8 个字（181 迁移的约束）、一处最多 12 个 */
+/**
+ * 小分类最多 8 个字（181 迁移的约束）；一处最多 30 个（2026-12-19 从 12 个放宽：一份菜单的分类超过 12 个就传不进去，
+ * SM44 技术支持部定）。只数还有在售的菜用的分类，没有菜用的自动从名单里去掉（docs/DISH_SKU_MATRIX.md 第 4.2 节）
+ */
 export const MAX_DINING_GROUP_NAME = 8;
-export const MAX_DINING_GROUPS = 12;
+export const MAX_DINING_GROUPS = 30;
 
 /**
  * 餐饮规则里和钱有关、照旧只有「修改经营规则设置」能改的几项（菜单配置第 1 批，店主 2026-12-10 MC24，docs/MENU_CONFIG.md 第 4.1 节）。
@@ -290,6 +293,34 @@ export function diningSlotOf(
   if (station.includes('水吧')) return at('water', '手作饮料');
   if (cat.includes('饮品') || cat.includes('饮料')) return at('restaurant', '酒水');
   return at('restaurant', '餐饮');
+}
+
+/**
+ * 菜品管理里一道菜的点单分类：停售的菜存的小分类已经不在名单里（没有在售的菜用、从名单里去掉了，DISH_SKU_MATRIX 第 4.2 节）的，
+ * 照存的写（不归到第一个小分类），上架时再加回名单；别的照 diningSlotOf。只给菜品管理与菜品表用，点单照 diningSlotOf
+ */
+export function dishSlotOf(
+  i: { outlet: string | null; group: string | null; category: string | null; stationName?: string | null; active: boolean },
+  outlets: readonly DiningOutletDef[] = DINING_OUTLETS,
+): DiningSlot & { assigned: boolean } {
+  const s = diningSlotOf(i, outlets);
+  const stored = (i.group ?? '').trim();
+  if (i.active || !s.assigned || s.outlet === 'fruit' || i.outlet !== s.outlet || !stored || stored === s.group) return s;
+  return { ...s, group: stored };
+}
+
+/**
+ * 这一处的名单里还有在售的菜用的小分类（照名单的先后）：没有在售的菜用的分类自动消失（DISH_SKU_MATRIX 第 4.2 节）。
+ * keep 是这次要留着的（正在编辑的这道菜的分类）
+ */
+export function groupsInUse(
+  list: readonly string[],
+  dishes: readonly { outlet: DiningOutlet; group: string; active: boolean; deleted?: boolean }[],
+  outlet: DiningOutlet,
+  keep: readonly string[] = [],
+): string[] {
+  const used = new Set(dishes.filter((d) => d.active && !d.deleted && d.outlet === outlet).map((d) => d.group));
+  return list.filter((g) => used.has(g) || keep.includes(g));
 }
 
 /** 按入口、小分类筛（台账、退菜记录、沽清列表）：不带入口为全部；带了入口、小分类为空为这一处全部 */

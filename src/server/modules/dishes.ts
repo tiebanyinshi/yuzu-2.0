@@ -18,7 +18,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { defaultTier, sortTiers, tierPrice, type TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_LABELS, diningSlotOf, isDiningOutlet, MAX_DINING_ZONES, parseSlotKey, slotLabel, splitSlotKey, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
+import { DINING_OUTLET_LABELS, dishSlotOf, isDiningOutlet, MAX_DINING_ZONES, parseSlotKey, slotLabel, splitSlotKey, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
 import {
   DISH_OP_LABELS,
   DISH_OP_TYPES,
@@ -91,7 +91,7 @@ import { checkZoneIds, loadDishZoneLimits, storeZones, writeDishZoneLimits, zone
 import { explicitZoneIds, loadDishLocations, writeDishLocations } from './dish-locations';
 import { assertDraftComplete, clearDishDraft, effectiveDraft, groupStationsNow, loadDishDrafts, writeDishDrafts } from './dish-drafts';
 import { dishesXlsx, dishPriceChanges } from './dishes-export';
-import { addDishGroup, SheetGroupInput, SheetLocationsInput, sheetSlot, stationWithOutlet, writeSheetLocations } from './dish-sheet-fields';
+import { addDishGroup, addDishGroups, SheetGroupInput, SheetLocationsInput, sheetSlot, stationWithOutlet, writeSheetLocations } from './dish-sheet-fields';
 import { loadSheetState } from './dish-sheet-state';
 import { NEW_DISH_CATEGORY } from '@shared/dish-sheet';
 
@@ -220,7 +220,8 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   // 2026-12-12：包房套餐的人数范围（room-sets.ts）
   const roomSets = await loadRoomSets(db, ids);
   return rows.map((r) => {
-    const { assigned, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
+    // 停售的菜存的分类已经不在名单里（没有在售的菜用、去掉了）的照存的写，不归到第一个分类（DISH_SKU_MATRIX 第 4.2 节）
+    const { assigned, ...slot } = dishSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName, active: r.active }, outlets);
     const prices = sortTiers(r.prices);
     return {
       id: r.id,
@@ -384,7 +385,8 @@ export async function readItems(db: Db, ids: number[]): Promise<Map<number, Item
   const outlets = await loadDiningOutlets(db);
   return new Map(
     rows.map((r) => {
-      const { assigned: _assigned, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
+      // 停售的菜存的分类不在名单里的照存的（dishSlotOf）：编辑、上架都按它，上架时加回名单
+      const { assigned: _assigned, ...slot } = dishSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName, active: r.active }, outlets);
       return [r.id, { ...r, prices: sortTiers(r.prices), slot }];
     }),
   );
@@ -875,7 +877,7 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   if (slotChanged) changes.push({ label: '出品口与小类', before: slotLabel(from), after: slotLabel(to) });
   // 但按默认归的菜，默认归到哪是看分类与档口的：这次改了分类或档口，不写明的话保存以后会跟着跑到另一处——
   // 页面上选的是哪一处就写明哪一处（也免得没有另一处权限的人借换档口把菜挪过去）
-  const kept = diningSlotOf({ outlet: cur.diningOutlet, group: cur.diningGroup, category: f.category, stationName: station.name }, outlets);
+  const kept = dishSlotOf({ outlet: cur.diningOutlet, group: cur.diningGroup, category: f.category, stationName: station.name, active: cur.active }, outlets);
   const writeSlot = kept.outlet !== to.outlet || kept.group !== to.group;
   if (cur.stationId !== f.stationId) changes.push({ label: '档口', before: cur.stationName ?? '', after: station.name });
   if (cur.dishImageId !== f.imageId) changes.push({ label: '图片', before: cur.dishImageId ? '有' : '没有', after: f.imageId ? (cur.dishImageId ? '换了一张' : '有') : '没有' });
@@ -942,6 +944,8 @@ export async function setDishActiveTx(tx: Tx, ctx: OpContext, id: number, active
   // 不去掉的话切换一次又下架了）
   if (active) {
     await assertDraftComplete(tx, id);
+    // 停售期间它的分类没有在售的菜用、从名单里去掉了：加回来（规则锁，在菜品行之后、草稿标记之前；第 4.2 节）
+    await addDishGroup(tx, cur.slot, ctx.actor.id);
     if ((await loadDishDrafts(tx)).has(id)) await writeDishDrafts(tx, new Map([[id, null]]), ctx.actor.id);
   }
   await tx`UPDATE service_items SET active = ${active}, updated_at = clock_timestamp() WHERE id = ${id}`;
@@ -1159,6 +1163,12 @@ async function setDishesActive(deps: Deps, raw: unknown, ctx: OpContext): Promis
     // （价目表切换生效只按标记不上架草稿，不去掉的话切换一次又下架了，Codex 审查 c4392a3 的 P1）
     if (active && changed.length) {
       for (const id of changed) await assertDraftComplete(tx, id);
+      // 分类已经从名单里去掉了的（停售期间没有在售的菜用）一起加回来，与单道上架一样
+      await addDishGroups(
+        tx,
+        changed.map((id) => locked.get(id)!.slot),
+        ctx.actor.id,
+      );
       const drafts = await loadDishDrafts(tx);
       const done = changed.filter((id) => drafts.has(id));
       if (done.length) await writeDishDrafts(tx, new Map(done.map((id) => [id, null])), ctx.actor.id);

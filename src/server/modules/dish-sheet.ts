@@ -772,14 +772,19 @@ function planSheet(s: SheetState, rows: DishSheetRow[], opts: { actor: Actor; ex
   if (items.some((i) => i.kind === 'new' || i.write.price) && !can(opts.actor, DISH_PRICE_PERMISSION)) {
     issues.push({ row: 0, name: '', message: '表里有新菜或改了售价，要有「菜品管理：定价与改价」的权限' });
   }
-  // 点单分类名单：表里的先后在前，表里没有、还有菜在用的接在后面
+  // 点单分类名单 = 上传以后还在售的菜用的分类（第 4.2 节：表里出现的分类就是名单，没有菜用的自动消失）：
+  // 表里的菜，加上表里没有、点了「留着在售」的。先后照表（mergeGroups），没菜用的去掉；这一处一道在售的都不剩的不动名单
   const groups: Plan['groups'] = {};
   for (const o of ['restaurant', 'water'] as const) {
     if (!outlets.includes(o)) continue;
     const fromSheet = [...new Set(items.filter((i) => i.slot.outlet === o).map((i) => i.slot.group))];
+    const used = new Set([...fromSheet, ...kept.filter((d) => d.slot.outlet === o).map((d) => d.slot.group)]);
+    if (used.size === 0) continue;
     const now = outletDef(o, s.outlets).groups;
-    const list = mergeGroups(now, fromSheet);
-    if (list.length > MAX_DINING_GROUPS) issues.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}的分类最多 ${MAX_DINING_GROUPS} 个（表里加上还有菜在用的一共 ${list.length} 个）` });
+    const list = mergeGroups(now, fromSheet).filter((g) => used.has(g));
+    if (list.length > MAX_DINING_GROUPS) issues.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}的分类最多 ${MAX_DINING_GROUPS} 个（表里加上留着在售的菜用的一共 ${list.length} 个）` });
+    const dropped = now.filter((g) => !used.has(g));
+    if (dropped.length) notes.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}没有在售的菜用的分类从名单里去掉：${dropped.join('、')}（停售的菜再上架时加回来）` });
     if (list.join('|') !== now.join('|')) groups[o] = list;
   }
   // 点单页的先后 = 表里的先后（同一个分类里排）

@@ -1,6 +1,8 @@
 // 菜品 SKU 表的纯计算（店主 2026-12-14 SM1–SM27，docs/DISH_SKU_MATRIX.md 第 2、3 节）：勾选格、售价格怎么认，点单分类名单怎么跟表走。
-// 拦的缺陷：表里写「✓」「是」认不成勾、售价写成「-1」「1.234」被当成别的数记进去；原样传回去时没菜的分类被挤到后面、名单先后被改乱。
+// 拦的缺陷：表里写「✓」「是」认不成勾、售价写成「-1」「1.234」被当成别的数记进去；原样传回去时没菜的分类被挤到后面、名单先后被改乱；
+// 编辑框分类的提示列出没有在售的菜用的分类；停售的菜分类去掉以后被归到第一个分类（2026-12-19，第 4.2 节）。
 import { describe, expect, it } from 'vitest';
+import { dishSlotOf, groupsInUse, type DiningOutletDef } from '../src/shared/dining';
 import { isBlankCell, isCheckedCell, mergeGroups, parseSheetPriceCell, priceCellText } from '../src/shared/dish-sheet';
 
 describe('勾选格', () => {
@@ -35,5 +37,32 @@ describe('点单分类名单跟表走', () => {
     expect(mergeGroups(['餐饮', '汤'], ['面食', '餐饮'])).toEqual(['面食', '餐饮', '汤']);
     expect(mergeGroups(['餐饮', '凉菜', '汤'], ['汤', '餐饮'])).toEqual(['汤', '餐饮', '凉菜']);
     expect(mergeGroups(['餐饮'], [])).toEqual(['餐饮']);
+  });
+});
+
+describe('没有在售的菜用的分类自动消失（第 4.2 节）', () => {
+  const outlets: DiningOutletDef[] = [
+    { key: 'restaurant', label: '餐厅', groups: ['面食', '早餐蛋'] },
+    { key: 'water', label: '水吧', groups: ['手作饮料'] },
+    { key: 'fruit', label: '果吧', groups: [] },
+  ];
+  it('编辑框的提示只列在售的菜用的，加上这道菜原来的', () => {
+    const dishes = [
+      { outlet: 'restaurant' as const, group: '面食', active: true },
+      { outlet: 'restaurant' as const, group: '早餐蛋', active: false },
+      { outlet: 'restaurant' as const, group: '包房套餐', active: true, deleted: true },
+      { outlet: 'water' as const, group: '早餐蛋', active: true },
+    ];
+    expect(groupsInUse(['面食', '早餐蛋', '包房套餐'], dishes, 'restaurant')).toEqual(['面食']);
+    expect(groupsInUse(['面食', '早餐蛋', '包房套餐'], dishes, 'restaurant', ['早餐蛋'])).toEqual(['面食', '早餐蛋']);
+  });
+  it('停售的菜存的分类不在名单里：照存的；在售的照旧归到第一个（点单不变）', () => {
+    const base = { outlet: 'restaurant', group: '早餐肠粉', category: '餐饮', stationName: '中厨' };
+    expect(dishSlotOf({ ...base, active: false }, outlets)).toEqual({ outlet: 'restaurant', group: '早餐肠粉', assigned: true });
+    expect(dishSlotOf({ ...base, active: true }, outlets)).toEqual({ outlet: 'restaurant', group: '面食', assigned: true });
+    // 名单里有的、没设过的（按默认归）、果吧：和 diningSlotOf 一样
+    expect(dishSlotOf({ ...base, group: '早餐蛋', active: false }, outlets).group).toBe('早餐蛋');
+    expect(dishSlotOf({ outlet: null, group: '', category: '餐饮', stationName: '中厨', active: false }, outlets)).toEqual({ outlet: 'restaurant', group: '面食', assigned: false });
+    expect(dishSlotOf({ outlet: 'fruit', group: '', category: '果吧', active: false }, outlets)).toEqual({ outlet: 'fruit', group: '', assigned: true });
   });
 });

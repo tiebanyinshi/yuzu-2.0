@@ -9,7 +9,7 @@
 
 import { useMemo, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { MAX_DINING_GROUP_NAME, outletDef } from '@shared/dining';
+import { groupsInUse, MAX_DINING_GROUP_NAME, outletDef } from '@shared/dining';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
 import {
   DISH_MEDIA_LIMITS,
@@ -125,7 +125,8 @@ export function WaterDrinkEditor({
     setError(null);
   };
 
-  const groups = outletDef('water', outletDefs).groups;
+  // 分类的提示只列还有在售的饮品用的，加上这一杯原来的（没有菜用的分类自动消失，DISH_SKU_MATRIX 第 4.2 节）
+  const groups = groupsInUse(outletDef('water', outletDefs).groups, board.dishes, 'water', dish ? [dish.group] : []);
   const { locZones, locDefault } = useDishLocZones(board);
   const loc = f.loc ?? locDefault('water');
   const clockOnly = dish !== null && mealsOfPeriods(dish.salePeriods) === null && (dish.saleWindows ?? []).length > 0;
