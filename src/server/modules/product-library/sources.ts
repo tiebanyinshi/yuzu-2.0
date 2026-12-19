@@ -184,9 +184,9 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
     SELECT e.item_code, e.sheet, e.kind, e.section, e.category, e.name, e.price_mode, e.price_cents, e.price2_cents, e.rate_bp, e.unit, e.duration_minutes, e.active
     FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
     WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[]) AND e.deleted_at IS NULL
-      -- 菜品 SKU 表第 3 批（3c）：价目表不再管菜，零点菜品那几行不再是商品档案；菜在上面按菜（收银项目）列。
-      -- 同一道菜在几节里多写的那几行就此在商品库里标「档案已删」（SM39），编码留着不再发
-      AND e.sheet <> 'dish'
+      -- 菜品 SKU 表第 3 批（3c）：价目表不再管菜，零点菜品那几行不再是商品档案；
+      -- 2026-12-19：房间价格整合到「CRM 设置 → 房间 → 价格表」，旧 room 条目也不再单独作为 price_entry 来源
+      AND e.sheet NOT IN ('dish', 'room')
     ORDER BY s.store_id, e.id`;
   for (const e of entries) {
     if (claimed.has(e.itemCode)) continue;

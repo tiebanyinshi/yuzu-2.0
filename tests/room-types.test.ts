@@ -10,14 +10,11 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
-import type { PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { RoomTypeImportRecord, RoomTypePreview } from '../src/shared/room-types';
 import type { SpaceImportPreview, SpaceImportResult } from '../src/shared/space-import';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { hashRequest } from '../src/server/lib/idempotency';
-import { buildWorkbook } from '../src/server/lib/xlsx';
 import { api, setup, type TestContext } from './helpers';
-import { priceSheet } from './price-workbook';
 
 let ctx: TestContext;
 
@@ -297,36 +294,6 @@ test('《房间与房价》：切店重提与请求摘要（基线 #332）', asy
     expect(replay.status, JSON.stringify(replay.body)).toBe(200);
     expect(replay.body).toMatchObject({ replayed: true, import: { id: r.body.import.id } });
     expect((await write(csv, { confirmNew: [] }, oldKey)).status).toBe(409);
-  });
-});
-
-// 店主 2026-12-13 起价目表只管价格（TZ2）：切换生效不再建房型与房间，原来这里的三条用例随功能删掉，房间改由空间台账导入（tests/space-import.test.ts）；
-// 草稿记不记「以新表为准」照旧（价目表自己的记法）。
-describe('价目表「房间价格」：草稿的以新表为准', () => {
-  it('以新表为准导了房间价格以后，接着只导娱乐价格：草稿照旧记着以新表为准（切换生效照样停用表里没有的）；只追加的不记', async () => {
-    const importSheet = async (sheet: 'room' | 'entertainment', rows: (string | number | null)[][], mode?: 'append') => {
-      const body = { fileName: `${sheet}.xlsx`, xlsxBase64: buildWorkbook([priceSheet(sheet === 'room' ? '房间价格' : '娱乐价格', rows)]).toString('base64'), sheet, ...(mode ? { mode } : {}) };
-      const p = (await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', body)).body;
-      const imp = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...body, previewDigest: p.digest, opKey: randomUUID() });
-      expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-      return imp.body;
-    };
-    const ent = (name: string) => [['合成门店'], ['类型', '数量', '价格', '备注'], [name, 1, '39/2h', '加钟/19.9']];
-    const rooms = await importSheet('room', [
-      ['房型', '总数', '收费参考', null, '备注', null],
-      ['合成按摩房', '5间', '299/2H起开', '超时199/H', 'N301-N306', null],
-    ]);
-    expect(rooms.replaceRooms).toBe(true);
-    // 接着在同一份草稿上只导娱乐价格（以新表为准）：房间价格照草稿带过来，记法也带过来
-    expect((await importSheet('entertainment', ent('合成飞镖'))).replaceRooms).toBe(true);
-    // 只追加：同样照草稿带过来
-    expect((await importSheet('entertainment', ent('合成射箭'), 'append')).replaceRooms).toBe(true);
-    // 没有草稿时只导娱乐价格：房间价格照生效中的带过来，不算以新表为准
-    const [draft] = await ctx.sql<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE status = 'draft'`;
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/discard', { draftId: Number(draft!.id), opKey: randomUUID() })).status).toBe(200);
-    const only = await importSheet('entertainment', ent('合成飞镖'));
-    expect(only.replaceRooms).toBe(false);
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/discard', { draftId: only.id, opKey: randomUUID() })).status).toBe(200);
   });
 });
 

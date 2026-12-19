@@ -132,7 +132,7 @@ export function RoomTypeImportCard() {
   /** 选的是《桌台列表》：不在这里导，写明去「餐饮 → 桌台」（TZ16） */
   const [tablesElsewhere, setTablesElsewhere] = useState<string | null>(null);
   /** 选的是不再收的旧模版（FJ25）：写明改导哪一张（《房间与房价》或《台位与价格》），给个导出它的按钮 */
-  const [retired, setRetired] = useState<{ message: string; rooms: boolean } | null>(null);
+  const [retired, setRetired] = useState<{ message: string; rooms: boolean; roomList?: boolean } | null>(null);
   /** 上一次《房间与房价》导入里客房那一步（建的客房房间、没建成的原因） */
   const [hotel, setHotel] = useState<HotelImportResult | null>(null);
   const [mode, setMode] = useState<RoomTypeMode>('overlay');
@@ -199,7 +199,7 @@ export function RoomTypeImportCard() {
     } catch (e) {
       if (selection.current !== ticket) return;
       if (e instanceof ApiError && e.code === 'IMPORT_KIND_TABLES') setTablesElsewhere(e.message);
-      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED') setRetired({ message: e.message, rooms: e.details?.use === '房间与房价' });
+      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED') setRetired({ message: e.message, rooms: e.details?.use === '房间与房价', roomList: e.details?.use === '房间列表（价格表）' });
       else setError(errorMessage(e));
     } finally {
       setBusy(null);
@@ -356,7 +356,11 @@ export function RoomTypeImportCard() {
             tone="info"
             title={retired.message}
             action={
-              retired.rooms ? (
+              retired.roomList ? (
+                <Link to={`${ADMIN_SECTIONS.rooms.path}?import=room-list`} className="font-semibold text-pine underline" data-testid="space-import-retired-go">
+                  去「房间 → 价格表」导入房间列表
+                </Link>
+              ) : retired.rooms ? (
                 <a href="/api/admin/room-categories/price-sheet" download={ROOM_PRICE_FILE} className="font-semibold text-pine underline" data-testid="space-import-retired-go">
                   导出《房间与房价》
                 </a>

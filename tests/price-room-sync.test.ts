@@ -229,17 +229,14 @@ it('Codex P1 回归：生效重提幂等保确认归类、换表/追加结转草
   });
   expect(d1.status, JSON.stringify(d1.body)).toBe(201);
 
-  // P1 #2a：再单表导入「房间价格」，产生替换草稿 d2（d2.id !== d1.id），确认的按摩分类必须结转到 d2
-  const roomSheet = priceSheet('房间价格', [
-    ['房型', '总数', '收费参考', null, '备注'],
-    ['spa房', '35间', '399/2H起开', '超时199/H\n999封顶过夜', 'S301-S339'],
-  ]);
-  const roomFile = { fileName: '回归房间.xlsx', sheet: 'room', xlsxBase64: buildWorkbook([roomSheet]).toString('base64') };
-  const pRoom = await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', `${url}/import/preview`, roomFile);
-  expect(pRoom.status, JSON.stringify(pRoom.body)).toBe(200);
+  // P1 #2a：再单表导入「娱乐价格」（房间价格 2026-12-19 已整合到价格表），产生替换草稿 d2（d2.id !== d1.id），确认的按摩分类必须结转到 d2
+  const entSheet = priceSheet('娱乐价格', [['汤崎（宝安池里）'], ['类型', '数量', '价格', '备注'], ['台球', 4, '39/2h', '加钟/19.9']]);
+  const entFile = { fileName: '回归娱乐.xlsx', sheet: 'entertainment', xlsxBase64: buildWorkbook([entSheet]).toString('base64') };
+  const pEnt = await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', `${url}/import/preview`, entFile);
+  expect(pEnt.status, JSON.stringify(pEnt.body)).toBe(200);
   const d2 = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', `${url}/import`, {
-    ...roomFile,
-    previewDigest: pRoom.body.digest,
+    ...entFile,
+    previewDigest: pEnt.body.digest,
     opKey: randomUUID(),
   });
   expect(d2.status, JSON.stringify(d2.body)).toBe(201);

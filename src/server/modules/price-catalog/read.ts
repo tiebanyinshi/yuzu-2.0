@@ -25,10 +25,10 @@ export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_cod
   room_area, room_module, room_note, massage_room_types`;
 
 /**
- * 价目表里还管着的条目（SQL 条件，表别名可选前缀）：没删（迁移 927 的 deleted_at），也不是以前导进来的零点菜品（3c）。
+ * 价目表里还管着的条目（SQL 条件，表别名可选前缀）：没删（迁移 927 的 deleted_at），也不是以前导进来的零点菜品（3c）或房间价格（2026-12-19 整合到价格表）。
  * 读条目、条数、编码、对接、商品库都用这一句，不各写各的
  */
-export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet <> 'dish'`;
+export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet NOT IN ('dish', 'room')`;
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {

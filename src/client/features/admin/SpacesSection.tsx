@@ -35,7 +35,7 @@ import { AdminPage } from './AdminShell';
 import { FloorplanCard } from './FloorplanCard';
 import { LocationsCard, useInvalidateLocations } from './LocationsCard';
 import { useActiveSubTab } from '../../components/SubNav';
-import { Navigate, useParams } from 'react-router';
+import { Link, Navigate, useParams } from 'react-router';
 import { ADMIN_SECTIONS } from '@shared/admin';
 
 type Tab = 'zones' | 'plans' | 'locations';
@@ -408,9 +408,16 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
     <Card className="p-5" data-testid="spaces-zones">
       <SectionTitle
         aside={
-          <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setFloor('new')}>
-            新建楼层
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to={`${ADMIN_SECTIONS.rooms.path}?import=room-list`} data-testid="spaces-room-list-import-link">
+              <Button size="sm" variant="ghost">
+                导入《房间列表》→
+              </Button>
+            </Link>
+            <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setFloor('new')}>
+              新建楼层
+            </Button>
+          </div>
         }
       >
         楼层与区域

@@ -84,26 +84,19 @@ test('价目表各模块单独的模板', async ({ step }) => {
   await step('页面上改价、新增一项以后导出再导入：改的价、新增的一项都在；只导一张表时别的表上的修改不动', async () => {
     const ov = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
     let draft = (await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${ov.draft!.id}`)).body as PriceCatalogSet & { entries: (PriceCatalogEntry & { id: number; version: number })[] };
-    const spa = draft.entries.find((e) => e.name === 'spa房')!;
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/admin/price-catalog/entries/${spa.id}`, { ...spa, opKey: randomUUID(), priceCents: 42900 })).status).toBe(200);
-    // 菜品 SKU 表第 3 批 3c 起零点菜品不在价目表里，新增的一项改用娱乐价格的
+    // 菜品 SKU 表第 3 批 3c 起零点菜品不在价目表里，房间价格 2026-12-19 起也不在价目表里，新增的一项改用娱乐价格的
     const pool = draft.entries.find((e) => e.sheet === 'entertainment' && e.name === '台球')!;
     const made = await api(ctx.app, ctx.owner, 'POST', `/api/admin/price-catalog/sets/${draft.id}/entries`, { ...facts(pool), opKey: randomUUID(), name: '合成飞镖', priceCents: 3200 });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     const massage = draft.entries.find((e) => e.name === '古法中式')!;
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/admin/price-catalog/entries/${massage.id}`, { ...massage, opKey: randomUUID(), price2Cents: 61900 })).status).toBe(200);
     draft = (await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${draft.id}`)).body;
-    let current: PriceCatalogSet = draft;
-    for (const sheet of ['room', 'entertainment'] as const) {
-      const out = await download(`/api/admin/price-catalog/sets/${current.id}/export-sheets?sheet=${sheet}`);
-      const again = await importFile(out.buf.toString('base64'), sheet);
-      current = again;
-      for (const s of PRICE_SHEETS) expect(ofSheet(again, s), `${sheet} → ${s}`).toEqual(ofSheet(draft, s));
-      expect(again.entries.find((e) => e.name === 'spa房')!.priceCents).toBe(42900);
-      expect(again.entries.filter((e) => e.name === '合成飞镖')).toHaveLength(1);
-      // 按摩表没有重新导，页面上改的资深价还在
-      expect(again.entries.find((e) => e.name === '古法中式')!.price2Cents).toBe(61900);
-    }
+    const out = await download(`/api/admin/price-catalog/sets/${draft.id}/export-sheets?sheet=entertainment`);
+    const again = await importFile(out.buf.toString('base64'), 'entertainment');
+    for (const s of PRICE_SHEETS) expect(ofSheet(again, s), `entertainment → ${s}`).toEqual(ofSheet(draft, s));
+    expect(again.entries.filter((e) => e.name === '合成飞镖')).toHaveLength(1);
+    // 按摩表没有重新导，页面上改的资深价还在
+    expect(again.entries.find((e) => e.name === '古法中式')!.price2Cents).toBe(61900);
   });
   await step('只导一张表：没有草稿时从生效的那份起草，别的表照生效的；条数对照只列这一张', async () => {
     // 先把草稿切换生效
@@ -144,15 +137,6 @@ test('价目表各模块单独的模板', async ({ step }) => {
       [6, '「餐票」'],
     ]);
     expect(s.entries.at(-1)).toMatchObject({ priceMode: 'rate', rateBp: 1000, priceCents: null });
-    const rooms = priceSheet('房间价格', [
-      ['房型', '总数', '收费参考', null, '备注'],
-      ['轰趴房', '2间', '6小时：999\n12小时：1599', null, '70平（H203) 4人位'],
-      [null, null, '6小时：899', null, '40平（H210)'],
-    ]);
-    const r = await preview(buildWorkbook([rooms]).toString('base64'), 'room');
-    expect(r.issues.filter((i) => i.level === 'error')).toEqual([]);
-    expect(r.entries).toHaveLength(1);
-    expect(r.entries[0]!.variants.map((v) => v.label)).toEqual(['70平 6小时', '70平 12小时', '40平 6小时']);
     const dishes = priceSheet('零点菜品价格', [
       ['午餐自助零点菜品'],
       ['序号', '菜品分类', '菜品名称', '售价', '单位'],
@@ -189,7 +173,7 @@ test('价目表各模块单独的模板', async ({ step }) => {
     });
     expect(refused.body.error.code).toBe('IMPORT_INVALID');
     // 文件里没有要导的那张表（有好几张、都不是）：报错
-    const none = await preview(buildWorkbook([priceSheet('a', [['x']]), priceSheet('b', [['y']])]).toString('base64'), 'room');
+    const none = await preview(buildWorkbook([priceSheet('a', [['x']]), priceSheet('b', [['y']])]).toString('base64'), 'entertainment');
     expect(none.issues.some((i) => i.field === '工作表' && i.level === 'error')).toBe(true);
   });
   await step('房号清单写回表格：连着的号写成一段', () => {

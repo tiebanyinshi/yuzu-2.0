@@ -295,9 +295,10 @@ async function lockEntry(tx: Tx, entryId: number, version: number): Promise<{ se
   const set = await lockSet(tx, Number(where.setId));
   const [r] = await tx<Record<string, unknown>[]>`SELECT ${tx.unsafe(ENTRY_COLUMNS)}, deleted_at FROM price_catalog_entries WHERE id = ${entryId} FOR UPDATE`;
   if (!r) throw notFound('没有这一项，刷新后再看');
-  // 菜品理顺 LS12：删掉的那一项不再改、不再启用（列表里已经没有它）；以前导进来的零点菜品（3c）同样不在价目表里改
+  // 菜品理顺 LS12：删掉的那一项不再改、不再启用（列表里已经没有它）；以前导进来的零点菜品（3c）、房间价格同样不在价目表里改
   if (r.deletedAt) throw notFound(`「${String(r.name)}」已经删掉了，刷新后再看`);
   if (r.sheet === 'dish') throw notFound(`「${String(r.name)}」是零点菜品：菜在「餐饮 → 菜品管理」里改`);
+  if (r.sheet === 'room') throw notFound(`「${String(r.name)}」是房间价格：已整合到「CRM 设置 → 房间 → 价格表」里改`);
   const before = entryOf(r);
   if (before.version !== version) throw conflict('PRICE_VERSION', `「${before.name}」刚被别人改过，刷新后看一下现在的价格再改`);
   return { set, before };

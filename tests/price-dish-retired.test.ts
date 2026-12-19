@@ -120,11 +120,11 @@ test('以前导进来的零点菜品：价目表里不再显示、不能改', as
     expect(p.issues.filter((i) => i.sheet === '零点菜品价格').map((i) => [i.level, i.message])).toEqual([['warning', expect.stringContaining('「餐饮 → 菜品管理」')]]);
     expect(p.entries.map((e) => e.name)).not.toContain('生滚牛肉粥');
 
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', { fileName: 'room.xlsx', xlsxBase64, sheet: 'room' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', { fileName: 'ent.xlsx', xlsxBase64, sheet: 'entertainment' });
     const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {
-      fileName: 'room.xlsx',
+      fileName: 'ent.xlsx',
       xlsxBase64,
-      sheet: 'room',
+      sheet: 'entertainment',
       previewDigest: (r.body as { digest: string }).digest,
       opKey: randomUUID(),
     });
