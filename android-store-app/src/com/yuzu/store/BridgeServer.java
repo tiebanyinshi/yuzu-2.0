@@ -221,7 +221,7 @@ final class BridgeServer {
     static boolean localHost(String host, int port) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);
-        return h.equals("127.0.0.1:" + port) || h.equals("localhost:" + port) || h.equals("127.0.0.1") || h.equals("localhost");
+        return h.equals("127.0.0.1:" + port) || h.equals("localhost:" + port);
     }
 
     private void serve(Socket s) {

@@ -40,8 +40,8 @@ export interface MockBridge {
   close(): Promise<void>;
 }
 
-/** 文本帧（服务端发的不加掩码） */
-function frame(opcode: number, payload: Buffer): Buffer {
+/** 文本帧（服务端发的不加掩码）；local-bridge.ts 共用 */
+export function frame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
   const head = len < 126 ? Buffer.from([0x80 | opcode, len]) : len < 65536 ? Buffer.from([0x80 | opcode, 126, len >> 8, len & 0xff]) : Buffer.alloc(10);
   if (len >= 65536) {
@@ -52,8 +52,8 @@ function frame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([head, payload]);
 }
 
-/** 解析客户端发来的帧（带掩码）；不完整时返回 null */
-function readFrame(buf: Buffer): { opcode: number; payload: Buffer; size: number } | null {
+/** 解析客户端发来的帧（带掩码）；不完整时返回 null；local-bridge.ts 共用 */
+export function readFrame(buf: Buffer): { opcode: number; payload: Buffer; size: number } | null {
   if (buf.length < 2) return null;
   const opcode = buf[0]! & 0x0f;
   const masked = (buf[1]! & 0x80) !== 0;

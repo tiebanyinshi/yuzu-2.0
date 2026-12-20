@@ -9,9 +9,8 @@
 // 同一张卡 1 秒内重复刷（读卡器一直贴着会连着报）只算一次。
 // 两边共用 tests/fixtures/card-frames.txt 里的样例：tests/card-frames.test.ts 与 android-store-app/test/CardFrameCheck.java。
 
+/** 卡号格式：auto 自动（可见字符当文字，否则十六进制）、text 只认文字、hex 一律十六进制且不认结尾符 */
 export type CardFormat = 'auto' | 'text' | 'hex';
-export const CARD_FORMATS: readonly CardFormat[] = ['auto', 'text', 'hex'];
-export const CARD_FORMAT_LABELS: Record<CardFormat, string> = { auto: '自动', text: '原样文字', hex: '十六进制' };
 
 /** 一段字节之后静默多久算一张（毫秒） */
 export const CARD_IDLE_MS = 80;

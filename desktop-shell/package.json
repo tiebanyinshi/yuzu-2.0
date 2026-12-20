@@ -1,0 +1,75 @@
+{
+  "name": "yuzu-store-desktop",
+  "productName": "柚子门店",
+  "version": "1.0.0",
+  "private": true,
+  "description": "柚子门店 Windows 外壳（docs/STORE_APPS.md 第 4 节）",
+  "author": "Yuzu",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dist": "node build.mjs && electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11",
+    "serialport": "13.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  },
+  "build": {
+    "appId": "com.yuzu.store",
+    "productName": "柚子门店",
+    "executableName": "YuzuStore",
+    "artifactName": "yuzu-store-setup-${version}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "build-res"
+    },
+    "files": [
+      "dist/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build-res/usb-print-relay.ps1",
+        "to": "usb-print-relay.ps1"
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-res/icon.png",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "柚子门店",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://yuzu.invalid/apps/windows/"
+      }
+    ]
+  }
+}
