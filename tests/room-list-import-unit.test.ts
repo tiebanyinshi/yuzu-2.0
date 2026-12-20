@@ -69,7 +69,7 @@ describe('《房间列表》解析与表头识别', () => {
     expect(isRoomListHeader(HEAD)).toBe(true);
     expect(isRoomListHeader(['房号*', '房间类型*', '消费分区', '可容纳人数'])).toBe(true);
     expect(isRoomListHeader(['房型', '房间号'])).toBe(false);
-    expect(retiredImportOf(HEAD)).toMatchObject({ name: '房间列表', use: '房间列表（价格表）' });
+    expect(retiredImportOf(HEAD)).toMatchObject({ name: '房间列表', use: '房间列表（空间台账）' });
   });
 
   it('逐行解析并校验重复房号、非法房号、非法人数', () => {
