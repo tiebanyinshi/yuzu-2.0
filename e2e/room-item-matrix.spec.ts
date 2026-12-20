@@ -26,14 +26,15 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 }
 
 /** 有生效的全品类价目表时，「项目与房间」只列价目表里的技师项目（XF7）；这里把合成测试项目挂进价目表，返回清理函数 */
-async function registerInActivePriceList(page: Page, itemId: number, name: string): Promise<() => Promise<void>> {
+async function registerInActivePriceList(page: Page, itemId: number, name: string, section: '康疗' | '大堂按摩' = '康疗'): Promise<() => Promise<void>> {
   const ov = await call<PriceCatalogOverview>(page, 'get', '/api/admin/price-catalog');
   if (!ov.active) return async () => {};
-  const entry = await call<PriceCatalogEntry>(page, 'post', `/api/admin/price-catalog/sets/${ov.active.id}/entries`, {
+  const setId = ov.active.id;
+  const entry = await call<PriceCatalogEntry>(page, 'post', `/api/admin/price-catalog/sets/${setId}/entries`, {
     opKey: randomUUID(),
     sheet: 'massage',
     kind: 'massage',
-    section: '康疗',
+    section,
     name,
     priceMode: 'single',
     priceCents: 9900,
@@ -43,12 +44,16 @@ async function registerInActivePriceList(page: Page, itemId: number, name: strin
   await call(page, 'post', '/api/admin/price-catalog/links', { opKey: randomUUID(), entryKey, itemId });
   return async () => {
     await call(page, 'post', '/api/admin/price-catalog/links', { opKey: randomUUID(), entryKey, itemId: null });
-    await call(page, 'post', `/api/admin/price-catalog/entries/${entry.id}/active`, {
-      opKey: randomUUID(),
-      version: entry.version,
-      active: false,
-      reason: 'e2e cleanup',
-    });
+    const latestSet = await call<{ entries: PriceCatalogEntry[] }>(page, 'get', `/api/admin/price-catalog/sets/${setId}`);
+    const latest = latestSet.entries.find((e) => e.id === entry.id);
+    if (latest?.active) {
+      await call(page, 'post', `/api/admin/price-catalog/entries/${entry.id}/active`, {
+        opKey: randomUUID(),
+        version: latest.version,
+        active: false,
+        reason: 'e2e cleanup',
+      });
+    }
   };
 }
 
@@ -183,7 +188,7 @@ test('项目与房间：轰趴房也进表，没设照价目表，改一格照�
   const name = `E2E项目${s}`;
   const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
   const itemId = made.items.find((i) => i.name === name)!.id;
-  const unlinkPrice = await registerInActivePriceList(page, itemId, name);
+  const unlinkPrice = await registerInActivePriceList(page, itemId, name, '大堂按摩');
   const party = `E2E轰趴${s}`;
   const d0 = await call<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', {
     name: party,
