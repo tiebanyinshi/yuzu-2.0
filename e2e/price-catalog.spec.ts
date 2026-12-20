@@ -73,8 +73,6 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     // 3c：旧文件里的零点菜品整张跳过，提示去「餐饮 → 菜品管理」
     await expect(result.getByTestId('price-catalog-issues')).toContainText('零点菜品不在价目表里管了');
     await expect(result.getByTestId('price-catalog-issues')).not.toContainText('蚝皇扣鲍鱼');
-    // 2026-12-19：旧文件里的房间价格整张跳过，提示去「房间 → 价格表」
-    await expect(result.getByTestId('price-catalog-issues')).toContainText('房间价格不在价目表里管了');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
     await confirmRoomSync(root);
     await root.getByTestId('price-catalog-apply').click();

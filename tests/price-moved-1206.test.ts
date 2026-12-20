@@ -39,8 +39,8 @@ describe('1206-03 门票、夜间票、餐票不在价目表里管', () => {
     const set = (await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${draft.id}`)).body as PriceCatalogSet;
     expect(set.entries.map((e) => e.name)).not.toContain('12H 不含餐');
     expect(set.entries.some((e) => MOVED.includes(e.kind))).toBe(false);
-    // 应有条数不算零点菜品（菜品 SKU 表第 3 批 3c 起不在价目表里）
-    expect(set.total).toEqual({ expected: 87, actual: before });
+    // 应有条数不算零点菜品与房间价格（3c / 2026-12-19 起均不在价目表里）
+    expect(set.total).toEqual({ expected: 75, actual: before });
     expect(set.counts.find((c) => c.sheet === 'store')).toMatchObject({ expected: 0, actual: 0 });
 
     // 不能新增门票、夜间票、餐票：写明去哪配

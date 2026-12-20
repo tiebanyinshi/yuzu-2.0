@@ -32,14 +32,14 @@ const grid = (sheet: XlsxSheet) => [...sheet.rows.entries()].sort(([a], [b]) => 
 
 test('价目表的项目编码（2026-12-09 需求 11）', async ({ step }) => {
   await step('编码的写法：板块前缀 + 至少 4 位顺序号', () => {
-    // 菜品 SKU 表第 3 批 3c 起价目表不管零点菜品，不再发 CP 开头的编码（以前发的留在编码登记里，菜照旧用）
-    expect(PRICE_ITEM_CODE_PREFIX).toEqual({ store: 'MD', entertainment: 'YL', room: 'FX', massage: 'AM' });
+    // 菜品 SKU 表第 3 批 3c 起不管零点菜品；2026-12-19 起不管房间价格（不再发 CP/FX 新编码，旧编码留在登记里）
+    expect(PRICE_ITEM_CODE_PREFIX).toEqual({ store: 'MD', entertainment: 'YL', massage: 'AM' });
     expect(priceItemCode('entertainment', 1)).toBe('YL0001');
     expect(priceItemCode('massage', 12345)).toBe('AM12345');
   });
   await step('导入：每一项都有编码、前缀对板块、同一份里不重复、同一张表按顺序连号', async () => {
     const draft = await importDraft('编码导入');
-    expect(draft.entries.length).toBeGreaterThan(20);
+    expect(draft.entries.length).toBeGreaterThan(15);
     for (const e of draft.entries) expect(e.itemCode, e.name).toMatch(new RegExp(`^${PRICE_ITEM_CODE_PREFIX[e.sheet]}\\d{4,}$`));
     const codes = draft.entries.map((e) => e.itemCode);
     expect(new Set(codes).size).toBe(codes.length);
