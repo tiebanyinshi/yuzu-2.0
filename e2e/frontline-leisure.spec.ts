@@ -292,8 +292,7 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       const unpriced = page.getByTestId('leisure-unpriced');
       await expect(unpriced).toContainText(`${TYPE}还没有设定计费`);
       await expect(unpriced).toContainText('房间 → 规则 → 派对房等');
-      // 店主另写「按价目表一键建」，并能点去后台
-      await expect(unpriced).toContainText('按价目表一键建');
+      // 去后台链接还在
       await expect(page.getByTestId('leisure-unpriced-link')).toHaveAttribute('href', '/admin/rooms/rules');
 
       await typeEnter(page, tag);

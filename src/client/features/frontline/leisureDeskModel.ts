@@ -143,9 +143,9 @@ export const USAGE_RULES_PLACE = '后台「房间 → 规则 → 派对房等」
  * 这一类结束时不按时长收钱的原因和去哪设：没设计费的结束不收费；设了计费、但项目停用了或没有价格的（看板上 pricing 为空），
  * 结束会被服务端拦下（USAGE_PRICE_ITEM），不能写成「不收费」。canSetup：店主（settings.manage）另写「按价目表一键建」
  */
-export function noFeeText(s: { businessType: string; priced: boolean }, canSetup = false): string {
+export function noFeeText(s: { businessType: string; priced: boolean }, _canSetup = false): string {
   if (s.priced) return `${s.businessType}的计费项目停用了或没有价格，结束会被拦下：请店主到${USAGE_RULES_PLACE}改计费`;
-  return `${s.businessType}还没有设定计费，结束不收费；要按时长收，请店主在${USAGE_RULES_PLACE}设计费项目${canSetup ? '，或点页头「按价目表一键建」' : ''}`;
+  return `${s.businessType}还没有设定计费，结束不收费；要按时长收，请店主在${USAGE_RULES_PLACE}设计费项目`;
 }
 
 /** 撤单原因、备注像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
