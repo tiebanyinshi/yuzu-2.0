@@ -2,7 +2,7 @@
 // 下载 7 列模板 → 上传并预览 → 按「房间类型 + 可容纳人数」对到价格表已有房型行（保留房价）→ 确认导入（支持以房间列表为准 / 只新增与更新）。
 import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download } from 'lucide-react';
+import { Download, FileSpreadsheet, Upload } from 'lucide-react';
 import { ROOM_LIST_FILE, ROOM_LIST_IMPORT_MODES, ROOM_LIST_MODE_HINTS, ROOM_LIST_MODE_LABELS, type RoomListImportMode, type RoomListImportPreview } from '@shared/room-list-import';
 import type { RoomPriceTableView } from '@shared/room-groups';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -35,6 +35,7 @@ export function RoomListImportDialog({ onClose, onSaved }: { onClose: () => void
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   const runPreview = async (f: LoadedTable, nextMode: RoomListImportMode) => {
     setBusy('preview');
@@ -169,20 +170,59 @@ export function RoomListImportDialog({ onClose, onSaved }: { onClose: () => void
           />
           <p className="text-[12.5px] text-ink-3">{ROOM_LIST_MODE_HINTS[mode]}</p>
         </div>
-        <Field label="选择《房间列表》文件" htmlFor="rli-file" hint="Excel（.xlsx）或 CSV">
-          <input
-            id="rli-file"
-            type="file"
-            accept=".csv,.xlsx,text/csv"
-            disabled={busy !== null}
-            className="block w-full text-[13px] text-ink-2"
-            onChange={(e) => {
-              const raw = e.target.files?.[0];
-              e.target.value = '';
-              void choose(raw);
+        <Field label="选择《房间列表》文件" htmlFor="rli-file">
+          <label
+            htmlFor="rli-file"
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (busy === null) setDragging(true);
             }}
-            data-testid="rli-file"
-          />
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              if (busy !== null) return;
+              void choose(e.dataTransfer.files?.[0]);
+            }}
+            className={[
+              'group flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors',
+              busy !== null ? 'cursor-not-allowed opacity-60 border-line bg-paper-2/40' : 'cursor-pointer',
+              dragging
+                ? 'border-pine bg-pine/5 shadow-sm'
+                : file
+                  ? 'border-pine/50 bg-paper-2/50 hover:border-pine hover:bg-paper-2/80'
+                  : 'border-line bg-paper-2/40 hover:border-pine/60 hover:bg-paper-2/80',
+            ].join(' ')}
+          >
+            <input
+              id="rli-file"
+              type="file"
+              accept=".csv,.xlsx,text/csv"
+              disabled={busy !== null}
+              className="sr-only"
+              onChange={(e) => {
+                const raw = e.target.files?.[0];
+                e.target.value = '';
+                void choose(raw);
+              }}
+              data-testid="rli-file"
+            />
+            <span
+              className={[
+                'flex size-10 items-center justify-center rounded-full border shadow-xs transition-colors',
+                file || dragging ? 'border-pine/30 bg-pine/10 text-pine' : 'border-line bg-surface text-ink-2 group-hover:border-pine/40 group-hover:text-pine',
+              ].join(' ')}
+            >
+              {file ? <FileSpreadsheet className="size-5" /> : <Upload className="size-5" />}
+            </span>
+            <div className="space-y-0.5">
+              <p className="text-[13.5px] font-semibold text-ink">{file ? file.fileName : '点击选择《房间列表》文件，或拖拽到此处'}</p>
+              <p className="text-[12px] text-ink-3">支持 Excel（.xlsx）或 CSV，选完自动预览变更</p>
+            </div>
+            <span className="mt-1 inline-flex items-center rounded-md border border-line bg-surface px-3 py-1 text-[12.5px] font-medium text-ink shadow-xs transition-colors group-hover:border-pine/50 group-hover:text-pine">
+              {file ? '重新选择' : '选择文件'}
+            </span>
+          </label>
         </Field>
         {busy === 'preview' && <p className="text-[13px] text-ink-3">正在预览……</p>}
         {p && (
