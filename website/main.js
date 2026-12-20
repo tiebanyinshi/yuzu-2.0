@@ -302,6 +302,18 @@
       scrollTrigger: { trigger: '.staff-list', start: 'top 85%' },
     });
 
+    // ── 下载门店应用：四台机器一行行从右边进来（店主 2026-12-20） ──
+    gsap.utils.toArray('.apps-list').forEach(function (list) {
+      gsap.from(list.querySelectorAll('.app'), {
+        x: 40,
+        opacity: 0,
+        duration: 0.9,
+        ease: 'expo.out',
+        stagger: 0.1,
+        scrollTrigger: { trigger: list, start: 'top 85%' },
+      });
+    });
+
     // ── 收尾：大字落下来，字条一直往左走 ──
     gsap.from('.close-title', {
       yPercent: 40,
