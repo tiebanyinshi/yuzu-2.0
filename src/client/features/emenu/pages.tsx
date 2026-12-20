@@ -370,6 +370,10 @@ export function DishText({
   const inner = at.w / k;
   const nameWidth = nameRoom(inner, large);
   const gapUnderName = name.sub ? 0 : 8.7;
+  // 段间距（店主 2026-12-19《工作台优化需求》第 2 条）：菜名、介绍、价格几段之间在登记的间距上多（少）这么多（块里面的像素，
+  // 放大一档整块放大、跟着大）；最少收到 0（不叠在一起）。块的高跟着内容，所以工作台里的框跟着变
+  const pgap = cfg?.pgap ?? 0;
+  const para = (base: number) => (pgap ? Math.max(0, base + pgap) : base);
   const pp = partsOf(slot, cfg, large);
   // 固定高（8.4.x）：文字块按设的高裁掉多出来的；没设是跟随内容
   const fixedH = cfg?.fixedH ? (large ? (cfg.big?.h ?? cfg.h) : cfg.h) : undefined;
@@ -398,21 +402,10 @@ export function DishText({
             ov={pp.ov('name')}
             role={clickable ? 'button' : undefined}
             onClick={clickable ? (e) => ctx.onOpen!(dish, designPoint(e.currentTarget)) : undefined}
-            className={`${name.mainEn ? 'em-en ' : ''}${clickable ? 'em-press' : ''}`}
+            className={`em-clamp ${name.mainEn ? 'em-en ' : ''}${clickable ? 'em-press' : ''}`.trim()}
             style={
               name.mainEn
-                ? {
-                    fontSize: 14,
-                    lineHeight: '16px',
-                    minWidth: 0,
-                    flex: 'none',
-                    cursor: clickable ? 'pointer' : undefined,
-                    maxWidth: nameWidth,
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden',
-                  }
+                ? { ...TWO_LINES, fontSize: 14, lineHeight: '16px', minWidth: 0, flex: 'none', cursor: clickable ? 'pointer' : undefined, maxWidth: nameWidth }
                 : { ...TWO_LINES, fontSize: 16, lineHeight: '16px', minWidth: 0, flex: 'none', cursor: clickable ? 'pointer' : undefined, maxWidth: nameWidth }
             }
             data-testid={`emenu-name-${dish.id}`}
@@ -447,7 +440,7 @@ export function DishText({
                     lineHeight: '13.5px',
                     letterSpacing: intro.en ? '0.2px' : '0.5px',
                     color: MUTE,
-                    marginTop: (desc === 'tight' ? 9 : 12) + gapUnderName,
+                    marginTop: para((desc === 'tight' ? 9 : 12) + gapUnderName),
                     maxWidth: Math.min(inner, 310),
                     overflow: 'hidden',
                     display: '-webkit-box',
@@ -459,7 +452,7 @@ export function DishText({
                     lineHeight: '13px',
                     letterSpacing: intro.en ? '0.2px' : '0.62px',
                     color: MUTE,
-                    marginTop: (desc === 'tight' ? 9 : 24.7) + gapUnderName,
+                    marginTop: para((desc === 'tight' ? 9 : 24.7) + gapUnderName),
                     maxWidth: 262,
                     overflow: 'hidden',
                     display: '-webkit-box',
@@ -472,7 +465,7 @@ export function DishText({
           </Part>
         )}
         {spec && (
-          <div style={{ marginTop: large ? (showDesc ? 14 : 10 + gapUnderName) : showDesc ? 23.6 : 12.7 + gapUnderName, display: 'flex', alignItems: 'baseline' }}>
+          <div style={{ marginTop: para(large ? (showDesc ? 14 : 10 + gapUnderName) : showDesc ? 23.6 : 12.7 + gapUnderName), display: 'flex', alignItems: 'baseline' }} data-studio-para="price">
             <Price cents={spec.price} dish={dish} parts={pp} />
             {block && noteByPrice && <BlockNote block={block} dish={dish} />}
           </div>
@@ -493,6 +486,8 @@ export function wrapParen(text: string): string {
  * 设计稿是竖排文字：字的原点在文字框上沿、基线在下沿；这里一字一行横排，基线在行框上沿往下 0.707，所以整体往下挪 16 × (1 − 0.707) = 4.7。
  * 英文 14 号，文字框在中文左边 19.4、比中文低 2.4 开始。
  */
+/** 竖排小标题里英文那一列的右边到中文那一列的左边登记的是多少（19.4 − 14） */
+const VTITLE_COL_GAP = 5.4;
 function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: number; title: string; titleEn: string; slot?: string; cfg?: SlotCfg }) {
   // 切到英文：英文那一竖用深色；中文那一竖不画（8.4.x EE1：英文页面不留中文，原来是浅色）；位置不动
   const langEn = useLang() === 'en';
@@ -506,13 +501,16 @@ function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: numb
   const pp = partsOf(slot, cfg, large);
   const zh = pp.ov('zh');
   const enOv = pp.ov('en');
+  // 段间距（店主 2026-12-19《工作台优化需求》第 3 条）：中文、英文两列之间在登记的 5.4 上多（少）这么多——英文那一列往左（右）挪，
+  // 中文那一列不动（整块的位置照旧按中文第一个字）；最少收到两列挨着
+  const colGap = cfg?.pgap ? Math.max(-VTITLE_COL_GAP, cfg.pgap) : 0;
   return (
     <ZoomAt x={x} y={y} k={k} style={cfg?.zIndex !== undefined ? { zIndex: cfg.zIndex } : undefined}>
       {titleEn && !enOv?.hidden && (
         <div
           className="em-en"
           style={textStyle(
-            { ...box(-19.4, 3.4), writingMode: 'vertical-rl', fontSize: 14, lineHeight: '14px', letterSpacing: '0.062em', color: en ? 'var(--em-ink)' : MUTE, whiteSpace: 'nowrap' },
+            { ...box(-19.4 - colGap, 3.4), writingMode: 'vertical-rl', fontSize: 14, lineHeight: '14px', letterSpacing: '0.062em', color: en ? 'var(--em-ink)' : MUTE, whiteSpace: 'nowrap' },
             enOv,
           )}
           data-studio-slot={slot}
@@ -853,8 +851,12 @@ function TrioMixed({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
 /** 文字陈列的一行里，菜名连同后面的加号最多排到哪（价格从 196.2 开始，留 8 的空） */
 const TEXT_ROW_NAME_W = 188;
 
-/** 菜名最多两行，第二行放不下的末尾显示「…」（MU16、MU17；点开详情看全名） */
-const TWO_LINES: CSSProperties = { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' };
+/**
+ * 菜名最多两行，第二行放不下的末尾显示「…」（MU16、MU17；点开详情看全名）。多出来的行由样式表里的 .em-clamp 裁掉
+ * （店主 2026-12-19《工作台优化需求》第 1 条：行框只有 1em 高，字的上缘伸出去一点，整块 overflow: hidden 会把它切掉一丝；
+ * .em-clamp 只裁下面多出来的行、不裁上缘），所以用它的元素都要带 em-clamp 这个类
+ */
+const TWO_LINES: CSSProperties = { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' };
 
 /** 这一行的菜名实际折成了两行没有（量排出来的高度，不靠估字数） */
 function useNameLines(row: RefObject<HTMLDivElement | null>, text: string): boolean {
@@ -965,7 +967,7 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
                 ov={pp.ov('name')}
                 role={clickable ? 'button' : undefined}
                 onClick={open}
-                className={clickable ? 'em-press' : undefined}
+                className={clickable ? 'em-clamp em-press' : 'em-clamp'}
                 style={{ ...TWO_LINES, fontSize: 16, lineHeight: '16px', minWidth: 0, maxWidth: nameRoom(TEXT_ROW_NAME_W, large), flex: 'none', cursor: clickable ? 'pointer' : undefined }}
                 data-testid={`emenu-name-${dish.id}`}
               >

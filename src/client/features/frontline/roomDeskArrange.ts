@@ -42,7 +42,7 @@ import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
 import {
   ARRANGE_BATCH_URL,
-  autoTypeChoices,
+  autoTypePanel,
   autoTypeScope,
   isMultiRoom,
   joinText,
@@ -302,8 +302,8 @@ export function useArrange(c: ArrangeCtx) {
     const excluded = new Set(c.board?.autoExcluded ?? []);
     const usable = (r: Room) =>
       canHost(r) && r.department !== 'leisure' && !(r.spaceId !== null && excluded.has(r.spaceId)) && !bookingClash(r, nowMs, minutes) && fitsItem(it, r) && (!heldFor(waits, r) || mine(r));
-    // 店主 2026-12-12：只在勾的房型里挑（没动过勾选的按项目对得上的房型；对不上不限）
-    const choices = autoTypeChoices(rooms, c.board?.categories ?? [], excluded);
+    // 店主 2026-12-12：只在勾的房型里挑（没动过勾选的按项目对得上的房型；对不上不限）；2026-12-19 按面板大类与自动排房参与范围算
+    const choices = autoTypePanel(rooms, c.board?.categories ?? [], excluded).choices;
     const scope = autoTypeScope(cur.autoTypes, it, choices, rooms);
     const typed = (r: Room) => !scope || scope.keys.has(r.categoryKey);
     // 勾了几类、项目只对得上其中一部分：对得上的那几类先推荐（留给这位的照旧排第一），再是勾的别的类
@@ -546,10 +546,12 @@ export function useArrange(c: ArrangeCtx) {
   /** 选房弹窗「自动排房」前面的房型勾选（店主 2026-12-12）：没动过的按这一单的项目勾 */
   const autoTypesBox = (cur: Order) => {
     const it = items.find((i) => i.id === cur.itemId) ?? null;
-    const choices = autoTypeChoices(rooms, c.board?.categories ?? [], new Set(c.board?.autoExcluded ?? []));
+    const panel = autoTypePanel(rooms, c.board?.categories ?? [], new Set(c.board?.autoExcluded ?? []));
     return {
-      choices,
-      checked: shownTypes(cur.autoTypes, [it], choices, rooms),
+      choices: panel.choices,
+      groups: panel.groups,
+      excludedGroups: panel.excludedGroups,
+      checked: shownTypes(cur.autoTypes, [it], panel.choices, rooms),
       byItem: cur.autoTypes === null,
       onChange: (next: string[]) => setOrder((o) => (o ? { ...o, autoTypes: next } : o)),
       onReset: () => setOrder((o) => (o ? { ...o, autoTypes: null } : o)),

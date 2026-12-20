@@ -175,6 +175,9 @@ export async function updateDraftRoomSyncPlan(
   const valid = new Set(opts.validEntryKeys);
   await sql.begin(async (tx) => {
     await lockSettings(tx);
+    // 导入提交以后才来记：这中间另一次导入已经把这份草稿换掉的，不记也不删（新草稿的确认方案由那一次自己记）
+    const [still] = await tx<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE id = ${opts.setId} AND status = 'draft'`;
+    if (!still) return;
     const prev = await settingRow<DraftRoomSyncPlan>(tx, draftPlanKey());
     const merged: Record<string, string> = {};
     if (opts.carryExisting && opts.replacedDraftId !== null && prev?.value?.setId === opts.replacedDraftId) {

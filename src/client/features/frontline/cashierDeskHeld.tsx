@@ -142,6 +142,9 @@ export function payEscOf(o: {
         title: uncertain ? '这一笔结果还不确定' : '正在等支付结果',
         body: uncertain ? '先点「查回」，查不到点「撤销这次扫码」，再换方式' : '出结果以后再退；客人不付了点「撤销这次扫码」',
       });
+    // 推单到 POS 还没结果（cashierDeskPos.tsx）：scanWaiting 里含着推单的
+    if (o.payStep?.kind === 'pos' && o.scanWaiting)
+      return o.toast({ tone: 'info', title: 'POS 推单还没结果', body: '等 POS 回结果；没结果的先「查回」，查不到在 POS 上核实以后「确认没收」，再换方式' });
     o.autoSubmit.current = false;
     o.setPayText('');
     if (o.payStep) return o.setPayStep(null);

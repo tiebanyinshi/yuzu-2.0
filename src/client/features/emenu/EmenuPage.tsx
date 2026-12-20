@@ -69,6 +69,7 @@ import {
   coverNodeFor,
   EMENU_SURFACE,
   pageKeyOf,
+  pagePinOf,
   resolveStartCover,
   studioPreviewMenuPath,
   studioPreviewPath,
@@ -1108,7 +1109,12 @@ export function EmenuPage() {
                             onIndex={setIndex}
                             pageKey={(i) => `${flat[i]!.category.id}-${flat[i]!.pageNo}`}
                             renderPage={(i) => (
-                              <PageWithImages screenNodes={menuNodes} pageKey={pageKeyOf(flat[i]!.category.id, flat[i]!.pageNo)} lang={shown}>
+                              <PageWithImages
+                                screenNodes={menuNodes}
+                                pageKey={pageKeyOf(flat[i]!.category.id, flat[i]!.pageNo)}
+                                layoutPin={pagePinOf(layout.doc, pageKeyOf(flat[i]!.category.id, flat[i]!.pageNo), flat[i]!.page.layout)}
+                                lang={shown}
+                              >
                                 <MemoPage page={flat[i]!.page} ctx={pageCtx(flat[i]!)} />
                               </PageWithImages>
                             )}

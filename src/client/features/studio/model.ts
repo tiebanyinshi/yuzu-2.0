@@ -4,12 +4,16 @@
 import {
   componentUses,
   isFlow,
+  isLayoutNode,
   isPageNode,
+  pinNode,
   STUDIO_LIMITS,
+  unpinNode,
   walkNodes,
   type StudioBlockDef,
   type StudioDoc,
   type StudioFieldDef,
+  type NodePin,
   type StudioFrameNode,
   type StudioLayout,
   type StudioNode,
@@ -203,19 +207,23 @@ export function duplicateNodes(doc: StudioDoc, screen: string, ids: readonly str
 /**
  * 贴上复制下来的节点（Ctrl / ⌘ + V；2026-12-15《工作台优化需求》第 1 条，docs/EMENU_STUDIO_1215.md 第 2 节）：
  * 换编号（框里的连同里面的都换，不与原来的撞），往右下挪 offset；嵌在某一页的图片（与文字、矩形、圆形）贴到菜单页时嵌到 pageKey 这一页，
- * 贴到别的屏不嵌（只有菜单页能嵌）。一屏放不下了就不再贴
+ * 贴到别的屏不嵌（只有菜单页能嵌）。一屏放不下了就不再贴。
+ * pin（2026-12-19，「版式」里贴）：贴上的图、字都钉到正在改的这一页 / 这一种版式（docs/EMENU_STUDIO_1219.md 第 6 节）
  */
-export function pasteNodes(doc: StudioDoc, screen: string, nodes: readonly StudioNode[], opts: { offset: number; pageKey: string | null }): { doc: StudioDoc; ids: string[] } {
+export function pasteNodes(doc: StudioDoc, screen: string, nodes: readonly StudioNode[], opts: { offset: number; pageKey: string | null; pin?: NodePin }): { doc: StudioDoc; ids: string[] } {
   let next = doc;
   const ids: string[] = [];
   for (const n of nodes) {
     if (countNodes(screenOf(next, screen).nodes) + (n.type === 'frame' ? 1 + countNodes(n.children) : 1) > STUDIO_LIMITS.nodesPerScreen) break;
-    const copy = { ...reId(clone(n)), x: n.x + opts.offset, y: n.y + opts.offset, locked: false } as StudioNode;
+    let copy = { ...reId(clone(n)), x: n.x + opts.offset, y: n.y + opts.offset, locked: false } as StudioNode;
+    if (opts.pin && screen === 'menu') copy = pinNode(copy, opts.pin);
     // 嵌在某一页的图与字（2026-12-16 起文字、矩形、圆形也能嵌）：贴到菜单页嵌到画布上这一页，贴到别的屏不嵌
-    if (isPageNode(copy)) {
+    else if (isPageNode(copy)) {
       if (screen === 'menu' && opts.pageKey) copy.page = opts.pageKey;
-      else delete (copy as { page?: string }).page;
+      else copy = unpinNode(copy);
     }
+    // 跟着一种版式的（2026-12-19）：贴到菜单页照旧跟着那一种，贴到别的屏不跟
+    else if (isLayoutNode(copy) && screen !== 'menu') copy = unpinNode(copy);
     next = insertNode(next, screen, copy);
     ids.push(copy.id);
   }
@@ -303,6 +311,35 @@ export function snapBox(moving: Box, others: readonly Box[], canvas: { w: number
 
 /** 四舍五入到 0.1 像素（存进版面里的数不要一长串小数） */
 export const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * 拉一个手柄（nw、n、ne、e、se、s、sw、w）以后的框：keep 是等比（以拉得多的那一边为准，拉边时另一个方向两边一起长）；
+ * 宽高最小 4。画布与「版式」里新增的图、字共用
+ */
+export function resizeBox(b: Box, handle: string, dx: number, dy: number, keep: boolean): Box {
+  let { x, y, w } = b;
+  let h = b.h;
+  if (handle.includes('e')) w = b.w + dx;
+  if (handle.includes('w')) {
+    w = b.w - dx;
+    x = b.x + dx;
+  }
+  if (handle.includes('s')) h = b.h + dy;
+  if (handle.includes('n')) {
+    h = b.h - dy;
+    y = b.y + dy;
+  }
+  if (keep && b.w > 0 && b.h > 0) {
+    const ratio = b.h / b.w;
+    if (handle === 'n' || handle === 's') w = h / ratio;
+    else h = w * ratio;
+    if (handle.includes('w')) x = b.x + b.w - w;
+    if (handle.includes('n')) y = b.y + b.h - h;
+    if (handle === 'n' || handle === 's') x = b.x + (b.w - w) / 2;
+    if (handle === 'e' || handle === 'w') y = b.y + (b.h - h) / 2;
+  }
+  return { x, y, w: Math.max(4, w), h: Math.max(4, h) };
+}
 
 // ───────────────────────── 新节点 ─────────────────────────
 

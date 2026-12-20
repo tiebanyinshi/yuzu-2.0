@@ -5,7 +5,21 @@ import { describe, expect } from 'vitest';
 import { test } from './steps';
 import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import type { ServiceItem } from '../src/shared/types';
-import { autoArrange, autoTypeChoices, autoTypeScope, blankRow, itemRoomTypes, shownTypes, type AutoOpts, type AutoTypes, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
+import {
+  autoArrange,
+  autoTypeChoices,
+  autoTypePanel,
+  autoTypeScope,
+  blankRow,
+  filterRoomPicks,
+  itemRoomTypes,
+  roomFacetGroups,
+  roomPicks,
+  shownTypes,
+  type AutoOpts,
+  type AutoTypes,
+  type ArrangeRow,
+} from '../src/client/features/frontline/roomArrangeModel';
 
 const T0 = Date.parse('2026-12-12T06:00:00Z');
 
@@ -157,5 +171,88 @@ test('自动排房按项目、按勾的房型排', async ({ step }) => {
     const got = autoArrange(rows, env([HEAD1, FOOT2]), opts(['c2'], [HEAD1, FOOT2]));
     expect(codes(rows, got)).toEqual(['S310', null]);
     expect(got.misses).toEqual([{ row: 2, text: '勾的房型（头疗房）这一批都排满了：多勾几类再自动排房，或手动选一间' }]);
+  });
+});
+
+describe('项目安排对齐康美养生面板大类及旗下房型（店主 2026-12-19）', () => {
+  const PANEL_CATS = [
+    { key: 'c10', name: '按摩房一人间', group: '按摩房' },
+    { key: 'c11', name: '按摩房二人间', group: '按摩房' },
+    { key: 'c20', name: '双人（情侣）包房', group: '足浴包房' },
+    { key: 'c21', name: '三人足浴房', group: '足浴包房' },
+    { key: 'c30', name: '休息沙发', group: '休息大厅' },
+  ];
+  const M1 = room('M301', 1, 'c10', { spaceId: 301, businessType: '按摩' });
+  const M2 = room('M302', 2, 'c11', { spaceId: 302, businessType: '按摩' });
+  const M3 = room('M303', 2, 'c11', { spaceId: 303, businessType: '按摩', status: 'dirty' });
+  const F1 = room('F301', 2, 'c20', { spaceId: 401, businessType: '足浴' });
+  const F2 = room('F302', 3, 'c21', { spaceId: 402, businessType: '足浴' });
+  const L1 = room('L101', 1, 'c30', { spaceId: 501, kind: 'hall', businessType: '休息大厅' });
+  const PANEL_ROOMS = [M1, M2, M3, F1, F2, L1];
+
+  test('autoTypePanel 按面板大类分组并区分整组不参加自动排房与真无空房', async ({ step }) => {
+    await step('默认全部参与自动排房：多房型大类用 g:<大类名> 并汇总空位，单房型大类直接显示子房型名与 c<id>', () => {
+      const panel = autoTypePanel(PANEL_ROOMS, PANEL_CATS, new Set());
+      expect(panel.excludedGroups).toEqual([]);
+      expect(panel.groups.map((g) => ({ key: g.key, name: g.name, free: g.free, total: g.total, members: g.members.map((m) => m.name) }))).toEqual([
+        { key: 'g:按摩房', name: '按摩房', free: 2, total: 3, members: ['按摩房一人间', '按摩房二人间'] },
+        { key: 'g:足浴包房', name: '足浴包房', free: 2, total: 2, members: ['双人（情侣）包房', '三人足浴房'] },
+        { key: 'c30', name: '休息沙发', free: 1, total: 1, members: ['休息沙发'] },
+      ]);
+    });
+
+    await step('整组全设不参加自动排房（如足浴包房、休息沙发）：不再以空 0 出现在 groups，改入 excludedGroups 并保留实际空闲数', () => {
+      const excluded = new Set([F1.spaceId!, F2.spaceId!, L1.spaceId!]);
+      const panel = autoTypePanel(PANEL_ROOMS, PANEL_CATS, excluded);
+      expect(panel.groups.map((g) => g.name)).toEqual(['按摩房']);
+      expect(panel.choices.map((c) => c.key)).toEqual(['c10', 'c11']);
+      expect(panel.excludedGroups).toEqual([
+        { name: '足浴包房', total: 2, freeRooms: 2 },
+        { name: '休息沙发', total: 1, freeRooms: 1 },
+      ]);
+    });
+
+    await step('大类内仅排除部分房间：大类照常显示，free 与 autoTotal 只计参与自动排房的房间，excluded 记排除数', () => {
+      const panel = autoTypePanel(PANEL_ROOMS, PANEL_CATS, new Set([M1.spaceId!]));
+      const massage = panel.groups.find((g) => g.name === '按摩房')!;
+      expect(massage).toMatchObject({ key: 'g:按摩房', free: 1, autoTotal: 2, total: 3, excluded: 1 });
+      expect(massage.members.map((m) => m.key)).toEqual(['c11']);
+    });
+  });
+
+  test('选房弹窗 roomFacetGroups 与 filterRoomPicks 对齐面板大类与旗下筛选', async ({ step }) => {
+    const picks = roomPicks(env(PANEL_ROOMS), null, []);
+    await step('多房型大类聚合为 g:<大类名> 且附 members，单房型大类直接展开为子房型；即使不参加自动排房手动选房照常计入可用数', () => {
+      const groups = roomFacetGroups(picks, PANEL_CATS);
+      expect(groups).toEqual([
+        {
+          key: 'g:按摩房',
+          name: '按摩房',
+          ok: 2,
+          total: 3,
+          members: [
+            { key: 'c10', name: '按摩房一人间', ok: 1, total: 1 },
+            { key: 'c11', name: '按摩房二人间', ok: 1, total: 2 },
+          ],
+        },
+        {
+          key: 'g:足浴包房',
+          name: '足浴包房',
+          ok: 2,
+          total: 2,
+          members: [
+            { key: 'c20', name: '双人（情侣）包房', ok: 1, total: 1 },
+            { key: 'c21', name: '三人足浴房', ok: 1, total: 1 },
+          ],
+        },
+        { key: 'c30', name: '休息沙发', ok: 1, total: 1, members: [] },
+      ]);
+    });
+
+    await step('按大类键 g:按摩房 筛出旗下全部房间，按子房型键 c11 只筛按摩房二人间', () => {
+      expect(filterRoomPicks(picks, '', { type: 'g:按摩房', floor: null }, PANEL_CATS).map((p) => p.room.code)).toEqual(['M301', 'M302', 'M303']);
+      expect(filterRoomPicks(picks, '', { type: 'c11', floor: null }, PANEL_CATS).map((p) => p.room.code)).toEqual(['M302', 'M303']);
+      expect(filterRoomPicks(picks, '', { type: 'c30', floor: null }, PANEL_CATS).map((p) => p.room.code)).toEqual(['L101']);
+    });
   });
 });

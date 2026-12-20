@@ -18,7 +18,7 @@ import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { listOnlineRefundLines, registerOnlineRefundRoute } from '../member-refunds';
-import { activePay, type PayRuntime } from './pay';
+import { activePay, channelOf, runtimeFor, type PayChannel, type PayRuntime } from './pay';
 import { loadRechargeRules } from './rules';
 import { OUT_REFUND_NO, WxPayError, type WxRefund } from './wxpay';
 
@@ -40,6 +40,8 @@ interface RefundRow {
   attempts: number;
   nextTryAt: string | null;
   queriedAt: string | null;
+  /** 原来那笔线上充值走的收款通道（不是表上的列：看充值单建单那一条记录，见 refundChannel） */
+  channel: PayChannel;
 }
 
 type EventKind = 'created' | 'apply' | 'query' | 'notify' | 'retry' | 'handled';
@@ -69,8 +71,16 @@ function newRefundNo(now = new Date()): string {
   return no;
 }
 
-const lockRefund = async (db: Db, id: number) => (await db<RefundRow[]>`SELECT * FROM mp_refund_orders WHERE id = ${id} FOR UPDATE`)[0] ?? null;
-const sameMode = (pay: PayRuntime | null, o: RefundRow): pay is PayRuntime => !!pay && o.mock === (pay.mode === 'mock');
+/** 原来那笔线上充值走的收款通道（表别名要是 o）：充值单建单那一条记录里记的；早先的没有记，都是微信支付直连 */
+const refundChannelExpr = (db: Db) =>
+  db`coalesce((SELECT e.detail->>'channel' FROM mp_recharge_events e WHERE e.order_id = o.recharge_order_id AND e.kind = 'created' ORDER BY e.id LIMIT 1), 'wechat')`;
+const refundChannel = (db: Db) => db`${refundChannelExpr(db)} AS channel`;
+const lockRefund = async (db: Db, id: number) =>
+  (await db<RefundRow[]>`SELECT o.*, ${refundChannel(db)} FROM mp_refund_orders o WHERE o.id = ${id} FOR UPDATE OF o`)[0] ?? null;
+/** 这一张由哪个收款通道退（原路：微信直连付的走微信直连，通联付的走通联；模拟的只认模拟的）；都不是返回 null */
+const runtimeOf = (pay: PayRuntime | null, o: RefundRow) => runtimeFor(pay, o);
+/** 现在能处理的通道（选中的与留着的另一个） */
+const channelsOf = (pay: PayRuntime) => [pay, pay.alt ?? null].filter((r): r is PayRuntime => !!r).map(channelOf);
 
 /** 顾客在微信退款消息里看到的原因 */
 const REASON = '会员储值退回';
@@ -129,7 +139,7 @@ async function asOwner<T>(sql: Sql, id: number, fn: () => Promise<T>): Promise<T
   return r.value;
 }
 
-const readRefund = async (db: Db, id: number) => (await db<RefundRow[]>`SELECT * FROM mp_refund_orders WHERE id = ${id}`)[0] ?? null;
+const readRefund = async (db: Db, id: number) => (await db<RefundRow[]>`SELECT o.*, ${refundChannel(db)} FROM mp_refund_orders o WHERE o.id = ${id}`)[0] ?? null;
 
 // ── 每分钟：取新的行、申请退款、查处理中的 ──
 
@@ -210,22 +220,36 @@ async function settle(sql: Sql, orderId: number, r: WxRefund, source: 'apply' | 
       SET status = ${next}, wx_refund_id = ${r.refundId}, received_account = ${r.userReceivedAccount?.slice(0, 64) ?? null},
           succeeded_at = ${next === 'success' ? (r.successTime ? new Date(r.successTime) : new Date()) : null},
           fail_code = ${next === 'success' || next === 'processing' ? null : next === 'abnormal' ? 'REFUND_ABNORMAL' : 'REFUND_CLOSED'},
-          fail_message = ${next === 'abnormal' ? '微信支付退款异常（例如顾客的银行卡注销了），请到商户平台处理' : next === 'closed' ? '微信支付把这笔退款关了，没有退到' : null},
+          fail_message = ${next === 'abnormal' ? ABNORMAL_TEXT[o.channel] : next === 'closed' ? CLOSED_TEXT[o.channel] : null},
           queried_at = now(), updated_at = now()
       WHERE id = ${o.id}`;
   });
 }
 
+const ABNORMAL_TEXT: Record<PayChannel, string> = {
+  wechat: '微信支付退款异常（例如顾客的银行卡注销了），请到商户平台处理',
+  allinpay: '通联说退款（撤销）异常，可能已经退了：先到通联商户后台核对这一笔，别另给顾客钱',
+};
+const CLOSED_TEXT: Record<PayChannel, string> = { wechat: '微信支付把这笔退款关了，没有退到', allinpay: '通联那边这笔退款没退成' };
+
 /**
  * 申请退款（拿着这一张的锁、事务外调微信）：重读这一张，还是待申请、单号还是 expectedNo 才申请；之后每次改写都核对单号。
  * 同一个商户退款单号、同样的内容微信回同一笔，不会退两次
  */
-async function applyLocked(deps: Deps, pay: PayRuntime, id: number, expectedNo: string, now: Date): Promise<void> {
+async function applyLocked(deps: Deps, pay: PayRuntime | null, id: number, expectedNo: string, now: Date): Promise<void> {
   const o = await readRefund(deps.sql, id);
-  if (!o || o.status !== 'new' || o.outRefundNo !== expectedNo || !sameMode(pay, o) || !o.outTradeNo || o.total === null) return;
+  const rt = o && runtimeOf(pay, o);
+  if (!o || !rt || o.status !== 'new' || o.outRefundNo !== expectedNo || !o.outTradeNo || o.total === null) return;
   const no = o.outRefundNo;
   try {
-    const r = await pay.client.refund({ outTradeNo: o.outTradeNo, outRefundNo: no, reason: REASON, refundCents: Number(o.amount), totalCents: Number(o.total) });
+    const r = await rt.client.refund({
+      outTradeNo: o.outTradeNo,
+      outRefundNo: no,
+      reason: REASON,
+      refundCents: Number(o.amount),
+      totalCents: Number(o.total),
+      transactionId: o.transactionId,
+    });
     await deps.sql`
       UPDATE mp_refund_orders SET attempts = attempts + 1, next_try_at = NULL, updated_at = now()
       WHERE id = ${id} AND status = 'new' AND out_refund_no = ${no}`;
@@ -250,11 +274,12 @@ async function applyLocked(deps: Deps, pay: PayRuntime, id: number, expectedNo: 
 }
 
 /** 查退款（拿着这一张的锁、事务外调微信）：处理中、退款异常的，按这一张现在的单号查 */
-async function queryLocked(deps: Deps, pay: PayRuntime, id: number): Promise<void> {
+async function queryLocked(deps: Deps, pay: PayRuntime | null, id: number): Promise<void> {
   const o = await readRefund(deps.sql, id);
-  if (!o || (o.status !== 'processing' && o.status !== 'abnormal') || !sameMode(pay, o)) return;
+  const rt = o && runtimeOf(pay, o);
+  if (!o || !rt || (o.status !== 'processing' && o.status !== 'abnormal')) return;
   try {
-    const r = await pay.client.queryRefund(o.outRefundNo);
+    const r = await rt.client.queryRefund(o.outRefundNo);
     await deps.sql`UPDATE mp_refund_orders SET queried_at = now() WHERE id = ${id}`;
     if (r) await settle(deps.sql, id, r, 'query');
   } catch (error) {
@@ -263,12 +288,13 @@ async function queryLocked(deps: Deps, pay: PayRuntime, id: number): Promise<voi
 }
 
 /** 2b 对账用：账单说退到了、门店还没记的，拿着这一张的锁按现在的单号去微信查一次；返回之后的状态 */
-export async function syncRefundOrder(deps: Deps, pay: PayRuntime, id: number): Promise<MpRefundStatus | null> {
+export async function syncRefundOrder(deps: Deps, pay: PayRuntime | null, id: number): Promise<MpRefundStatus | null> {
   await withRefundLock(deps.sql, id, true, async () => {
     const o = await readRefund(deps.sql, id);
-    if (!o || o.status === 'success' || o.status === 'handled' || !sameMode(pay, o)) return;
+    const rt = o && runtimeOf(pay, o);
+    if (!o || !rt || o.status === 'success' || o.status === 'handled') return;
     try {
-      const r = await pay.client.queryRefund(o.outRefundNo);
+      const r = await rt.client.queryRefund(o.outRefundNo);
       if (r) await settle(deps.sql, id, r, 'query');
     } catch (error) {
       await recordEvent(deps.sql, id, 'query', false, codeOf(error), { message: messageOf(error), source: 'recon', outRefundNo: o.outRefundNo });
@@ -301,10 +327,15 @@ export async function processRefunds(deps: Deps, pay: PayRuntime | null, now = n
     await deps.sql`
       UPDATE mp_refund_orders SET status = 'failed', fail_code = 'PAY_MODE_CHANGED', fail_message = '门店系统的微信支付换过了，这笔退不了，请另行处理', updated_at = now()
       WHERE status = 'new' AND mock <> ${pay.mode === 'mock'}`;
+    // 原来那笔走的收款通道现在没配（例如换到通联、没留微信直连那一套）：原路退不了，记没能退给店主看
+    await deps.sql`
+      UPDATE mp_refund_orders o SET status = 'failed', fail_code = 'PAY_CHANNEL_CHANGED', updated_at = now(),
+        fail_message = '这笔充值付款时走的收款通道现在没配（微信直连或通联换过了），原路退不了：把原来那一套配置留着再点重试，或到对应的商户后台退、再记已另行处理'
+      WHERE o.status = 'new' AND o.mock = ${pay.mode === 'mock'} AND NOT (${refundChannelExpr(deps.sql)} = ANY(${channelsOf(pay)}::text[]))`;
     const due = await deps.sql<RefundRow[]>`
-      SELECT * FROM mp_refund_orders
-      WHERE status = 'new' AND mock = ${pay.mode === 'mock'} AND (next_try_at IS NULL OR next_try_at <= ${now})
-      ORDER BY id LIMIT 20`;
+      SELECT o.*, ${refundChannel(deps.sql)} FROM mp_refund_orders o
+      WHERE o.status = 'new' AND o.mock = ${pay.mode === 'mock'} AND (o.next_try_at IS NULL OR o.next_try_at <= ${now})
+      ORDER BY o.id LIMIT 20`;
     for (const o of due) {
       const r = await withRefundLock(deps.sql, o.id, false, () => applyLocked(deps, pay, o.id, o.outRefundNo, now)).catch(() => null);
       if (r?.ok) out.applied++;
@@ -315,10 +346,10 @@ export async function processRefunds(deps: Deps, pay: PayRuntime | null, now = n
   }
   try {
     const processing = await deps.sql<RefundRow[]>`
-      SELECT * FROM mp_refund_orders
-      WHERE status IN ('processing', 'abnormal') AND mock = ${pay.mode === 'mock'}
-        AND (queried_at IS NULL OR queried_at <= ${new Date(now.getTime() - QUERY_EVERY_MS)})
-      ORDER BY id LIMIT 20`;
+      SELECT o.*, ${refundChannel(deps.sql)} FROM mp_refund_orders o
+      WHERE o.status IN ('processing', 'abnormal') AND o.mock = ${pay.mode === 'mock'} AND ${refundChannelExpr(deps.sql)} = ANY(${channelsOf(pay)}::text[])
+        AND (o.queried_at IS NULL OR o.queried_at <= ${new Date(now.getTime() - QUERY_EVERY_MS)})
+      ORDER BY o.id LIMIT 20`;
     for (const o of processing) {
       const r = await withRefundLock(deps.sql, o.id, false, () => queryLocked(deps, pay, o.id)).catch(() => null);
       if (r?.ok) out.queried++;
@@ -432,16 +463,17 @@ export async function retryRefund(deps: Deps, id: number, raw: unknown, ctx: OpC
     if (o.status === 'new') {
       await deps.sql`UPDATE mp_refund_orders SET next_try_at = NULL, updated_at = now() WHERE id = ${id} AND status = 'new' AND out_refund_no = ${o.outRefundNo}`;
       await recordEvent(deps.sql, id, 'retry', true, null, { outRefundNo: o.outRefundNo, now: true }, ctx.actor.id);
-      if (sameMode(pay, o)) await applyLocked(deps, pay, id, o.outRefundNo, new Date());
+      if (runtimeOf(pay, o)) await applyLocked(deps, pay, id, o.outRefundNo, new Date());
       return;
     }
     if (o.status !== 'closed' && o.status !== 'failed') throw conflict('REFUND_NOT_RETRYABLE', '这笔原路退回现在不能重试，请刷新后再看');
     if (!o.outTradeNo) throw unprocessable('ORDER_NOT_FOUND', '找不到原来那笔线上充值单，没法原路退回；请在商户平台按交易单号退，再记已另行处理');
-    if (!sameMode(pay, o)) throw new AppError(503, 'MP_PAY_UNAVAILABLE', '门店系统的微信支付现在用不了，稍后再试');
+    const rt = runtimeOf(pay, o);
+    if (!rt) throw new AppError(503, 'MP_PAY_UNAVAILABLE', '门店系统的微信支付现在用不了，稍后再试');
     // 先查旧单号：已经退到、在退的照实记，不另退
     let old: WxRefund | null;
     try {
-      old = await pay.client.queryRefund(o.outRefundNo);
+      old = await rt.client.queryRefund(o.outRefundNo);
     } catch (error) {
       await recordEvent(deps.sql, id, 'query', false, codeOf(error), { message: messageOf(error), source: 'retry', outRefundNo: o.outRefundNo }, ctx.actor.id);
       throw new AppError(503, 'WXPAY_UNAVAILABLE', '微信支付暂时连不上，稍后再试');
@@ -495,10 +527,11 @@ export async function handleRefund(deps: Deps, id: number, raw: unknown, ctx: Op
       throw conflict('REFUND_NOT_HANDLEABLE', o.status === 'success' ? '这笔已经原路退到了，不用另行处理' : '这笔还在退，等有了结果再处理');
     }
     if (o.status === 'failed' && o.attempts > 0 && o.outTradeNo) {
-      if (!sameMode(pay, o)) throw new AppError(503, 'MP_PAY_UNAVAILABLE', '门店系统的微信支付现在用不了，查不了这一笔，稍后再试');
+      const rt = runtimeOf(pay, o);
+      if (!rt) throw new AppError(503, 'MP_PAY_UNAVAILABLE', '门店系统的微信支付现在用不了，查不了这一笔，稍后再试');
       let now: WxRefund | null;
       try {
-        now = await pay.client.queryRefund(o.outRefundNo);
+        now = await rt.client.queryRefund(o.outRefundNo);
       } catch (error) {
         await recordEvent(deps.sql, id, 'query', false, codeOf(error), { message: messageOf(error), source: 'handle', outRefundNo: o.outRefundNo }, ctx.actor.id);
         throw new AppError(503, 'WXPAY_UNAVAILABLE', '微信支付暂时连不上，查不了这一笔，稍后再试');

@@ -14,7 +14,7 @@ import { registerMpBookingRoutes } from './booking-routes';
 import { registerMpCouponRoutes } from './coupon-routes';
 import { registerMpFoodRoutes } from './food-routes';
 import { registerMpInviteRoutes } from './invite-routes';
-import { loadPayRuntime, setActivePay, type PayRuntime } from './pay';
+import { channelOf, loadPayRuntime, setActivePay, type PayRuntime } from './pay';
 import { registerMpPublicRoutes } from './public';
 import { sweepRechargeOrders } from './recharge';
 import { processRefunds, registerRefundRoute } from './refund';
@@ -33,6 +33,15 @@ export interface MpAppOptions {
   sweepMs?: number;
   /** 到期提醒：网关来取时按什么时间算（测试给固定的时间；不给是此刻） */
   clock?: () => Date;
+}
+
+/** 启动日志：用的哪个收款通道（只写商户号，不写密钥） */
+function payReadyText(pay: PayRuntime): string {
+  if (pay.mode === 'mock') return '线上充值用模拟微信支付（只在 development、test）';
+  // 只配了微信支付直连的照旧写（部署手册里核对的就是这一句）
+  if (channelOf(pay) === 'wechat' && !pay.alt) return `线上充值的微信支付已配好（商户号 ${pay.config.mchId}）`;
+  const one = (rt: PayRuntime) => (channelOf(rt) === 'allinpay' ? `通联统一支付（商户号 ${rt.config.mchId}）` : `微信支付直连（商户号 ${rt.config.mchId}）`);
+  return `线上充值走${one(pay)}${pay.alt ? `；${one(pay.alt)}留着处理换通道以前的单` : ''}`;
 }
 
 export async function buildMpApp(sql: Sql, config: AppConfig, opts: MpAppOptions = {}): Promise<FastifyInstance> {
@@ -100,11 +109,11 @@ export async function buildMpApp(sql: Sql, config: AppConfig, opts: MpAppOptions
     try {
       pay = loadPayRuntime(process.env, config.env, config.instance);
       setActivePay(pay);
-      if (pay) app.log.info(pay.mode === 'mock' ? '线上充值用模拟微信支付（只在 development、test）' : `线上充值的微信支付已配好（商户号 ${pay.config.mchId}）`);
+      if (pay) app.log.info(payReadyText(pay));
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       setActivePay(null, why);
-      app.log.error(`微信支付的配置不对，线上充值不开：${why}`);
+      app.log.error(`线上充值的支付配置不对（微信支付或通联），线上充值不开：${why}`);
     }
   }
   registerMpRechargeRoutes(app, { sql, config }, pay);

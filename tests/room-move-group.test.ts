@@ -392,12 +392,25 @@ test('同一个房间类型里换房型（5e-2c）', async ({ step }) => {
     await items({});
   });
 
-  await step('自动排房（JG6）：新房费计价打开以后，按小时、只卖套餐的房不留给排队的客人；按摩后计时的房照留', async () => {
-    const [g] = await enter();
-    const w = await api(ctx.app, ctx.clerk, 'POST', '/api/room-center/waits', { clientKey: randomUUID(), visitId: g!.visitId, itemId: foot, tier: null });
-    expect(w.status, JSON.stringify(w.body)).toBe(200);
+  await step('自动排房默认全参与（店主 2026-12-19）：按小时、只卖套餐的房默认照样留给排队的客人；后台批量设为不参加自动排房后跳过它们、留给按摩后计时的房', async () => {
+    const [g1] = await enter();
+    const w1 = await api(ctx.app, ctx.clerk, 'POST', '/api/room-center/waits', { clientKey: randomUUID(), visitId: g1!.visitId, itemId: foot, tier: null });
+    expect(w1.status, JSON.stringify(w1.body)).toBe(200);
     await sweepRoomWaits({ sql: ctx.sql, config: ctx.config });
-    const [held] = await ctx.sql<{ heldSpaceId: number | null }[]>`SELECT held_space_id FROM room_waits WHERE visit_id = ${g!.visitId} AND status = 'held'`;
-    expect(held?.heldSpaceId === undefined ? null : Number(held.heldSpaceId)).toBe(spaceId.F355);
+    const [held1] = await ctx.sql<{ id: number; heldSpaceId: number | null }[]>`SELECT id, held_space_id FROM room_waits WHERE visit_id = ${g1!.visitId} AND status = 'held'`;
+    expect(held1?.heldSpaceId === undefined ? null : Number(held1.heldSpaceId)).toBe(spaceId.F351);
+    await ctx.sql`UPDATE room_waits SET status = 'cancelled', held_space_id = NULL, ended_at = now() WHERE id = ${held1!.id}`;
+
+    // 后台批量把按小时、只卖套餐的房加入「不参加自动排房」后，排队自动留房只留给未排除的 F355
+    await rules({
+      autoExcluded: ['F351', 'F352', 'F353', 'F354', 'F356', 'F357', 'F358', 'F359'].map((c) => spaceId[c]!),
+    });
+    const [g2] = await enter();
+    const w2 = await api(ctx.app, ctx.clerk, 'POST', '/api/room-center/waits', { clientKey: randomUUID(), visitId: g2!.visitId, itemId: foot, tier: null });
+    expect(w2.status, JSON.stringify(w2.body)).toBe(200);
+    await sweepRoomWaits({ sql: ctx.sql, config: ctx.config });
+    const [held2] = await ctx.sql<{ heldSpaceId: number | null }[]>`SELECT held_space_id FROM room_waits WHERE visit_id = ${g2!.visitId} AND status = 'held'`;
+    expect(held2?.heldSpaceId === undefined ? null : Number(held2.heldSpaceId)).toBe(spaceId.F355);
+    await rules({ autoExcluded: [] });
   });
 });

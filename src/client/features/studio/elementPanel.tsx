@@ -15,6 +15,7 @@ import {
   editSlot,
   effectiveOverride,
   EMENU_HEADER_LAYOUT,
+  EMENU_PGAP,
   EMENU_SURFACE,
   findPartDef,
   layerOrder,
@@ -27,10 +28,12 @@ import {
   partEdit,
   partMove,
   partOf,
+  pgapEdit,
   resetPage,
   resetPart,
   resolveSlot,
   setPartFlags,
+  slotHasPgap,
   slotSpot,
   syncedGapEdit,
   syncedSpotEdit,
@@ -38,6 +41,7 @@ import {
   autoHeight,
   autoPartHeight,
   type EmenuSlotDef,
+  type ResolvedSlot,
   type StudioDoc,
   type StudioPartPatch,
 } from '@shared/studio';
@@ -228,6 +232,54 @@ function cssHex(c: string): string | null {
   return `#${[m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`;
 }
 
+/**
+ * 段间距（店主 2026-12-19《工作台优化需求》第 2、3 条，docs/EMENU_STUDIO_1219.md 第 3、4 节）：文字块里菜名、介绍、价格几段之间，
+ * 竖排小标题里中文、英文两列之间。选中整块、选中里面的一个元素时右边都有
+ */
+function PgapField({ def, s, set }: { def: EmenuSlotDef; s: ResolvedSlot; set: (fn: Parameters<typeof editSlot>[3], coalesce?: string) => void }) {
+  if (!slotHasPgap(def)) return null;
+  return (
+    <div className="space-y-1.5" data-testid="studio-slot-pgap-box">
+      <PanelTitle
+        aside={
+          <button
+            type="button"
+            className="text-[12px] text-pine underline disabled:text-ink-3 disabled:no-underline"
+            disabled={!s.pgap}
+            onClick={() => set((o) => pgapEdit(o, 0))}
+            data-testid="studio-slot-pgap-reset"
+          >
+            恢复默认
+          </button>
+        }
+      >
+        段间距
+      </PanelTitle>
+      <div className="flex items-center gap-2">
+        <span className="w-20 shrink-0">
+          <NumberInput value={s.pgap ?? 0} min={EMENU_PGAP.min} max={EMENU_PGAP.max} onChange={(v) => set((o) => pgapEdit(o, v), 'pgap')} testId="studio-slot-pgap" />
+        </span>
+        <input
+          type="range"
+          className="min-w-0 flex-1"
+          min={EMENU_PGAP.min}
+          max={120}
+          step={1}
+          value={Math.min(120, s.pgap ?? 0)}
+          onChange={(e) => set((o) => pgapEdit(o, Number(e.target.value)), 'pgap')}
+          aria-label="段间距"
+          data-testid="studio-slot-pgap-range"
+        />
+      </div>
+      <p className="text-[12px] leading-snug text-ink-3">
+        {def.kind === 'title'
+          ? '竖排的中文、英文两列之间隔多远：0 是设计稿的间距，正数拉开、负数收紧（最少收到两列挨着）。一列里字与字的间距在「里面的元素」里改：中文改行高，英文改字距。'
+          : '菜名、介绍、价格几段之间隔多远：0 是设计稿的间距，正数拉开、负数收紧（最少收到挨着）。整块的高跟着变，画布上的框也跟着；两档一起改（放大一档按比例）。'}
+      </p>
+    </div>
+  );
+}
+
 export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplEditor; doc: StudioDoc; def: EmenuSlotDef; big: boolean; modeBar: ReactNode; onChange: Change }) {
   const key = tpl.part!;
   const pd = findPartDef(def, key);
@@ -373,6 +425,7 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
           <p className="text-[12px] leading-snug text-ink-3">字号、行高写的是「原样」一档的像素；放大一档整块再放大，两档用同一个数正好按比例。</p>
         </div>
       )}
+      <PgapField def={def} s={s} set={(fn, c) => onChange((d) => editSlot(d, tpl.scope, def.key, fn), c)} />
       <div className="space-y-1.5">
         <PanelTitle>开关</PanelTitle>
         {/* 每个元素都能藏（删除）：店主 2026-12-12《品牌部工作台优化需求》第 2 条，菜名、价格、加号也一样 */}
@@ -458,6 +511,7 @@ export function SlotExtras({ tpl, doc, def, big, onChange }: { tpl: TplEditor; d
           <p className="text-[12px] leading-snug text-ink-3">点一项单独改（画布上选中这一块以后也能直接点里面的元素）。</p>
         </div>
       )}
+      <PgapField def={def} s={s} set={set} />
       {def.kind === 'cats' && (
         <div className="space-y-1.5">
           <PanelTitle>分类页签的间距（「{big ? '放大' : '原样'}」一档）</PanelTitle>

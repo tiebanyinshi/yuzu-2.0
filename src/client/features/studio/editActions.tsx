@@ -59,9 +59,10 @@ export function copyTemplatePicks(d: StudioDoc, tpl: TplEditor): { clip: TplClip
 }
 
 /**
- * 版式里粘贴：贴到选中的（没选中贴到同一编号），改到哪照右边「改到哪」。给回贴上了几项、没贴的说明；贴上了的选中
+ * 版式里粘贴：贴到选中的（没选中贴到同一编号），改到哪照右边「改到哪」。给回贴上了几项、没贴的说明；贴上了的选中。
+ * same（2026-12-19）：贴了也没变化的那几项的名字（已经是复制的那个样子）
  */
-export function pasteTemplatePicks(d: StudioDoc, tpl: TplEditor, clip: TplClip, onChange: Change): { pasted: number; note: string } {
+export function pasteTemplatePicks(d: StudioDoc, tpl: TplEditor, clip: TplClip, onChange: Change): { pasted: number; note: string; same: string[] } {
   const r = pastePicks(d, tpl.scope, clip, picksOf(tpl));
   if (r.pasted.length) {
     onChange(() => r.doc);
@@ -73,7 +74,7 @@ export function pasteTemplatePicks(d: StudioDoc, tpl: TplEditor, clip: TplClip, 
     }
   }
   const why = r.skipped.map((x) => `${pickLabel(tpl.layout, x.id)}：${x.why}`);
-  return { pasted: r.pasted.length, note: why.length > 3 ? `${why.slice(0, 3).join('；')}……` : why.join('；') };
+  return { pasted: r.pasted.length, note: why.length > 3 ? `${why.slice(0, 3).join('；')}……` : why.join('；'), same: r.same.map((id) => pickLabel(tpl.layout, id)) };
 }
 
 export function EditActions({

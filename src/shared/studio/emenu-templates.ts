@@ -430,7 +430,14 @@ export interface ResolvedSlot {
   focus?: { x: number; y: number };
   zoom?: number;
   gap?: { design?: number; big?: number };
+  /** 段间距多（少）多少（2026-12-19，块里面的像素，两档一起）；没改是没有这一项 */
+  pgap?: number;
 }
+
+/** 段间距（2026-12-19）能改多少：最少收 40、最多放 200（块里面的像素） */
+export const EMENU_PGAP = { min: -40, max: 200 } as const;
+/** 有「段间距」的块：菜名价格（菜名、介绍、价格几段之间）、竖排小标题（中文、英文两列之间） */
+export const slotHasPgap = (def: EmenuSlotDef): boolean => def.kind === 'text' || def.kind === 'title';
 
 /** 一块叠上版面里的改动（templates[版式][块]）以后在哪：放大一档改了 y 的不再往上长，改了下沿的照旧往上长 */
 export function resolveSlot(def: EmenuSlotDef, o: StudioSlotOverride | undefined): ResolvedSlot {
@@ -458,6 +465,7 @@ export function resolveSlot(def: EmenuSlotDef, o: StudioSlotOverride | undefined
   if (o?.focus) out.focus = o.focus;
   if (o?.zoom !== undefined && o.zoom !== 1) out.zoom = o.zoom;
   if (o?.design?.gap !== undefined || o?.big?.gap !== undefined) out.gap = { design: o.design?.gap, big: o.big?.gap };
+  if (o?.pgap) out.pgap = o.pgap;
   return out;
 }
 
@@ -526,6 +534,7 @@ export function cleanOverride(o: StudioSlotOverride, keepFalse = false): StudioS
   for (const f of ['locked', 'fixedH'] as const) if (flag(o[f]) !== undefined) clean[f] = o[f];
   if (o.focus) clean.focus = o.focus;
   if (o.zoom !== undefined && (o.zoom !== 1 || keepFalse)) clean.zoom = o.zoom;
+  if (o.pgap !== undefined && (o.pgap !== 0 || keepFalse)) clean.pgap = o.pgap;
   return clean;
 }
 

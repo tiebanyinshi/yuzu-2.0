@@ -1503,7 +1503,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
    * 别的用例的自动排房都不会排进它
    */
   const OTHER_ROOM = 'Q384';
-  async function ensureOtherType(page: Page): Promise<void> {
+  async function ensureOtherType(page: Page): Promise<number> {
     let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
     if (!ledger.spaces.some((x) => x.code === OTHER_ROOM)) {
       const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${OTHER_ROOM},足浴,1,E2E 前端线足浴 ${OTHER_ROOM},,E2E ${OTHER_ROOM},E2E`].join('\r\n');
@@ -1511,8 +1511,10 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
     }
     const id = ledger.spaces.find((x) => x.code === OTHER_ROOM)!.id;
+    // 本用例需要另一类房型参与自动排房以验证手动改勾；结束后在 finally 放回不参加自动排房，避免影响同文件其他用例
     const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
-    if (!rules.autoExcluded.includes(id)) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, autoExcluded: [...rules.autoExcluded, id] });
+    if (rules.autoExcluded.includes(id)) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, autoExcluded: rules.autoExcluded.filter((x) => x !== id) });
+    return id;
   }
 
   /** 两间双人房、两位技师（上牌）、按核定人数拦打开；房间收拾成空闲。返回两间房的空间编号 */
@@ -1821,7 +1823,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
   test('自动排房：项目安排点「自动排房」两位排进同一间双人间；选房弹窗里的「自动排房」跟同一批的同房；出单记「自动排房」；开单单人仅有双人间要再次确认', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟，只在门店电脑尺寸跑一次');
     const ids = await preparePair(page);
-    await ensureOtherType(page);
+    const otherId = await ensureOtherType(page);
     const itemId = await ensureItem(page, AUTO_ITEM);
     await send(page, 'put', `/api/items/${itemId}`, { ...AUTO_ITEM, active: true, roomSpaceIds: ids });
     const [a, b] = [await checkin(page, 'E2E 自动排房 甲'), await checkin(page, 'E2E 自动排房 乙')];
@@ -1918,6 +1920,8 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expect(page.getByTestId('room-order-房间')).toContainText(alt);
     } finally {
+      const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+      if (!rules.autoExcluded.includes(otherId)) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, autoExcluded: [...rules.autoExcluded, otherId] });
       for (const id of ids) await clearRoom(page, id);
       await releaseGuest(page, a);
       await releaseGuest(page, b);

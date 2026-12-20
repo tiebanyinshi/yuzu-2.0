@@ -8,6 +8,7 @@
 
 import { createDecipheriv, createHash, createPrivateKey, createPublicKey, createSign, createVerify, randomBytes, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
+import type { MpPayParams } from '@shared/mp';
 
 export interface WxPayConfig {
   appId: string;
@@ -297,15 +298,17 @@ export interface RefundInput {
   refundCents: number;
   /** 原订单金额（分），要与微信那边的一致 */
   totalCents: number;
+  /** 门店记的原交易单号（通联的交易流水号）：通联通道核对查到的原交易是不是这一笔；微信不看 */
+  transactionId?: string;
 }
 
 export interface WxPayClient {
-  /** 下单：拿 prepay_id */
-  jsapiOrder(o: JsapiOrderInput): Promise<{ prepayId: string }>;
+  /** 下单：拿 prepay_id。通联通道连支付参数一起回（通联签好的，门店系统重签不了）；微信直连不回，由门店系统签 */
+  jsapiOrder(o: JsapiOrderInput): Promise<{ prepayId: string; params?: MpPayParams }>;
   /** 按商户单号查单：微信那边没有这一单返回 null */
   queryOrder(outTradeNo: string): Promise<WxTransaction | null>;
-  /** 关单：没付的单子到期后关掉（已付的关不了，微信会回错） */
-  closeOrder(outTradeNo: string): Promise<void>;
+  /** 关单：没付的单子到期后关掉（已付的关不了，微信会回错）。createdAt 是下单时刻（通联要求下单满 5 分钟才能关，微信不看） */
+  closeOrder(outTradeNo: string, createdAt?: Date): Promise<void>;
   /** 某一天（北京时间，YYYY-MM-DD）的交易账单：申请 → 下载 → 按摘要核对 → 解析；那天没有交易返回空数组 */
   tradeBill(billDate: string): Promise<WxTradeBillRow[]>;
   /**

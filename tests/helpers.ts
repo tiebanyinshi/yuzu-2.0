@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
+import type { IntegrationsConfig } from '../src/server/integrations/config';
 import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/server/migrate';
 import { PASSWORD, seedStore, storeIds } from './store-fixture';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
@@ -59,10 +60,11 @@ export async function legacySwitchesOff(sql: Sql): Promise<void> {
 }
 
 /** 清空测试库、执行迁移、建好店主与店员，返回已登录的 cookie。 */
-export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Promise<TestContext> {
+export async function setup(options: { keepDefaultSwitches?: boolean; integrations?: IntegrationsConfig } = {}): Promise<TestContext> {
   process.env.APP_ENV = 'test';
   // 对外接口用模拟的（8.0.21，docs/INTEGRATIONS_V8021.md）：开票服务商、支付、平台验券都不连真的
-  const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent', integrations: { mock: true, liveConfigured: [] } });
+  // 要走正式实现的用例（通联，tests/allinpay-scan.test.ts）自己给配置，指到本机的仿通联服务
+  const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent', integrations: options.integrations ?? { mock: true, liveConfigured: [] } });
   // 并行时从迁移好的模板库整库复制一份新的；不并行时照旧清空、迁移（见 tests/test-db.ts）
   const fresh = await recreateFromTemplate();
   const sql = createSql(TEST_DB, { max: 20 });
@@ -794,7 +796,11 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1028_room_wait_vip_priority_validate.sql',
   '1029_guest_massage_apk.sql',
   '1030_guest_massage_apk_validate.sql',
+  '1031_pay_tx_pos.sql',
+  '1032_pay_tx_pos_validate.sql',
   '1033_kangmei_perms_room_orders.sql',
+  '1034_einvoice_allinpay.sql',
+  '1035_einvoice_allinpay_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

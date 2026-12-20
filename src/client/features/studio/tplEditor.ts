@@ -56,6 +56,8 @@ export function splitPick(id: string): { slot: string; part: string | null } {
 export interface PartBox {
   box: Box;
   k: number;
+  /** 字的上缘伸出行框多少（块里面的像素；2026-12-19：选中框往上让出这么多，不压字） */
+  ink?: number;
 }
 
 export interface TplSelectOpts {

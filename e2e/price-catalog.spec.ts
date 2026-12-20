@@ -76,6 +76,7 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     // 2026-12-19：旧文件里的房间价格整张跳过，提示去「房间 → 价格表」
     await expect(result.getByTestId('price-catalog-issues')).toContainText('房间价格不在价目表里管了');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
+    await confirmRoomSync(root);
     await root.getByTestId('price-catalog-apply').click();
     await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');
 
@@ -110,10 +111,24 @@ async function login(page: Page) {
   await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
+/**
+ * 库里已经有相近的按摩项目分类时（CI 同一通道里先跑的用例留下的，例如 massage-room-override 生效后建的「康养」），
+ * 预览会把表里的板块「康疗」判成存疑、确认了才能导入（2026-12-19 修复线 #867 加的步骤，docs/ITEM_ROOM_GROUPS.md 第 8 节）。
+ * 照页面确认；干净的库里没有这一步。预览结果要先出来再看
+ */
+async function confirmRoomSync(root: Locator) {
+  if (await root.getByTestId('price-room-sync-warning').isVisible()) {
+    await root.getByTestId('price-room-sync-confirm-all').click();
+    await expect(root.getByTestId('price-room-sync-confirmed')).toBeVisible();
+  }
+}
+
 /** 导入合成的那份成草稿（页面随即看草稿） */
 async function importDraft(root: Locator) {
   await root.getByTestId('price-catalog-file').setInputFiles({ name: '演练价目表.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: book() });
   await root.getByTestId('price-catalog-preview').click();
+  await expect(root.getByTestId('price-catalog-preview-result')).toContainText('没有问题');
+  await confirmRoomSync(root);
   await expect(root.getByTestId('price-catalog-apply')).toBeEnabled();
   await root.getByTestId('price-catalog-apply').click();
   await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');

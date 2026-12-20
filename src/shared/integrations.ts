@@ -16,6 +16,8 @@ export const DEFAULT_INTEGRATION_SWITCHES: IntegrationSwitches = { payTerminal: 
 
 // ── 扫码收款（CW-G） ──
 export type PayProvider = 'wechat' | 'alipay';
+/** 交易记录上的收款方式：扫付款码的微信、支付宝，加上推到通联 POS 刷卡的银行卡（docs/ALLINPAY.md 第 7 节，迁移 1031） */
+export type PayTxProvider = PayProvider | 'bank_card';
 export type PayPurpose = 'checkout' | 'recharge';
 /**
  * 扫码收款被什么用掉：结账、充值；团员结账离场（店主 2026-12-13 CX89，迁移 943）、锁牌外出收预付（AW3，迁移 956）收的记成各张牌的预付，
@@ -44,10 +46,22 @@ export interface PayRefundView {
   createdAt: string;
 }
 
+/** POS 刷卡那一笔推到了哪台 POS、POS 回来的凭证（卡号只有后四位） */
+export interface PayTxPos {
+  cashId: string;
+  /** 这台 POS 在店里怎么叫；配置里已经没有这台的是 null */
+  terminalName: string | null;
+  /** 门店系统还在等 POS 回结果（推单的那次调用还没回来，最长约 90 秒） */
+  waiting: boolean;
+  cardTail: string | null;
+  traceNo: string | null;
+  issuer: string | null;
+}
+
 export interface PayTxView {
   id: number;
   outTradeNo: string;
-  provider: PayProvider;
+  provider: PayTxProvider;
   purpose: PayPurpose;
   amountCents: number;
   status: PayTxStatus;
@@ -67,15 +81,67 @@ export interface PayTxView {
   staffName: string;
   createdAt: string;
   refunds: PayRefundView[];
+  /** POS 刷卡的（provider 是 bank_card）才有 */
+  pos?: PayTxPos | null;
+}
+
+/** 收银台推单到 POS（通联云MIS）现在能不能用、能推到哪几台 */
+export interface PayPosStatus {
+  mode: IntegrationMode;
+  /** 有能用的实现（模拟的，或配好了云MIS 的） */
+  usable: boolean;
+  terminals: { cashId: string; name: string }[];
+}
+
+/**
+ * POS 推单没结果的一笔，「确认没收」最早在推单以后多久（推单那次调用最长等约 95 秒，没回来之前不能断定）。
+ * 确认没收要先去 POS 查一次，查到刷成了的照到账记，不作废
+ */
+export const POS_VOID_AFTER_MS = 100_000;
+
+/** 通联每天对账（docs/ALLINPAY.md 第 9 节）：本店记的没收成、通联那边对不上的一笔 */
+export interface PayReconcileMismatch {
+  id: number;
+  outTradeNo: string;
+  provider: PayTxProvider;
+  amountCents: number;
+  /** 本店记的状态 */
+  ours: string;
+  /** 通联查回的状态 */
+  theirs: string;
+  note: string;
+}
+
+/** 通联每天对账一个营业日的结果 */
+export interface PayReconcileDay {
+  date: string;
+  /** 对完的时刻 */
+  at: string;
+  /** 本店记到账的，按收款方式：笔数、金额（分）、已退（分），对通联结算单用 */
+  paid: { provider: PayTxProvider; count: number; cents: number; refundCents: number }[];
+  /** 去通联查了几笔（本店记没收成、还在支付中的） */
+  checked: number;
+  /** 查了 3 次通联都没回话（断网、超时、回包验不过）的笔数 */
+  unreachable: number;
+  mismatchCount: number;
+  /** 最多 50 笔 */
+  mismatches: PayReconcileMismatch[];
 }
 
 export interface PayTerminalStatus {
   mode: IntegrationMode;
+  /** 现在有能用的实现（模拟的，或配好了通联的）；只配了还没接的（「已配置，等联调」）是 false。平台验券的状态不带这一项 */
+  usable?: boolean;
   enabled: boolean;
   /** 收银台改版 CX74：通道能用时此刻的故障（调用失败、支付中卡住）；没有是 null */
   fault?: string | null;
   /** 收银台改版 CX74：此刻能不能手工登记微信 / 支付宝（结账、充值；通道正常且后台开关开着时不能） */
   manualAllowed?: boolean;
+}
+
+/** 扫码收款现在能不能用（按钮显不显示）：门店开着，并且有能用的实现 */
+export function scanPayUsable(s: PayTerminalStatus | undefined | null): boolean {
+  return !!s && s.enabled && (s.usable ?? s.mode === 'mock');
 }
 
 /** 收银台改版 CX55：收银员能退自己扫的扫码收款的时限（还要在扫码时的那个班次里）；其余要「原路退回」权限（值班经理以上） */

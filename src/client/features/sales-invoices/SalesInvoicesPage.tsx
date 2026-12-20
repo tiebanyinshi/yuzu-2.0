@@ -1,5 +1,6 @@
 // ERP「财务 → 开票」（8.0.21，docs/FINANCE_V8021.md 第 3 节，CW-B）：处理客人的开票申请。
 // 登记已开（手工开好、填号码、可传 PDF）；交给开票服务商开（适配器，8.0.21 只有模拟的）；驳回、作废（红冲后重新申请）。
+// 接了通联全电发票（TL28，docs/ALLINPAY.md 第 13 节）：前台登记后自动交通联、柚子每分钟查回；财务只管「没开成」的和冲红（作废 = 交通联冲红）。
 
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -18,10 +19,12 @@ import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Badge, Button, Card, Field, Input, Notice, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
+import { EinvoiceSettingsCard } from './EinvoiceSettingsCard';
 import { SalesInvoiceStatus } from './InvoiceRequest';
 
 const VIEWS = [
   { key: 'requested', label: '申请中' },
+  { key: 'failed', label: '通联没开成' },
   { key: 'issued', label: '已开' },
   { key: 'red', label: '要红冲' },
   { key: 'all', label: '全部' },
@@ -39,10 +42,12 @@ export function SalesInvoicesPage() {
     queryFn: () => api.get<SalesInvoiceList>(`/api/erp/sales-invoices?status=${view}&q=${encodeURIComponent(q.trim())}`),
   });
   const counts = list.data?.counts;
+  const allinpay = list.data?.provider === 'allinpay';
   return (
     <ErpPage title="开票" description="客人的开票申请：前台在结账记录、充值记录上申请，协议单位按回款申请。可开金额只算实收（储值在充值时开、挂账按回款开）。同一笔只能开一次，开错了作废后重新申请。">
       <div className="space-y-4" data-testid="sales-invoices-page">
-        {list.data && (
+        {allinpay && <EinvoiceSettingsCard />}
+        {list.data && !allinpay && (
           <Notice
             tone={list.data.providerMode === 'off' ? 'info' : 'warning'}
             title={list.data.providerMode === 'off' ? '开票服务商还没接（等服务商账号联调）' : list.data.providerMode === 'mock' ? '开票服务商是模拟的（只在开发、测试环境）' : '开票服务商已接'}
@@ -51,8 +56,8 @@ export function SalesInvoicesPage() {
           </Notice>
         )}
         <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="开票视图">
-          {VIEWS.map((v) => {
-            const n = v.key === 'requested' ? counts?.requested : v.key === 'red' ? counts?.redFlag : undefined;
+          {VIEWS.filter((v) => v.key !== 'failed' || allinpay || !!counts?.providerFailed).map((v) => {
+            const n = v.key === 'requested' ? counts?.requested : v.key === 'red' ? counts?.redFlag : v.key === 'failed' ? counts?.providerFailed : undefined;
             return (
               <button
                 key={v.key}
@@ -64,7 +69,7 @@ export function SalesInvoicesPage() {
                 data-testid={`sales-invoice-view-${v.key}`}
               >
                 {v.label}
-                {!!n && <span className={cn('num ml-1.5', v.key === 'red' && view !== v.key && 'text-clay')}>{n}</span>}
+                {!!n && <span className={cn('num ml-1.5', (v.key === 'red' || v.key === 'failed') && view !== v.key && 'text-clay')}>{n}</span>}
               </button>
             );
           })}
@@ -79,7 +84,11 @@ export function SalesInvoicesPage() {
             <Skeleton className="h-60" />
           )
         ) : list.data.rows.length === 0 ? (
-          <EmptyState art="leaf" title="没有开票申请" description={view === 'requested' ? '前台申请以后会出现在这里' : '换个视图看看'} />
+          <EmptyState
+            art="leaf"
+            title="没有开票申请"
+            description={view === 'requested' ? '前台申请以后会出现在这里' : view === 'failed' ? '交给通联开失败、一直查不到、冲红失败的会出现在这里' : '换个视图看看'}
+          />
         ) : (
           <Card className="overflow-hidden">
             <ul className="divide-y divide-line/70">
@@ -110,12 +119,12 @@ export function SalesInvoicesPage() {
           </Card>
         )}
       </div>
-      <SalesInvoiceSheet id={openId} providerMode={list.data?.providerMode ?? 'off'} onClose={() => setOpenId(null)} />
+      <SalesInvoiceSheet id={openId} providerMode={list.data?.providerMode ?? 'off'} allinpay={allinpay} onClose={() => setOpenId(null)} />
     </ErpPage>
   );
 }
 
-function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; providerMode: SalesInvoiceList['providerMode']; onClose: () => void }) {
+function SalesInvoiceSheet({ id, providerMode, allinpay, onClose }: { id: number | null; providerMode: SalesInvoiceList['providerMode']; allinpay: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const detail = useQuery({ queryKey: [...KEY, 'one', id], queryFn: () => api.get<SalesInvoice>(`/api/erp/sales-invoices/${id}`), enabled: id !== null });
@@ -147,6 +156,11 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
     }
   };
   const sending = r?.status === 'requested' && r.issuedVia === 'sending';
+  const a = r?.allinpay ?? null;
+  // 通联开的已开发票：作废 = 交通联冲红（TL35）
+  const allinpayIssued = r?.status === 'issued' && r.issuedVia === 'allinpay';
+  // 交给通联的柚子在自动查，不手工改回；只有受理满一天还没开出来（柚子不再查了）才让改回
+  const canReset = sending && (!a?.orderNo || (a.status === 'ISSUE_ACCEPTED' && !!a.error));
   return (
     <Sheet open={id !== null} onClose={onClose} label="开票申请" width="w-[min(560px,100vw)]">
       <div className="flex items-center gap-3 border-b border-line px-5 py-4">
@@ -211,13 +225,23 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
             )}
             <dt className="text-ink-3">申请</dt>
             <dd>
-              {r.requestedVia === 'qr' ? INVOICE_REQUESTED_VIA_LABELS.qr : r.requestedByName} · {formatDateTime(r.requestedAt)}
+              {r.requestedVia === 'staff' ? r.requestedByName : INVOICE_REQUESTED_VIA_LABELS[r.requestedVia]} · {formatDateTime(r.requestedAt)}
             </dd>
+            {a && (
+              <>
+                <dt className="text-ink-3">通联</dt>
+                <dd data-testid="sales-invoice-allinpay">
+                  {a.label}
+                  {a.orderNo && <span className="num ml-1.5 text-[12px] text-ink-3">单号 {a.orderNo}</span>}
+                  {a.reversing && a.reverseReason && <span className="block text-[12.5px] text-ink-2">冲红原因：{a.reverseReason}</span>}
+                </dd>
+              </>
+            )}
             {r.status === 'issued' && (
               <>
                 <dt className="text-ink-3">发票</dt>
                 <dd className="num">
-                  {r.invoiceNo} · {r.invoiceDate} · {r.issuedVia === 'manual' ? '手工登记' : r.issuedVia === 'mock' ? '服务商（模拟）' : r.issuedVia}
+                  {r.invoiceNo} · {r.invoiceDate} · {r.issuedVia === 'manual' ? '手工登记' : r.issuedVia === 'mock' ? '服务商（模拟）' : r.issuedVia === 'allinpay' ? '通联全电发票' : r.issuedVia}
                 </dd>
               </>
             )}
@@ -241,19 +265,34 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
               看发票 PDF
             </a>
           )}
-          {sending && (
+          {a?.error && <Notice tone={a.status === 'ISSUED' && !a.reversing ? 'warning' : 'error'} title={a.error} data-testid="sales-invoice-allinpay-error" />}
+          {sending && a?.orderNo && !a.error && (
+            <Notice tone="info" title={a.status === 'queued' ? '马上交给通联（一分钟以内，交易完成不满 15 秒的再等一下）' : '已交给通联，柚子每分钟去查'}>
+              开好以后自动记成「已开」、存好 PDF；30 分钟还查不到会自动改回「申请中」，不用手工处理。
+            </Notice>
+          )}
+          {a?.reversing && (
+            <Notice tone="info" title="已交通联冲红，等通联回话">
+              通联回「已冲红」以后自动记成「已作废」，之后这一笔可以重新申请；冲红失败会撤回并写原因。
+            </Notice>
+          )}
+          {sending && !a?.orderNo && (
             <Notice tone="warning" title="已交给开票服务商，结果还没回来">
               如果确认服务商那边没开出来，可以改回「申请中」再处理。
             </Notice>
           )}
           {r.status === 'issued' && r.sourceVoided && (
             <Notice tone="error" title="来源已反结账或作废">
-              这张发票要红冲：在开票系统里作废 / 红冲以后，这里点「作废」写原因；需要的话再按新的结账单重新申请。
+              {allinpayIssued
+                ? '这张发票要红冲：点「作废」写原因，柚子交通联冲红；需要的话再按新的结账单重新申请。'
+                : '这张发票要红冲：在开票系统里作废 / 红冲以后，这里点「作废」写原因；需要的话再按新的结账单重新申请。'}
             </Notice>
           )}
           {r.status === 'issued' && !r.sourceVoided && r.sourceReduced && (
             <Notice tone="error" title="开票以后结账单退了款">
-              发票金额超过了现在能开的：在开票系统里作废 / 红冲以后，这里点「作废」写原因，再按现在的金额重新申请。
+              {allinpayIssued
+                ? '发票金额超过了现在能开的：点「作废」写原因（柚子交通联冲红），冲好以后按现在的金额重新申请。'
+                : '发票金额超过了现在能开的：在开票系统里作废 / 红冲以后，这里点「作废」写原因，再按现在的金额重新申请。'}
             </Notice>
           )}
           {r.status === 'requested' && (r.sourceVoided || r.sourceReduced) && (
@@ -268,24 +307,36 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
                 <Button variant="primary" onClick={() => setIssuing(true)} data-testid="sales-invoice-issue">
                   登记已开
                 </Button>
-                {providerMode !== 'off' && (
-                  <Button variant="secondary" icon={<Send className="size-4" />} loading={busy} onClick={() => void act('provider', {}, '服务商已开出')} data-testid="sales-invoice-provider">
-                    交给服务商开
+                {allinpay ? (
+                  <Button
+                    variant="secondary"
+                    icon={<Send className="size-4" />}
+                    loading={busy}
+                    onClick={() => void act('provider', {}, '已交通联，开好以后自动记上')}
+                    data-testid="sales-invoice-provider"
+                  >
+                    {a?.orderNo ? '重新交通联开' : '交给通联开'}
                   </Button>
+                ) : (
+                  providerMode !== 'off' && (
+                    <Button variant="secondary" icon={<Send className="size-4" />} loading={busy} onClick={() => void act('provider', {}, '服务商已开出')} data-testid="sales-invoice-provider">
+                      交给服务商开
+                    </Button>
+                  )
                 )}
                 <Button variant="ghost" onClick={() => setRejecting(true)} data-testid="sales-invoice-reject">
                   驳回
                 </Button>
               </>
             )}
-            {sending && (
+            {canReset && (
               <Button variant="secondary" onClick={() => setResetting(true)}>
                 改回申请中
               </Button>
             )}
-            {(r.status === 'issued' || (r.status === 'requested' && !sending)) && (
+            {((r.status === 'issued' && !a?.reversing) || (r.status === 'requested' && !sending)) && (
               <Button variant="ghost" className="text-clay" onClick={() => setVoiding(true)} data-testid="sales-invoice-void">
-                作废
+                {allinpayIssued ? '作废（交通联冲红）' : '作废'}
               </Button>
             )}
           </div>
@@ -304,18 +355,24 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
       />
       <ReasonDialog
         open={voiding}
-        title={r?.status === 'issued' ? '作废（红冲）这张发票' : '作废开票申请'}
-        description={r?.status === 'issued' ? '先在开票系统里红冲 / 作废这张发票，再在这里登记。作废以后这一笔可以重新申请。' : '作废以后这一笔可以重新申请。'}
-        confirmLabel="作废"
+        title={allinpayIssued ? '冲红这张通联发票' : r?.status === 'issued' ? '作废（红冲）这张发票' : '作废开票申请'}
+        description={
+          allinpayIssued
+            ? '柚子交通联冲红；通联回「已冲红」以后才记成「已作废」，之后这一笔可以重新申请。'
+            : r?.status === 'issued'
+              ? '先在开票系统里红冲 / 作废这张发票，再在这里登记。作废以后这一笔可以重新申请。'
+              : '作废以后这一笔可以重新申请。'
+        }
+        confirmLabel={allinpayIssued ? '交通联冲红' : '作废'}
         danger
         busy={busy}
         onClose={() => setVoiding(false)}
-        onConfirm={(reason) => void act('void', { reason }, '已作废')}
+        onConfirm={(reason) => void act('void', { reason }, allinpayIssued ? '已交通联冲红，冲好以后自动记作废' : '已作废')}
       />
       <ReasonDialog
         open={resetting}
         title="改回申请中"
-        description="只在确认服务商那边没开出这张发票时用；开出来了又改回，会开出两张。"
+        description={a?.orderNo ? '只在通联好老板 APP 里确认这张没开出来时用；开出来了又改回，会开出两张。' : '只在确认服务商那边没开出这张发票时用；开出来了又改回，会开出两张。'}
         confirmLabel="改回申请中"
         danger
         busy={busy}

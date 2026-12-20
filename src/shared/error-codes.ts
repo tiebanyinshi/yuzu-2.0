@@ -140,4 +140,6 @@ export const CLIENT_ERROR_CODES = {
   PREP_CLOSED: '这一批备菜刚有人记了用完或倒掉：后厨总览取回最新的，不再重记',
   // ── 差评公示（WCP 应用工作台，迁移 968，docs/CS_REVIEWS.md） ──
   CS_REVIEWS_CLOSED: '差评公示应用总开关已关闭：非管理员访问被拦截，页面提示联系管理员在 WCP 应用工作台开启',
+  // ── 小程序充值走通联（docs/MP_RECHARGE.md 第 10.3 节）：到账通知里的差错借贷记调整（VSP907、VSP908）记成这个码，后台「线上充值」的通联提醒按它写「差错调整」 ──
+  ALLINPAY_ADJUST: '通联的差错借贷记调整通知（只记、不动余额）：后台「线上充值」提醒店主到通联商户后台核对',
 } as const;

@@ -32,17 +32,22 @@ export async function recordCall(db: Db, c: CallRecord): Promise<void> {
             ${c.ok}, ${db.json((c.result ?? {}) as never)}, ${c.error ? c.error.slice(0, 500) : null}, ${Math.max(0, Math.round(c.durationMs))}, ${c.staffId ?? null})`;
 }
 
-/** 调一次对外接口并记下来：失败也记，错误照原样抛出 */
+/**
+ * 调一次对外接口并记下来：失败也记，错误照原样抛出。
+ * faultOf：调用本身有回应、但回应说明通道不对（对方没受理这次请求）时返回原因——照样把结果还给调用方，这一行记成失败
+ */
 export async function withCallLog<T>(
   db: Db,
   base: Omit<CallRecord, 'ok' | 'result' | 'error' | 'durationMs'>,
   fn: () => Promise<T>,
   summarize: (r: T) => Record<string, unknown> = () => ({}),
+  faultOf: (r: T) => string | null = () => null,
 ): Promise<T> {
   const started = Date.now();
   try {
     const r = await fn();
-    await recordCall(db, { ...base, ok: true, result: summarize(r), durationMs: Date.now() - started });
+    const fault = faultOf(r);
+    await recordCall(db, { ...base, ok: fault === null, result: summarize(r), error: fault, durationMs: Date.now() - started });
     return r;
   } catch (error) {
     await recordCall(db, { ...base, ok: false, error: error instanceof Error ? error.message : String(error), durationMs: Date.now() - started }).catch(() => undefined);

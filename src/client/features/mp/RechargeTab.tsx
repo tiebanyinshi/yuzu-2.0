@@ -66,11 +66,26 @@ export function RechargeTab({ data }: { data: MpAdminData }) {
           </ul>
         </Notice>
       )}
+      {(d.payAlerts ?? []).length > 0 && (
+        <Notice tone="error" title={`${d.payAlerts!.length} 条通联通知要核对`}>
+          <p>通联发来的差错借贷记调整、不是门店系统申请的退款（例如微信平台强制退款）。门店系统只记了下来、没有动会员余额：请到通联商户后台按交易流水号核对，需要时在前台另行处理。</p>
+          <ul className="mt-2 space-y-1 text-[13px]">
+            {d.payAlerts!.map((a) => (
+              <li key={a.id} className="num">
+                {formatDateTime(a.createdAt)} · {a.code === 'ALLINPAY_ADJUST' ? '差错调整' : '退款'}（{a.trxcode ?? '—'}）· 交易流水号 {a.transactionId ?? '—'} · 充值单 {a.outTradeNo ?? '—'} ·{' '}
+                {a.amount === null ? '—' : formatYuan(a.amount)}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
     </div>
   );
 }
 
 function PayStatus({ d }: { d: MpRechargeAdminData }) {
+  if (d.payMode === 'real' && d.payChannel === 'allinpay')
+    return <Notice tone="info">线上充值经通联统一支付收款（微信小程序支付），已配好。通联的商户参数与密钥只在门店系统里，网关只转通知、不经手。</Notice>;
   if (d.payMode === 'real') return <Notice tone="info">门店系统的微信支付已配好。顾客付款、到账通知、退款凭据都只在门店系统里，网关不经手。</Notice>;
   if (d.payMode === 'mock')
     return (
@@ -79,8 +94,8 @@ function PayStatus({ d }: { d: MpRechargeAdminData }) {
       </Notice>
     );
   return (
-    <Notice tone={d.payProblem ? 'error' : 'warning'} title={d.payProblem ? '微信支付的配置不对，线上充值没开' : '门店系统还没配微信支付'}>
-      {d.payProblem ?? '商户号与凭据配在门店系统的 .env 里（见 docs/MP_RECHARGE.md 第 4 节）；没配好之前，开关打开了顾客也充不了，会提示到前台充值。'}
+    <Notice tone={d.payProblem ? 'error' : 'warning'} title={d.payProblem ? '收款的配置不对，线上充值没开' : '门店系统还没配线上收款（微信支付或通联）'}>
+      {d.payProblem ?? '商户号与凭据配在门店系统的 .env 里（见 docs/MP_RECHARGE.md 第 4、10 节）；没配好之前，开关打开了顾客也充不了，会提示到前台充值。'}
     </Notice>
   );
 }

@@ -177,7 +177,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
     if (done) {
       if (Number(done.storeId) !== currentStoreId() || done.fileSha256 !== p.sha256) throw conflict('IMPORT_OP_REUSED', '这个操作编号已经用过了，请刷新页面后重新导入');
       if (done.setId === null) throw conflict('IMPORT_DONE', '这次导入之前已经成功了，但那份草稿后来被替换或放弃；刷新页面看现在的草稿');
-      return { setId: Number(done.setId), replayed: true, replacedDraftId: null as number | null, activeMassageKeys: [] as string[] };
+      return { setId: Number(done.setId), replayed: true, replacedDraftId: null as number | null, activeMassageKeys: [] as string[], view: await priceCatalogSet(tx, Number(done.setId)) };
     }
     // 页面上「确认作废」过的编号：原请求晚到也不导
     await assertNotFenced(tx, f.opKey, 'price_import', erpOpAbandoned);
@@ -263,6 +263,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       replayed: false,
       replacedDraftId: old ? Number(old.id) : null,
       activeMassageKeys: rows.filter((e) => e.sheet === 'massage' && e.active).map((e) => priceNameKey(e)),
+      // 回给页面的这份在事务里读好：提交以后另一次导入（门店级的锁排在后面）可能马上把它换掉，再读就没有了（两次同时导入只回一个 201）
+      view: await priceCatalogSet(tx, setId),
     };
   });
   if (!imported.replayed) {
@@ -276,7 +278,7 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
       staffId: ctx.actor.id,
     });
   }
-  return priceCatalogSet(deps.sql, imported.setId);
+  return imported.view;
 }
 
 // ───────────────────────── 导入模板 ─────────────────────────

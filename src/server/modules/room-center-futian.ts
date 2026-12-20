@@ -197,10 +197,10 @@ async function saveAutoExcluded(deps: Deps, spaceId: number, raw: unknown, ctx: 
   );
 }
 
-/** 不加入自动排房的房间（需求 10）：只留本店还在的空间（停用、别的店的不存） */
+/** 不加入自动排房的房间（需求 10）：只留本店还在用的空间（停用、别的店的不存） */
 async function activeSpaceIds(tx: Tx, ids: number[]): Promise<number[]> {
   if (!ids.length) return [];
-  const rows = await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id`;
+  const rows = await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} AND active ORDER BY id`;
   return rows.map((r) => Number(r.id));
 }
 

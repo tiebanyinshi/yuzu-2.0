@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import type { RoomSource } from '@shared/room-center';
 import { MAX_ITEM_CATEGORY_LENGTH, MAX_ROOM_ITEM_CATEGORIES, MAX_ROOM_ITEM_CATEGORY_ROOMS, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY } from '@shared/room-center-rules';
+import { itemsColumnSource } from '@shared/room-waits';
 import type { Deps, OpContext } from '../lib/context';
 import { notFound, unprocessable } from '../lib/errors';
 import { saveRuleSetting } from '../lib/rule-settings';
@@ -11,6 +12,9 @@ import { parse } from '../lib/validate';
 import { itemCategoryOptions } from './item-room-groups';
 import { diffTouchedMatrixGroups, syncMatrixToMassageItems } from './price-catalog';
 import { loadStoredRoomCenterRules } from './room-center-fees';
+
+/** 这几种房型的设置回写价目表的支持房型（与 price-catalog/room-sync.ts 的 loadRoomMatrixColumns 同一范围） */
+const isSyncedSource = (source: RoomSource) => source === 'service' || source === 'hall';
 
 const categoryList = () =>
   z
@@ -53,8 +57,8 @@ export async function saveRoomItemMatrixRules(deps: Deps, raw: unknown, ctx: OpC
         const c = byId.get(t.categoryId);
         if (!c) throw notFound('有房型已经删了，请刷新');
         const key = String(t.categoryId);
-        if ((t.categories !== null || t.preferred.length > 0) && c.source !== 'service' && c.source !== 'hall') {
-          throw unprocessable('ROOM_CATEGORY_NO_ITEMS', `「${c.name}」不是技师服务的房间、休息大厅，不设能做的项目`);
+        if ((t.categories !== null || t.preferred.length > 0) && !itemsColumnSource(c.source)) {
+          throw unprocessable('ROOM_CATEGORY_NO_ITEMS', `「${c.name}」不是技师服务的房间、休息大厅、开单即占用的房，不设能做的项目`);
         }
         const off = t.categories === null ? [] : t.preferred.filter((p) => !t.categories!.includes(p));
         if (off.length) throw unprocessable('PREFERRED_NOT_ALLOWED', `「${c.name}」首选的「${off.join('、')}」要先能做`);
@@ -63,9 +67,11 @@ export async function saveRoomItemMatrixRules(deps: Deps, raw: unknown, ctx: OpC
         if (t.preferred.length === 0) delete preferred[key];
         else preferred[key] = t.preferred;
       }
-      const needKnown = types.some((t) => t.categories !== null && before.itemCategories[String(t.categoryId)] === undefined);
+      // 回写价目表的支持房型只看技师服务的房间、休息大厅（#868）；开单即占用的（轰趴房、按小时收的足浴包房）只管排房，不回写（RF136）
+      const syncTypes = types.filter((t) => isSyncedSource(byId.get(t.categoryId)!.source));
+      const needKnown = syncTypes.some((t) => t.categories !== null && before.itemCategories[String(t.categoryId)] === undefined);
       const knownGroups = needKnown ? await itemCategoryOptions(tx) : [];
-      diff = diffTouchedMatrixGroups(types, before.itemCategories, knownGroups);
+      diff = diffTouchedMatrixGroups(syncTypes, before.itemCategories, knownGroups);
       return normalizeRoomCenterRules({ ...before, itemCategories: allowed, itemPreferred: preferred });
     },
     ctx,
@@ -87,12 +93,14 @@ export async function saveRoomItemCategoriesRules(deps: Deps, categoryId: number
     async (before, tx) => {
       const [c] = await tx<{ source: RoomSource }[]>`SELECT source FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
       if (!c) throw notFound('房型不存在，请刷新');
-      if (categories !== null && c.source !== 'service' && c.source !== 'hall') throw unprocessable('ROOM_CATEGORY_NO_ITEMS', '只有技师服务的房间、休息大厅能设能做的项目');
+      if (categories !== null && !itemsColumnSource(c.source)) throw unprocessable('ROOM_CATEGORY_NO_ITEMS', '只有技师服务的房间、休息大厅、开单即占用的房能设能做的项目');
       const next = { ...before.itemCategories };
       if (categories === null) delete next[String(categoryId)];
       else next[String(categoryId)] = categories;
-      const knownGroups = categories !== null && before.itemCategories[String(categoryId)] === undefined ? await itemCategoryOptions(tx) : [];
-      diff = diffTouchedMatrixGroups([{ categoryId, categories }], before.itemCategories, knownGroups);
+      if (isSyncedSource(c.source)) {
+        const knownGroups = categories !== null && before.itemCategories[String(categoryId)] === undefined ? await itemCategoryOptions(tx) : [];
+        diff = diffTouchedMatrixGroups([{ categoryId, categories }], before.itemCategories, knownGroups);
+      }
       return normalizeRoomCenterRules({ ...before, itemCategories: next });
     },
     ctx,

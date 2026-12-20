@@ -348,7 +348,8 @@ export type StagedReduce = { key: string; amount: number; reason: string; adjust
  * refRequired：交易号 / 参考号必填。第三方支付 1205-16（店主 2026-12-05）起必填；收银台改版 CX73（店主 2026-12-07）起 POS 机的参考号、
  * 手工登记的微信 / 支付宝的单号也必填（每天导出对账）。method：这一步记成哪种收款（POS 机、第三方支付记银行卡；微信、支付宝照原样）
  */
-export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay' };
+/** push：「POS机」这一步能推单到通联 POS（cashierDeskPos.tsx，docs/ALLINPAY.md 第 7 节）：空着回车推金额，输了参考号照旧手工登记 */
+export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay'; push?: boolean };
 
 /**
  * 收款时要收银员看一眼的那一句（店主 2026-12-17，SY1 / SY2：照注意力就地写）：写在结账区按钮正上方，不弹到屏幕顶上。
@@ -389,7 +390,7 @@ export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; deposit?: st
  */
 export function payRowName(r: { method: CheckoutMethod; hkd: boolean; deposit?: string; via?: string; payTx?: unknown }): { name: string; books: string | null } {
   if (r.deposit || (r.method === 'cash' && r.hkd)) return { name: rowLabel(r), books: null };
-  if (r.payTx) return { name: `扫码 · ${CHECKOUT_METHOD_LABELS[r.method]}`, books: null };
+  if (r.payTx) return { name: r.method === 'bank_card' ? 'POS 刷卡' : `扫码 · ${CHECKOUT_METHOD_LABELS[r.method]}`, books: null };
   const name = r.via ?? CHECKOUT_METHOD_LABELS[r.method];
   return { name, books: r.method === 'bank_card' && name !== CHECKOUT_METHOD_LABELS.bank_card ? `记${CHECKOUT_METHOD_LABELS.bank_card}` : null };
 }

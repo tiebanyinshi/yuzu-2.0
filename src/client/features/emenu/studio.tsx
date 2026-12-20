@@ -13,7 +13,7 @@ import {
   defaultStudioDoc,
   DocSchema,
   EMENU_SURFACE,
-  isPageNode,
+  isInPageNode,
   pageNodesOf,
   readStudioPreviewView,
   themeVars,
@@ -265,8 +265,8 @@ export function StudioVersionMark({ version, tone }: { version: number | null; t
 
 // ───────────────────────── 嵌在某一页里的图与字（8.4.x 图片导入，docs/STUDIO_IMAGES.md；文字、矩形、圆形 2026-12-16，docs/EMENU_STUDIO_1216.md 第 2 节） ─────────────────────────
 
-/** 菜单页这一屏的装饰层里不画嵌在某一页里的图与字：它们画在那一页里面（PageWithImages） */
-export const skipPageNodes = (n: StudioNode) => isPageNode(n);
+/** 菜单页这一屏的装饰层里不画嵌在某一页里的、跟着一种版式的图与字：它们画在那一页里面（PageWithImages） */
+export const skipPageNodes = (n: StudioNode) => isInPageNode(n);
 
 /** 这一页上的一层图与字（只在设计稿那一块里，翻页时两边不露出相邻的页）；不接点按，点下去落到菜上 */
 function PageImageLayer({ nodes, lang, editor }: { nodes: readonly StudioNode[]; lang: 'zh' | 'en'; editor?: boolean }) {
@@ -285,20 +285,23 @@ function PageImageLayer({ nodes, lang, editor }: { nodes: readonly StudioNode[];
 export function PageWithImages({
   screenNodes,
   pageKey,
+  layoutPin,
   lang,
   editor,
   children,
 }: {
   screenNodes: readonly StudioNode[];
   pageKey: string | null | undefined;
+  /** 这一页用的那一种版式（layoutPinOf，店主 2026-12-19）：跟着它的图与字也画在这一页里 */
+  layoutPin?: string | null;
   lang: 'zh' | 'en';
   editor?: boolean;
   children: ReactNode;
 }) {
-  const { under, over } = pageNodesOf(screenNodes, pageKey);
+  const { under, over } = pageNodesOf(screenNodes, pageKey, layoutPin);
   if (under.length === 0 && over.length === 0) return <>{children}</>;
   return (
-    <div style={{ position: 'relative', width: STAGE_W, height: STAGE_H }} data-page-images={pageKey ?? undefined}>
+    <div style={{ position: 'relative', width: STAGE_W, height: STAGE_H }} data-page-images={pageKey ?? layoutPin ?? undefined}>
       <PageImageLayer nodes={under} lang={lang} editor={editor} />
       {children}
       <PageImageLayer nodes={over} lang={lang} editor={editor} />

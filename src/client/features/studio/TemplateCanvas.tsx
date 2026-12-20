@@ -29,7 +29,7 @@ import {
   EMENU_HEADER_MID,
   findPartDef,
   headerSlotRatio,
-  isPageNode,
+  isInPageNode,
   scalableSize,
   slotRatio,
   slotScalable,
@@ -54,11 +54,14 @@ import { EmenuTemplatesProvider } from '../emenu/templates';
 import { PageWithImages } from '../emenu/studio';
 import { StudioNodes } from '../../studio-render/StudioNodes';
 import { cn } from '../../lib/utils';
+import { releaseFocus } from './focus';
 import { frameBatcher, round1, screenOf, snapBox, type Box, type Guide } from './model';
 import { pageInState } from './templateModel';
 import { neighborGaps } from './headerGaps';
 import { isSafeLine, ratioResize, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from './snapping';
 import { splitPick, type PartBox, type PartInfo, type TplSelectOpts } from './tplEditor';
+import { useTplNodeLayer } from './tplNodes';
+import { tplShownPin } from './tplPins';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const CURSORS: Record<Handle, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
@@ -82,6 +85,13 @@ const LOGO_HANDLES: Handle[] = [...CORNERS, 'n', 's'];
 const PART_SIZE = { min: 4, max: 120 } as const;
 const PART_MIN_W = 12;
 const SIDE = { left: 'x', right: 'x', top: 'y', bottom: 'y' } as const;
+/**
+ * 选中框画在量到的框外面（店主 2026-12-19《工作台优化需求》第 1 条「选中框会裁切部分字体」）：边框（最粗 2）再留 2 的空，
+ * 都按屏幕像素；上面再让出字伸出行框的那一点（INK_TOP）。原来框画在量到的框里面，2 像素的边正好压在第一行字的上缘、左缘
+ */
+const FRAME_OUT = 4;
+/** 字的上缘伸出行框多少（字号的几分之一；行框只有 1em 高时。行高比字号大的先被行高多出来的一半吃掉，见 emenu.css「行框」） */
+const INK_TOP = 0.08;
 
 interface Drag {
   kind: 'move' | 'resize' | 'part' | 'partResize';
@@ -128,6 +138,12 @@ export function TemplateCanvas({
   onParts,
   onAllParts,
   bleed,
+  nodeSel = NO_NODES,
+  onNodeSelect,
+  inlineId,
+  onEditInline,
+  onInlineText,
+  onInlineDone,
 }: {
   doc: StudioDoc;
   surface: StudioSurfaceDef;
@@ -165,6 +181,13 @@ export function TemplateCanvas({
   onAllParts?: (parts: ReadonlyMap<string, PartBox>) => void;
   /** 目标设备的出血（8.4.x，docs/STUDIO_DEVICE.md）：设计稿两边多画这一圈，与那台平板上看到的一样 */
   bleed?: { x: number; y: number };
+  /** 选中的新增图片、文字（店主 2026-12-19 第 4、5 条，tplNodes.tsx）；选中它们、双击改字 */
+  nodeSel?: readonly string[];
+  onNodeSelect?: (ids: string[]) => void;
+  inlineId?: string | null;
+  onEditInline?: (id: string) => void;
+  onInlineText?: (id: string, text: { zh: string; en: string }) => void;
+  onInlineDone?: () => void;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -192,19 +215,21 @@ export function TemplateCanvas({
   const wholeVariant = !scope.page && scope.variant && doc.layouts?.[scope.variant] ? scope.variant : null;
   const drawPages = useMemo(() => (wholeVariant ? { ...doc.pages, [VARIANT_PAGE]: { layout, slots: {}, variant: wholeVariant } } : doc.pages), [doc.pages, wholeVariant, layout]);
   const drawKey = wholeVariant ? VARIANT_PAGE : (scope.page ?? undefined);
+  const shownPin = isHead ? null : tplShownPin(doc, scope);
   const pageBlocks = useMemo(
     () => ({
       ...blocks,
       'menu.pages': () => (
         <EmenuTemplatesProvider templates={doc.templates} dishStates={doc.dishStates} pages={drawPages} layouts={doc.layouts}>
           {/* 只改这一页时：嵌在这一页里的图（8.4.x 图片导入）照平板的样子画，好对着它排 */}
-          <PageWithImages screenNodes={menuScreen.nodes} pageKey={scope.page} lang={lang}>
+          {/* 新增的图片、文字（2026-12-19）：跟着这一种版式的也画（改整种版式时没有 scope.page，只画它们） */}
+          <PageWithImages screenNodes={menuScreen.nodes} pageKey={scope.page} layoutPin={shownPin} lang={lang} editor>
             <PageCanvas page={pageInState(page, previewState ?? null)} ctx={{ categoryName, categoryNameEn, open: previewState !== 'closed', preview: true, pageKey: drawKey }} />
           </PageWithImages>
         </EmenuTemplatesProvider>
       ),
     }),
-    [blocks, doc.templates, doc.dishStates, drawPages, doc.layouts, drawKey, page, categoryName, categoryNameEn, previewState, scope.page, menuScreen.nodes, lang],
+    [blocks, doc.templates, doc.dishStates, drawPages, doc.layouts, drawKey, page, categoryName, categoryNameEn, previewState, scope.page, shownPin, menuScreen.nodes, lang],
   );
 
   // ── 量：每一块在画布上看到的框（每次画完量一遍；字体晚到时再量一遍）；选中的那一块里每个元素的框与字样子 ──
@@ -298,7 +323,12 @@ export function TemplateCanvas({
       if (!b) return;
       const sk = splitPick(id).slot;
       const u = all.get(id);
-      all.set(id, { box: u ? union(u.box, b) : b, k: 1 });
+      // 字的上缘伸出行框多少（块里面的像素）：选中框往上让出这么多
+      const cs = getComputedStyle(el);
+      const fs = Number.parseFloat(cs.fontSize) || 0;
+      const lh = Number.parseFloat(cs.lineHeight) || fs * 1.2;
+      const ink = Math.round(Math.max(0, fs * INK_TOP - Math.max(0, (lh - fs) / 2)) * 10) / 10;
+      all.set(id, { box: u ? union(u.box, b) : b, k: 1, ink: Math.max(ink, u?.ink ?? 0) });
       if (el.offsetWidth > (kOf.get(sk)?.widest ?? 0)) kOf.set(sk, { widest: el.offsetWidth, k: Math.round((b.w / el.offsetWidth) * 100) / 100 });
     });
     for (const [id, v] of all) v.k = kOf.get(splitPick(id).slot)?.k ?? 1;
@@ -312,11 +342,40 @@ export function TemplateCanvas({
 
   /** 一块在画布上的框：画出来的按量的；藏起来的按登记的位置（往上长的文字按下沿往上推一个登记的高） */
   const boxOf = (s: ResolvedSlot): Box => (ghost(s) ? null : measured.get(s.def.key)) ?? spotBox(s, mode);
+  /** 一块里各元素量到的框与字伸出行框多少（allParts 的键是「块/元素」） */
+  const partsIn = (key: string): PartBox[] => [...allParts].filter(([id]) => id.startsWith(`${key}/`)).map(([, v]) => v);
+  /**
+   * 一块画出来的框（店主 2026-12-19 第 2 条「蓝色框需要根据内容自适应变幻大小」）：量到的那一块，再把里面挪出去的元素（单独挪过的
+   * 价格、介绍……它们叠在占位上、不撑大那一块）也框进来。固定高的块多出来的本来就裁掉，照设的高。只管画，挪、吸附、间距仍按量到的那一块
+   */
+  const shownBox = (s: ResolvedSlot): Box => (ghost(s) || s.fixedH ? boxOf(s) : partsIn(s.def.key).reduce((u, v) => union(u, v.box), boxOf(s)));
+  /** 这一块的框上面多让出多少（屏幕像素）：里面的字伸出行框最多的那一个 */
+  const inkOf = (s: ResolvedSlot): number => (ghost(s) ? 0 : Math.max(0, ...partsIn(s.def.key).map((v) => (v.ink ?? 0) * v.k)) * scale);
 
   const pointAt = (e: { clientX: number; clientY: number }) => {
     const r = layer.current!.getBoundingClientRect();
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
   };
+
+  // 新增的图片、文字（2026-12-19，tplNodes.tsx）：它们自己的框、手柄、改字的小窗；顶栏里没有
+  const tn = useTplNodeLayer({
+    doc,
+    scope,
+    selection: isHead ? NO_NODES : nodeSel,
+    onSelect: (ids) => onNodeSelect?.(ids),
+    scale,
+    size: { w: W, h: H },
+    lang,
+    stage,
+    pointAt,
+    snapTo: () => [SAFE_BOX, PAGE_AREA, ...slots.filter((x) => !ghost(x)).map(boxOf)],
+    onLive,
+    onCommit,
+    onEditInline,
+    inlineId,
+    onInlineText,
+    onInlineDone,
+  });
 
   const begin = (e: ReactPointerEvent, kind: Drag['kind'], s: ResolvedSlot, handle?: Handle, partKey?: string, group: string[] = []) => {
     const p = pointAt(e);
@@ -361,6 +420,9 @@ export function TemplateCanvas({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    // 点画布：还留在右边输入框里的焦点放掉（下面拖动时 preventDefault 会让焦点留在原处，之后的 Ctrl / ⌘ + C、V、Delete、
+    // 方向键全落空；2026-12-19 第 6 条「复制之后粘贴无反应」）
+    releaseFocus();
     const t = e.target as HTMLElement;
     const handle = t.dataset.handle as Handle | undefined;
     if (handle && sel) {
@@ -568,14 +630,17 @@ export function TemplateCanvas({
     if (d?.moved) onCommit(d.before);
   };
 
-  const px = (b: Box) => ({ left: b.x * scale, top: b.y * scale, width: b.w * scale, height: b.h * scale });
+  /** 选中框：画在 b 的外面（FRAME_OUT），上面再多让出 ink（屏幕像素） */
+  const outside = (b: Box, ink = 0) => ({ left: b.x * scale - FRAME_OUT, top: b.y * scale - FRAME_OUT - ink, width: b.w * scale + FRAME_OUT * 2, height: b.h * scale + FRAME_OUT * 2 + ink });
   // 大的先画、小的后画（叠在一起时点得到小的）
   const order = [...slots].sort((a, b) => {
-    const A = boxOf(a);
-    const B = boxOf(b);
+    const A = shownBox(a);
+    const B = shownBox(b);
     return B.w * B.h - A.w * A.h;
   });
   const selBox = sel ? boxOf(sel) : null;
+  /** 选中那一块画出来的框（手柄、名字、尺寸的小牌子跟着它；屏幕像素） */
+  const selFrame = sel ? outside(shownBox(sel), inkOf(sel)) : null;
   const can = sel ? resizable(sel) : null;
   const handles: Handle[] =
     !sel || sel.hidden || sel.locked || !can || selPart
@@ -590,6 +655,12 @@ export function TemplateCanvas({
             ? ['w', 'e']
             : [];
   const selPartInfo = selPart && part ? partBoxes.get(part) : undefined;
+  /** 元素的框：画在外面 2（边框最粗 2，紧贴着字的框、不压字），上面让出字伸出行框的那一点 */
+  const partFrame = (b: Box, ink = 0) => ({ left: b.x * scale - 2, top: b.y * scale - 2 - ink, width: b.w * scale + 4, height: b.h * scale + 4 + ink });
+  /** 元素的字伸出行框多少（屏幕像素）；id 是「块/元素」 */
+  const inkAt = (id: string) => (allParts.get(id)?.ink ?? 0) * (allParts.get(id)?.k ?? 1) * scale;
+  const partInk = (k: string) => (sel ? inkAt(`${sel.def.key}/${k}`) : 0);
+  const selPartFrame = selPartInfo && part ? partFrame(selPartInfo.box, partInk(part)) : null;
   const partHandles: Handle[] =
     !sel || !selPart || !selPartInfo || partLocked(sel, part!) ? [] : [...(selPart.text || selPart.key === 'plus' ? CORNERS : []), ...(selPart.width ? (['w', 'e'] as Handle[]) : [])];
   // 顶栏：选中（拖着）的那一块与左右相邻两块之间的间距（平板上看不到的中英切换不算）；菜单页：四边到相邻块或安全边
@@ -601,7 +672,7 @@ export function TemplateCanvas({
   const dragging = !!drag.current?.moved;
   const background = colorValue(menuScreen.background, surface.cssVar);
   const framed = !!bleed && (bleed.x > 0 || bleed.y > 0);
-  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components, skip: isPageNode };
+  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components, skip: isInPageNode };
 
   return (
     <div
@@ -630,8 +701,9 @@ export function TemplateCanvas({
         onPointerLeave={() => !drag.current && setHover(null)}
         data-testid="studio-template-layer"
       >
+        {tn.frames(true)}
         {order.map((s) => {
-          const b = boxOf(s);
+          const b = shownBox(s);
           const key = s.def.key;
           const on = key === selected;
           const added = extra.includes(key);
@@ -649,7 +721,7 @@ export function TemplateCanvas({
                       ? 'border border-[#2f7cf6]'
                       : 'border border-dashed border-[#2f7cf6]/45',
               )}
-              style={{ ...px(b), cursor: s.hidden || s.locked ? 'pointer' : 'move' }}
+              style={{ ...outside(b, inkOf(s)), cursor: s.hidden || s.locked ? 'pointer' : 'move' }}
               onPointerEnter={() => !drag.current && setHover(key)}
               data-testid={`studio-slot-${key}`}
               data-hidden={s.hidden || undefined}
@@ -658,6 +730,7 @@ export function TemplateCanvas({
             />
           );
         })}
+        {tn.frames(false)}
         {/* 选中那一块里的元素：一个元素一个框 */}
         {sel &&
           !ghost(sel) &&
@@ -668,7 +741,7 @@ export function TemplateCanvas({
                 key={`part-${k}`}
                 data-part={k}
                 className={cn('absolute', on ? 'border-2 border-[rgb(139_92_246)]' : 'border border-dotted border-[rgb(139_92_246)]/70 hover:border-solid')}
-                style={{ ...px(v.box), cursor: partLocked(sel, k) ? 'pointer' : findPartDef(sel.def, k)?.move ? 'move' : 'pointer' }}
+                style={{ ...partFrame(v.box, partInk(k)), cursor: partLocked(sel, k) ? 'pointer' : findPartDef(sel.def, k)?.move ? 'move' : 'pointer' }}
                 data-testid={`studio-part-${k}`}
               />
             );
@@ -678,7 +751,7 @@ export function TemplateCanvas({
           const { slot: sk, part: pk } = splitPick(id);
           const v = pk ? allParts.get(id)?.box : undefined;
           return pk && v && sk !== selected ? (
-            <div key={`pick-${id}`} className="pointer-events-none absolute border-2 border-[rgb(139_92_246)]" style={px(v)} data-testid={`studio-pick-${id}`} />
+            <div key={`pick-${id}`} className="pointer-events-none absolute border-2 border-[rgb(139_92_246)]" style={partFrame(v, inkAt(id))} data-testid={`studio-pick-${id}`} />
           ) : null;
         })}
         {extra.length > 0 &&
@@ -704,7 +777,7 @@ export function TemplateCanvas({
           // 拖着的时候只看间距（名字、大小的小牌子收起来，免得叠在小图标的间距数上）
           .filter((s) => !dragging && (s.def.key === selected || (s.def.key === hover && !drag.current)))
           .map((s) => {
-            const b = boxOf(s);
+            const b = shownBox(s);
             const on = s.def.key === selected;
             const pl = on && selPart ? `${s.def.label} · ${selPart.label}` : s.def.label;
             return (
@@ -714,7 +787,7 @@ export function TemplateCanvas({
                   'pointer-events-none absolute whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] leading-none',
                   on ? (selPart ? 'bg-[rgb(139_92_246)] text-white' : 'bg-[#2f7cf6] text-white') : 'bg-white/90 text-[#2f7cf6] shadow-sm',
                 )}
-                style={{ left: b.x * scale, top: Math.max(0, b.y * scale - 18) }}
+                style={{ left: b.x * scale - FRAME_OUT, top: Math.max(0, b.y * scale - 20 - FRAME_OUT - inkOf(s)) }}
               >
                 {pl}
                 {s.hidden ? '（藏起来了）' : ghost(s) ? '（中英切换关着，平板上没有）' : s.locked ? '（锁定）' : ''}
@@ -722,13 +795,13 @@ export function TemplateCanvas({
             );
           })}
         {sel &&
-          selBox &&
+          selFrame &&
           handles.map((h) => (
             <div
               key={h}
               data-handle={h}
               className="absolute size-[10px] rounded-[2px] border border-[#2f7cf6] bg-white"
-              style={{ left: (selBox.x + selBox.w * HANDLE_AT[h][0]) * scale - 5, top: (selBox.y + selBox.h * HANDLE_AT[h][1]) * scale - 5, cursor: CURSORS[h] }}
+              style={{ left: selFrame.left + selFrame.width * HANDLE_AT[h][0] - 5, top: selFrame.top + selFrame.height * HANDLE_AT[h][1] - 5, cursor: CURSORS[h] }}
               data-testid={`studio-slot-handle-${h}`}
             />
           ))}
@@ -740,17 +813,18 @@ export function TemplateCanvas({
               data-part-handle={part!}
               className="absolute size-[9px] rounded-full border border-[rgb(139_92_246)] bg-white"
               style={{
-                left: (selPartInfo.box.x + selPartInfo.box.w * HANDLE_AT[h][0]) * scale - 4.5,
-                top: (selPartInfo.box.y + selPartInfo.box.h * HANDLE_AT[h][1]) * scale - 4.5,
+                left: selPartFrame!.left + selPartFrame!.width * HANDLE_AT[h][0] - 4.5,
+                top: selPartFrame!.top + selPartFrame!.height * HANDLE_AT[h][1] - 4.5,
                 cursor: CURSORS[h],
               }}
               data-testid={`studio-part-handle-${h}`}
             />
           ))}
-        {sel && selBox && !dragging && (
+        {sel && selBox && selFrame && !dragging && (
           <div
             className="pointer-events-none absolute rounded bg-[#2f7cf6] px-1.5 py-0.5 text-[12px] leading-none text-white tabular-nums"
-            style={{ left: selBox.x * scale, top: (selBox.y + selBox.h) * scale + 6 }}
+            style={{ left: selFrame.left, top: selFrame.top + selFrame.height + 6 }}
+            data-testid="studio-slot-size"
           >
             {Math.round(selBox.w)} × {Math.round(selBox.h)}
             {can && !can.h && !sel.hidden ? '（高跟着内容）' : ''}
@@ -801,7 +875,8 @@ export function TemplateCanvas({
         {marks.map((m, i) => (
           <GapLine key={`m-${i}`} side={m.axis === 'x' ? 'left' : 'top'} from={m.from} to={m.to} at={m.at} scale={scale} labelTop={-19} testId="studio-space-mark" />
         ))}
-        {guides.map((g, i) => (
+        {tn.chrome}
+        {[...guides, ...tn.guides].map((g, i) => (
           <div
             key={i}
             className="pointer-events-none absolute bg-[#f2545b]"
@@ -896,12 +971,13 @@ function sameBoxes(a: Map<string, Box>, b: Map<string, Box>): boolean {
 }
 
 const pickRef = (slot: string | null, part: string | null) => (slot ? (part ? `${slot}/${part}` : slot) : null);
+const NO_NODES: readonly string[] = [];
 
 function sameAll(a: Map<string, PartBox>, b: Map<string, PartBox>): boolean {
   if (a.size !== b.size) return false;
   for (const [k, v] of a) {
     const w = b.get(k);
-    if (!w || !near(v.box, w.box) || v.k !== w.k) return false;
+    if (!w || !near(v.box, w.box) || v.k !== w.k || (v.ink ?? 0) !== (w.ink ?? 0)) return false;
   }
   return true;
 }

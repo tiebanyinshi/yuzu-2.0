@@ -1,6 +1,7 @@
 // 小程序端口上的线上充值（小程序线第二期 2a，docs/MP_RECHARGE.md）：
 //   · 顾客（网关带 openid，要小程序开着）：可充的项、自定义金额的预估、建单、确认作废、查单、继续支付、取消、模拟支付；
 //   · 到账通知（网关原样转来，没有 openid）：不看小程序与线上充值的开关——已经付了的照样入账。成功回 204，其余回错误由网关告诉微信失败、等重发。
+//     微信支付直连的 /api/mp/pay/notify，通联统一支付的 /api/mp/pay/allinpay-notify（网关转成通联要的纯文本 success）。
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -14,6 +15,7 @@ import {
   cancelRechargeOrder,
   createRechargeOrder,
   getRechargeOrder,
+  handleAllinpayNotify,
   handlePayNotify,
   mockPayRechargeOrder,
   payRechargeOrder,
@@ -41,6 +43,10 @@ export function registerMpRechargeRoutes(app: FastifyInstance, deps: Deps, pay: 
   app.post('/api/mp/recharge/orders/:no/mock-pay', enabled, async (req) => mockPayRechargeOrder(deps, pay, openidOf(req), noOf(req)));
   app.post('/api/mp/pay/notify', async (req, reply) => {
     await handlePayNotify(deps, pay, req.body);
+    return reply.code(204).send();
+  });
+  app.post('/api/mp/pay/allinpay-notify', async (req, reply) => {
+    await handleAllinpayNotify(deps, pay, req.body);
     return reply.code(204).send();
   });
 }

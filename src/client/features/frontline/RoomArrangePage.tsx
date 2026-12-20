@@ -51,7 +51,7 @@ import { bindNightSlips } from './NightSlip';
 import {
   autoArrange,
   autoSeats,
-  autoTypeChoices,
+  autoTypePanel,
   ARRANGE_BATCH_URL,
   arrangePreset,
   autoTypeScope,
@@ -235,8 +235,9 @@ export function RoomArrangePage() {
     canOverrideRoomFit,
   });
   const excluded = new Set(board?.autoExcluded ?? []);
-  /** 能勾的房型（康美养生有技师房、床位的那几类） */
-  const typeChoices = autoTypeChoices(board?.rooms ?? [], board?.categories ?? [], excluded);
+  /** 能勾的房型（按康美养生面板大类及旗下房型分组，剔除全员不参加自动排房的整组） */
+  const typePanel = autoTypePanel(board?.rooms ?? [], board?.categories ?? [], excluded);
+  const typeChoices = typePanel.choices;
   const itemById = (id: number | null) => catalog.data?.items.find((x) => x.id === id) ?? null;
   /** 自动排房要另外看的：后台「不加入自动排房」的房间、排队等房留出来的房、勾的房型（没动过按每一位的项目） */
   const autoOpts = (include?: string) => ({
@@ -249,6 +250,8 @@ export function RoomArrangePage() {
   /** 勾选框：打勾的是勾过的，没动过的是 items 这几个项目对得上的房型 */
   const typesBox = (items: readonly (ServiceItem | null)[]): AutoTypesBox => ({
     choices: typeChoices,
+    groups: typePanel.groups,
+    excludedGroups: typePanel.excludedGroups,
     checked: shownTypes(autoTypes, items, typeChoices, board?.rooms ?? []),
     byItem: autoTypes === null,
     onChange: (next) => {

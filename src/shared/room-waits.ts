@@ -3,7 +3,9 @@
 //   · 没有能做的空房时客人排队；房间空出来时按排队先后留给项目对得上、排最前的那位（一间房只留给一位、一位只留一间）。
 // 服务端登记时的核对、每分钟的扫描、房态中心的推荐与提醒用同一个算法（这里），不各写一份。
 
-import { isLobbyMassageItem, massageFits, massageSection, massageScopeLabel } from './massage-rooms';
+import { isBathMassageSection, isLobbyMassageItem, massageFits, massageSection, massageScopeLabel } from './massage-rooms';
+import { isPartyHostType } from './room-center';
+import { TECHNICIAN_BUSINESS_TYPES } from './spaces';
 import type { PriceTier } from './catalog';
 import { nextCutInCount, predictPriorityOrder, waitBucketKey } from './vip-priority-queue';
 
@@ -48,12 +50,43 @@ export const itemRoomLimited = (i: ItemRooms) => i.roomCategoryIds.length > 0 ||
 export const roomTypeAllows = (list: readonly string[] | null, i: Pick<ItemFit, 'category' | 'roomGroup' | 'technicianRequired'>) =>
   list === null || !i.technicianRequired || list.includes(roomGroupOf(i));
 
+/** 「项目与房间」能设的房型种类：技师服务的房间、休息大厅，店主 2026-12-18（RF136）起加上开单即占用的（按小时收的足浴包房、轰趴房）；客房、虫洞位不设 */
+export const itemsColumnSource = (source: string) => source === 'service' || source === 'hall' || source === 'party';
+
+/** 业态是技师服务类，或名字里带一种（价格表导入时业态写成了房间类型名，如「足浴包房」，第 69 节：改成「足浴」才开得了房） */
+const technicianLike = (t: string) => TECHNICIAN_BUSINESS_TYPES.some((x) => t.toUpperCase().includes(x.toUpperCase()));
+
+/**
+ * 「项目与房间」里的一列是哪种（店主 2026-12-18，RF136）。businessTypes：这个房型的房间实际的业态（加上房型自己写的）。
+ * - normal：照原来——价目表的支持房型先管、表再收窄，没设的不限。技师服务的房间、休息大厅，加上按小时收、业态是技师服务类的足浴包房；
+ * - party：轰趴房（业态带「轰趴」「派对」）——设过的照表，没设的照价目表（partyRoomByTable）；
+ * - null：不进表（客房、虫洞位、棋牌房、娱乐室、电竞房……不安排技师）
+ */
+export function itemColumnKind(source: string, businessTypes: readonly string[]): 'normal' | 'party' | null {
+  if (source === 'service' || source === 'hall') return 'normal';
+  if (source !== 'party') return null;
+  if (businessTypes.some(technicianLike)) return 'normal';
+  if (businessTypes.some(isPartyHostType)) return 'party';
+  return null;
+}
+
+/**
+ * 轰趴房（业态带「轰趴」「派对」，开了房才能安排项目，第 59 节）能做哪些项目照「项目与房间」里它那一列（店主 2026-12-18：「轰趴房要能做很多其他项目」，RF136）：
+ * 这一列设过的，表上写什么就是什么——价目表的支持房型（RF124：轰趴房只进大堂项目）不再管它，大堂项目也照表；没设过的照原来的（RF124）。
+ * 助浴、护理这类浴区项目照旧只在浴区做，表上设了也不进轰趴房（与康美部手动确认也不放行浴区项目同一条）
+ */
+export const partyRoomByTable = (r: Pick<RoomSlot, 'businessType' | 'itemCategories'>) => r.businessType !== undefined && isPartyHostType(r.businessType) && r.itemCategories !== null;
+
 /**
  * 这个项目能不能在这间房做。项目自己配了可用房型、房间的照项目的：房间单独勾了、或房间所在的房型勾了（1206-05）；
- * 没配的照房型能做的项目分类（需求 4）；两样都没设不限（升级前一样）。服务端登记、加项目、换项目、派钟、排队留房与页面的选项都用它
+ * 没配的照房型能做的项目分类（需求 4）；两样都没设不限（升级前一样）。服务端登记、加项目、换项目、派钟、排队留房与页面的选项都用它。
+ * 轰趴房那一列设过的不看价目表的支持房型（partyRoomByTable）
  */
 export const itemFitsRoom = (i: ItemFit, r: RoomSlot) => {
-  const fit = r.businessType === undefined ? null : massageFits(i, r.businessType);
+  const byTable = partyRoomByTable(r);
+  const section = massageSection(i);
+  if (byTable && section && isBathMassageSection(section)) return false;
+  const fit = r.businessType === undefined || byTable ? null : massageFits(i, r.businessType);
   if (fit === false) return false;
   // 单项「单独设」（在「房间 → 项目与房间」里给单个项目明确勾选房型/房间）：保存时已同步回写 massage_room_types，这里按单项白名单核对
   if (itemRoomLimited(i)) return i.roomSpaceIds.includes(r.spaceId) || (r.categoryId !== null && i.roomCategoryIds.includes(r.categoryId));
@@ -75,10 +108,10 @@ export const roomFitLevel = (i: ItemFit, r: RoomSlot): RoomFitLevel =>
 export const ROOM_FIT_LABELS: Record<RoomFitLevel, string> = { preferred: '首选', ok: '能做', no: '不能做' };
 
 /** 不能做时说的那一句（服务端拒绝、页面提示同一句） */
-export const itemNotFitText = (i: ItemFit & { name: string }, roomLabel: string) =>
+export const itemNotFitText = (i: ItemFit & { name: string }, roomLabel: string, r?: Pick<RoomSlot, 'businessType' | 'itemCategories'>) =>
   itemRoomLimited(i)
     ? `「${i.name}」只在配好的房型、房间里做，${roomLabel} 不在里面：请换一间（项目的可用房间在后台「房间 → 项目与房间」里配）`
-    : massageSection(i)
+    : massageSection(i) && (!(r && partyRoomByTable(r)) || isBathMassageSection(massageSection(i)!))
       ? `「${i.name}」不能在${roomLabel}做，价目表支持${massageScopeLabel(massageSection(i)!, i.massageRoomTypes)}，请核对项目与房间设置`
       : `「${i.name}」是「${roomGroupOf(i) || '没分类'}」的项目，${roomLabel} 不做这一类：请换一间能做的（房型能做哪几类在后台「房间 → 项目与房间」里配）`;
 

@@ -10,7 +10,7 @@
  * 店主 2026-12-12（第 45 节）：「自动排房」前面一排房型勾选（AutoRoomTypes，「项目安排」底部也用）：头疗项目勾头疗房，只排进勾的那几类；没动过按项目自动勾。
  */
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Users, WandSparkles, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Users, WandSparkles, X } from 'lucide-react';
 import { itemCategoryTabs, type PriceTier } from '@shared/catalog';
 import { formatYuan } from '@shared/money';
 import type { TechnicianRules } from '@shared/technicians';
@@ -20,15 +20,34 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Input } from '../../components/ui';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
-import { filterRoomPicks, itemByText, itemGroups, joinText, NO_ROOM_FILTER, roomByText, roomFacets, type AutoTypeChoice, type RoomAuto, type RoomFilter, type RoomPick } from './roomArrangeModel';
+import {
+  filterRoomPicks,
+  itemByText,
+  itemGroups,
+  joinText,
+  NO_ROOM_FILTER,
+  roomByText,
+  roomFacetGroups,
+  roomFacets,
+  type AutoTypeChoice,
+  type AutoTypeExcludedGroup,
+  type AutoTypeGroup,
+  type RoomAuto,
+  type RoomFilter,
+  type RoomPick,
+} from './roomArrangeModel';
 import { capacityText } from './roomDeskCrm';
 import { isDual, roomName, tierAsked, tierLabel } from './roomDeskModel';
 
 const chip = (on: boolean) => cn('tap relative h-8 shrink-0 rounded-full px-3 text-[13px] font-semibold transition-colors', on ? 'bg-pine text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3');
 
-/** 自动排房排进哪几类房（店主 2026-12-12）：能勾的房型、打勾的、是不是还按项目勾着；改了勾选、回到按项目 */
+/** 自动排房排进哪几类房（店主 2026-12-12；2026-12-19 改为按康美养生面板大类及旗下房型两级展示）：能勾的房型、打勾的、是不是还按项目勾着；改了勾选、回到按项目 */
 export interface AutoTypesBox {
   choices: readonly AutoTypeChoice[];
+  /** 按康美养生面板大类（房间类型）分组的自动排房范围（与面板页签及旗下房型一致） */
+  groups?: readonly AutoTypeGroup[];
+  /** 整组全部设为「不参加自动排房」的大类（不显示为误导性的「空 0」，仅作提示） */
+  excludedGroups?: readonly AutoTypeExcludedGroup[];
   checked: ReadonlySet<string>;
   /** 还没动过：打勾的是按项目对上的房型 */
   byItem: boolean;
@@ -37,46 +56,166 @@ export interface AutoTypesBox {
 }
 
 /**
- * 「自动排房」前面的房型勾选（店主 2026-12-12「前面可以先加勾选内容再点击自动排房，比如头疗项目，我勾选头疗房再去给我自动排头疗的房间」）：
- * 一类一个勾选框，写空着几间；没动过时按项目自动勾（头疗项目勾头疗房），勾了就只排进勾的那几类，都不勾不限房型。
+ * 「自动排房」前面的房型勾选（店主 2026-12-12；2026-12-19 改为以康美养生面板大类及旗下房型为准）：
+ * 一级按面板大类勾选（勾大类=覆盖旗下全部房型），多房型大类可展开二级精准勾选旗下房型；
+ * 整组设为「不参加自动排房」的大类不显示为「空 0」，在下方温和提示（手动选房照常可选）。
  * 选房弹窗与「项目安排」底部共用
  */
 export function AutoRoomTypes({ box, testId, className }: { box: AutoTypesBox; testId: string; className?: string }) {
-  if (box.choices.length === 0) return null;
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const groups: readonly AutoTypeGroup[] = useMemo(
+    () =>
+      box.groups ??
+      box.choices.map((c) => ({
+        key: c.key,
+        name: c.name,
+        members: [{ ...c, autoTotal: c.total, excluded: 0 }],
+        free: c.free,
+        autoTotal: c.total,
+        total: c.total,
+        excluded: 0,
+      })),
+    [box.groups, box.choices],
+  );
+  const excludedGroups = box.excludedGroups ?? [];
+  if (groups.length === 0 && excludedGroups.length === 0) return null;
   const hint = box.checked.size === 0 ? '都没勾：不限房型' : box.byItem ? '按项目勾的，可以改' : '只排进勾的房型';
+  const expandedGroup = groups.find((g) => g.members.length > 1 && g.key === expanded) ?? null;
+  const partialGroups = groups.filter((g) => {
+    if (g.members.length <= 1) return false;
+    const hit = g.members.filter((m) => box.checked.has(m.key)).length;
+    return hit > 0 && hit < g.members.length;
+  });
+  const openSubGroups = expandedGroup ? [expandedGroup, ...partialGroups.filter((g) => g.key !== expandedGroup.key)] : partialGroups;
+  const toggleGroup = (g: AutoTypeGroup, nextChecked: boolean) => {
+    const keys = new Set(g.members.map((m) => m.key));
+    const rest = [...box.checked].filter((k) => !keys.has(k));
+    box.onChange(nextChecked ? [...rest, ...keys] : rest);
+  };
+  const toggleMember = (key: string, nextChecked: boolean) => {
+    box.onChange([...box.checked].filter((k) => k !== key).concat(nextChecked ? [key] : []));
+  };
   return (
-    <div role="group" aria-label="自动排房排进哪类房" className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5', className)} data-testid={testId}>
-      <span className="shrink-0 text-[12px] font-semibold text-ink-3">排进</span>
-      {box.choices.map((c) => {
-        const on = box.checked.has(c.key);
-        return (
-          <label
-            key={c.key}
-            title={`空着能排 ${c.free} 间 · 共 ${c.total} 间`}
-            className={cn(
-              'tap relative inline-flex h-8 shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-full border px-2.5 text-[13px] font-semibold transition-colors select-none',
-              on ? 'border-pine bg-pine-soft text-pine' : 'border-line bg-card text-ink-2 hover:border-pine',
-            )}
-            data-testid={`${testId}-${c.key}`}
-          >
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--color-pine)]"
-              checked={on}
-              onChange={(e) => box.onChange([...box.checked].filter((k) => k !== c.key).concat(e.target.checked ? [c.key] : []))}
-            />
-            {c.name}
-            <span className={cn('num text-[12px] font-normal', c.free > 0 ? 'text-ink-3' : 'text-clay')}>空 {c.free}</span>
-          </label>
-        );
-      })}
-      <span className="text-[12px] text-ink-3" data-testid={`${testId}-hint`}>
-        {hint}
-      </span>
-      {!box.byItem && (
-        <Button size="sm" variant="quiet" onClick={box.onReset} data-testid={`${testId}-reset`}>
-          按项目重勾
-        </Button>
+    <div role="group" aria-label="自动排房排进哪类房" className={cn('min-w-0 space-y-1.5', className)} data-testid={testId}>
+      {groups.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+          <span className="shrink-0 text-[12px] font-semibold text-ink-3">排进</span>
+          {groups.map((g) => {
+            const checkedN = g.members.filter((m) => box.checked.has(m.key)).length;
+            const allOn = g.members.length > 0 && checkedN === g.members.length;
+            const partOn = checkedN > 0 && !allOn;
+            const on = allOn || partOn;
+            const hasSub = g.members.length > 1;
+            const isOpen = hasSub && expanded === g.key;
+            const tip =
+              g.excluded > 0 ? `空着可自动排 ${g.free} 间 · 参与自动排房 ${g.autoTotal} / 共 ${g.total} 间（${g.excluded} 间已设不参加自动排房）` : `空着能排 ${g.free} 间 · 共 ${g.total} 间`;
+            if (!hasSub) {
+              return (
+                <label
+                  key={g.key}
+                  title={tip}
+                  className={cn(
+                    'tap relative inline-flex h-8 shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-full border px-2.5 text-[13px] font-semibold transition-colors select-none',
+                    on ? 'border-pine bg-pine-soft text-pine' : 'border-line bg-card text-ink-2 hover:border-pine',
+                  )}
+                  data-testid={`${testId}-${g.key}`}
+                >
+                  <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={allOn} onChange={(e) => toggleGroup(g, e.target.checked)} />
+                  {g.name}
+                  <span className={cn('num text-[12px] font-normal', g.free > 0 ? 'text-ink-3' : 'text-clay')}>空 {g.free}</span>
+                </label>
+              );
+            }
+            return (
+              <span
+                key={g.key}
+                title={tip}
+                className={cn(
+                  'inline-flex h-8 shrink-0 items-center rounded-full border text-[13px] font-semibold transition-colors select-none',
+                  on ? 'border-pine bg-pine-soft text-pine' : 'border-line bg-card text-ink-2 hover:border-pine',
+                )}
+                data-testid={`${testId}-${g.key}`}
+              >
+                <label className="tap relative inline-flex h-full cursor-pointer touch-manipulation items-center gap-1.5 pl-2.5 pr-1.5">
+                  <input
+                    type="checkbox"
+                    ref={(el) => {
+                      if (el) el.indeterminate = partOn;
+                    }}
+                    className="size-4 accent-[var(--color-pine)]"
+                    checked={allOn}
+                    onChange={(e) => toggleGroup(g, e.target.checked)}
+                  />
+                  {g.name}
+                  <span className={cn('num text-[12px] font-normal', g.free > 0 ? 'text-ink-3' : 'text-clay')}>空 {g.free}</span>
+                  {partOn && (
+                    <span className="num text-[12px] font-normal text-pine">
+                      {checkedN}/{g.members.length}
+                    </span>
+                  )}
+                </label>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-label={`${isOpen ? '收起' : '展开'}${g.name}旗下房型`}
+                  title={`${isOpen ? '收起' : '展开'}${g.name}旗下房型（${g.members.length} 种）`}
+                  onClick={() => setExpanded(isOpen ? null : g.key)}
+                  className={cn(
+                    'tap relative inline-flex h-full items-center rounded-r-full border-l px-1.5 transition-colors',
+                    on ? 'border-pine/25 text-pine hover:bg-pine/10' : 'border-line text-ink-3 hover:bg-paper-2 hover:text-ink',
+                  )}
+                  data-testid={`${testId}-expand-${g.name}`}
+                >
+                  {isOpen ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+                </button>
+              </span>
+            );
+          })}
+          <span className="text-[12px] text-ink-3" data-testid={`${testId}-hint`}>
+            {hint}
+          </span>
+          {!box.byItem && (
+            <Button size="sm" variant="quiet" onClick={box.onReset} data-testid={`${testId}-reset`}>
+              按项目重勾
+            </Button>
+          )}
+        </div>
+      )}
+      {openSubGroups.map((g) => (
+        <div
+          key={g.key}
+          role="group"
+          aria-label={`${g.name}旗下房型`}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-line bg-paper px-2.5 py-1.5"
+          data-testid={`${testId}-sub-${g.name}`}
+        >
+          <span className="shrink-0 text-[12px] font-semibold text-ink-3">{g.name}旗下</span>
+          {g.members.map((m) => {
+            const on = box.checked.has(m.key);
+            const tip =
+              m.excluded > 0 ? `空着可自动排 ${m.free} 间 · 参与自动排房 ${m.autoTotal} / 共 ${m.total} 间（${m.excluded} 间已设不参加自动排房）` : `空着能排 ${m.free} 间 · 共 ${m.total} 间`;
+            return (
+              <label
+                key={m.key}
+                title={tip}
+                className={cn(
+                  'tap relative inline-flex h-7 shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-semibold transition-colors select-none',
+                  on ? 'border-pine bg-pine-soft text-pine' : 'border-line bg-card text-ink-2 hover:border-pine',
+                )}
+                data-testid={`${testId}-${m.key}`}
+              >
+                <input type="checkbox" className="size-3.5 accent-[var(--color-pine)]" checked={on} onChange={(e) => toggleMember(m.key, e.target.checked)} />
+                {m.name}
+                <span className={cn('num text-[12px] font-normal', m.free > 0 ? 'text-ink-3' : 'text-clay')}>空 {m.free}</span>
+              </label>
+            );
+          })}
+        </div>
+      ))}
+      {excludedGroups.length > 0 && (
+        <p className="text-[12px] text-ink-3" data-testid={`${testId}-excluded`}>
+          已设不参加自动排房：{excludedGroups.map((x) => `${x.name}（空闲 ${x.freeRooms}/${x.total} 间）`).join('、')}，手动选房照常可选
+        </p>
       )}
     </div>
   );
@@ -104,7 +243,7 @@ export function RoomPickerDialog({
   /** 特殊情况：康美部手动可选的其他非客房房型（不含客房，默认隐藏，点选必须二次确认） */
   overridePicks?: RoomPick[];
   overrideMessage?: (pick: RoomPick) => string;
-  categories: readonly { key: string; name: string }[];
+  categories: readonly { key: string; name: string; group?: string }[];
   value: string | null;
   /** 自动排房（店主 2026-12-12）：不给就不显示那个按钮 */
   auto?: RoomAuto | null;
@@ -135,7 +274,9 @@ export function RoomPickerDialog({
   const extras = overridePicks ?? [];
   const activePicks = useMemo(() => (showOverride && extras.length > 0 ? [...picks, ...extras] : picks), [picks, extras, showOverride]);
   const facets = useMemo(() => roomFacets(activePicks, categories), [activePicks, categories]);
-  const shown = filterRoomPicks(activePicks, q, f);
+  const facetGroups = useMemo(() => roomFacetGroups(activePicks, categories), [activePicks, categories]);
+  const activeGroup = facetGroups.find((g) => g.key === f.type || g.members.some((m) => m.key === f.type)) ?? null;
+  const shown = filterRoomPicks(activePicks, q, f, categories);
   const finish = (p: RoomPick, byAuto = false) => {
     setQ('');
     setMiss(null);
@@ -200,8 +341,8 @@ export function RoomPickerDialog({
               if (e.key !== 'Enter' || composing(e)) return;
               e.preventDefault();
               // 不敲字直接回车 = 自动排房（推荐的那间在眼前支持房型列表里时；自动排房绝不跨房型）
-              if (!q.trim() && autoPick && filterRoomPicks(picks, q, f).some((p) => p.room.key === autoPick.room.key)) return pickAutomatic();
-              const r = roomByText(activePicks, q, f);
+              if (!q.trim() && autoPick && filterRoomPicks(picks, q, f, categories).some((p) => p.room.key === autoPick.room.key)) return pickAutomatic();
+              const r = roomByText(activePicks, q, f, categories);
               if (r.pick) return choose(r.pick);
               // 康美部手动敲了非支持房型的完整房号：弹出二次确认提醒
               const k = q.replace(/\s+/g, '').toLowerCase();
@@ -229,11 +370,24 @@ export function RoomPickerDialog({
                 label="房型"
                 all={f.type === null}
                 onAll={() => setF({ ...f, type: null })}
-                items={facets.types}
-                on={(k) => f.type === k}
+                items={facetGroups}
+                on={(k) => (activeGroup?.key ?? null) === k}
                 onPick={(k) => setF({ ...f, type: k })}
                 testId="arrange-room-types"
               />
+              {activeGroup && activeGroup.members.length > 0 && (
+                <FacetRow
+                  label="旗下"
+                  all={f.type === activeGroup.key}
+                  allLabel={`全部${activeGroup.name}`}
+                  allCount={`${activeGroup.ok}/${activeGroup.total}`}
+                  onAll={() => setF({ ...f, type: activeGroup.key })}
+                  items={activeGroup.members}
+                  on={(k) => f.type === k}
+                  onPick={(k) => setF({ ...f, type: k })}
+                  testId="arrange-room-subtypes"
+                />
+              )}
               {facets.floors.length > 0 && (
                 <FacetRow
                   label="区域"
@@ -394,6 +548,8 @@ export function RoomPickerDialog({
 function FacetRow({
   label,
   all,
+  allLabel = '全部',
+  allCount,
   onAll,
   items,
   on,
@@ -402,6 +558,8 @@ function FacetRow({
 }: {
   label: string;
   all: boolean;
+  allLabel?: string;
+  allCount?: string;
   onAll: () => void;
   items: { key: string; name: string; ok: number; total: number }[];
   on: (key: string) => boolean;
@@ -412,7 +570,12 @@ function FacetRow({
     <div className="scroll-thin -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1" role="group" aria-label={label} data-testid={testId}>
       <span className="w-9 shrink-0 text-[12px] font-semibold text-ink-3">{label}</span>
       <button type="button" aria-pressed={all} onClick={onAll} className={chip(all)}>
-        全部
+        {allLabel}
+        {allCount && (
+          <span aria-hidden className={cn('num ml-1 text-[12px] font-normal', all ? 'text-paper/80' : 'text-ink-3')}>
+            {allCount}
+          </span>
+        )}
       </button>
       {items.map((x) => (
         <button key={x.key} type="button" aria-pressed={on(x.key)} onClick={() => onPick(x.key)} className={chip(on(x.key))} title={`能选 ${x.ok} 间 · 共 ${x.total} 间`}>
@@ -617,7 +780,7 @@ export interface OrderPick {
   rooms: () => RoomPick[];
   overrideRooms?: () => RoomPick[];
   overrideMessage?: (p: RoomPick) => string;
-  categories: readonly { key: string; name: string }[];
+  categories: readonly { key: string; name: string; group?: string }[];
   roomKey: string | null;
   /** 自动排房推荐的那一间（与 F8、回车自动排房同一个口径） */
   auto: () => RoomAuto;

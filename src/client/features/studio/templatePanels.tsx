@@ -52,6 +52,7 @@ import { CATS_MIN_W, editHeaderGap, headerGaps, roundSpot } from './headerGaps';
 import { HeaderQuick, ownOverride, PartPanel, ScopeBar, SlotExtras } from './elementPanel';
 import { AlignHint, AlignPanel } from './alignPanel';
 import type { TplEditor } from './tplEditor';
+import { TplAddPanel } from './tplNodes';
 
 const roundSize = (z: { w: number; h: number }) => ({ w: round1(z.w), h: round1(z.h) });
 
@@ -99,6 +100,7 @@ export function TemplatesPanel({
   onState,
   onChange,
   scope,
+  added,
 }: {
   doc: StudioDoc;
   menu: EmenuMenu | null;
@@ -116,6 +118,8 @@ export function TemplatesPanel({
   onChange: Change;
   /** 改到哪（8.4.x）：列表里的「改过」「藏起来了」按画布上这一页看到的 */
   scope?: EmenuScope;
+  /** 在版式上新增图片、文字、文案（店主 2026-12-19 第 4、5 条，tplNodes.tsx）；顶栏里没有 */
+  added?: Omit<Parameters<typeof TplAddPanel>[0], 'doc' | 'scope'>;
 }) {
   const changed = changedSlots(doc, layout, variant);
   const customs = customLayouts(doc);
@@ -128,6 +132,7 @@ export function TemplatesPanel({
         种版式与自定义的：每一种里面照片、菜名价格、小标题放在哪、多大。默认只改画布上这一页，也可以改整种版式或把这一页「应用到同版式的所有页」；哪一页用哪种版式在后台「电子菜单」里排。「+
         添加版式」能新建几道菜、每道几张图自己定的一种。
       </p>
+      {added && scope && layout !== EMENU_HEADER_LAYOUT && <TplAddPanel doc={doc} scope={scope} {...added} />}
       <div>
         <PanelTitle>顶栏</PanelTitle>
         <button

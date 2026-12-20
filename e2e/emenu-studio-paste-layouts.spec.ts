@@ -105,7 +105,9 @@ test.describe('2026-12-15 工作台：顶对齐、复制粘贴、添加版式、
       await page.getByTestId('studio-insert-text').click();
       const zh = page.getByTestId('studio-text-zh');
       await zh.fill('E2E短');
-      const node = (text: string) => page.locator('[data-testid="studio-canvas"] [data-studio-node]').filter({ has: page.locator('[data-studio-text]', { hasText: text }) });
+      // 只找这段文字自己：画布上有真实的菜单页时（CI 同一通道里先跑的用例留下的页），新插入的文字钉在这一页、画在页里，
+      // 外层的功能块（data-studio-block，例如整页的 menu.pages）也包着它，不能算进来
+      const node = (text: string) => page.locator('[data-testid="studio-canvas"] [data-studio-node]:not([data-studio-block])').filter({ has: page.locator('[data-studio-text]', { hasText: text }) });
       await expect(node('E2E短')).toBeVisible();
       const short = (await node('E2E短').boundingBox())!;
       await zh.fill('E2E 这是一段长一点的文字，框的宽要跟着长');

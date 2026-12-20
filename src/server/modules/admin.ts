@@ -1601,6 +1601,7 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       if (detail.key === 'play_pass_rules') return '修改了畅玩券规则';
       if (detail.key === 'booking_rules') return '修改了预约规则';
       if (detail.key === 'guide_rules') return '修改了对客导览的设置';
+      if (detail.key === 'einvoice_rules') return '修改了通联开票设置（开票内容、税率、印码、自动交）';
       const after = (detail.after ?? {}) as Record<string, unknown>;
       const keys = Object.keys(after).map((x) => SETTING_LABELS[x] ?? x);
       return keys.length ? `修改了${keys.join('、')}` : '修改了经营规则';

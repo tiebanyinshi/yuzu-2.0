@@ -292,8 +292,9 @@ export const prefersItem = (item: ItemFit | null, r: FitRoom) => !!item && r.spa
 export const fitsItem = (item: ItemFit | null, r: FitRoom) => !item || r.spaceId === null || itemFitsRoom(item, slotOf({ ...r, spaceId: r.spaceId }));
 /** 先选了房间：项目列表只列这间能做的（需求 4：不能安排的项目不出现） */
 export const itemsForRoom = <T extends ItemFit>(items: readonly T[], r: FitRoom | null): T[] => (r ? items.filter((i) => fitsItem(i, r)) : [...items]);
-/** 这个项目不在这间做时说的那一句（与服务端拒绝同一句） */
-export const notFitText = (item: ItemFit & { name: string }, r: Pick<RoomCard, 'code' | 'name'>) => itemNotFitText(item, roomName(r));
+/** 这个项目不在这间做时说的那一句（与服务端拒绝同一句；轰趴房那一列设过的说照表，RF136） */
+export const notFitText = (item: ItemFit & { name: string }, r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories'>>) =>
+  itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null });
 /** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
 export const waitFound = () => true as const;
 /** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */

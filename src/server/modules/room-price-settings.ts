@@ -392,7 +392,9 @@ export async function writeRoomSettings(tx: Tx, plan: SettingsPlan, ctx: OpConte
       if (w.excluded) set.add(w.spaceId);
       else set.delete(w.spaceId);
     }
-    const next = [...set].sort((a, b) => a - b);
+    const rawNext = [...set].sort((a, b) => a - b);
+    const activeRows = rawNext.length ? await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id IN ${tx(rawNext)} AND store_id = ${currentStoreId()} AND active ORDER BY id` : [];
+    const next = activeRows.map((r) => Number(r.id));
     if (JSON.stringify(next) !== JSON.stringify([...before.autoExcluded].sort((a, b) => a - b))) {
       const after = normalizeRoomCenterRules({ ...before, autoExcluded: next });
       await upsertSetting(tx, ROOM_CENTER_RULES_KEY, after, ctx.actor.id);

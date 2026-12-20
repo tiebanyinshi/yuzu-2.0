@@ -12,6 +12,7 @@
 
 import type { StudioDoc, StudioPartOverride, StudioPartPatch, StudioSlotOverride } from './format';
 import {
+  cleanOverride,
   findSlotDef,
   resolveSlot,
   scalableSize,
@@ -56,6 +57,11 @@ export interface TplPasteResult {
   pasted: string[];
   /** 没贴的与原因 */
   skipped: Array<{ id: string; why: string }>;
+  /**
+   * 贴了也没有变化的（目标已经是复制的那个样子——多半是复制完没换目标就贴，贴回了它自己；2026-12-19《工作台优化需求》第 6 条：
+   * 原来这种也算「贴上了」，画布上什么都没变，看起来就是粘贴没反应）
+   */
+  same: string[];
 }
 
 const split = (id: string): { slot: string; part: string | null } => {
@@ -63,6 +69,24 @@ const split = (id: string): { slot: string; part: string | null } => {
   return i < 0 ? { slot: id, part: null } : { slot: id.slice(0, i), part: id.slice(i + 1) };
 };
 const join = (slot: string, part: string | null) => (part ? `${slot}/${part}` : slot);
+
+/**
+ * 一块叠上改动以后看到的样子（位置大小、开关、层级、裁切、间距、里面各元素），写成一串好比较：键的先后不算，
+ * 空的元素改动、关着的开关、等于登记值的位置都不算（存法不一样、画出来一样的算一样）
+ */
+function lookOf(def: EmenuSlotDef, o: StudioSlotOverride | undefined): string {
+  const norm = (v: unknown): unknown =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v as Record<string, unknown>)
+            .filter(([, x]) => x !== undefined)
+            .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+            .map(([k, x]) => [k, norm(x)]),
+        )
+      : v;
+  const { def: _def, parts, ...rest } = resolveSlot(def, o);
+  return JSON.stringify(norm({ ...rest, parts: cleanOverride({ parts: parts ?? {} }).parts ?? {} }));
+}
 
 /** 复制：picks 是选中的各项（「块」或「块/元素」，先选中的在前） */
 export function copyPicks(doc: StudioDoc, scope: EmenuScope, picks: readonly string[]): TplClip | null {
@@ -112,8 +136,14 @@ function shiftOf(doc: StudioDoc, scope: EmenuScope, pairs: Array<[TplClipItem, s
   return out;
 }
 
-/** 整块贴到 def 这一块上：位置（挪过 shift）、大小、里面的元素、固定高、照片裁切照复制的；藏、锁、层级照目标原来的 */
+/**
+ * 整块贴到 def 这一块上：位置（挪过 shift）、大小、里面的元素、固定高、照片裁切照复制的；藏、锁、层级照目标原来的。
+ * 贴到别的编号上、复制的按上沿放而目标按下沿往上长（或反过来）时，上下的位置照目标原来的（2026-12-19《工作台优化需求》第 6 条，
+ * 自测时查出来的）：原来把复制的 y 原样写上去，「两菜 · 错落」里第 1 道的文字贴到第 2 道，放大一档第 2 道的文字就掉到照片上面去了
+ */
 function pasteBlock(def: EmenuSlotDef, cur: StudioSlotOverride, it: TplClipItem, shift: Shift): StudioSlotOverride {
+  const other = it.slot !== def.key;
+  const was = resolveSlot(def, cur);
   let next: StudioSlotOverride = {};
   if (cur.hidden !== undefined) next.hidden = cur.hidden;
   if (cur.locked !== undefined) next.locked = cur.locked;
@@ -133,12 +163,18 @@ function pasteBlock(def: EmenuSlotDef, cur: StudioSlotOverride, it: TplClipItem,
   if (it.o.fixedH !== undefined) next.fixedH = it.o.fixedH;
   if (it.o.focus) next.focus = { ...it.o.focus };
   if (it.o.zoom !== undefined) next.zoom = it.o.zoom;
+  // 段间距（2026-12-19）是样子的一部分：照复制的
+  if (it.o.pgap !== undefined) next.pgap = it.o.pgap;
   const can = slotResizable(def);
   const ratio = slotRatio(def);
   for (const m of MODES) {
     const s = it.spots[m];
+    const to = slotSpot(was, m);
     const want: Partial<EmenuSlotSpot> = { x: r1(s.x + shift[m].dx) };
-    if (s.bottom !== undefined) want.bottom = r1(s.bottom + shift[m].dv);
+    if (other && (s.bottom !== undefined) !== (to.bottom !== undefined)) {
+      if (to.bottom !== undefined) want.bottom = to.bottom;
+      else want.y = to.y;
+    } else if (s.bottom !== undefined) want.bottom = r1(s.bottom + shift[m].dv);
     else want.y = r1(s.y + shift[m].dv);
     if (ratio !== null) {
       const z = slotScalable(def) ? scalableSize(def, m, s.h) : { w: r1(s.h * ratio), h: r1(s.h) };
@@ -193,7 +229,18 @@ export function pastePicks(doc: StudioDoc, scope: EmenuScope, clip: TplClip, tar
   const group = clip.items.length > 1 ? shiftOf(doc, scope, pairs) : null;
   const pasted: string[] = [];
   const skipped: TplPasteResult['skipped'] = [];
+  const same: string[] = [];
   let out = doc;
+  /** 贴一块：看到的样子真变了才算贴上了，没变的记到 same、版面不动 */
+  const apply = (slot: string, id: string, fn: (o: StudioSlotOverride) => StudioSlotOverride) => {
+    const def = findSlotDef(scope.layout, slot)!;
+    const next = editSlot(out, scope, slot, fn);
+    if (lookOf(def, effectiveOverride(out, scope, slot)) === lookOf(def, effectiveOverride(next, scope, slot))) same.push(id);
+    else {
+      out = next;
+      pasted.push(id);
+    }
+  };
   for (const [it, t] of pairs) {
     const { slot, part } = split(t);
     const def = findSlotDef(scope.layout, slot);
@@ -217,19 +264,15 @@ export function pastePicks(doc: StudioDoc, scope: EmenuScope, clip: TplClip, tar
         skipped.push({ id: join(slot, key), why: '锁定了' });
         continue;
       }
-      const before = out;
-      out = editSlot(out, scope, slot, (o) => pastePart(o, key, it));
-      if (out !== before) pasted.push(join(slot, key));
+      apply(slot, join(slot, key), (o) => pastePart(o, key, it));
     } else {
       if (def.kind !== it.kind) {
         skipped.push({ id: slot, why: '不是同一类（照片贴照片、文字贴文字）' });
         continue;
       }
-      const before = out;
       const shift = group ?? shiftOf(doc, scope, [[it, slot]]);
-      out = editSlot(out, scope, slot, (o) => pasteBlock(def, o, it, shift));
-      if (out !== before) pasted.push(slot);
+      apply(slot, slot, (o) => pasteBlock(def, o, it, shift));
     }
   }
-  return { doc: out, pasted, skipped };
+  return { doc: out, pasted, skipped, same };
 }

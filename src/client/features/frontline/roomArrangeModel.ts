@@ -20,6 +20,7 @@ import { gradeTier, type CallType, type TechnicianRules } from '@shared/technici
 import type { ServiceItem } from '@shared/types';
 import { oneSeat, shuffledRooms, singleFallback } from './roomRandom';
 import { bookingClash, notIdleText } from './roomDeskCrm';
+import { GROUP_TAB_PREFIX } from './roomDeskMerge';
 import {
   blockedText,
   canHost,
@@ -347,23 +348,66 @@ export const NO_ROOM_FILTER: RoomFilter = { type: null, floor: null };
 
 const squash = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 
-/** 选房的筛选：敲的房号、房间名（包含就算，房号完全一样的排最前）与分类；敲了字就不看分类（照点单的搜法） */
-export function filterRoomPicks(list: readonly RoomPick[], q: string, f: RoomFilter): RoomPick[] {
+/** 选房的筛选：敲的房号、房间名（包含就算，房号完全一样的排最前）与分类（支持面板大类 g:<大类名> 与旗下细分房型）；敲了字就不看分类（照点单的搜法） */
+export function filterRoomPicks(list: readonly RoomPick[], q: string, f: RoomFilter, categories: readonly { key: string; name: string; group?: string }[] = []): RoomPick[] {
   const k = squash(q);
-  if (!k) return list.filter((p) => (f.type === null || p.room.categoryKey === f.type) && (f.floor === null || p.room.floor === f.floor));
+  if (!k) {
+    const groupKeys = f.type && f.type.startsWith(GROUP_TAB_PREFIX) ? new Set(categories.filter((c) => (c.group || c.name) === f.type!.slice(GROUP_TAB_PREFIX.length)).map((c) => c.key)) : null;
+    return list.filter((p) => (f.type === null || (groupKeys ? groupKeys.has(p.room.categoryKey) : p.room.categoryKey === f.type)) && (f.floor === null || p.room.floor === f.floor));
+  }
   const out = list.filter((p) => squash(p.room.code).includes(k) || squash(p.room.name).includes(k));
   return [...out].sort((a, b) => Number(squash(b.room.code) === k) - Number(squash(a.room.code) === k));
 }
 
 /** 在选房框里敲房号回车：房号完全一样的那一间（能选选它，不能选说原因）；没有完全一样的取列表里第一间能选的 */
-export function roomByText(list: readonly RoomPick[], q: string, f: RoomFilter): { pick: RoomPick | null; why: string | null } {
+export function roomByText(
+  list: readonly RoomPick[],
+  q: string,
+  f: RoomFilter,
+  categories: readonly { key: string; name: string; group?: string }[] = [],
+): { pick: RoomPick | null; why: string | null } {
   const k = squash(q);
   const exact = k ? list.find((p) => squash(p.room.code) === k) : undefined;
   if (exact) return exact.ok ? { pick: exact, why: null } : { pick: null, why: `${roomName(exact.room)}：${exact.why}` };
   // 没敲全房号时先取空着的，有人在用的多人间（同房加人）排在后面
-  const shown = filterRoomPicks(list, q, f);
+  const shown = filterRoomPicks(list, q, f, categories);
   const first = shown.find((p) => p.ok && !p.join) ?? shown.find((p) => p.ok);
   return first ? { pick: first, why: null } : { pick: null, why: k ? `没有对得上「${q.trim()}」又能用的房间` : '这一类没有能用的房间' };
+}
+
+export interface RoomFacetItem {
+  key: string;
+  name: string;
+  ok: number;
+  total: number;
+}
+
+export interface RoomFacetGroup extends RoomFacetItem {
+  /** 2 个及以上子房型时列旗下细分房型（与康美养生面板大类/子页签一致）；单房型大类为空 */
+  members: RoomFacetItem[];
+}
+
+/** 选房的大类与旗下房型：照康美养生面板 groupTabs 的口径合并，先按大类选，多房型大类下再细选旗下房型 */
+export function roomFacetGroups(list: readonly RoomPick[], categories: readonly { key: string; name: string; group?: string }[]): RoomFacetGroup[] {
+  const groups = new Map<string, RoomFacetItem[]>();
+  for (const c of categories) {
+    const all = list.filter((p) => p.room.categoryKey === c.key);
+    if (all.length === 0) continue;
+    const item: RoomFacetItem = { key: c.key, name: c.name, ok: all.filter((p) => p.ok).length, total: all.length };
+    const g = c.group || c.name;
+    groups.set(g, [...(groups.get(g) ?? []), item]);
+  }
+  return [...groups].map(([name, members]) =>
+    members.length === 1
+      ? { ...members[0]!, members: [] }
+      : {
+          key: `${GROUP_TAB_PREFIX}${name}`,
+          name,
+          ok: members.reduce((s, m) => s + m.ok, 0),
+          total: members.reduce((s, m) => s + m.total, 0),
+          members,
+        },
+  );
 }
 
 /** 选房的分类按钮：房型照房态的先后（只列有房间的），区域照楼层（两层以上才列）；每一格写能选几间 / 共几间 */
@@ -458,6 +502,91 @@ export function autoTypeChoices(rooms: readonly RoomCard[], categories: readonly
     const free = all.filter((r) => canHost(r) && !(r.spaceId !== null && excluded.has(r.spaceId))).length;
     return [{ key: c.key, name: c.name, free, total: all.length }];
   });
+}
+
+export interface AutoTypeMember extends AutoTypeChoice {
+  /** 参与自动排房的总间数（不含后台设为「不参加自动排房」的） */
+  autoTotal: number;
+  /** 后台设为「不参加自动排房」的间数 */
+  excluded: number;
+}
+
+export interface AutoTypeGroup {
+  /** 单房型大类用子房型 key（c<id>）；多房型大类用 g:<大类名> */
+  key: string;
+  /** 单房型大类用子房型名；多房型大类用大类名（与康美养生面板一致） */
+  name: string;
+  /** 旗下参与自动排房（autoTotal > 0）的子房型列表 */
+  members: AutoTypeMember[];
+  free: number;
+  autoTotal: number;
+  total: number;
+  excluded: number;
+}
+
+export interface AutoTypeExcludedGroup {
+  name: string;
+  total: number;
+  freeRooms: number;
+}
+
+export interface AutoTypePanel {
+  /** 参与自动排房的面板大类（至少有 1 间房未设「不参加自动排房」） */
+  groups: AutoTypeGroup[];
+  /** 整组全部设为「不参加自动排房」的大类（不展示为误导性的「空 0」勾选项） */
+  excludedGroups: AutoTypeExcludedGroup[];
+  /** 全部参与自动排房的子房型（供 shownTypes / autoTypeScope 使用） */
+  choices: AutoTypeMember[];
+}
+
+/**
+ * 项目安排自动排房的房型分组（店主 2026-12-19）：以康美养生面板的大类（房间类型）及其旗下房型为准。
+ * 整组全部设为「不参加自动排房」的大类不再以「空 0」出现在排进勾选项中，归入 excludedGroups 仅作温和提示。
+ */
+export function autoTypePanel(rooms: readonly RoomCard[], categories: readonly { key: string; name: string; group?: string }[], excluded: ReadonlySet<number>): AutoTypePanel {
+  const mine = rooms.filter((r) => isServiceRoom(r) && r.department === 'kangmei');
+  const grouped = new Map<string, (AutoTypeMember & { freeAll: number })[]>();
+  for (const c of categories) {
+    const all = mine.filter((r) => r.categoryKey === c.key);
+    if (all.length === 0) continue;
+    const autoRooms = all.filter((r) => !(r.spaceId !== null && excluded.has(r.spaceId)));
+    const member: AutoTypeMember & { freeAll: number } = {
+      key: c.key,
+      name: c.name,
+      free: autoRooms.filter(canHost).length,
+      total: all.length,
+      autoTotal: autoRooms.length,
+      excluded: all.length - autoRooms.length,
+      freeAll: all.filter(canHost).length,
+    };
+    const g = c.group || c.name;
+    grouped.set(g, [...(grouped.get(g) ?? []), member]);
+  }
+  const groups: AutoTypeGroup[] = [];
+  const excludedGroups: AutoTypeExcludedGroup[] = [];
+  for (const [groupName, allMembers] of grouped) {
+    const active = allMembers.filter((m) => m.autoTotal > 0);
+    const displayName = allMembers.length === 1 ? allMembers[0]!.name : groupName;
+    if (active.length === 0) {
+      excludedGroups.push({
+        name: displayName,
+        total: allMembers.reduce((s, m) => s + m.total, 0),
+        freeRooms: allMembers.reduce((s, m) => s + m.freeAll, 0),
+      });
+      continue;
+    }
+    const single = allMembers.length === 1;
+    groups.push({
+      key: single ? active[0]!.key : `${GROUP_TAB_PREFIX}${groupName}`,
+      name: displayName,
+      members: active.map(({ freeAll: _, ...m }) => m),
+      free: active.reduce((s, m) => s + m.free, 0),
+      autoTotal: active.reduce((s, m) => s + m.autoTotal, 0),
+      total: allMembers.reduce((s, m) => s + m.total, 0),
+      excluded: allMembers.reduce((s, m) => s + m.excluded, 0),
+    });
+  }
+  return { groups, excludedGroups, choices: groups.flatMap((g) => g.members) };
 }
 
 /** 房型名去掉末尾的「房」「间」「室」再比（头疗房 → 头疗，SPA 房 → spa）；剩不到两个字的不拿来对 */

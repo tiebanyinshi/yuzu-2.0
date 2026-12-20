@@ -304,7 +304,15 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta, capture?: Pa
   }
   s.rule().sign('客人签字');
   // 开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址才有；预打单不走这里
-  if (d.invoiceQr) s.qr(d.invoiceQr.url, '扫码开具电子发票', `可开票 ${yuan(d.invoiceQr.invoiceableCents)}（现金、微信、支付宝、银行卡的实收；储值在充值时开）`);
+  if (d.invoiceQr) {
+    // 通联的码（TL28）：客人在微信里填抬头，发票进微信卡包
+    const allinpay = d.invoiceQr.provider === 'allinpay';
+    s.qr(
+      d.invoiceQr.url,
+      allinpay ? '微信扫码开具电子发票' : '扫码开具电子发票',
+      `可开票 ${yuan(d.invoiceQr.invoiceableCents)}（现金、微信、支付宝、银行卡的实收；储值在充值时开）${allinpay ? '；发票进微信卡包，31 天内有效' : ''}`,
+    );
+  }
   return s.footer().bytes();
 }
 

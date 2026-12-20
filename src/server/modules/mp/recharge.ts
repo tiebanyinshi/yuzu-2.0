@@ -34,9 +34,10 @@ import { memberGradeInfo } from '../membership';
 import { loadSettings } from '../settings';
 import { previewOnlineRecharge, rechargeOnline } from '../wallet-online';
 import { activeBinding, bindingStateOf, lockOpenidShared } from './member';
-import { handleRefundNotice } from './refund';
 import { loadRechargeRules } from './rules';
-import type { PayRuntime } from './pay';
+import { MP_ALLINPAY_CLOSE_AFTER_MS, parseAllinpayNotify } from './allinpay-mp';
+import { channelOf, isWxPayConfig, runtimeFor, type PayChannel, type PayRuntime } from './pay';
+import { handleRefundNotice, syncRefundOrder } from './refund';
 import { parseNotification, paymentParams, WxPayError, type WxTransaction } from './wxpay';
 
 export { loadRechargeRules };
@@ -76,6 +77,8 @@ export interface OrderRow {
   resolveClientKey: string | null;
   queriedAt: string | null;
   createdAt: string;
+  /** 建单时的收款通道（不是表上的列：记在建单那一条记录里，见 withChannel） */
+  channel: PayChannel;
 }
 
 const ORDER_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -85,8 +88,17 @@ function newOrderNo(businessDate: string): string {
   return `MPR${businessDate.replace(/-/g, '')}${tail}`;
 }
 
-export const orderById = async (db: Db, id: number) => (await db<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE id = ${id}`)[0] ?? null;
-export const lockOrder = async (tx: Tx, id: number) => (await tx<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE id = ${id} FOR UPDATE`)[0]!;
+/**
+ * 这张单建单时用的收款通道（查单子时一起带出来，表别名要是 o）：记在建单那一条记录里，与写单同一个事务、只追加；
+ * 早先的单没有记，都是微信支付直连。不加列（小程序线这一版不动表结构）
+ */
+export const channelExpr = (db: Db) =>
+  db`coalesce((SELECT e.detail->>'channel' FROM mp_recharge_events e WHERE e.order_id = o.id AND e.kind = 'created' ORDER BY e.id LIMIT 1), 'wechat')`;
+export const withChannel = (db: Db) => db`${channelExpr(db)} AS channel`;
+/** 现在能处理的通道（选中的与留着的另一个） */
+const channelsOf = (pay: PayRuntime) => [pay, pay.alt ?? null].filter((r): r is PayRuntime => !!r).map(channelOf);
+export const orderById = async (db: Db, id: number) => (await db<OrderRow[]>`SELECT o.*, ${withChannel(db)} FROM mp_recharge_orders o WHERE o.id = ${id}`)[0] ?? null;
+export const lockOrder = async (tx: Tx, id: number) => (await tx<OrderRow[]>`SELECT o.*, ${withChannel(tx)} FROM mp_recharge_orders o WHERE o.id = ${id} FOR UPDATE OF o`)[0]!;
 /** 建单与确认作废先取这个微信的咨询锁：同一个微信的建单与作废在这把锁里只有一个在改 */
 const lockRechargeOpenid = (tx: Tx, openid: string) => tx`SELECT pg_advisory_xact_lock(hashtext(${`mp_recharge:${openid}`}))`;
 
@@ -172,14 +184,18 @@ async function boundMember(db: Db, openid: string): Promise<{ bindingId: number;
 async function myOrder(db: Db, openid: string, orderNo: string): Promise<OrderRow> {
   if (!MP_RECHARGE_ORDER_NO.test(orderNo)) throw badRequest('充值单号不正确');
   const { bindingId } = await boundMember(db, openid);
-  const [o] = await db<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE order_no = ${orderNo} AND openid = ${openid} AND binding_id = ${bindingId}`;
+  const [o] = await db<OrderRow[]>`
+    SELECT o.*, ${withChannel(db)} FROM mp_recharge_orders o WHERE o.order_no = ${orderNo} AND o.openid = ${openid} AND o.binding_id = ${bindingId}`;
   if (!o) throw notFound('充值单不存在');
   return o;
 }
 
 const payUnavailable = () => new AppError(503, 'MP_PAY_UNAVAILABLE', '线上充值暂时用不了，请到前台充值');
-/** 这张单能不能用现在的微信支付处理（模拟的单只认模拟的微信支付，反过来也一样） */
-const sameMode = (pay: PayRuntime | null, o: OrderRow): pay is PayRuntime => !!pay && o.mock === (pay.mode === 'mock');
+/**
+ * 这张单该由哪个收款通道处理（模拟的单只认模拟的微信支付，反过来也一样；微信直连的单只认微信直连，通联的只认通联）：
+ * 新单都走选中的通道，换通道以前的单由留着的另一套处理（TL17）；都不是返回 null
+ */
+const runtimeOf = (pay: PayRuntime | null, o: OrderRow) => runtimeFor(pay, o);
 
 // ── 可充的项与预估 ──
 
@@ -248,7 +264,8 @@ export async function rechargeOptions(deps: Deps, pay: PayRuntime | null, openid
   }
   const used = await usedToday(deps.sql, memberId, today);
   // 只给这条绑定下的：换绑前那个微信留下、还没关上的单不给这个微信看、也付不了（下单的付款人是那个微信）
-  const [pendingRow] = await deps.sql<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE binding_id = ${bindingId} AND status = 'pending'`;
+  const [pendingRow] = await deps.sql<OrderRow[]>`
+    SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o WHERE o.binding_id = ${bindingId} AND o.status = 'pending'`;
   const notice = !rules.enabled
     ? '线上充值还没开通，请到前台充值'
     : !pay
@@ -330,7 +347,7 @@ export async function createRechargeOrder(deps: Deps, pay: PayRuntime | null, op
       // 否则换绑以后才到的旧请求会给换绑以后的会员建单、付款记到他身上（小程序线测试 #52 的 P1）
       if (state.version !== input.bindVersion) throw conflict('BIND_STALE', '会员绑定刚变过，这次没有下单，请回到充值页重新确认');
       const { id: bindingId, memberId } = state.binding;
-      const [prev] = await tx<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE client_key = ${input.clientKey}`;
+      const [prev] = await tx<OrderRow[]>`SELECT o.*, ${withChannel(tx)} FROM mp_recharge_orders o WHERE o.client_key = ${input.clientKey}`;
       if (prev) {
         // 同一个编号重提：只认同一个微信、同一条绑定、同样的内容；解绑、换绑之前下的单不再给这个微信
         const same =
@@ -383,13 +400,15 @@ export async function createRechargeOrder(deps: Deps, pay: PayRuntime | null, op
         VALUES (${newOrderNo(today)}, ${input.clientKey}, ${openid}, ${bindingId}, ${memberId}, ${plan?.id ?? null}, ${plan?.name ?? null}, ${amount},
                 ${e.bonus}, ${e.label.slice(0, 40)}, ${today}, ${expiresAt}, ${pay.mode === 'mock'}, ${now}, ${now})
         RETURNING *`;
+      // 收款通道记在建单这一条里（同一个事务）：之后查单、关单、退款都按它找通道
       await recordEvent(tx, row!.id, 'created', true, null, {
         amount,
         planId: plan?.id ?? null,
         estBonus: e.bonus,
         estLabel: e.label,
+        channel: channelOf(pay),
       });
-      return { order: row!, replayed: false };
+      return { order: { ...row!, channel: channelOf(pay) }, replayed: false };
     }));
   } catch (error) {
     if (isUniqueViolation(error, 'mp_recharge_orders_pending_uq')) throw conflict('ORDER_PENDING', '还有一张待支付的充值单，请先付完或取消');
@@ -407,64 +426,82 @@ export async function createRechargeOrder(deps: Deps, pay: PayRuntime | null, op
 
 /**
  * 拿支付参数：还没向微信下过单的先下单（事务外；同一个商户单号、同样的内容，微信回同一个 prepay_id），再签 paySign。
+ * 走通联的，下单回包里就是通联签好的支付参数（门店系统重签不了），与 prepay_id 一起记下，「继续支付」从记录里拿。
  * 微信连不上返回 null（单子留着，之后「继续支付」再下单）；微信明确拒绝下单的，请微信关单后关掉这张单。
  */
 async function ensurePayment(deps: Deps, pay: PayRuntime, o: OrderRow): Promise<MpPayParams | null> {
-  if (!sameMode(pay, o)) throw conflict('PAY_MODE_CHANGED', '门店系统的微信支付换过了，请取消这张单后重新下单');
-  let prepayId = o.prepayId;
-  if (!prepayId) {
-    if (Date.parse(o.expiresAt) - Date.now() < 60_000) throw conflict('ORDER_EXPIRING', '这张单快过期了，请取消后重新下单');
-    try {
-      ({ prepayId } = await pay.client.jsapiOrder({
-        outTradeNo: o.orderNo,
-        description: await description(deps.sql, o),
-        amountCents: o.amount,
-        payerOpenid: o.openid,
-        expiresAt: new Date(o.expiresAt),
-      }));
-    } catch (error) {
-      await recordEvent(deps.sql, o.id, 'wx_order', false, codeOf(error), {
-        message: messageOf(error),
-      });
-      if (error instanceof WxPayError && error.code === 'ORDERPAID') {
-        // 已经付了（之前那次下单成功、顾客付了款）：去查单入账
-        await syncFromWechat(deps, pay, o, 'order');
-        return null;
-      }
-      if (error instanceof WxPayError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 429) {
-        await closeAtWechat(deps, pay, o, 'wx_failed').catch(() => {});
-        throw new AppError(502, 'WXPAY_ORDER_FAILED', '微信支付下单没成功，请稍后再试或到前台充值');
-      }
+  const rt = runtimeOf(pay, o);
+  if (!rt) throw conflict('PAY_MODE_CHANGED', '门店系统的微信支付换过了，请取消这张单后重新下单');
+  if (o.prepayId) return signedParams(deps.sql, rt, o);
+  if (Date.parse(o.expiresAt) - Date.now() < 60_000) throw conflict('ORDER_EXPIRING', '这张单快过期了，请取消后重新下单');
+  let prepayId: string;
+  let params: MpPayParams | undefined;
+  try {
+    ({ prepayId, params } = await rt.client.jsapiOrder({
+      outTradeNo: o.orderNo,
+      description: await description(deps.sql, o),
+      amountCents: o.amount,
+      payerOpenid: o.openid,
+      expiresAt: new Date(o.expiresAt),
+    }));
+  } catch (error) {
+    await recordEvent(deps.sql, o.id, 'wx_order', false, codeOf(error), {
+      message: messageOf(error),
+    });
+    if (error instanceof WxPayError && error.code === 'ORDERPAID') {
+      // 已经付了（之前那次下单成功、顾客付了款）：去查单入账
+      await syncFromWechat(deps, rt, o, 'order');
       return null;
     }
-    // 下单期间这张单可能被取消、关掉了（「继续支付」与「取消」同时点）：只有还是待支付才记下 prepay_id、给支付参数；
-    // 已经不是待支付的，刚才在微信下的这一单要关掉，不能留着能付（审查 2a 的 P2）。
-    // 下单期间这条绑定被解除了的也一样：解绑之后不再给支付参数（小程序线测试 866ccfa 的 P1）
-    // 在这个微信绑定锁的共享模式里核对、记下（解绑拿排他的）：解绑提交之后不会再记下、签出支付参数（小程序线测试 #52 的补充）
-    const [kept] = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpenidShared(tx, o.openid);
-      return tx<{ prepayId: string }[]>`
-        UPDATE mp_recharge_orders o SET prepay_id = coalesce(o.prepay_id, ${prepayId}), updated_at = now()
-        WHERE o.id = ${o.id} AND o.status = 'pending'
-          AND EXISTS (SELECT 1 FROM mp_bindings b WHERE b.id = o.binding_id AND b.unbound_at IS NULL)
-        RETURNING o.prepay_id`;
-    });
-    if (!kept) {
-      await pay.client.closeOrder(o.orderNo).then(
-        // 微信关上了：解绑的那种这里还是待支付，一起记已关闭（已经不是待支付的不动）；关不上的由每分钟的补查接着关
-        () => closeLocally(deps.sql, o.id, 'cancelled', { unbound: true }),
-        async (error: unknown) => {
-          if (error instanceof WxPayError && error.code === 'ORDERPAID') await syncFromWechat(deps, pay, o, 'order');
-        },
-      );
-      await recordEvent(deps.sql, o.id, 'wx_order', false, 'ORDER_NOT_PENDING', { message: '下单期间这张单已经不是待支付（或绑定已解除），已请微信关单' });
-      throw conflict('ORDER_NOT_PENDING', '这张单已经关闭，请重新下单');
+    if (error instanceof WxPayError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 429) {
+      await closeAtWechat(deps, rt, o, 'wx_failed').catch(() => {});
+      throw new AppError(502, 'WXPAY_ORDER_FAILED', '微信支付下单没成功，请稍后再试或到前台充值');
     }
-    prepayId = kept.prepayId;
-    await recordEvent(deps.sql, o.id, 'wx_order', true, null, {});
+    return null;
   }
-  return paymentParams(pay.config, prepayId);
+  // 下单期间这张单可能被取消、关掉了（「继续支付」与「取消」同时点）：只有还是待支付才记下 prepay_id、给支付参数；
+  // 已经不是待支付的，刚才在微信下的这一单要关掉，不能留着能付（审查 2a 的 P2）。
+  // 下单期间这条绑定被解除了的也一样：解绑之后不再给支付参数（小程序线测试 866ccfa 的 P1）
+  // 在这个微信绑定锁的共享模式里核对、记下（解绑拿排他的）：解绑提交之后不会再记下、签出支付参数（小程序线测试 #52 的补充）。
+  // 「下单」这一条记录与 prepay_id 同一个事务写：通联的支付参数记在里面，记不下就不给（免得之后「继续支付」拿不到）
+  const [kept] = await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockOpenidShared(tx, o.openid);
+    const rows = await tx<{ prepayId: string }[]>`
+      UPDATE mp_recharge_orders o SET prepay_id = coalesce(o.prepay_id, ${prepayId}), updated_at = now()
+      WHERE o.id = ${o.id} AND o.status = 'pending'
+        AND EXISTS (SELECT 1 FROM mp_bindings b WHERE b.id = o.binding_id AND b.unbound_at IS NULL)
+      RETURNING o.prepay_id`;
+    if (rows[0]) await recordEvent(tx, o.id, 'wx_order', true, null, params ? { channel: channelOf(rt), prepayId, params } : {});
+    return rows;
+  });
+  if (!kept) {
+    await rt.client.closeOrder(o.orderNo, new Date()).then(
+      // 微信关上了：解绑的那种这里还是待支付，一起记已关闭（已经不是待支付的不动）；关不上的由每分钟的补查接着关
+      () => closeLocally(deps.sql, o.id, 'cancelled', { unbound: true }),
+      async (error: unknown) => {
+        if (error instanceof WxPayError && error.code === 'ORDERPAID') await syncFromWechat(deps, rt, o, 'order');
+        // 通联下单不满 5 分钟关不了：记「通联那边待关」，每分钟的清理晚一点关
+        else if (error instanceof WxPayError && error.code === 'CLOSE_TOO_SOON') await deferAllinpayClose(deps.sql, o.id, 'cancelled', { unbound: true });
+      },
+    );
+    await recordEvent(deps.sql, o.id, 'wx_order', false, 'ORDER_NOT_PENDING', { message: '下单期间这张单已经不是待支付（或绑定已解除），已请微信关单' });
+    throw conflict('ORDER_NOT_PENDING', '这张单已经关闭，请重新下单');
+  }
+  // 两个「继续支付」同时下单、别人先记下了：按记下的那一个给
+  if (kept.prepayId !== prepayId || !params) return signedParams(deps.sql, rt, { ...o, prepayId: kept.prepayId });
+  return params;
+}
+
+/** 已经下过单的支付参数：微信直连现签；通联的拿下单时记下的（通联签好的，门店系统重签不了）。拿不到返回 null */
+async function signedParams(db: Db, rt: PayRuntime, o: OrderRow): Promise<MpPayParams | null> {
+  if (!o.prepayId) return null;
+  if (isWxPayConfig(rt.config)) return paymentParams(rt.config, o.prepayId);
+  const [e] = await db<{ params: MpPayParams | null }[]>`
+    SELECT detail->'params' AS params FROM mp_recharge_events
+    WHERE order_id = ${o.id} AND kind = 'wx_order' AND ok AND detail->>'prepayId' = ${o.prepayId}
+    ORDER BY id DESC LIMIT 1`;
+  return e?.params ?? null;
 }
 
 // ── 顾客：查单、继续支付、取消、确认作废、模拟支付 ──
@@ -472,12 +509,13 @@ async function ensurePayment(deps: Deps, pay: PayRuntime, o: OrderRow): Promise<
 /** 查单：待支付的顺带去微信查（同一张单 3 秒一次），付了的当场入账 */
 export async function getRechargeOrder(deps: Deps, pay: PayRuntime | null, openid: string, orderNo: string): Promise<MpRechargeOrder> {
   const o = await myOrder(deps.sql, openid, orderNo);
-  if (o.status === 'pending' && sameMode(pay, o)) {
+  const rt = runtimeOf(pay, o);
+  if (o.status === 'pending' && rt) {
     const [claimed] = await deps.sql`
       UPDATE mp_recharge_orders SET queried_at = now()
       WHERE id = ${o.id} AND status = 'pending' AND (queried_at IS NULL OR queried_at < now() - interval '3 seconds')
       RETURNING id`;
-    if (claimed) await syncFromWechat(deps, pay, o, 'query');
+    if (claimed) await syncFromWechat(deps, rt, o, 'query');
   }
   return orderView(deps.sql, (await orderById(deps.sql, o.id))!);
 }
@@ -491,7 +529,8 @@ export async function payRechargeOrder(deps: Deps, pay: PayRuntime | null, openi
     await setTxTimeouts(tx);
     await lockOpenidShared(tx, openid);
     const order = await myOrder(tx, openid, orderNo);
-    const signed = order.status === 'pending' && order.prepayId && sameMode(pay, order) ? paymentParams(pay.config, order.prepayId) : null;
+    const rt = runtimeOf(pay, order);
+    const signed = order.status === 'pending' && order.prepayId && rt ? await signedParams(tx, rt, order) : null;
     return { order, signed };
   });
   const o = first.order;
@@ -507,12 +546,13 @@ export async function payRechargeOrder(deps: Deps, pay: PayRuntime | null, openi
 export async function cancelRechargeOrder(deps: Deps, pay: PayRuntime | null, openid: string, orderNo: string): Promise<MpRechargeOrder> {
   const o = await myOrder(deps.sql, openid, orderNo);
   if (o.status === 'pending') {
-    if (!sameMode(pay, o)) {
+    const rt = runtimeOf(pay, o);
+    if (!rt) {
       // 模拟的单在真的微信支付下（或反过来）付不了：直接关；真的单没有微信支付核实不能关
       if (!o.mock) throw payUnavailable();
       await closeLocally(deps.sql, o.id, 'cancelled', {});
     } else {
-      await closeAtWechat(deps, pay, o, 'cancelled');
+      await closeAtWechat(deps, rt, o, 'cancelled');
     }
   }
   return orderView(deps.sql, (await orderById(deps.sql, o.id))!);
@@ -571,7 +611,8 @@ export async function mockPayRechargeOrder(deps: Deps, pay: PayRuntime | null, o
 
 // ── 关单 ──
 
-async function closeLocally(sql: Sql, orderId: number, reason: 'expired' | 'cancelled' | 'wx_closed' | 'wx_failed', detail: Record<string, unknown>) {
+type CloseReason = 'expired' | 'cancelled' | 'wx_closed' | 'wx_failed';
+async function closeLocally(sql: Sql, orderId: number, reason: CloseReason, detail: Record<string, unknown>) {
   await sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const o = await lockOrder(tx, orderId);
@@ -581,13 +622,42 @@ async function closeLocally(sql: Sql, orderId: number, reason: 'expired' | 'canc
   });
 }
 
+/**
+ * 最后一次向收款通道下单的时刻（通联「下单满 5 分钟才能关」从这时候算）：每次下单不论成没成、有没有回包都记一条，
+ * 取最后一条（记录在请求之后写，只会晚不会早）；没下过单的取建单时刻
+ */
+async function orderedAt(db: Db, o: OrderRow): Promise<Date> {
+  const [r] = await db<{ at: Date | null }[]>`SELECT max(created_at) AS at FROM mp_recharge_events WHERE order_id = ${o.id} AND kind = 'wx_order'`;
+  return new Date(r?.at ?? o.createdAt);
+}
+
+/**
+ * 通联要求下单满 5 分钟才能关单：没到时间的先在门店这边关上（顾客马上能重新下单），记「通联那边待关」，
+ * 每分钟的清理满 5 分钟以后去通联关（closeDeferredOrders）。这期间顾客要是付了，到账通知与清理前的查单照样入账（记「关单后到账」）。
+ * 已经关了的（例如下单期间被取消）也记一笔待关：刚才在通联下的那一单要关掉
+ */
+async function deferAllinpayClose(sql: Sql, orderId: number, reason: CloseReason, detail: Record<string, unknown>) {
+  await sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    const o = await lockOrder(tx, orderId);
+    if (o.status === 'pending') {
+      await tx`UPDATE mp_recharge_orders SET status = 'closed', closed_at = now(), close_reason = ${reason}, updated_at = now() WHERE id = ${orderId}`;
+    } else if (o.status !== 'closed') return;
+    await recordEvent(tx, orderId, 'close', true, null, { reason, ...detail, allinpayDeferred: true });
+  });
+}
+
 /** 请微信关单（事务外）：关上了（或微信那边没有这一单）再记「已关闭」；关不上说明已经付了，转去查单入账 */
 async function closeAtWechat(deps: Deps, pay: PayRuntime, o: OrderRow, reason: 'expired' | 'cancelled' | 'wx_failed', detail: Record<string, unknown> = {}) {
   try {
-    await pay.client.closeOrder(o.orderNo);
+    await pay.client.closeOrder(o.orderNo, await orderedAt(deps.sql, o));
   } catch (error) {
     if (error instanceof WxPayError && error.code === 'ORDERPAID') {
       await syncFromWechat(deps, pay, o, 'close');
+      return;
+    }
+    if (error instanceof WxPayError && error.code === 'CLOSE_TOO_SOON') {
+      await deferAllinpayClose(deps.sql, o.id, reason, detail);
       return;
     }
     if (!(error instanceof WxPayError && (error.status === 404 || error.code === 'ORDER_NOT_EXIST'))) {
@@ -610,13 +680,14 @@ async function closeAtWechat(deps: Deps, pay: PayRuntime, o: OrderRow, reason: '
 export async function closeUnboundOrders(deps: Deps, pay: PayRuntime | null, bindingId?: number): Promise<SweepResult> {
   const out: SweepResult = { checked: 0, errors: 0 };
   const rows = await deps.sql<OrderRow[]>`
-    SELECT o.* FROM mp_recharge_orders o JOIN mp_bindings b ON b.id = o.binding_id
+    SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o JOIN mp_bindings b ON b.id = o.binding_id
     WHERE o.status = 'pending' AND b.unbound_at IS NOT NULL ${bindingId === undefined ? deps.sql`` : deps.sql`AND o.binding_id = ${bindingId}`}
     ORDER BY o.id LIMIT 20`;
   for (const o of rows) {
     out.checked++;
     try {
-      if (sameMode(pay, o)) await closeAtWechat(deps, pay, o, 'cancelled', { unbound: true });
+      const rt = runtimeOf(pay, o);
+      if (rt) await closeAtWechat(deps, rt, o, 'cancelled', { unbound: true });
       // 模拟的单在真的微信支付下（或没有微信支付时）付不了：直接关。真的单要等微信支付恢复后再关
       else if (o.mock) await closeLocally(deps.sql, o.id, 'cancelled', { unbound: true });
     } catch {
@@ -634,7 +705,8 @@ type Source = 'notify' | 'query' | 'sweep' | 'close' | 'order' | 'recon';
 export async function syncOrderFromWechat(deps: Deps, pay: PayRuntime, orderId: number, source: Source = 'recon'): Promise<OrderRow> {
   const o = await orderById(deps.sql, orderId);
   if (!o) throw notFound('线上充值单不存在');
-  if ((o.status === 'pending' || o.status === 'closed') && sameMode(pay, o)) await syncFromWechat(deps, pay, o, source);
+  const rt = runtimeOf(pay, o);
+  if ((o.status === 'pending' || o.status === 'closed') && rt) await syncFromWechat(deps, rt, o, source);
   return (await orderById(deps.sql, orderId))!;
 }
 
@@ -682,7 +754,8 @@ async function syncFromWechat(deps: Deps, pay: PayRuntime, o: OrderRow, source: 
   }
   // PAYERROR（这一次付款失败，例如银行拒了）不是最终结果：微信那边这一单还能再付，按没付处理、到期再请微信关单
   if (t.tradeState === 'CLOSED' || t.tradeState === 'REVOKED') {
-    await closeLocally(deps.sql, o.id, 'wx_closed', {
+    // 通联下单时带了有效时间，到期它自己关：过了期查到已关的按到期没付记
+    await closeLocally(deps.sql, o.id, o.channel === 'allinpay' && expired ? 'expired' : 'wx_closed', {
       tradeState: t.tradeState,
     });
     return;
@@ -693,13 +766,15 @@ async function syncFromWechat(deps: Deps, pay: PayRuntime, o: OrderRow, source: 
 
 /** 到账的内容与单子对不上的地方（对上返回 null） */
 function mismatchOf(pay: PayRuntime, o: OrderRow, t: WxTransaction): string | null {
+  const allinpay = channelOf(pay) === 'allinpay';
   const wrong: string[] = [];
   if (t.outTradeNo !== o.orderNo) wrong.push(`商户单号 ${t.outTradeNo}`);
   if (t.appId !== pay.config.appId) wrong.push(`AppID ${t.appId}`);
   if (t.mchId !== pay.config.mchId) wrong.push(`商户号 ${t.mchId}`);
   if (t.amountTotal !== o.amount) wrong.push(`金额 ${t.amountTotal === null ? '没有' : formatYuan(t.amountTotal)}（单子是 ${formatYuan(o.amount)}）`);
-  if (t.payerOpenid !== o.openid) wrong.push('付款的微信不是下单的微信');
-  return wrong.length ? `微信支付的到账与单子对不上：${wrong.join('；')}` : null;
+  // 通联的查单不一定回付款人（空的或 000000）：没回的不比，回了的照样要是下单的微信
+  if (t.payerOpenid !== o.openid && !(allinpay && t.payerOpenid === null)) wrong.push('付款的微信不是下单的微信');
+  return wrong.length ? `${allinpay ? '通联' : '微信支付'}的到账与单子对不上：${wrong.join('；')}` : null;
 }
 
 /** 记「已付款待处理」：只锁单子一行；已经入账或待处理的不动 */
@@ -820,8 +895,10 @@ const NotifyInput = z.object({
  * 到账通知（网关原样转来）：验签、解密 → 找单子 → 核对、入账。记下了（入账、已付款待处理、找不到单子的记录）才算收到；
  * 验签失败不记库（公网上谁都能发，免得乱发的请求写满记录），回失败。
  */
-export async function handlePayNotify(deps: Deps, pay: PayRuntime | null, raw: unknown): Promise<void> {
-  if (!pay) throw payUnavailable();
+export async function handlePayNotify(deps: Deps, primary: PayRuntime | null, raw: unknown): Promise<void> {
+  // 微信支付直连的通知：选中的或留着的那一套微信直连来验（换到通联以后，之前的微信单照样收得到）
+  const pay = [primary, primary?.alt ?? null].find((r): r is PayRuntime => !!r && channelOf(r) === 'wechat') ?? null;
+  if (!pay || !isWxPayConfig(pay.config)) throw payUnavailable();
   const input = parse(NotifyInput, raw);
   const body = Buffer.from(input.body, 'base64').toString('utf8');
   let n: ReturnType<typeof parseNotification>;
@@ -839,7 +916,7 @@ export async function handlePayNotify(deps: Deps, pay: PayRuntime | null, raw: u
   // 只处理支付成功的；别的事件验过签就回收到，免得微信一直重发
   const t = n.transaction;
   if (n.eventType !== 'TRANSACTION.SUCCESS' || !t || t.tradeState !== 'SUCCESS') return;
-  const [o] = await deps.sql<OrderRow[]>`SELECT * FROM mp_recharge_orders WHERE order_no = ${t.outTradeNo}`;
+  const [o] = await deps.sql<OrderRow[]>`SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o WHERE o.order_no = ${t.outTradeNo}`;
   if (!o) {
     // 验过签的真付款，但门店系统里没有这张单（例如从备份恢复过）：记下来给店主看，同一笔只记一次
     const [seen] = await deps.sql`
@@ -854,6 +931,11 @@ export async function handlePayNotify(deps: Deps, pay: PayRuntime | null, raw: u
     }
     return;
   }
+  if (o.channel !== 'wechat') {
+    // 微信直连的通知说付了一张走通联的单（不该有）：只记下来给店主看，不按它入账
+    await recordEvent(deps.sql, o.id, 'notify', false, 'MISMATCH', { notifyId: n.id, transactionId: t.transactionId, amount: t.amountTotal, channel: o.channel });
+    return;
+  }
   await recordEvent(deps.sql, o.id, 'notify', true, null, {
     notifyId: n.id,
     transactionId: t.transactionId,
@@ -862,7 +944,7 @@ export async function handlePayNotify(deps: Deps, pay: PayRuntime | null, raw: u
   // 晚到的通知（微信在重发，例如门店断过网）：这期间店里可能已在商户平台把这笔退了。还没入账的，先去微信查这一单现在的状态，
   // 按查单的结果处理（已转入退款的记已付款待处理、不入账）；查不了回失败，等微信重发或每分钟补查（审查 2a 的 P2）
   const age = t.successTime ? Date.now() - Date.parse(t.successTime) : 0;
-  if ((o.status === 'pending' || o.status === 'closed') && age > LATE_NOTIFY_MS && sameMode(pay, o)) {
+  if ((o.status === 'pending' || o.status === 'closed') && age > LATE_NOTIFY_MS && runtimeOf(pay, o)) {
     let current: WxTransaction | null;
     try {
       current = await pay.client.queryOrder(o.orderNo);
@@ -881,6 +963,124 @@ export async function handlePayNotify(deps: Deps, pay: PayRuntime | null, raw: u
     await acceptPayment(deps, pay, o.id, current, 'notify');
     return;
   }
+  await acceptPayment(deps, pay, o.id, t, 'notify');
+}
+
+const AllinpayNotifyInput = z.object({
+  /** 通联发来的表单（application/x-www-form-urlencoded），网关原样转（Base64） */
+  body: z.string().max(16_000),
+});
+
+/** 通联的收款交易类型（附录 5.3、5.13）：微信支付、资金管控的预消费（W11，到账就算付了） */
+const ALLINPAY_PAY_CODES = new Set(['VSP501', 'VSP681']);
+/** 撤销、退款、W11 退款、W11 完成退款 */
+const ALLINPAY_REFUND_CODES = new Set(['VSP502', 'VSP503', 'VSP682', 'VSP684']);
+const centsOf = (s: string | undefined) => (s && /^\d{1,12}$/.test(s) ? Number(s) : null);
+
+/**
+ * 通联的交易结果通知（网关原样转来的表单，docs/MP_RECHARGE.md 第 10 节）：通知只当「去查」的提醒——
+ * 验签（通联公钥）→ 核对商户号、本店单号、金额 → 按本店单号去通联查一次，查到已付才入账（与微信直连同一条入账的路，同一张单只入一次）。
+ *   · 资金管控的预消费（VSP681）照付款入账；之后的「微信订单完成」（VSP683）只记一笔，不再入账；
+ *   · 退款、撤销的通知按本店退款单号去查退款（只认查到的结果）；不是本店申请的（例如微信平台强制退款）记下来给店主看；
+ *   · 差错借贷记调整（VSP907、VSP908）只记下来给店主看，不动余额。
+ * 记下了（入账、已付款待处理、上面那些记录）才回成功；验签失败不记库（公网上谁都能发），回失败；
+ * 查单查不了、通知说付了查单却不是已付的也回失败——通联按它的节奏重发（共 8 次），每分钟的补查也接着查
+ */
+export async function handleAllinpayNotify(deps: Deps, primary: PayRuntime | null, raw: unknown): Promise<void> {
+  const pay = [primary, primary?.alt ?? null].find((r): r is PayRuntime => !!r && channelOf(r) === 'allinpay') ?? null;
+  if (!pay || isWxPayConfig(pay.config)) throw payUnavailable();
+  const cfg = pay.config;
+  const input = parse(AllinpayNotifyInput, raw);
+  let f: Record<string, string>;
+  try {
+    f = parseAllinpayNotify(cfg, Buffer.from(input.body, 'base64').toString('utf8'));
+  } catch (error) {
+    if (error instanceof WxPayError) throw new AppError(401, codeOf(error), error.message);
+    throw error;
+  }
+  const trxid = f.trxid ?? '';
+  const code = f.trxcode ?? '';
+  const facts = { channel: 'allinpay', transactionId: trxid, trxcode: code, trxstatus: f.trxstatus ?? null, cusorderid: f.cusorderid ?? null, amount: centsOf(f.trxamt) };
+  /** 同一笔通知（交易流水号 + 记录代码）只记一次：通联会重发 */
+  const once = async (orderId: number | null, recordCode: string, detail: Record<string, unknown> = {}) => {
+    const [seen] = await deps.sql`
+      SELECT 1 FROM mp_recharge_events
+      WHERE ${orderId === null ? deps.sql`order_id IS NULL` : deps.sql`order_id = ${orderId}`} AND code = ${recordCode} AND detail->>'transactionId' = ${trxid}`;
+    if (!seen) await recordEvent(deps.sql, orderId, 'notify', false, recordCode, { ...facts, ...detail });
+  };
+  const byNo = async (no: string | undefined) =>
+    no && MP_RECHARGE_ORDER_NO.test(no) ? ((await deps.sql<OrderRow[]>`SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o WHERE o.order_no = ${no}`)[0] ?? null) : null;
+  const byTrx = async (id: string | undefined) =>
+    id ? ((await deps.sql<OrderRow[]>`SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o WHERE o.transaction_id = ${id}`)[0] ?? null) : null;
+
+  // 验过签、却不是这一套商户号、应用 ID 的：记下来、回收到（不按它入账，也免得一直重发）
+  if (f.cusid !== cfg.cred.cusid || f.appid !== cfg.cred.appid) {
+    await once(null, 'ALLINPAY_OTHER_MERCHANT', { cusid: f.cusid ?? null });
+    return;
+  }
+  if (code === 'VSP907' || code === 'VSP908') {
+    // 差错借贷记调整：只记，不动余额（店主到通联商户后台核对）
+    const o = (await byNo(f.cusorderid)) ?? (await byTrx(f.srctrxid));
+    await once(o?.id ?? null, 'ALLINPAY_ADJUST', { srctrxid: f.srctrxid ?? null, outTradeNo: o?.orderNo ?? f.cusorderid ?? null });
+    return;
+  }
+  if (ALLINPAY_REFUND_CODES.has(code)) {
+    // 本店申请的退款：按退款单号去通联查（只认查到的结果）；查不到单子的（微信平台强制退款、商户后台手动退）记下来给店主看
+    const [ro] = f.cusorderid ? await deps.sql<{ id: number }[]>`SELECT id FROM mp_refund_orders WHERE out_refund_no = ${f.cusorderid}` : [];
+    if (ro) {
+      await syncRefundOrder(deps, primary, Number(ro.id));
+      return;
+    }
+    const o = await byTrx(f.srctrxid);
+    await once(o?.id ?? null, 'ALLINPAY_REFUND', { srctrxid: f.srctrxid ?? null, outTradeNo: o?.orderNo ?? null });
+    return;
+  }
+  if (code === 'VSP683') {
+    // 资金管控的「微信订单完成」：预消费（VSP681）那一笔已经按付款入账了，这一笔只记下来
+    const o = (await byNo(f.cusorderid)) ?? (await byTrx(f.srctrxid));
+    await once(o?.id ?? null, 'ALLINPAY_COMPLETED', { srctrxid: f.srctrxid ?? null });
+    return;
+  }
+  if (!ALLINPAY_PAY_CODES.has(code)) {
+    await once(null, 'ALLINPAY_OTHER', {});
+    return;
+  }
+  const o = await byNo(f.cusorderid);
+  if (!o) {
+    // 验过签的真付款，但门店系统里没有这张单（例如从备份恢复过）：记下来给店主看（与微信直连的一起列），同一笔只记一次
+    await once(null, 'UNKNOWN_ORDER', { outTradeNo: f.cusorderid ?? null });
+    return;
+  }
+  if (o.channel !== 'allinpay') {
+    await once(o.id, 'MISMATCH', { note: '通联的通知说付了一张不是走通联的单' });
+    return;
+  }
+  if (f.trxstatus !== '0000') {
+    // 没付成的通知：只记一笔；单子照旧由补查与到期关单处理
+    await once(o.id, 'NOT_PAID', {});
+    return;
+  }
+  const initamt = centsOf(f.initamt);
+  if (centsOf(f.trxamt) !== o.amount || (initamt !== null && initamt !== o.amount)) {
+    // 通知里的金额与单子对不上：不按这条通知入账，记下来给店主看（单子照旧由补查按通联查到的结果处理）
+    await once(o.id, 'AMOUNT_MISMATCH', { expected: o.amount, initamt });
+    return;
+  }
+  await recordEvent(deps.sql, o.id, 'notify', true, null, facts);
+  // 已经入账、记了已付款待处理的：同一笔重发，回收到
+  if (o.status !== 'pending' && o.status !== 'closed') return;
+  let t: WxTransaction | null;
+  try {
+    t = await pay.client.queryOrder(o.orderNo);
+  } catch (error) {
+    await recordEvent(deps.sql, o.id, 'query', false, codeOf(error), { source: 'notify', message: messageOf(error) });
+    throw new AppError(503, 'ALLINPAY_UNAVAILABLE', '到账通知要先去通联查单，现在查不了，等重发');
+  }
+  await recordEvent(deps.sql, o.id, 'query', true, null, { source: 'notify', tradeState: t?.tradeState ?? null, transactionId: t?.transactionId ?? null });
+  if (t?.tradeState !== 'SUCCESS') {
+    throw new AppError(503, 'ALLINPAY_STATE_UNCLEAR', `通联的通知说已付，查单却是 ${t?.tradeState ?? '没有这一单'}，先不入账`);
+  }
+  if (t.transactionId !== trxid) await once(o.id, 'TRANSACTION_CONFLICT', { queried: t.transactionId });
   await acceptPayment(deps, pay, o.id, t, 'notify');
 }
 
@@ -906,19 +1106,61 @@ export async function sweepRechargeOrders(deps: Deps, pay: PayRuntime | null, no
     UPDATE mp_recharge_orders SET status = 'closed', closed_at = now(), close_reason = 'expired', updated_at = now()
     WHERE status = 'pending' AND mock AND ${pay?.mode !== 'mock'} AND expires_at < ${new Date(now.getTime() - 60_000)}`;
   if (!pay) return out;
+  // 通联那边待关的（下单不满 5 分钟时取消、解绑的）：满 5 分钟去通联关
+  await closeDeferredOrders(deps, pay, now, out).catch(() => {
+    out.errors++;
+  });
   const rows = await deps.sql<OrderRow[]>`
-    SELECT * FROM mp_recharge_orders
-    WHERE status = 'pending' AND mock = ${pay.mode === 'mock'}
-      AND created_at <= ${new Date(now.getTime() - 120_000)}
-      AND (queried_at IS NULL OR queried_at <= ${new Date(now.getTime() - 60_000)})
-    ORDER BY created_at LIMIT 20`;
+    SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o
+    WHERE o.status = 'pending' AND o.mock = ${pay.mode === 'mock'} AND ${channelExpr(deps.sql)} = ANY(${channelsOf(pay)}::text[])
+      AND o.created_at <= ${new Date(now.getTime() - 120_000)}
+      AND (o.queried_at IS NULL OR o.queried_at <= ${new Date(now.getTime() - 60_000)})
+    ORDER BY o.created_at LIMIT 20`;
   for (const o of rows) {
+    const rt = runtimeOf(pay, o);
+    if (!rt) continue;
     out.checked++;
     try {
-      await syncFromWechat(deps, pay, o, 'sweep', now);
+      await syncFromWechat(deps, rt, o, 'sweep', now);
     } catch {
       out.errors++;
     }
   }
   return out;
+}
+
+/**
+ * 通联那边待关的单（见 deferAllinpayClose）：下单满 5 分钟以后去通联关；通联说已经付了的查单入账（记「关单后到账」），
+ * 通联那边没有这一单的也算关好了。关好了记一笔，不再来；关不上的下一分钟再来（同一张 1 分钟一次），每次最多 20 张，只看两天以内关的
+ */
+async function closeDeferredOrders(deps: Deps, pay: PayRuntime, now: Date, out: SweepResult): Promise<void> {
+  if (!channelsOf(pay).includes('allinpay')) return;
+  const rows = await deps.sql<OrderRow[]>`
+    SELECT o.*, ${withChannel(deps.sql)} FROM mp_recharge_orders o
+    WHERE o.status = 'closed' AND o.closed_at >= ${new Date(now.getTime() - 2 * 86_400_000)}
+      AND coalesce((SELECT max(e.created_at) FROM mp_recharge_events e WHERE e.order_id = o.id AND e.kind = 'wx_order'), o.created_at)
+          <= ${new Date(now.getTime() - MP_ALLINPAY_CLOSE_AFTER_MS)}
+      AND (o.queried_at IS NULL OR o.queried_at <= ${new Date(now.getTime() - 60_000)})
+      AND EXISTS (SELECT 1 FROM mp_recharge_events e WHERE e.order_id = o.id AND e.kind = 'close' AND e.detail->>'allinpayDeferred' = 'true')
+      AND NOT EXISTS (SELECT 1 FROM mp_recharge_events e WHERE e.order_id = o.id AND e.kind = 'close' AND e.detail->>'allinpayClosed' = 'true')
+    ORDER BY o.id LIMIT 20`;
+  for (const o of rows) {
+    const rt = runtimeOf(pay, o);
+    if (!rt || channelOf(rt) !== 'allinpay') continue;
+    out.checked++;
+    await deps.sql`UPDATE mp_recharge_orders SET queried_at = now() WHERE id = ${o.id}`;
+    try {
+      await rt.client.closeOrder(o.orderNo, await orderedAt(deps.sql, o));
+      await recordEvent(deps.sql, o.id, 'close', true, null, { allinpayClosed: true });
+    } catch (error) {
+      if (error instanceof WxPayError && error.code === 'ORDERPAID') {
+        await syncFromWechat(deps, rt, o, 'close', now);
+      } else if (error instanceof WxPayError && (error.status === 404 || error.code === 'ORDER_NOT_EXIST')) {
+        await recordEvent(deps.sql, o.id, 'close', true, null, { allinpayClosed: true, allinpay: 'ORDER_NOT_EXIST' });
+      } else {
+        await recordEvent(deps.sql, o.id, 'close', false, codeOf(error), { message: messageOf(error), deferred: true });
+        out.errors++;
+      }
+    }
+  }
 }

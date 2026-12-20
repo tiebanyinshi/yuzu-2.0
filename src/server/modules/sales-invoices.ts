@@ -12,7 +12,16 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PAYMENT_METHODS } from '@shared/labels';
 import { can, type Permission } from '@shared/permissions';
-import { INVOICE_SOURCE_LABELS, INVOICE_SOURCE_TYPES, TAX_NO_PATTERN, type InvoiceSourceInfo, type InvoiceSourceType, type SalesInvoice, type SalesInvoiceList } from '@shared/sales-invoices';
+import {
+  allinpayStateLabel,
+  INVOICE_SOURCE_LABELS,
+  INVOICE_SOURCE_TYPES,
+  TAX_NO_PATTERN,
+  type InvoiceSourceInfo,
+  type InvoiceSourceType,
+  type SalesInvoice,
+  type SalesInvoiceList,
+} from '@shared/sales-invoices';
 import { guard, sessionReady } from '../auth/guard';
 import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
 import { eInvoiceAdapter } from '../integrations/einvoice';
@@ -30,6 +39,7 @@ import { erpOpAbandoned } from './erp-ops';
 import { blobOffloadMode, cleanupQuarantinedAfterCommit, withBlobGcSharedLock } from './blobs';
 import { preparePdfForTx, readFile, savePreparedPdfTx, type PreparedPdf } from './inventory/files';
 import { systemStaffId } from './system-staff';
+import { autoSubmitAfterRequest, registerEinvoiceRoutes, requestAllinpayReverse, submitToAllinpay } from './einvoice-allinpay';
 
 const yuan = (cents: number) => `¥${Math.trunc(cents / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
 
@@ -113,12 +123,17 @@ export async function checkoutInvoiceable(db: Db, checkoutId: number): Promise<{
 
 // ───────────────────────── 读 ─────────────────────────
 
-interface Raw extends Omit<SalesInvoice, 'id' | 'sourceId' | 'amountCents' | 'hasFile' | 'sourceVoided'> {
+interface Raw extends Omit<SalesInvoice, 'id' | 'sourceId' | 'amountCents' | 'hasFile' | 'sourceVoided' | 'allinpay'> {
   id: number;
   sourceId: number;
   amountCents: string;
   fileId: number | null;
   sourceVoided: boolean;
+  providerOrderNo: string | null;
+  providerStatus: string | null;
+  providerError: string | null;
+  reverseReason: string | null;
+  reverseRequestedAt: Date | null;
 }
 
 /** 来源已经反结账 / 冲销（开了票的要红冲）：列、「要红冲」筛选、红冲计数共用这一个条件 */
@@ -140,15 +155,32 @@ const SOURCE_REDUCED = (db: Db) => db`
 const COLUMNS = (db: Db) => db`
   i.id, i.request_no, i.source_type, i.source_id, i.source_no, i.amount_cents::text AS amount_cents, i.title_type, i.title, i.tax_no, i.email, i.phone,
   i.invoice_kind, i.note, i.status, i.invoice_no, i.invoice_date::text AS invoice_date, i.file_id, i.issued_via, i.provider_ref, i.reject_reason, i.void_reason,
-  i.version, i.requested_via, rq.display_name AS requested_by_name, i.requested_at, hd.display_name AS handled_by_name, i.handled_at, vd.display_name AS voided_by_name, i.voided_at,
+  i.version, i.requested_via, i.provider_order_no, i.provider_status, i.provider_error, i.reverse_reason, i.reverse_requested_at, rq.display_name AS requested_by_name, i.requested_at, hd.display_name AS handled_by_name, i.handled_at, vd.display_name AS voided_by_name, i.voided_at,
   ${SOURCE_VOIDED(db)} AS source_voided, ${SOURCE_REDUCED(db)} AS source_reduced`;
 const FROM = (db: Db) => db`
   invoice_requests i JOIN staff rq ON rq.id = i.requested_by LEFT JOIN staff hd ON hd.id = i.handled_by LEFT JOIN staff vd ON vd.id = i.voided_by`;
 
 const toInvoice = (r: Raw): SalesInvoice => {
-  const { fileId, ...rest } = r;
+  const { fileId, providerOrderNo, providerStatus, providerError, reverseReason, reverseRequestedAt, ...rest } = r;
+  const touched = providerOrderNo !== null || providerStatus !== null || r.issuedVia === 'allinpay';
   return {
     ...rest,
+    // 交给通联开的（TL28）：通联那边的进度
+    allinpay: touched
+      ? {
+          orderNo: providerOrderNo,
+          status: providerStatus,
+          label: allinpayStateLabel({
+            status: providerStatus,
+            reversing: r.status === 'issued' && reverseRequestedAt !== null,
+            sending: r.issuedVia === 'sending',
+            issued: r.status === 'issued' && r.issuedVia === 'allinpay',
+          }),
+          error: providerError,
+          reversing: r.status === 'issued' && reverseRequestedAt !== null,
+          reverseReason,
+        }
+      : null,
     id: Number(r.id),
     sourceId: Number(r.sourceId),
     amountCents: Number(r.amountCents),
@@ -183,27 +215,32 @@ export async function sourceInfo(db: Db, type: InvoiceSourceType, id: number): P
 }
 
 const ListQuery = z.object({
-  status: z.enum(['requested', 'issued', 'rejected', 'voided', 'all', 'red']).default('requested'),
+  status: z.enum(['requested', 'issued', 'rejected', 'voided', 'all', 'red', 'failed']).default('requested'),
   q: z.string().trim().max(40).default(''),
 });
 
-export async function listSalesInvoices(db: Db, raw: unknown, mode: SalesInvoiceList['providerMode']): Promise<SalesInvoiceList> {
+export async function listSalesInvoices(db: Db, raw: unknown, mode: SalesInvoiceList['providerMode'], provider: SalesInvoiceList['provider'] = null): Promise<SalesInvoiceList> {
   const q = parse(ListQuery, raw);
   const like = `%${q.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
   // 「要红冲」在 SQL 里先筛再取最近的 500 张（Codex 审查 beabd59 后补：原来先取 500 张已开的再在内存里筛，早的那张会漏掉）
   const rows = (
     await db<Raw[]>`
       SELECT ${COLUMNS(db)} FROM ${FROM(db)}
-      WHERE (${q.status} = 'all' OR i.status = ${q.status} OR (${q.status} = 'red' AND i.status = 'issued' AND (${SOURCE_VOIDED(db)} OR ${SOURCE_REDUCED(db)})))
+      WHERE (${q.status} = 'all' OR i.status = ${q.status} OR (${q.status} = 'red' AND i.status = 'issued' AND (${SOURCE_VOIDED(db)} OR ${SOURCE_REDUCED(db)}))
+             OR (${q.status} = 'failed' AND ((i.status = 'requested' AND i.issued_via IS NULL AND i.provider_status IN ('ISSUE_FAILED', 'none'))
+                                            OR (i.status = 'issued' AND i.provider_status = 'REVERSE_FAILED'))))
         AND (${q.q} = '' OR i.request_no ILIKE ${like} OR i.source_no ILIKE ${like} OR i.title ILIKE ${like} OR coalesce(i.invoice_no, '') ILIKE ${like})
       ORDER BY i.id DESC LIMIT 500`
   ).map(toInvoice);
-  const [c] = await db<{ requested: number; issued: number; sending: number }[]>`
+  const [c] = await db<{ requested: number; issued: number; sending: number; providerFailed: number; reversing: number }[]>`
     SELECT count(*) FILTER (WHERE status = 'requested')::int AS requested, count(*) FILTER (WHERE status = 'issued')::int AS issued,
-           count(*) FILTER (WHERE status = 'requested' AND issued_via = 'sending')::int AS sending
+           count(*) FILTER (WHERE status = 'requested' AND issued_via = 'sending')::int AS sending,
+           -- 交给通联开失败、一直查不到，改回了申请中的（TL28：财务只管失败和冲红）
+           count(*) FILTER (WHERE status = 'requested' AND issued_via IS NULL AND provider_status IN ('ISSUE_FAILED', 'none'))::int AS provider_failed,
+           count(*) FILTER (WHERE status = 'issued' AND reverse_requested_at IS NOT NULL)::int AS reversing
     FROM invoice_requests`;
   const [red] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM invoice_requests i WHERE i.status = 'issued' AND (${SOURCE_VOIDED(db)} OR ${SOURCE_REDUCED(db)})`;
-  return { rows, counts: { ...c!, redFlag: red!.n }, providerMode: mode };
+  return { rows, counts: { ...c!, redFlag: red!.n }, providerMode: mode, provider };
 }
 
 // ───────────────────────── 申请 ─────────────────────────
@@ -243,13 +280,22 @@ type RequestInputValue = z.infer<typeof RequestInput>;
 type Requester = { via: 'staff'; staffId: number; ip?: string } | { via: 'qr'; ip?: string };
 
 export async function requestInvoice(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ request: SalesInvoice; replayed: boolean }> {
-  return createRequest(deps, parse(RequestInput, raw), { via: 'staff', staffId: ctx.actor.id, ip: ctx.ip });
+  const r = await createRequest(deps, parse(RequestInput, raw), { via: 'staff', staffId: ctx.actor.id, ip: ctx.ip });
+  return afterCreate(deps, r, ctx.actor.id, ctx.ip);
+}
+
+/** 新申请：开了通联「前台自动交」的记「等交」、由每分钟任务交通联开（TL28，申请这一步不等通联），回记了以后的样子；原样重提的不再记 */
+async function afterCreate(deps: Deps, r: { request: SalesInvoice; replayed: boolean }, staffId: number | null, ip?: string) {
+  if (r.replayed) return r;
+  await autoSubmitAfterRequest(deps, r.request.id, staffId, ip);
+  return { request: await getSalesInvoice(deps.sql, r.request.id), replayed: false };
 }
 
 /** 客人扫开票码申请（8.3.35 I20）：来源固定是这张结账单，其余的核对与前台申请完全一样 */
 export async function requestInvoiceByQr(deps: Deps, checkoutId: number, raw: unknown, ip?: string): Promise<{ request: SalesInvoice; replayed: boolean }> {
   const body = typeof raw === 'object' && raw !== null ? raw : {};
-  return createRequest(deps, parse(QrRequestInput, { ...body, sourceType: 'checkout', sourceId: checkoutId }), { via: 'qr', ip });
+  const r = await createRequest(deps, parse(QrRequestInput, { ...body, sourceType: 'checkout', sourceId: checkoutId }), { via: 'qr', ip });
+  return afterCreate(deps, r, null, ip);
 }
 
 async function createRequest(deps: Deps, input: RequestInputValue, by: Requester): Promise<{ request: SalesInvoice; replayed: boolean }> {
@@ -331,7 +377,7 @@ async function lockRequest(tx: Tx, id: number, version: number) {
  * 这张就不能开，要驳回后按现在的金额重新申请（Codex 审查 0edd8df 后补）。在锁住申请一行以后对来源加共享键锁（与申请时同一把），
  * 与反结账、退款单（锁结账单一行）串行
  */
-async function assertStillInvoiceable(tx: Tx, id: number) {
+export async function assertStillInvoiceable(tx: Tx, id: number) {
   const [q] = await tx<{ sourceType: InvoiceSourceType; sourceId: number; amountCents: string }[]>`
     SELECT source_type, source_id, amount_cents::text AS amount_cents FROM invoice_requests WHERE id = ${id}`;
   const label = INVOICE_SOURCE_LABELS[q!.sourceType];
@@ -404,6 +450,11 @@ export async function issueManually(deps: Deps, id: number, raw: unknown, actor:
 /** 交给开票服务商开：先记「发送中」，事务外调服务商，再写结果 */
 export async function issueViaProvider(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<SalesInvoice> {
   const { version } = parse(z.object({ version: Version }), raw);
+  // 接了通联全电发票的（TL28）：交通联开，结果由每分钟任务查回（开票是异步的）
+  if (deps.config.integrations.allinpayInvoice) {
+    await submitToAllinpay(deps, id, { staffId: actor.id, version, ip });
+    return getSalesInvoice(deps.sql, id);
+  }
   const adapter = eInvoiceAdapter(deps.config.integrations);
   if (!adapter) throw unprocessable('EINVOICE_OFF', '开票服务商还没接（等服务商账号联调）；请在开票系统里开好后「登记已开」');
   const req = await deps.sql.begin(async (tx) => {
@@ -496,7 +547,10 @@ export async function resetSending(deps: Deps, id: number, raw: unknown, actor: 
   await deps.sql.begin(async (tx) => {
     const r = await lockRequest(tx, id, input.version);
     if (r.status !== 'requested' || r.issuedVia !== 'sending') throw conflict('INVOICE_REQUEST_DONE', '这张不在「发送中」');
-    await tx`UPDATE invoice_requests SET issued_via = NULL, version = version + 1 WHERE id = ${id}`;
+    // 交给通联的（TL28）还在自动查（最长 30 分钟，查不到会自动改回）：查着的时候不让手工改回，免得通联开出来、这边又手工开一张
+    const [p] = await tx<{ orderNo: string | null; nextAt: Date | null }[]>`SELECT provider_order_no AS order_no, provider_next_check_at AS next_at FROM invoice_requests WHERE id = ${id}`;
+    if (p?.orderNo && p.nextAt) throw conflict('INVOICE_SENDING', '这张交给通联了，柚子还在自动查（最长 30 分钟，查不到会自动改回「申请中」），不用手工改回');
+    await tx`UPDATE invoice_requests SET issued_via = NULL, provider_status = NULL, version = version + 1 WHERE id = ${id}`;
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'invoice_request',
@@ -515,7 +569,9 @@ export async function rejectRequest(deps: Deps, id: number, raw: unknown, actor:
     const r = await lockRequest(tx, id, input.version);
     if (r.status !== 'requested') throw conflict('INVOICE_REQUEST_DONE', '这张申请已经处理过了');
     if (r.issuedVia === 'sending') throw conflict('INVOICE_SENDING', '这张已经交给开票服务商、结果还没回来，不能驳回');
-    await tx`UPDATE invoice_requests SET status = 'rejected', reject_reason = ${input.reason}, handled_by = ${actor.id}, handled_at = now(), version = version + 1 WHERE id = ${id}`;
+    await tx`
+      UPDATE invoice_requests SET status = 'rejected', reject_reason = ${input.reason}, handled_by = ${actor.id}, handled_at = now(), provider_next_check_at = NULL, version = version + 1
+      WHERE id = ${id}`;
     await writeAudit(tx, { staffId: actor.id, action: 'invoice_request', targetType: 'invoice_request', targetId: id, detail: { op: 'reject', requestNo: r.requestNo, reason: input.reason }, ip });
   });
   return getSalesInvoice(deps.sql, id);
@@ -524,11 +580,17 @@ export async function rejectRequest(deps: Deps, id: number, raw: unknown, actor:
 /** 作废：申请中的（不开了）、已开的（红冲：服务商开的要在服务商那边同时作废）；之后可以重新申请 */
 export async function voidRequest(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<SalesInvoice> {
   const input = parse(z.object({ version: Version, reason: Reason }), raw);
+  // 通联开出来的（TL35）：作废就是交通联冲红，通联回已冲红才记「已作废」
+  const [pre] = await deps.sql<{ status: string; issuedVia: string | null }[]>`SELECT status, issued_via FROM invoice_requests WHERE id = ${id}`;
+  if (pre?.status === 'issued' && pre.issuedVia === 'allinpay') return requestAllinpayReverse(deps, id, input, actor, ip);
   await deps.sql.begin(async (tx) => {
     const r = await lockRequest(tx, id, input.version);
     if (r.status !== 'requested' && r.status !== 'issued') throw conflict('INVOICE_REQUEST_DONE', '这张已经驳回或作废了');
     if (r.issuedVia === 'sending') throw conflict('INVOICE_SENDING', '这张已经交给开票服务商、结果还没回来，不能作废');
-    await tx`UPDATE invoice_requests SET status = 'voided', void_reason = ${input.reason}, voided_by = ${actor.id}, voided_at = now(), version = version + 1 WHERE id = ${id}`;
+    if (r.issuedVia === 'allinpay') throw conflict('INVOICE_REQUEST_CHANGED', '这张刚由通联开出来，请刷新后再作废（作废会交通联冲红）');
+    await tx`
+      UPDATE invoice_requests SET status = 'voided', void_reason = ${input.reason}, voided_by = ${actor.id}, voided_at = now(), provider_next_check_at = NULL, version = version + 1
+      WHERE id = ${id}`;
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'invoice_request',
@@ -564,7 +626,9 @@ export function registerSalesInvoiceRoutes(app: FastifyInstance, deps: Deps) {
     return r;
   });
   // 处理：ERP「财务 → 开票」
-  app.get('/api/erp/sales-invoices', { preHandler: ISSUE }, async (req) => readSnapshot(sql, (tx) => listSalesInvoices(tx, req.query ?? {}, providerMode())));
+  // 开票服务商是哪家：接了通联全电发票的是 allinpay（TL28），模拟的是 mock
+  const provider = (): SalesInvoiceList['provider'] => (deps.config.integrations.allinpayInvoice ? 'allinpay' : providerMode() === 'mock' ? 'mock' : null);
+  app.get('/api/erp/sales-invoices', { preHandler: ISSUE }, async (req) => readSnapshot(sql, (tx) => listSalesInvoices(tx, req.query ?? {}, providerMode(), provider())));
   app.get('/api/erp/sales-invoices/:id', { preHandler: ISSUE }, async (req) => getSalesInvoice(sql, parse(idParam, req.params).id));
   app.get('/api/erp/sales-invoices/:id/file', { preHandler: ISSUE }, async (req, reply) => {
     const inv = await getSalesInvoice(sql, parse(idParam, req.params).id);
@@ -580,4 +644,6 @@ export function registerSalesInvoiceRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/erp/sales-invoices/:id/reset-sending', { preHandler: ISSUE }, async (req) => resetSending(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
   app.post('/api/erp/sales-invoices/:id/reject', { preHandler: ISSUE }, async (req) => rejectRequest(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
   app.post('/api/erp/sales-invoices/:id/void', { preHandler: ISSUE }, async (req) => voidRequest(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
+  // 通联开票设置、联调查开通状态（TL29–TL34）
+  registerEinvoiceRoutes(app, deps);
 }

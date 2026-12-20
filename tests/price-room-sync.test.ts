@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { buildWorkbook } from '../src/server/lib/xlsx';
+import { updateDraftRoomSyncPlan } from '../src/server/modules/price-catalog/room-sync';
 import type { ItemRoomGroupsAdmin } from '../src/shared/item-room-groups';
 import type { PriceActivateResult, PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
@@ -192,6 +193,16 @@ it('导入存疑拦截 → 人工确认分类并生效同步「按摩项目分�
   const catalogAfterSingle = (await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog')).body.items;
   expect(catalogAfterSingle.find((i) => i.id === headSpa.id)!.massageRoomTypes).toContain('按摩');
   expect((await arrange('S003', massageRoom.spaceId!, headSpa.id)).status).toBe(200);
+
+  // 6. 轰趴房那一列（开单即占用，RF136，#860）只管排房，不回写价目表：
+  //    先在价目表里把「同步法尔曼」的支持房型手改成只有 SPA（与面板上足浴房能做面护不一致），再只存轰趴房那一列，价目表与收银项目都不被重算
+  const partyCat = catsBefore.find((c) => c.name === '派对房' && c.source === 'party')!;
+  await ctx.sql`UPDATE price_catalog_entries SET massage_room_types = ARRAY['SPA']::text[] WHERE set_id = ${act.body.active!.id} AND name = '同步法尔曼'`;
+  await ctx.sql`UPDATE service_items SET massage_room_types = ARRAY['SPA']::text[] WHERE id = ${facial.id}`;
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: partyCat.id, categories: ['康疗'], preferred: [] }] })).status).toBe(200);
+  expect((await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body.itemCategories[String(partyCat.id)]).toEqual(['康疗']);
+  expect((await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog')).body.items.find((i) => i.id === facial.id)!.massageRoomTypes).toEqual(['SPA']);
+  expect((await api<PriceCatalogSet>(ctx.app, ctx.owner, 'GET', `${url}/sets/${act.body.active!.id}`)).body.entries.find((e) => e.name === '同步法尔曼')!.massageRoomTypes).toEqual(['SPA']);
 });
 
 it('Codex P1 回归：生效重提幂等保确认归类、换表/追加结转草稿确认、纯改价保留单项限制、未设列不误扩宽存量项目', async () => {
@@ -488,4 +499,31 @@ it('Codex P1 回归：生效重提幂等保确认归类、换表/追加结转草
   ).toBe(200);
   const spa1AfterFirstLimit = (await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog')).body.items.find((i) => i.id === spa1Item.id)!;
   expect(spa1AfterFirstLimit.massageRoomTypes).toEqual(['SPA']);
+});
+
+it('导入提交以后才记草稿的确认方案：这中间草稿已被另一次导入换掉的，不记也不删新草稿的方案（#860 合 main 时 CI 两次同时导入一个 404）', async () => {
+  const key = 'price_catalog_draft_room_sync_1';
+  // 先导一份草稿（单表导入按摩及助浴，一项、没有存疑）
+  const sheet = priceSheet('Sheet1', [
+    ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路', '支持房型'],
+    ['SPA', 1, '晚到草稿SPA', 'SPA房间', '70min', 680, 780, '', '', '', '', '', 'SPA房间'],
+  ]);
+  const file = { fileName: '晚到草稿.xlsx', sheet: 'massage', xlsxBase64: buildWorkbook([sheet]).toString('base64') };
+  const pv = await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', file);
+  expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+  const imported = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', { ...file, previewDigest: pv.body.digest, opKey: randomUUID(), roomSyncConfirmed: true });
+  expect(imported.status, JSON.stringify(imported.body)).toBe(201);
+  const draft = { id: imported.body.id };
+  const [maxSet] = await ctx.sql<{ id: number }[]>`SELECT max(id)::int AS id FROM price_catalog_sets`;
+  const planOf = async () => (await ctx.sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = ${key}`)[0]?.value ?? null;
+  // 新草稿记着一份确认方案
+  await updateDraftRoomSyncPlan(ctx.sql, { setId: draft!.id, replacedDraftId: null, carryExisting: false, validEntryKeys: ['k1'], assignments: { k1: '康疗' }, staffId: ctx.ownerId });
+  const before = await planOf();
+  expect(before).toEqual({ setId: draft!.id, assignments: { k1: '康疗' } });
+  // 晚到的那次导入拿着已经被换掉（不在了）的草稿编号来记：没有确认项也不删，有确认项也不覆盖
+  const gone = maxSet!.id + 1000;
+  await updateDraftRoomSyncPlan(ctx.sql, { setId: gone, replacedDraftId: null, carryExisting: false, validEntryKeys: [], staffId: ctx.ownerId });
+  expect(await planOf()).toEqual(before);
+  await updateDraftRoomSyncPlan(ctx.sql, { setId: gone, replacedDraftId: null, carryExisting: false, validEntryKeys: ['k2'], assignments: { k2: 'SPA' }, staffId: ctx.ownerId });
+  expect(await planOf()).toEqual(before);
 });

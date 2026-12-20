@@ -7,17 +7,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock3, Download, FileUp, History, Layers, Plus } from 'lucide-react';
+import { Clock3, Download, FileUp, History, Layers, Plus, SlidersHorizontal } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomCenterRules } from '@shared/room-center-rules';
 import { planCells } from '@shared/room-price-table';
 import { ROOM_PRICE_MODE_LABELS } from '@shared/room-price-plan';
 import { ROOM_PRICE_TABLE_FILE, type RoomGroupView, type RoomPriceRoomView, type RoomPriceRowView, type RoomPriceTableView } from '@shared/room-groups';
 import { api } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
 import { RoomListImportDialog } from './RoomListImportDialog';
 import { RoomPriceImportDialog } from './RoomPriceImportDialog';
+import { RoomAutoArrangeBatchDialog } from './RoomAutoArrangeBatchDialog';
 import { BatchDialog, ChangesDialog, GroupDialog, RoomCellDialog, RoomSpaceDialog, RowDialog, TryDialog } from './RoomPriceDialogs';
 
 export const ROOM_PRICE_TABLE_KEY = ['admin', 'room-price-table'] as const;
@@ -32,12 +34,14 @@ type Open =
   | { kind: 'try' }
   | { kind: 'import' }
   | { kind: 'room-list' }
+  | { kind: 'autoBatch'; groupId: number | null }
   | null;
 
 /** 跟这一行不一样的单间（显示名、几人间、点单开关、不参加自动排房）：房号旁带小点 */
 const differs = (row: RoomPriceRowView, room: RoomPriceRoomView) => !!room.displayName || room.orderOutlets !== null || room.autoExcluded || (row.capacity !== null && room.capacity !== row.capacity);
 
 export function RoomPriceTableCard() {
+  const can = useCan();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const q = useQuery({ queryKey: ROOM_PRICE_TABLE_KEY, queryFn: () => api.get<RoomPriceTableView>('/api/admin/room-price-table') });
@@ -181,6 +185,18 @@ export function RoomPriceTableCard() {
           <Button size="sm" variant="ghost" icon={<History className="size-4" />} onClick={() => setOpen({ kind: 'changes', row: null })} data-testid="rpt-changes">
             改动记录
           </Button>
+          {can('settings.manage') && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<SlidersHorizontal className="size-4" />}
+              onClick={() => setOpen({ kind: 'autoBatch', groupId: null })}
+              disabled={!q.data}
+              data-testid="rpt-auto-batch"
+            >
+              批量设自动排房
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -212,6 +228,24 @@ export function RoomPriceTableCard() {
             {g.businessType && <Badge tone="neutral">业态 {g.businessType}</Badge>}
             <Badge tone="neutral">页签 {g.boardTab || g.name}</Badge>
             {(g.productCategoryCode || g.defaultProductCategoryCode) && <Badge tone="neutral">类目 {g.productCategoryCode || `${g.defaultProductCategoryCode}（默认）`}</Badge>}
+            {(() => {
+              const exN = g.rows.reduce((s, r) => s + r.rooms.filter((rm) => rm.autoExcluded).length, 0);
+              return exN > 0 ? (
+                can('settings.manage') ? (
+                  <button
+                    type="button"
+                    onClick={() => setOpen({ kind: 'autoBatch', groupId: g.id })}
+                    className="rounded-full border border-yuzu bg-yuzu-soft px-2 py-0.5 text-[12px] font-semibold text-yuzu-deep hover:border-pine"
+                    title="点击批量调整这一组的自动排房设置"
+                    data-testid={`rpt-group-excluded-${g.name}`}
+                  >
+                    不自动排 {exN} 间
+                  </button>
+                ) : (
+                  <Badge tone="yuzu">不自动排 {exN} 间</Badge>
+                )
+              ) : null;
+            })()}
             <div className="ml-auto flex gap-1">
               <Button size="sm" variant="ghost" onClick={() => setOpen({ kind: 'group', group: g })} data-testid={`rpt-group-edit-${g.name}`}>
                 改组头
@@ -257,6 +291,7 @@ export function RoomPriceTableCard() {
       {open?.kind === 'import' && <RoomPriceImportDialog onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'room-list' && <RoomListImportDialog onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'try' && <TryDialog rows={allRows.filter((r) => r.plan)} newRoomFeeEnabled={newRoomFeeEnabled} onClose={() => setOpen(null)} />}
+      {open?.kind === 'autoBatch' && <RoomAutoArrangeBatchDialog initialGroupId={open.groupId} onClose={() => setOpen(null)} />}
     </Card>
   );
 }

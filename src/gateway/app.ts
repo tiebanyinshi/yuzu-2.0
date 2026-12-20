@@ -4,7 +4,8 @@
 //   · 会员相关（绑定、会员卡、流水、券、会员码）：带会话里的 openid 原样转给 yuzu，门店连不上时 503 STORE_OFFLINE；
 //   · 绑定：先用手机号快速验证的 code 换手机号，再转给 yuzu（手机号对上会员才绑）；结果不确定时小程序经 /v1/bind/abandon 确认作废。
 //   · 线上充值（第二期 2a，docs/MP_RECHARGE.md）：/v1/recharge… 带会话里的 openid 转给 yuzu（建单、支付参数都在 yuzu 签）；
-//     到账通知 /v1/pay/notify 不要会话、不解析内容，连同微信的四个签名头原样转给 yuzu，按 yuzu 的结果回微信。
+//     到账通知 /v1/pay/notify 不要会话、不解析内容，连同微信的四个签名头原样转给 yuzu，按 yuzu 的结果回微信；
+//     走通联统一支付时通联的通知到 /v1/pay/allinpay-notify，表单一样原样转给 yuzu，按 yuzu 的结果回通联纯文本 success。
 //     网关不放任何支付凭据（MP17）：验签、解密、入账都在 yuzu，网关被攻破也伪造不了到账。
 //   · 线上领券（第二期 2c，docs/MP_COUPONS.md）：/v1/coupon-center、/v1/coupon-claims… 带会话里的 openid 转给 yuzu（发券在 yuzu）。
 //   · 到期提醒（第三期 3a）：/v1/reminders 带会话转发；每隔一会儿向门店取待发的订阅消息、发、回报（src/gateway/reminders.ts）。
@@ -567,6 +568,27 @@ export async function buildGateway(deps: GatewayDeps): Promise<FastifyInstance> 
       if (r.status >= 200 && r.status < 300) return reply.status(204).send();
       req.log.warn({ status: r.status }, '到账通知：门店系统没收下');
       return reply.status(r.status >= 400 && r.status < 600 ? r.status : 500).send({ code: 'FAIL', message: '失败' });
+    });
+
+    // 通联统一支付的交易结果通知（小程序走通联时，docs/MP_RECHARGE.md 第 10 节）：通联发的是表单，同样不解析、一个字节不改，
+    // Base64 包一层转给门店系统，验签（通联公钥）、核对、查单、入账都在门店系统，网关不放通联的密钥（MP17）。
+    // 门店收下了回纯文本 success（通联只认这个）；没收下、连不上回别的，通联按它的节奏重发（共 8 次，约 105 分钟）
+    scope.post('/v1/pay/allinpay-notify', async (req, reply) => {
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      let r: UpstreamResponse;
+      try {
+        r = await upstream.call('POST', '/api/mp/pay/allinpay-notify', { body: { body: raw.toString('base64') } });
+      } catch (error) {
+        if (!(error instanceof UpstreamDown)) throw error;
+        req.log.warn('通联到账通知：门店系统连不上，回通联失败（通联会重发）');
+        return reply.status(503).type('text/plain; charset=utf-8').send('fail');
+      }
+      if (r.status >= 200 && r.status < 300) return reply.status(200).type('text/plain; charset=utf-8').send('success');
+      req.log.warn({ status: r.status }, '通联到账通知：门店系统没收下');
+      return reply
+        .status(r.status >= 400 && r.status < 600 ? r.status : 500)
+        .type('text/plain; charset=utf-8')
+        .send('fail');
     });
   });
 

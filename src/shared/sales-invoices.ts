@@ -50,12 +50,114 @@ export interface SalesInvoice {
   sourceVoided: boolean;
   /** 结账单在申请或开票以后退了款，这张的金额超过现在可开的（没开的处理时拦下、要驳回重申；已开的要红冲后重开，Codex 审查 0edd8df 后补） */
   sourceReduced: boolean;
-  /** 谁申请的（8.3.35 I20）：staff 前台、财务在系统里 / qr 客人扫结账单上的开票码 */
+  /** 谁申请的（8.3.35 I20）：staff 前台、财务在系统里 / qr 客人扫柚子的开票码 / allinpay_qr 客人扫小票上的通联开票码（TL28） */
   requestedVia: InvoiceRequestedVia;
+  /** 交给通联开的（TL28）：通联那边的进度；没交过通联的是 null */
+  allinpay: SalesInvoiceAllinpay | null;
 }
 
-export type InvoiceRequestedVia = 'staff' | 'qr';
-export const INVOICE_REQUESTED_VIA_LABELS: Record<InvoiceRequestedVia, string> = { staff: '前台申请', qr: '客人扫码' };
+export type InvoiceRequestedVia = 'staff' | 'qr' | 'allinpay_qr';
+export const INVOICE_REQUESTED_VIA_LABELS: Record<InvoiceRequestedVia, string> = { staff: '前台申请', qr: '客人扫码', allinpay_qr: '客人扫通联码' };
+
+/** 一张申请在通联那边的进度（docs/ALLINPAY.md 第 13 节） */
+export interface SalesInvoiceAllinpay {
+  /** 交给通联时的单号 */
+  orderNo: string | null;
+  /** 通联最近回的状态（ISSUE_ACCEPTED、ISSUED、ISSUE_FAILED……；queued 等交、submitted 交了还不知道收到没有） */
+  status: string | null;
+  /** 页面上的说法（「通联开票中」「通联开失败」「冲红中」……） */
+  label: string;
+  /** 开失败、冲红失败的原因 */
+  error: string | null;
+  /** 冲红中：申请了冲红、通联还没回已冲红 */
+  reversing: boolean;
+  reverseReason: string | null;
+}
+
+/** 通联状态 → 页面上的说法 */
+export function allinpayStateLabel(a: { status: string | null; reversing: boolean; sending: boolean; issued: boolean }): string {
+  if (a.reversing) return a.status === 'REVERSE_ACCEPTED' ? '冲红中（通联已受理）' : '冲红中（已交通联）';
+  if (a.status === 'REVERSE_FAILED') return '通联冲红失败';
+  if (a.status === 'REVERSED') return '通联已冲红';
+  if (a.issued) return '通联已开';
+  if (a.status === 'ISSUE_FAILED') return '通联开失败';
+  if (a.status === 'none' && !a.sending) return '通联没收到';
+  if (!a.sending) return '没交通联';
+  if (a.status === 'queued') return '马上交通联';
+  if (a.status === 'ISSUE_ACCEPTED') return '通联开票中';
+  return '已交通联，等回话';
+}
+
+// ── 通联开票设置（TL29–TL31、TL34，财务 → 开票 → 通联开票设置）──
+
+/** 一类开票内容（3.11 商品行）：名称、税收分类编码、税率（万分之一）、优惠政策、单位 */
+export interface EinvoiceItem {
+  goodsName: string;
+  taxCode: string;
+  /** 税率，万分之一（600 = 6%）；null 是还没填（不交通联） */
+  ratePermyriad: number | null;
+  /** 优惠政策标识（4 不征税、3 免税……）；没有是 null */
+  policyCode: number | null;
+  unit: string;
+}
+
+export interface EinvoiceRules {
+  /** 总开关：开了才交通联开、才在小票上印通联开票码（还要运行环境 ALLINPAY_EINVOICE=on） */
+  enabled: boolean;
+  /** 结账小票印通联开票码（客人自助） */
+  printQr: boolean;
+  /** 前台登记抬头以后自动交通联开（记「等交」，一分钟以内由每分钟任务交；不用财务点） */
+  autoIssue: boolean;
+  /** 结账单、协议单位回款开的内容 */
+  service: EinvoiceItem;
+  /** 会员充值开的内容（预付卡销售，不征税，TL30） */
+  recharge: EinvoiceItem;
+  /** 发票备注（最多 100 字，可空） */
+  remark: string;
+}
+
+/** 通联支持的税率（万分之一）：0、1%、1.5%、3%、5%、6%、9%、10%、11%、13%、16%、17% */
+export const EINVOICE_RATES = [0, 100, 150, 300, 500, 600, 900, 1000, 1100, 1300, 1600, 1700] as const;
+/** 优惠政策标识（通联 3.11）：常用的几种 */
+export const EINVOICE_POLICY_LABELS: Record<number, string> = { 1: '简易征收', 3: '免税', 4: '不征税', 8: '按 3% 简易征收', 9: '按 5% 简易征收' };
+/** 税收分类编码：19 位数字 */
+export const EINVOICE_TAX_CODE = /^\d{19}$/;
+
+/** 默认（待确认 TL29、TL30）：洗浴服务按「其他居民日常服务」，税率不预设；充值按「预付卡销售」不征税 */
+export const DEFAULT_EINVOICE_RULES: EinvoiceRules = {
+  enabled: false,
+  printQr: true,
+  autoIssue: true,
+  service: { goodsName: '洗浴服务', taxCode: '3070599000000000000', ratePermyriad: null, policyCode: null, unit: '次' },
+  recharge: { goodsName: '预付卡销售', taxCode: '6010000000000000000', ratePermyriad: 0, policyCode: 4, unit: '' },
+  remark: '',
+};
+
+/** 设置页要的：设置本身 + 运行环境接没接（ALLINPAY_EINVOICE）+ 能不能交 */
+export interface EinvoiceSettingsView {
+  rules: EinvoiceRules;
+  /** 运行环境接了通联开票（ALLINPAY_EINVOICE=on 且门店收银的通联参数配齐） */
+  configured: boolean;
+  /** 通联环境：prod 正式（真开票）/ test 测试 */
+  env: 'prod' | 'test' | null;
+  /** 现在会不会交通联：configured、总开关开、两类内容的税率都填了 */
+  active: boolean;
+  /** 不会交的原因（给页面显示） */
+  blockers: string[];
+  /** 客人扫码开了、但这张结账单已有发票的（重复开票，TL32） */
+  duplicates: EinvoiceDuplicate[];
+}
+
+export interface EinvoiceDuplicate {
+  qrId: number;
+  checkoutId: number;
+  checkoutNo: string;
+  invoiceNo: string;
+  issuedCents: number;
+  /** 这张结账单现在那张申请（申请中 / 已开） */
+  activeRequestNo: string | null;
+  createdAt: string;
+}
 
 /** 申请页要的：来源的情况、可开金额、这一笔现在的申请与历史 */
 export interface InvoiceSourceInfo {
@@ -76,9 +178,12 @@ export interface InvoiceSourceInfo {
 
 export interface SalesInvoiceList {
   rows: SalesInvoice[];
-  counts: { requested: number; issued: number; sending: number; redFlag: number };
-  /** 开票服务商：off 没接；mock 模拟；live 正式（8.0.21 没有） */
+  /** providerFailed：交通联开失败、一直查不到，改回了申请中的；reversing：冲红中（TL28） */
+  counts: { requested: number; issued: number; sending: number; redFlag: number; providerFailed: number; reversing: number };
+  /** 开票服务商：off 没接；mock 模拟；live 正式 */
   providerMode: 'off' | 'mock' | 'live';
+  /** 交给哪家开：allinpay 通联全电发票（TL28，异步：交了以后柚子每分钟查回）/ mock 模拟 / null 没接 */
+  provider: 'allinpay' | 'mock' | null;
 }
 
 // ── 结账单开票二维码（8.3.35 I20、D5，docs/CASHIER_V8326.md 第 23 节）──
@@ -130,4 +235,6 @@ export interface InvoiceQrRequest {
 export interface CheckoutInvoiceQr {
   url: string;
   invoiceableCents: number;
+  /** yuzu 柚子自己的开票页（8.3.35）/ allinpay 通联的开票码（TL28，客人微信扫、发票进卡包） */
+  provider: 'yuzu' | 'allinpay';
 }

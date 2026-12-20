@@ -4,6 +4,7 @@
 
 import { emenuLayoutInfo, isGridLayout, newGridLayoutKey, parseGridLayout, type EmenuGridLayout, type EmenuGridSpec } from '../emenu';
 import type { StudioDoc } from './format';
+import { dropLayoutNodes } from './emenu-images';
 
 /** 一种版式给人看的名字：自定义版式用设计师起的，没起（或版面里已经没有它）用「自定义 · 4 道 · 每道 2 张图 · 一排」 */
 export const layoutName = (doc: Pick<StudioDoc, 'grids'> | null | undefined, layout: string): string => (isGridLayout(layout) && doc?.grids?.[layout]?.name) || emenuLayoutInfo(layout).label;
@@ -80,6 +81,13 @@ function dropLayout(doc: StudioDoc, key: string): StudioDoc {
     const pages = Object.fromEntries(Object.entries(next.pages).filter(([, p]) => p.layout !== key && !(p.variant && variants.has(p.variant))));
     if (Object.keys(pages).length) next.pages = pages;
     else delete next.pages;
+  }
+  // 跟着这一种（与照它复制的那几种）的图与字（2026-12-19）一起去掉：留着平板上哪一页都不画
+  const menu = next.screens.menu;
+  if (menu) {
+    let nodes = dropLayoutNodes(menu.nodes, key);
+    for (const id of variants) nodes = dropLayoutNodes(nodes, id);
+    if (nodes !== menu.nodes) next.screens = { ...next.screens, menu: { ...menu, nodes: [...nodes] } };
   }
   return next;
 }

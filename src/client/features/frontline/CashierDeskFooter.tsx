@@ -15,6 +15,7 @@ import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Button, Kbd } from '../../components/ui';
 import type { CashierDeskScan } from './cashierDeskActions';
+import { PosPushPanel, type CashierDeskPos } from './cashierDeskPos';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
@@ -405,6 +406,7 @@ export function CashierDeskCheckout({
   scanWaiting,
   scanLookup,
   scanCancel,
+  posPush = null,
   walletLeft,
   status,
   stays,
@@ -475,6 +477,8 @@ export function CashierDeskCheckout({
   scanWaiting: boolean;
   scanLookup: CashierDeskScan['scanLookup'];
   scanCancel: CashierDeskScan['scanCancel'];
+  /** 推单到 POS 刷卡（cashierDeskPos.tsx）；没有时照原来手输参考号 */
+  posPush?: CashierDeskPos | null;
   /** 会员卡这次还能扣多少（几位会员合计，已扣掉登记了的）；没会员是 null */
   walletLeft: number | null;
   /** 常驻的状态：应收变了、加入本单、锁单中、补录中、结果待确认（CX59 G2） */
@@ -548,6 +552,10 @@ export function CashierDeskCheckout({
   const { ask = null, askCur = 0, askText = '', askDone } = asking ?? {};
   // SY1：核对清单换掉收款方式那一排以后结账区不变矮——记下收款时的高度，核对时至少这么高，结清按钮不挪、上面三栏不跳
   const dockRef = useRef<HTMLDivElement>(null);
+  // 推单到 POS（cashierDeskPos.tsx）：推出去以后（等 POS、没结果）不再敲字、按钮在推单那一段里；选了 POS、没敲参考号时主按钮是「推到 POS」
+  const posStep = payStep?.kind === 'pos' && !!payStep.push && !!posPush;
+  const posHeld = posStep && posPush!.waiting;
+  const posPushNext = posStep && !!posPush!.terminal && !String(field.value ?? '').trim();
   const [dockH, setDockH] = useState(0);
   useLayoutEffect(() => {
     if (!paying || reviewing || payStep || ask || !dockRef.current) return; // 问一句时收款方式那一排收起来，不算
@@ -670,7 +678,9 @@ export function CashierDeskCheckout({
                 <AskPanel ask={ask} askCur={askCur} askText={askText} askDone={askDone} echo={!askTakesText(ask)} className="mt-2 shadow-none" />
               ) : (
                 <>
-                  {payStep.kind === 'pos' ? (
+                  {payStep.kind === 'pos' && payStep.push && posPush ? (
+                    <PosPushPanel p={posPush} step={payStep} typed={!!String(field.value ?? '').trim()} />
+                  ) : payStep.kind === 'pos' ? (
                     // SY 第二批：交易号就在这张卡里的框里输（原来写「在左边输入框输」，敲的和等的隔着整个屏幕）
                     <p className="mt-1.5 text-[12.5px] text-ink-2" data-testid="pay-pos-hint">
                       {payStep.method === 'wechat' || payStep.method === 'alipay'
@@ -699,8 +709,8 @@ export function CashierDeskCheckout({
                 </>
               )}
               {/* 交易号、付款码就在等的这张卡里敲（扫码枪打的字照常进框）；正在扣款、等客人输密码、结果不确定时不用敲 */}
-              {(ask ? askTakesText(ask) : payStep.kind === 'pos' || (scanOn && !scan.busy && !scan.tx && !scan.uncertain)) && <DeskInput field={field} at="pay" className="mt-2" />}
-              {!ask && (
+              {(ask ? askTakesText(ask) : (payStep.kind === 'pos' && !posHeld) || (scanOn && !scan.busy && !scan.tx && !scan.uncertain)) && <DeskInput field={field} at="pay" className="mt-2" />}
+              {!ask && !posHeld && (
                 <>
                   <div className="mt-2.5 flex gap-2">
                     {payStep.kind === 'scan' && scan.uncertain ? (
@@ -715,7 +725,7 @@ export function CashierDeskCheckout({
                     ) : (
                       <>
                         <Button variant="primary" className="min-w-0 flex-1" onClick={payGo} disabled={payStep.kind === 'scan' && scan.busy} data-pay-confirm>
-                          {payStep.kind === 'pos' ? '记下交易号' : scan.tx ? '再查一次' : '确认付款码'} <Kbd>Enter</Kbd>
+                          {payStep.kind === 'pos' ? (posPushNext ? '推到 POS' : '记下交易号') : scan.tx ? '再查一次' : '确认付款码'} <Kbd>Enter</Kbd>
                         </Button>
                         {payStep.kind === 'scan' && scan.tx ? (
                           <Button variant="accent" onClick={() => void scanCancel()} disabled={scan.busy} data-testid="scan-cancel">

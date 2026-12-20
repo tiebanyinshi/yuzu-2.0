@@ -27,6 +27,7 @@ import { cupLabels } from './cup-label-data';
 import { getCheckout } from './frontdesk/checkout';
 import { loadFrontdeskRules } from './frontdesk';
 import { checkoutInvoiceable } from './sales-invoices';
+import { allinpayPrintQr } from './einvoice-allinpay';
 import { getRefund } from './frontdesk/refunds';
 import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
@@ -44,7 +45,17 @@ async function invoiceQrOf(db: Db, id: number, status: string): Promise<Checkout
   const [row] = await db<{ token: string | null }[]>`SELECT invoice_qr_token AS token FROM checkouts WHERE id = ${id}`;
   if (!row?.token) return null;
   const { invoiceableCents } = await checkoutInvoiceable(db, id);
-  return invoiceableCents > 0 ? { url: invoiceQrUrl(base, row.token), invoiceableCents } : null;
+  return invoiceableCents > 0 ? { url: invoiceQrUrl(base, row.token), invoiceableCents, provider: 'yuzu' } : null;
+}
+
+/**
+ * 打结账单用通联的开票码（TL28，印码自助）：通联印码开着的，换成通联的码（先确认有这个金额的码，没有就向通联要；要不到的不打码）；
+ * 没开的照旧用柚子自己的码。向通联要码在读快照以外（调对外接口不放在事务里）
+ */
+async function withAllinpayQr(deps: Deps, d: CheckoutPrint): Promise<CheckoutPrint> {
+  if (d.status !== 'completed') return d;
+  const qr = await allinpayPrintQr(deps, d.id);
+  return qr === undefined ? d : { ...d, invoiceQr: qr };
 }
 
 export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrint> {
@@ -192,7 +203,7 @@ async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, options
   switch (doc.type) {
     case 'checkout': {
       need('frontdesk.read');
-      const d = await readSnapshot(sql, (tx) => checkoutForPrint(tx, doc.id));
+      const d = await withAllinpayQr(deps, await readSnapshot(sql, (tx) => checkoutForPrint(tx, doc.id)));
       if (meta.touchill && paperWidth === 80) meta.layout = (await publishedPrints(sql, ['checkout'])).checkout;
       return { ref: String(doc.id), label: `结账单 ${d.checkoutNo}`, payload: buildCheckoutSlip(d, meta) };
     }
@@ -231,7 +242,7 @@ export function registerPrintRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/print/checkouts/:id', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
-    const d = await readSnapshot(deps.sql, (tx) => checkoutForPrint(tx, id));
+    const d = await withAllinpayQr(deps, await readSnapshot(deps.sql, (tx) => checkoutForPrint(tx, id)));
     const layout = (await publishedPrints(deps.sql, ['checkout'])).checkout;
     if (layout) {
       const values = {};

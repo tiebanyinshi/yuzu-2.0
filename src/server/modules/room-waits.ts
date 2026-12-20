@@ -19,11 +19,12 @@ import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { isBathMassageSection, massageScopeLabel, massageSection } from '@shared/massage-rooms';
 import { hostsTechnicians, roomKindOf } from '@shared/room-center';
-import { itemCategoriesOf, itemPreferredOf, newRoomFeeApplies } from '@shared/room-center-rules';
+import { itemCategoriesOf, itemPreferredOf } from '@shared/room-center-rules';
 import {
   itemFitsRoom,
   itemNotFitText,
   itemRoomLimited,
+  partyRoomByTable,
   planHoldsWithPriority,
   roomGroupOf,
   type ItemFit,
@@ -47,7 +48,6 @@ import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
 import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
-import { pricePlansByCategory } from './room-fee-plans';
 import { loadUsageRules } from './usages';
 import { loadVipQueueStates, protectAwaiting, recordWaitHoldCutInTx } from './vip-queue-state';
 
@@ -100,16 +100,19 @@ const activeCategories = (db: Db) =>
  */
 function itemColumnResolver(rows: readonly CategoryRow[]): (categoryId: number | null) => number | null {
   const first = new Map<number, number>();
+  // 组里没有技师服务的房间、休息大厅的（按小时收的足浴包房、轰趴房，店主 2026-12-18 RF136）：读组里第一个开单即占用的房型（与后台那一列一样）
+  const firstParty = new Map<number, number>();
   const groupOf = new Map<number, number | null>();
   for (const r of rows) {
     const g = r.groupId === null ? null : Number(r.groupId);
     groupOf.set(Number(r.id), g);
     if (g !== null && (r.source === 'service' || r.source === 'hall') && !first.has(g)) first.set(g, Number(r.id));
+    if (g !== null && r.source === 'party' && !firstParty.has(g)) firstParty.set(g, Number(r.id));
   }
   return (id) => {
     if (id === null) return null;
     const g = groupOf.get(id);
-    return g === null || g === undefined ? id : (first.get(g) ?? id);
+    return g === null || g === undefined ? id : (first.get(g) ?? firstParty.get(g) ?? id);
   };
 }
 
@@ -195,9 +198,11 @@ export async function assertItemsFitRoom(
   const fit = fitOf(bad);
   const section = massageSection(fit);
   if (!a.overrideRoomFit || a.businessType === ROOM_BUSINESS_TYPE || (section && isBathMassageSection(section))) {
-    throw unprocessable('ROOM_NOT_FOR_ITEM', itemNotFitText({ ...fit, name: bad.name }, a.label));
+    throw unprocessable('ROOM_NOT_FOR_ITEM', itemNotFitText({ ...fit, name: bad.name }, a.label, slot));
   }
-  const expectedScope = section ? massageScopeLabel(section, bad.massageRoomTypes) : itemRoomLimited(fit) ? '项目限定房型' : `支持「${roomGroupOf(fit) || '未分类'}」的房型`;
+  // 轰趴房那一列设过的照表（RF136）：说的是表上的类，不说价目表的支持房型
+  const scope = partyRoomByTable(slot) ? null : section;
+  const expectedScope = scope ? massageScopeLabel(scope, bad.massageRoomTypes) : itemRoomLimited(fit) ? '项目限定房型' : `支持「${roomGroupOf(fit) || '未分类'}」的房型`;
   return { itemName: bad.name, expectedScope, actualBusinessType: a.businessType };
 }
 
@@ -473,15 +478,10 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);
   const [facts, usage, cats, rules, vipStates] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), activeCategories(db), loadRoomCenterRules(db), loadVipQueueStates(db)]);
-  // 房态优化需求 10：后台设了「不加入自动排房」的房间不自动留给排队的客人（前台手动给照样能用）
+  // 房态优化需求 10（店主 2026-12-19 明确：默认所有房间参与自动排房与自动留房，除非在后台显式加入「不参加自动排房」；不再按按小时/套餐收费模式硬跳过）
   const excluded = new Set(rules.autoExcluded);
   const categoryOf = categoryResolver(cats);
   const column = itemColumnResolver(cats);
-  // JG6（房间价格表第 4.2 节）：新房费计价打开以后，价格表上按小时、只卖套餐的房（足浴包房、棋牌房）开房就计费，不参加自动排房
-  const byHour =
-    rules.newRoomFee.enabled && newRoomFeeApplies(rules, at)
-      ? new Set([...(await pricePlansByCategory(db)).entries()].filter(([, p]) => p.plan.mode === 'hourly' || p.plan.mode === 'package').map(([id]) => id))
-      : new Set<number>();
   const free = (spaceId: number) => {
     const f = facts.get(spaceId);
     return !!f && freeForWait(f, usage.businessTypes, rules.wormhole.businessTypes);
@@ -528,7 +528,6 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
       slots,
       vipStates.waitCutIns,
       rules.vipQueue.enabled,
-      byHour,
     );
     return eachIsolated(
       plan,

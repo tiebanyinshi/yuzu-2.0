@@ -141,3 +141,55 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
     }
   }
 });
+
+// 店主 2026-12-18「轰趴房要能做很多其他项目」（RF136，docs/CRM_ROOM_FLOW.md 第 72 节）：轰趴房（开单即占用、业态带派对）也进表，
+// 没设过写「照价目表」、照实显示；改一格保存以后照表；「改回照价目表」再存回去。做完还原，项目、房型停用。
+test('项目与房间：轰趴房也进表，没设照价目表，改一格照表、能改回', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会改房型能做的项目（做完还原），只在门店电脑尺寸跑一次');
+  await login(page);
+  const s = String(Date.now()).slice(-5);
+  const cat = `E2E类${s}`;
+  const name = `E2E项目${s}`;
+  const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
+  const itemId = made.items.find((i) => i.name === name)!.id;
+  const party = `E2E轰趴${s}`;
+  const d0 = await call<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', {
+    name: party,
+    source: 'party',
+    businessTypes: [`派对${s}`],
+    sortOrder: 9100,
+    groupName: '',
+    department: 'leisure',
+  });
+  const partyId = d0.categories.find((c) => c.name === party)!.id;
+  try {
+    await page.goto('/admin/rooms/items');
+    const card = page.getByTestId('room-item-matrix');
+    await expect(card.getByTestId(`rim-col-${party}`)).toBeVisible();
+    await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveText('照价目表');
+    // 不在价目表里的技师项目照原来能进轰趴房
+    const cell = card.getByTestId(`rim-cell-${party}-${cat}`);
+    await expect(cell).toHaveValue('ok');
+    await cell.selectOption('no');
+    await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveCount(0);
+    await card.getByTestId('rim-save').click();
+    await expect(page.getByText('项目与房间已保存（1 列）')).toBeVisible();
+    const saved = await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories');
+    expect(saved.itemCategories[String(partyId)]).toBeDefined();
+    expect(saved.itemCategories[String(partyId)]).not.toContain(cat);
+    await expect(cell).toHaveValue('no');
+    await card.getByTestId(`rim-col-any-${party}`).click();
+    await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveText('照价目表');
+    await card.getByTestId('rim-save').click();
+    // 上一次保存的「已保存（1 列）」提示可能还在，不按提示认：存完按钮变回不能点，库里这一列回到没设
+    await expect(card.getByTestId('rim-save')).toBeDisabled();
+    await expect.poll(async () => (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).itemCategories[String(partyId)]).toBeUndefined();
+  } finally {
+    await call(page, 'put', '/api/admin/room-item-matrix', { types: [{ categoryId: partyId, categories: null, preferred: [] }] });
+    const cur = (await call<Catalog>(page, 'get', '/api/catalog?all=1')).items.find((i) => i.id === itemId)!;
+    await call(page, 'put', `/api/items/${itemId}`, { name: cur.name, category: cur.category, durationMinutes: 60, technicianRequired: true, price: 9900, active: false });
+    const c = (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).categories.find((x) => x.id === partyId)!;
+    if (c.active)
+      await call(page, 'put', `/api/admin/room-categories/${partyId}`, { name: c.name, source: c.source, businessTypes: c.businessTypes, sortOrder: c.sortOrder, active: false, version: c.version });
+  }
+});
