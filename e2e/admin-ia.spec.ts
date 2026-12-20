@@ -155,7 +155,7 @@ test.describe('8.0.17 后台的信息架构', () => {
     await tabs('/admin/opening', ['会员余额期初', '旧系统逐笔流水']);
     // 8.0.19：批量发券、无记名券挪到门店「会员工作台 → 发券」（e2e/store-entries.spec.ts）
     await tabs('/admin/coupons', ['发券规则', '券模板', '统计', '使用率', '发放台账']);
-    await tabs('/admin/spaces', ['楼层与区域', '底图', '实时位置']);
+    await tabs('/admin/spaces', ['楼层与区域', '底图', '实时位置', '导入']);
     // 菜品理顺第 2 批（店主 2026-12-13）：「菜品图文」取消，图文在「餐饮 → 菜品管理」改
     await tabs('/admin/emenu', ['设置', '菜单', /^分类与版面（\d+）$/, '菜品图文']);
   });
@@ -219,7 +219,6 @@ test.describe('8.0.17 后台的信息架构', () => {
     for (const [from, to, sub] of [
       ['/admin/spaces/room-categories', /\/admin\/rooms$/, 'types'],
       ['/admin/spaces/room-rules', /\/admin\/rooms\/rules$/, 'rules'],
-      ['/admin/spaces/import', /\/admin\/rooms\/import$/, 'import'],
       ['/admin/rooms/rooms', /\/admin\/rooms\/hotel$/, 'hotel'],
     ] as const) {
       await page.goto(from);

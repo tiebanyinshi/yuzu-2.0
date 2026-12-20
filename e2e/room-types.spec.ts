@@ -56,7 +56,7 @@ test.describe('房间导入：预览', () => {
     const ledger = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注,其他备注', '头疗房,8间,399/2H起开,,SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318（6间）",'].join('\r\n');
     for (const [file, text, msg, href] of [
       ['娱乐设备.csv', devices, '《娱乐设备》不再收', '/api/admin/table-prices/sheet'],
-      ['房间列表.csv', roomList, '《房间列表》已整合到「CRM 设置 → 空间台账 → 导入」', '/admin/spaces/import'],
+      ['房间列表.csv', roomList, '已整合到「CRM 设置 → 空间台账 → 导入」', '/admin/spaces/import'],
       ['房型台账.csv', ledger, '《房型台账》不再收', '/api/admin/room-categories/price-sheet'],
     ] as const) {
       await choose(page, file, text);

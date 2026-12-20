@@ -59,7 +59,7 @@ export function readSpaceSheet(f: { csv?: string; xlsxBase64?: string }): { shee
 /** 不再收的旧模版（店主 2026-12-15 FJ25）：写明改导哪一张、怎么拿到它；《房间列表》已恢复到价格表 */
 export function retiredImportError(r: RetiredImport): AppError {
   if (r.name === '房间列表') {
-    return unprocessable('IMPORT_KIND_RETIRED', `《房间列表》已整合到「房间 → 价格表 → 导入房间列表」：请到那里下载 7 列模板并上传（${r.how}）`, {
+    return unprocessable('IMPORT_KIND_RETIRED', `《房间列表》已整合到「CRM 设置 → 空间台账 → 导入」：请到那里下载 7 列模板并上传（${r.how}）`, {
       retired: r.name,
       use: r.use,
     });

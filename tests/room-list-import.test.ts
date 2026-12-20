@@ -123,70 +123,70 @@ test('《房间列表》模板下载、预览、同步导入与幂等重放', as
 });
 
 test('支持休息大厅床位（lobby）与休闲娱乐（leisure：虫洞/电竞）导入，不强制依赖价格表且不改房价', async () => {
-    // 休息大厅床位模板下载
-    const lobbyTpl = await ctx.app.inject({ method: 'GET', url: '/api/admin/room-price-table/room-list/template?kind=lobby', headers: { cookie: ctx.owner } });
-    expect(lobbyTpl.statusCode).toBe(200);
-    expect(decodeURIComponent(String(lobbyTpl.headers['content-disposition']))).toContain('休息大厅床位导入模板.xlsx');
+  // 休息大厅床位模板下载
+  const lobbyTpl = await ctx.app.inject({ method: 'GET', url: '/api/admin/room-price-table/room-list/template?kind=lobby', headers: { cookie: ctx.owner } });
+  expect(lobbyTpl.statusCode).toBe(200);
+  expect(decodeURIComponent(String(lobbyTpl.headers['content-disposition']))).toContain('休息大厅床位导入模板.xlsx');
 
-    const lobbyCsv = [
-      '填写须知：请勿修改表格结构',
-      '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述',
-      'L101,休息大厅,三楼,1,休息大厅 L101,,L1排，一人位',
-      'L102,休息大厅,三楼,1,休息大厅 L102,,L1排，一人位',
-    ].join('\r\n');
-    const lobbyPrev = await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
-      fileName: '休息大厅床位.csv',
-      csv: lobbyCsv,
-      mode: 'sync',
-      scope: 'lobby',
-    });
-    expect(lobbyPrev.status, JSON.stringify(lobbyPrev.body)).toBe(200);
-    expect(lobbyPrev.body.ok, JSON.stringify(lobbyPrev.body.blocked)).toBe(true);
-    expect(lobbyPrev.body.created.map((x) => x.code)).toEqual(['L101', 'L102']);
-    const lobbyApply = await api<{ replayed: boolean; summary: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/import', {
-      fileName: '休息大厅床位.csv',
-      csv: lobbyCsv,
-      mode: 'sync',
-      scope: 'lobby',
-      digest: lobbyPrev.body.digest,
-      clientKey: randomUUID(),
-    });
-    expect(lobbyApply.status, JSON.stringify(lobbyApply.body)).toBe(201);
-    const beds = await ctx.sql<{ code: string; bedNo: string | null; businessType: string; capacity: number }[]>`
+  const lobbyCsv = [
+    '填写须知：请勿修改表格结构',
+    '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述',
+    'L101,休息大厅,三楼,1,休息大厅 L101,,L1排，一人位',
+    'L102,休息大厅,三楼,1,休息大厅 L102,,L1排，一人位',
+  ].join('\r\n');
+  const lobbyPrev = await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
+    fileName: '休息大厅床位.csv',
+    csv: lobbyCsv,
+    mode: 'sync',
+    scope: 'lobby',
+  });
+  expect(lobbyPrev.status, JSON.stringify(lobbyPrev.body)).toBe(200);
+  expect(lobbyPrev.body.ok, JSON.stringify(lobbyPrev.body.blocked)).toBe(true);
+  expect(lobbyPrev.body.created.map((x) => x.code)).toEqual(['L101', 'L102']);
+  const lobbyApply = await api<{ replayed: boolean; summary: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/import', {
+    fileName: '休息大厅床位.csv',
+    csv: lobbyCsv,
+    mode: 'sync',
+    scope: 'lobby',
+    digest: lobbyPrev.body.digest,
+    clientKey: randomUUID(),
+  });
+  expect(lobbyApply.status, JSON.stringify(lobbyApply.body)).toBe(201);
+  const beds = await ctx.sql<{ code: string; bedNo: string | null; businessType: string; capacity: number }[]>`
       SELECT code, bed_no, business_type, capacity FROM spaces WHERE code IN ('L101', 'L102') ORDER BY code`;
-    expect(beds).toMatchObject([
-      { code: 'L101', bedNo: 'L101', businessType: '休息大厅', capacity: 1 },
-      { code: 'L102', bedNo: 'L102', businessType: '休息大厅', capacity: 1 },
-    ]);
+  expect(beds).toMatchObject([
+    { code: 'L101', bedNo: 'L101', businessType: '休息大厅', capacity: 1 },
+    { code: 'L102', bedNo: 'L102', businessType: '休息大厅', capacity: 1 },
+  ]);
 
-    // 休闲娱乐（虫洞 / 电竞）：无需价格表预先存在也能建档
-    const leisureCsv = [
-      '填写须知：请勿修改表格结构',
-      '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述',
-      'CD01,虫洞,三楼,1,虫洞 01,,太空舱休息位',
-      'DJ01,电竞,三楼,1,电竞 01,,高配电竞位',
-    ].join('\r\n');
-    const leisurePrev = await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
-      fileName: '休闲娱乐.csv',
-      csv: leisureCsv,
-      mode: 'overlay',
-      scope: 'leisure',
-    });
-    expect(leisurePrev.status, JSON.stringify(leisurePrev.body)).toBe(200);
-    expect(leisurePrev.body.ok, JSON.stringify(leisurePrev.body.blocked)).toBe(true);
-    const leisureApply = await api<{ replayed: boolean; summary: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/import', {
-      fileName: '休闲娱乐.csv',
-      csv: leisureCsv,
-      mode: 'overlay',
-      scope: 'leisure',
-      digest: leisurePrev.body.digest,
-      clientKey: randomUUID(),
-    });
-    expect(leisureApply.status, JSON.stringify(leisureApply.body)).toBe(201);
-    const leisures = await ctx.sql<{ code: string; businessType: string; displayName: string; capacity: number }[]>`
+  // 休闲娱乐（虫洞 / 电竞）：无需价格表预先存在也能建档
+  const leisureCsv = [
+    '填写须知：请勿修改表格结构',
+    '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述',
+    'CD01,虫洞,三楼,1,虫洞 01,,太空舱休息位',
+    'DJ01,电竞,三楼,1,电竞 01,,高配电竞位',
+  ].join('\r\n');
+  const leisurePrev = await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
+    fileName: '休闲娱乐.csv',
+    csv: leisureCsv,
+    mode: 'overlay',
+    scope: 'leisure',
+  });
+  expect(leisurePrev.status, JSON.stringify(leisurePrev.body)).toBe(200);
+  expect(leisurePrev.body.ok, JSON.stringify(leisurePrev.body.blocked)).toBe(true);
+  const leisureApply = await api<{ replayed: boolean; summary: string }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/import', {
+    fileName: '休闲娱乐.csv',
+    csv: leisureCsv,
+    mode: 'overlay',
+    scope: 'leisure',
+    digest: leisurePrev.body.digest,
+    clientKey: randomUUID(),
+  });
+  expect(leisureApply.status, JSON.stringify(leisureApply.body)).toBe(201);
+  const leisures = await ctx.sql<{ code: string; businessType: string; displayName: string; capacity: number }[]>`
       SELECT code, business_type, display_name, capacity FROM spaces WHERE code IN ('CD01', 'DJ01') ORDER BY code`;
-    expect(leisures).toMatchObject([
-      { code: 'CD01', businessType: '虫洞', displayName: '虫洞 01', capacity: 1 },
-      { code: 'DJ01', businessType: '电竞', displayName: '电竞 01', capacity: 1 },
-    ]);
+  expect(leisures).toMatchObject([
+    { code: 'CD01', businessType: '虫洞', displayName: '虫洞 01', capacity: 1 },
+    { code: 'DJ01', businessType: '电竞', displayName: '电竞 01', capacity: 1 },
+  ]);
 });

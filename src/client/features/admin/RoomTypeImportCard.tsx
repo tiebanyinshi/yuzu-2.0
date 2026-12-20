@@ -199,7 +199,8 @@ export function RoomTypeImportCard() {
     } catch (e) {
       if (selection.current !== ticket) return;
       if (e instanceof ApiError && e.code === 'IMPORT_KIND_TABLES') setTablesElsewhere(e.message);
-      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED') setRetired({ message: e.message, rooms: e.details?.use === '房间与房价', roomList: e.details?.use === '房间列表（空间台账）' });
+      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED')
+        setRetired({ message: e.message, rooms: e.details?.use === '房间与房价', roomList: e.details?.use === '房间列表（空间台账）' });
       else setError(errorMessage(e));
     } finally {
       setBusy(null);
