@@ -107,9 +107,23 @@ export async function request<T>(
   }
 }
 
+/** 正在发出去、还没回来的写请求有几个（系统更新后空闲自动刷新要等它们回来，lib/autoRefresh.ts） */
+let writesInFlight = 0;
+export const pendingWrites = (): number => writesInFlight;
+
 async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
   // 已经判定连不上：当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
   if (!(await ensureReachable())) throw new OfflineError();
+  if (method === 'GET') return sendOnce<T>(method, url, body, options);
+  writesInFlight += 1;
+  try {
+    return await sendOnce<T>(method, url, body, options);
+  } finally {
+    writesInFlight -= 1;
+  }
+}
+
+async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   // 发出去时的断网信号序号：回来时又有过断网信号的，回应不算连上的证据（connection.ts 的 signalSeq）

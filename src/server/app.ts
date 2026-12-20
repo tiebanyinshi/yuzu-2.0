@@ -28,6 +28,7 @@ import { registerProductLibraryRoutes } from './modules/product-library';
 import { registerTechBoardRoutes } from './modules/tech-board';
 import type { PingReply } from '@shared/resilience';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
+import { appManifest } from '@shared/app-manifest';
 import { registerAuditRoutes } from './modules/audit';
 import { registerClientErrorRoutes } from './modules/client-errors';
 import { opsMemorySummary, recordResponse } from './ops/probe-metrics';
@@ -448,13 +449,19 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   });
 
   // 页面问「连不连得上」（8.1.3 WL3）：不查数据库、不读会话、不受过载保护与频率限制；顺带告诉页面服务器上这一版页面的入口文件，
-  // 和页面自己的不一样就是系统更新过了（提示条请员工方便时刷新）
+  // 和页面自己的不一样就是系统更新过了（提示条告诉员工；页面空闲时自己刷新，lib/autoRefresh.ts）
   const clientEntry = readClientEntry(resolve(process.env.STATIC_DIR ?? 'dist/client'));
   app.get('/api/ping', async (_req, reply): Promise<PingReply> => {
     reply.header('cache-control', 'no-store');
     return { ok: true, version: config.version, commit: config.commit, instance: config.instance, client: clientEntry, time: new Date().toISOString(), timezone: config.timezone };
   });
   registerClientErrorRoutes(app);
+  // 装成应用的清单（店主 2026-12-20，docs/STORE_APPS.md 第 2 节）：Mac、iPhone、iPad 装成 PWA 用；名字按实例取（正式服「柚子」，
+  // 演示、测试服写明不作数），不用登录、不查库
+  app.get('/manifest.webmanifest', async (_req, reply) => {
+    reply.header('cache-control', 'no-cache').type('application/manifest+json; charset=utf-8');
+    return appManifest(config.instance);
+  });
   // 操作与配置探针的汇总（进化线 E18，ops/probe-report.ts）：只读快照。汇总是整个实例的（几家店合在一起，内存那一段也分不出店），
   // 所以只给店主：店长等有「看审计」的岗位只能看自己的店，这里不给（PR #491 审查 P1）
   app.get('/api/admin/probe-report', { preHandler: guard('audit.read') }, async (req) => {
@@ -775,6 +782,24 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     });
   }
 
+  // 门店应用的安装包与更新清单（店主 2026-12-20，docs/STORE_APPS.md 第 6 节）：Windows 外壳、安卓「柚子门店」从各自连的这套实例下载、查更新，
+  // 演示的外壳只从演示服更新、正式的只从正式服更新。文件由本机角色放进这个目录（compose 只读挂载，默认 app-downloads），不进 Git、不进镜像；
+  // 目录不在时不开。更新清单（.json / .yml）不缓存，安装包文件名带版本号
+  const appsDir = resolve(process.env.APPS_DIR ?? 'app-downloads');
+  if (existsSync(appsDir)) {
+    await app.register(fastifyStatic, {
+      root: appsDir,
+      prefix: '/apps/',
+      decorateReply: false,
+      index: false,
+      list: false,
+      dotfiles: 'deny',
+      setHeaders(reply, path) {
+        reply.header('cache-control', /\.(json|ya?ml)$/i.test(path) ? 'no-store' : 'no-cache');
+      },
+    });
+  }
+
   app.setNotFoundHandler((req, reply) => {
     if (isApiRequest(req) || !hasClient || req.method !== 'GET') {
       reply.status(404).send({ error: { code: 'NOT_FOUND', message: '接口不存在' } });
@@ -783,7 +808,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     // 构建产物里的脚本、模型这类文件缺了就是缺了：回 404，不拿页面顶替。
     // （管家部本机 OCR 的识别库把收到的内容直接当模型用、还会存在浏览器里；回页面的话坏的那份会一直留着，8.0.12 整改）
     const path = req.url.split('?')[0]!;
-    if (path.startsWith('/assets/') || path.startsWith('/concierge/ocr/')) {
+    // 外壳查更新、下载安装包（/apps/）同样：缺了回 404，拿页面顶替会被当成坏的更新清单
+    if (path.startsWith('/assets/') || path.startsWith('/concierge/ocr/') || path.startsWith('/apps/')) {
       reply.status(404).header('cache-control', 'no-store').type('text/plain; charset=utf-8').send('Not Found');
       return;
     }

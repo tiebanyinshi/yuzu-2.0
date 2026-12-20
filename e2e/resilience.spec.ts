@@ -207,7 +207,7 @@ test('页面出错：只换掉这一块（导航还能用）、报给服务器�
   await expect(page.getByTestId('network-store-errors')).toContainText('故意让这一页出错');
 });
 
-test('系统更新了：提示方便时刷新（不自动刷新），可以先「稍后」', async ({ page }) => {
+test('系统更新了：提示会自动换成新版、也可以现在刷新，可以先「稍后」', async ({ page }) => {
   await login(page);
   await page.route('**/api/ping', async (route) => {
     const res = await route.fetch();
@@ -223,6 +223,47 @@ test('系统更新了：提示方便时刷新（不自动刷新），可以先�
   await expect(banner(page, 'updated')).toContainText('9.9.9');
   await banner(page, 'updated').getByRole('button', { name: '稍后' }).click();
   await expect(page.getByTestId('network-banner')).toHaveCount(0);
+});
+
+// 店主 2026-12-20「不要每次更新还要人手动点」（lib/autoRefresh.ts，docs/STORE_APPS.md 第 5 节）：
+// 系统更新后页面空闲两分钟自己刷新；敲过字还留着内容的输入框在、光标在输入框里时不刷；同一个新入口只自动刷一次（还是旧页就不再刷）。
+test('系统更新了：空闲两分钟自动刷新，有没提交的内容时不刷，只刷一次', async ({ page }) => {
+  await page.clock.install();
+  await login(page);
+  await page.route('**/api/ping', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), version: '9.9.9', client: '/assets/index-e2e-new.js' } });
+  });
+  // 页面开着时每 60 秒问一次服务器（lib/connection.ts），这一次就知道更新了
+  await page.clock.fastForward('01:05');
+  await expect(banner(page, 'updated')).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page, 'updated')).toContainText('空闲时会自动换成新版');
+  await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 1));
+  const marker = () => page.evaluate(() => (window as unknown as { __beforeReload?: number }).__beforeReload ?? 0);
+
+  // 搜索框里敲了字、还留着：等多久都不刷
+  await page.getByLabel('搜索会员').fill('还没提交的字');
+  await page.getByRole('heading', { name: '会员工作台' }).click();
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  expect(await marker()).toBe(1);
+
+  // 清空以后、没人碰满两分钟：自己刷新
+  await page.getByLabel('搜索会员').fill('');
+  await page.getByRole('heading', { name: '会员工作台' }).click();
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  await expect.poll(marker, { timeout: 15_000 }).toBe(0);
+  await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 30_000 });
+
+  // 刷新以后服务器还说是那个新入口（例如缓存给回了旧页）：提示照旧在，不再自动刷
+  await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 2));
+  await page.clock.fastForward('01:10');
+  await expect(banner(page, 'updated')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('heading', { name: '会员工作台' }).click();
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  expect(await marker()).toBe(2);
 });
 
 // #649：页面上的钟点按门店时区显示（docs/CONVENTIONS.md 第 7 节），这台设备的时区设成纽约也一样。

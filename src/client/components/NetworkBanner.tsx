@@ -1,7 +1,7 @@
 // 顶上的网络提示（8.1.3，docs/RESILIENCE_V813.md 第 3.2、3.4 节，WL4、WL6）：盖在页面上、不挤动版面，打印时不显示。
 // - 连不上服务器：写明数据截至几点、现在提交不会发出去（填的内容还在），可以「立即重试」、看「网络与同步」。
 // - 刚恢复：「网络恢复了，页面数据已刷新」，4 秒后收起。
-// - 系统更新过：请员工方便时刷新（不自动刷新，免得丢没提交的内容），可以先「稍后」。
+// - 系统更新过：页面空闲时会自己刷新（店主 2026-12-20，lib/autoRefresh.ts：正在用、有没提交的内容时不刷）；也可以现在点「刷新」，或先「稍后」。
 // 电子菜单上缩成右下角一个小提示，不盖住版面（对客导览大屏 8.3.55 起是新版大屏按 F10 全屏投屏：浏览器全屏里只有那一块，这条盖不上去）。
 
 import { useEffect, useState } from 'react';
@@ -112,7 +112,7 @@ export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork
         className="fixed top-2 left-1/2 z-[80] flex w-max max-w-[min(94vw,760px)] -translate-x-1/2 animate-notice-in flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-ink px-4 py-2.5 text-paper shadow-pop print:hidden"
       >
         <Sparkles className="size-4 shrink-0 text-yuzu" />
-        <span className="text-[13.5px] font-bold">系统已更新{conn.server ? `到 ${conn.server.version}` : ''}，方便时点「刷新」换成新版（没提交的内容先提交）</span>
+        <span className="text-[13.5px] font-bold">系统已更新{conn.server ? `到 ${conn.server.version}` : ''}，页面空闲时会自动换成新版；也可以现在点「刷新」（没提交的内容先提交）</span>
         <button
           type="button"
           onClick={() => window.location.reload()}

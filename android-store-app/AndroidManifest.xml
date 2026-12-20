@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 柚子门店（店主 2026-12-20，docs/STORE_APPS.md 第 3 节）：通用的门店安卓外壳。版本号由 build-apk.sh 在打包时写入。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.yuzu.store">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 页面要摄像头（扫码、拍照、刷脸）时再向系统要，不预先要 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 自动更新：装新版的外壳；开机、更新后自己打开（Android 10 以上要「显示在其他应用上层」） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <queries>
+        <!-- 商米机身打印机服务 -->
+        <package android:name="woyou.aidlservice.jiuiv5" />
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="柚子门店"
+        android:theme="@style/Theme.YuzuStore"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize|stateHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 插上 USB 串口读卡器时系统问「用柚子门店打开」，勾「默认」以后不再问 -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_serial_devices" />
+        </activity>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 安装新版的结果（只收自己发的） -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
+
+        <!-- 拍照上传时给相机程序一个写照片的地方 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.yuzu.store.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- AndroidX Startup：GeckoView 运行时要 ProcessLifecycleOwner -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="com.yuzu.store.androidx-startup"
+            android:exported="false">
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                android:value="androidx.startup" />
+        </provider>
+
+        <!-- GeckoView 128 ESR 的渲染、网络、GPU 等子进程 -->
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab0"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab0" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab1"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab1" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab2"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab2" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab3"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab3" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab4"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab4" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab5"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab5" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab6"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab6" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab7"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab7" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$gmplugin"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":gmplugin" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$socket"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":socket" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$gpu"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":gpu" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$utility"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":utility" />
+        <service
+            android:name="org.mozilla.gecko.media.MediaManager"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":media" />
+    </application>
+</manifest>

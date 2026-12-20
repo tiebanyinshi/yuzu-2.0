@@ -110,6 +110,9 @@ services:
     # 平板菜单刷新就换上；不进 Git、不进镜像，只读挂进容器。目录不在时 Docker 会建一个空的（没放文件照旧用顶替的字体）
     volumes:
       - ${BRAND_FONT_DIR:-./brand-fonts}:/app/brand-fonts:ro
+      # 门店应用的安装包与更新清单（店主 2026-12-20，docs/STORE_APPS.md 第 6 节）：Windows 外壳、安卓「柚子门店」从 /apps/ 下载、查更新。
+      # 本机角色把签好名的安装包与清单放进这个目录；不进 Git、不进镜像，只读挂进容器。目录不在时 Docker 建一个空的（外壳查不到更新，照旧能用）
+      - ${APP_DOWNLOADS_DIR:-./app-downloads}:/app/app-downloads:ro
     logging: *logging
 
   # 备份服务：与 app 同一个镜像（含 pg_dump / pg_restore），由 app 构建、不从网上拉。
