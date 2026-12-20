@@ -199,7 +199,7 @@ export function RoomTypeImportCard() {
     } catch (e) {
       if (selection.current !== ticket) return;
       if (e instanceof ApiError && e.code === 'IMPORT_KIND_TABLES') setTablesElsewhere(e.message);
-      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED') setRetired({ message: e.message, rooms: e.details?.use === '房间与房价', roomList: e.details?.use === '房间列表（价格表）' });
+      else if (e instanceof ApiError && e.code === 'IMPORT_KIND_RETIRED') setRetired({ message: e.message, rooms: e.details?.use === '房间与房价', roomList: e.details?.use === '房间列表（空间台账）' });
       else setError(errorMessage(e));
     } finally {
       setBusy(null);
@@ -357,8 +357,8 @@ export function RoomTypeImportCard() {
             title={retired.message}
             action={
               retired.roomList ? (
-                <Link to={`${ADMIN_SECTIONS.rooms.path}?import=room-list`} className="font-semibold text-pine underline" data-testid="space-import-retired-go">
-                  去「房间 → 价格表」导入房间列表
+                <Link to={`${ADMIN_SECTIONS.spaces.path}/import`} className="font-semibold text-pine underline" data-testid="space-import-retired-go">
+                  去「空间台账 → 导入」导入
                 </Link>
               ) : retired.rooms ? (
                 <a href="/api/admin/room-categories/price-sheet" download={ROOM_PRICE_FILE} className="font-semibold text-pine underline" data-testid="space-import-retired-go">

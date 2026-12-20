@@ -11,13 +11,15 @@ import {
   isRoomListHeader,
   parseRoomList,
   ROOM_LIST_COLUMNS,
-  ROOM_LIST_FILE,
   ROOM_LIST_IMPORT_MODES,
   ROOM_LIST_NOTES,
+  ROOM_LIST_SCOPE_META,
+  ROOM_LIST_SCOPES,
   matchRoomListTarget,
   type RoomListImportMode,
   type RoomListImportPreview,
   type RoomListRow,
+  type RoomListScope,
 } from '@shared/room-list-import';
 import type { RoomPriceTableView } from '@shared/room-groups';
 import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE } from '@shared/spaces';
@@ -48,6 +50,7 @@ const FileFields = {
   csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
   xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
   mode: z.enum(ROOM_LIST_IMPORT_MODES).default('sync'),
+  scope: z.enum(ROOM_LIST_SCOPES).default('room'),
 };
 
 const PreviewInput = z.object(FileFields).refine((f) => !!f.csv !== !!f.xlsxBase64, { message: '请选择一个 Excel 或 CSV 文件', path: ['xlsxBase64'] });
@@ -78,10 +81,11 @@ interface SpaceRow {
 
 interface PlannedRow {
   src: RoomListRow;
-  targetCategoryId: number;
+  targetCategoryId: number | null;
   targetGroupName: string;
   targetRowName: string;
   targetBusinessType: string;
+  bedNo: string | null;
   floor: FloorRow;
   zone: ZoneRow | null;
   space: SpaceRow | null;
@@ -95,12 +99,12 @@ interface PlannedRow {
 interface PlanState {
   preview: RoomListImportPreview;
   planned: PlannedRow[];
-  removed: { spaceId: number; code: string; group: string; rowName: string; categoryId: number }[];
+  removed: { spaceId: number; code: string; group: string; rowName: string; categoryId: number | null }[];
   spaces: Map<string, SpaceRow>;
   table: RoomPriceTableView;
 }
 
-async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string; csv?: string; xlsxBase64?: string; mode: RoomListImportMode }): Promise<PlanState> {
+async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string; csv?: string; xlsxBase64?: string; mode: RoomListImportMode; scope: RoomListScope }): Promise<PlanState> {
   const sheet = readSheet(f, { findHeader: isRoomListHeader, headerScan: 10, anySheet: true });
   if (!isRoomListHeader(sheet.header)) {
     throw unprocessable('IMPORT_KIND', '认不出是《房间列表》：表头要有「房号」「房间类型」。请下载右上角的《房间列表导入模板》，填好再上传');
@@ -148,6 +152,7 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
   const notices = [...parsed.notices];
   const planned: PlannedRow[] = [];
   const coveredCategoryIds = new Set<number>();
+  const coveredBusinessTypes = new Set<string>();
   const inFileCodes = new Set(parsed.rows.map((r) => r.code));
 
   for (const src of parsed.rows) {
@@ -159,15 +164,28 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
     const space = spaces.get(src.code) ?? null;
     const home = space ? (currentHome.get(space.id) ?? null) : null;
     const matched = matchRoomListTarget(src, table, home?.categoryId ?? space?.roomCategoryId ?? null);
-    if (!matched) {
+
+    if (f.scope === 'room' && !matched) {
       blocked.push({ code: src.code, row: src.row, reason: `价格表里没有对上「${src.type} / ${src.capacity}人」的房型行，请先在价格表新建对应房型` });
       continue;
     }
-    for (const cid of matched.coveredCategoryIds) coveredCategoryIds.add(cid);
-    if (matched.ambiguous && (!space || !space.active || home?.categoryId !== matched.row.categoryId)) {
-      notices.push(`第 ${src.row} 行 ${src.code}（${src.type} ${src.capacity}人）有多个同人数房型，暂归到「${matched.row.name}」，导入后如需调整可在价格表改房号`);
+
+    if (matched) {
+      for (const cid of matched.coveredCategoryIds) coveredCategoryIds.add(cid);
+      if (f.scope === 'room' && matched.ambiguous && (!space || !space.active || home?.categoryId !== matched.row.categoryId)) {
+        notices.push(`第 ${src.row} 行 ${src.code}（${src.type} ${src.capacity}人）有多个同人数房型，暂归到「${matched.row.name}」，导入后如需调整可在价格表改房号`);
+      }
     }
-    const targetBt = (matched.group?.businessType || space?.businessType || [...(matched.group?.name || src.type)].slice(0, MAX_BUSINESS_TYPE).join('')).slice(0, MAX_BUSINESS_TYPE);
+
+    const rawBt = f.scope === 'lobby' ? '休息大厅' : f.scope === 'leisure' ? src.type : matched?.group?.businessType || space?.businessType || matched?.group?.name || src.type;
+    const targetBt = [...rawBt].slice(0, MAX_BUSINESS_TYPE).join('');
+    if (targetBt) coveredBusinessTypes.add(targetBt);
+
+    const targetCategoryId = matched ? matched.row.categoryId : null;
+    const targetGroupName = matched ? (matched.group?.name ?? '还没归组') : f.scope === 'lobby' ? '休息大厅' : targetBt;
+    const targetRowName = matched ? matched.row.name : f.scope === 'lobby' ? '休息大厅' : targetBt;
+    const bedNo = f.scope === 'lobby' ? src.code : null;
+
     const changes: string[] = [];
     let action: PlannedRow['action'] = 'unchanged';
     if (!space) {
@@ -181,15 +199,17 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
       if (src.name !== null && src.name !== space.displayName) changes.push(`显示名 ${space.displayName || '（空）'} → ${src.name}`);
       if (src.nameEn !== null && src.nameEn !== space.nameEn) changes.push(`英文名 ${space.nameEn || '（空）'} → ${src.nameEn}`);
       if (src.note !== null && src.note !== space.note) changes.push(`描述已更新`);
-      if (home?.categoryId !== matched.row.categoryId) action = 'move';
+      if (f.scope !== 'room' && targetBt && space.businessType !== targetBt) changes.push(`类型 ${space.businessType || '（空）'} → ${targetBt}`);
+      if (targetCategoryId !== null && home?.categoryId !== targetCategoryId) action = 'move';
       else if (changes.length > 0) action = 'update';
     }
     planned.push({
       src,
-      targetCategoryId: matched.row.categoryId,
-      targetGroupName: matched.group?.name ?? '还没归组',
-      targetRowName: matched.row.name,
+      targetCategoryId,
+      targetGroupName,
+      targetRowName,
       targetBusinessType: targetBt,
+      bedNo,
       floor: areaRes.floor,
       zone: areaRes.zone,
       space,
@@ -201,19 +221,38 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
     });
   }
 
-  // sync 模式：本次涉及房型里不在上传表里的在用房间列入 removed
+  // sync 模式：room 按涉及的房型清理；lobby / leisure 按涉及的 business_type 清理表外多余编号
   const removed: PlanState['removed'] = [];
-  if (f.mode === 'sync' && coveredCategoryIds.size > 0) {
-    for (const cid of coveredCategoryIds) {
-      const info = rowIndex.get(cid);
-      const rowView = table.groups
-        .flatMap((g) => g.rows)
-        .concat(table.ungrouped)
-        .find((r) => r.categoryId === cid);
-      if (!rowView || !info) continue;
-      for (const rm of rowView.rooms) {
-        if (!inFileCodes.has(rm.code)) {
-          removed.push({ spaceId: rm.spaceId, code: rm.code, group: info.groupName, rowName: info.rowName, categoryId: cid });
+  if (f.mode === 'sync') {
+    if (f.scope === 'room' && coveredCategoryIds.size > 0) {
+      for (const cid of coveredCategoryIds) {
+        const info = rowIndex.get(cid);
+        const rowView = table.groups
+          .flatMap((g) => g.rows)
+          .concat(table.ungrouped)
+          .find((r) => r.categoryId === cid);
+        if (!rowView || !info) continue;
+        for (const rm of rowView.rooms) {
+          if (!inFileCodes.has(rm.code)) {
+            removed.push({ spaceId: rm.spaceId, code: rm.code, group: info.groupName, rowName: info.rowName, categoryId: cid });
+          }
+        }
+      }
+    } else if (f.scope !== 'room' && coveredBusinessTypes.size > 0) {
+      const bts = [...coveredBusinessTypes];
+      const existingByBt = await db<{ id: number; code: string; businessType: string; roomCategoryId: number | null }[]>`
+        SELECT id, coalesce(bed_no, code) AS code, business_type, room_category_id
+        FROM spaces
+        WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL AND active AND business_type IN ${db(bts)}`;
+      for (const ex of existingByBt) {
+        if (!inFileCodes.has(ex.code)) {
+          removed.push({
+            spaceId: Number(ex.id),
+            code: ex.code,
+            group: ex.businessType,
+            rowName: ex.businessType,
+            categoryId: ex.roomCategoryId === null ? null : Number(ex.roomCategoryId),
+          });
         }
       }
     }
@@ -323,30 +362,32 @@ export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpConte
       const s = item.src;
       if (item.action === 'create') {
         await tx`
-          INSERT INTO spaces (code, floor_id, zone_id, business_type, capacity, display_name, name_en, note, room_category_id, sellable, verify_status, verified_by, verified_at, created_by)
-          VALUES (${s.code}, ${item.floor.id}, ${item.zone?.id ?? null}, ${item.targetBusinessType}, ${s.capacity}, ${s.name ?? s.code}, ${s.nameEn ?? ''}, ${s.note ?? ''},
+          INSERT INTO spaces (code, bed_no, floor_id, zone_id, business_type, capacity, display_name, name_en, note, room_category_id, sellable, verify_status, verified_by, verified_at, created_by)
+          VALUES (${s.code}, ${item.bedNo}, ${item.floor.id}, ${item.zone?.id ?? null}, ${item.targetBusinessType}, ${s.capacity}, ${s.name ?? s.code}, ${s.nameEn ?? ''}, ${s.note ?? ''},
                   ${item.targetCategoryId}, true, 'confirmed', ${actor}, ${at}, ${actor})`;
       } else if (item.action === 'restore') {
         await tx`
           UPDATE spaces SET active = true, deleted_at = NULL, deleted_by = NULL, floor_id = ${item.floor.id},
                  zone_id = ${item.zone?.id ?? tx`zone_id`}, business_type = ${item.targetBusinessType || tx`business_type`},
+                 bed_no = ${item.bedNo ?? tx`bed_no`},
                  capacity = ${s.capacity}, display_name = ${s.name ?? tx`display_name`}, name_en = ${s.nameEn ?? tx`name_en`}, note = ${s.note ?? tx`note`},
-                 room_category_id = ${item.targetCategoryId}, version = version + 1, updated_at = ${at}
+                 room_category_id = ${item.targetCategoryId ?? tx`room_category_id`}, version = version + 1, updated_at = ${at}
           WHERE id = ${item.space!.id}`;
       } else if (item.action === 'move' || item.action === 'update') {
         await tx`
           UPDATE spaces SET floor_id = ${item.floor.id},
                  zone_id = ${item.zone?.id ?? tx`zone_id`},
-                 business_type = ${item.action === 'move' && item.targetBusinessType ? item.targetBusinessType : tx`business_type`},
+                 business_type = ${(item.action === 'move' || f.scope !== 'room') && item.targetBusinessType ? item.targetBusinessType : tx`business_type`},
+                 bed_no = ${item.bedNo ?? tx`bed_no`},
                  capacity = ${s.capacity},
                  display_name = ${s.name ?? tx`display_name`},
                  name_en = ${s.nameEn ?? tx`name_en`},
                  note = ${s.note ?? tx`note`},
-                 room_category_id = ${item.targetCategoryId},
+                 room_category_id = ${item.targetCategoryId ?? tx`room_category_id`},
                  version = version + 1, updated_at = ${at}
           WHERE id = ${item.space!.id}`;
       }
-      if (item.action === 'move') {
+      if (item.action === 'move' && item.targetCategoryId !== null) {
         await recordRoomPriceChange(
           tx,
           {
@@ -367,6 +408,7 @@ export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpConte
       const removedIds = removed.map((r) => r.spaceId);
       await tx`UPDATE spaces SET active = false, deleted_at = ${at}, deleted_by = ${actor}, version = version + 1, updated_at = ${at} WHERE id IN ${tx(removedIds)}`;
       for (const r of removed) {
+        if (r.categoryId === null) continue;
         await recordRoomPriceChange(
           tx,
           {
@@ -405,11 +447,14 @@ export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpConte
   return { ...write, table: await loadRoomPriceTable(deps) };
 }
 
+const TemplateQuery = z.object({ kind: z.enum(ROOM_LIST_SCOPES).optional() });
+
 export function registerRoomListImportRoutes(app: FastifyInstance, deps: Deps): void {
   const admin = guardAny('settings.manage', 'catalog.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/admin/room-price-table/room-list/template', { preHandler: admin }, async (_req, reply) => {
-    attachment(reply, ROOM_LIST_FILE, XLSX_TYPE);
+  app.get('/api/admin/room-price-table/room-list/template', { preHandler: admin }, async (req, reply) => {
+    const scope: RoomListScope = parse(TemplateQuery, req.query ?? {}).kind ?? 'room';
+    attachment(reply, ROOM_LIST_SCOPE_META[scope].fileName, XLSX_TYPE);
     return reply.send(listTemplate(ROOM_LIST_COLUMNS, ROOM_LIST_NOTES, 165));
   });
   app.post('/api/admin/room-price-table/room-list/preview', { preHandler: admin, bodyLimit }, async (req) => previewRoomListImport(deps, req.body));

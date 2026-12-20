@@ -6,9 +6,6 @@ import type { RoomGroupView, RoomPriceRowView, RoomPriceTableView } from './room
 import { floorNumberOf, hasLetterO, importHeadKey, type ImportColumn, type SpaceImportIssue } from './space-import';
 import { MAX_CAPACITY, MAX_DISPLAY_NAME, MAX_NAME_EN, MAX_SPACE_NOTE, SPACE_CODE_RE } from './spaces';
 
-/** 《房间列表》下载模板的文件名 */
-export const ROOM_LIST_FILE = '房间列表导入模板.xlsx';
-
 /** 《房间列表导入模板》七列（必填深红底、选填深灰底） */
 export const ROOM_LIST_COLUMNS: readonly ImportColumn[] = [
   { name: '房号', required: true, width: 20 },
@@ -28,14 +25,53 @@ export const MAX_ROOM_LIST_ROWS = 1000;
 export const ROOM_LIST_IMPORT_MODES = ['sync', 'overlay'] as const;
 export type RoomListImportMode = (typeof ROOM_LIST_IMPORT_MODES)[number];
 
+export const ROOM_LIST_SCOPES = ['room', 'leisure', 'lobby'] as const;
+export type RoomListScope = (typeof ROOM_LIST_SCOPES)[number];
+
+export interface RoomListScopeMeta {
+  label: string;
+  badge: string;
+  summary: string;
+  fileName: string;
+  templateLabel: string;
+  desc: string;
+}
+
+export const ROOM_LIST_SCOPE_META: Record<RoomListScope, RoomListScopeMeta> = {
+  room: {
+    label: '房间列表',
+    badge: '7 列模板',
+    summary: '按摩房、泰式房、足浴房、SPA 房、客房、轰趴房等房号与人数。',
+    fileName: '房间列表导入模板.xlsx',
+    templateLabel: '下载《房间列表》模板',
+    desc: '沿用 7 列模板：房号、房间类型、消费分区、可容纳人数（必填），房间名称、英文名、房间描述（选填）。不改动房价与房型分组。',
+  },
+  leisure: {
+    label: '休闲娱乐',
+    badge: '虫洞 / 电竞',
+    summary: '虫洞舱、电竞位、台球、斯诺克等编号、类型与分区。',
+    fileName: '休闲娱乐信息导入模板.xlsx',
+    templateLabel: '下载《休闲娱乐信息》模板',
+    desc: '沿用 7 列模板：房号（台位/设备号）、房间类型（如 虫洞、电竞、台球、斯诺克）、消费分区、可容纳人数（必填），名称、英文名、描述（选填）。不涉及价格。',
+  },
+  lobby: {
+    label: '休息大厅床位',
+    badge: '按排自动分',
+    summary: 'L1–L9 等排号床位，系统按字母 + 首位数字自动分排。',
+    fileName: '休息大厅床位导入模板.xlsx',
+    templateLabel: '下载《休息大厅床位》模板',
+    desc: '沿用 7 列模板：房号（床位号）、房间类型（填 休息大厅）、消费分区（如 三楼）、可容纳人数（填 1）、名称、英文名、描述。不涉及价格。',
+  },
+};
+
 export const ROOM_LIST_MODE_LABELS: Record<RoomListImportMode, string> = {
   sync: '以房间列表为准（同步对齐）',
   overlay: '只新增与更新',
 };
 
 export const ROOM_LIST_MODE_HINTS: Record<RoomListImportMode, string> = {
-  sync: '按表新增、换房型、更新人数与楼层，保留价格表里的房价；本次涉及房型里不在表里的多余房间会删除（表里没提到的房型如轰趴房、休息大厅不动）。',
-  overlay: '只新增或更新表里的房间，保留价格表里的房价，不删除表外房间。',
+  sync: '按表新增、更新人数与分区，并去掉本次涉及类型下表外多余的编号（不动价格与其他未提到的类型）。',
+  overlay: '只新增或更新表里的编号，不改动任何价格，不删除表外已有房间/台位/床位。',
 };
 
 /** 认出《房间列表》表头：有「房号」和「房间类型」 */
