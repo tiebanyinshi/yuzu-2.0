@@ -27,6 +27,7 @@ import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { PendingPanel, ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
+import { PrintButton } from '../print/PrintButton';
 import { lookupCard } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe } from './deskCard';
 import { canSeeRooms } from './FrontlineNav';
@@ -97,6 +98,7 @@ export function RoomWaitsPage() {
   const [protectTarget, setProtectTarget] = useState<RoomWaitView | null>(null);
   const [cancelTarget, setCancelTarget] = useState<RoomWaitView | null>(null);
   const [actBusy, setActBusy] = useState(false);
+  const [lastWait, setLastWait] = useState<{ id: number; tagCode: string; categoryName: string; itemName: string; held: boolean } | null>(null);
 
   const items = useMemo(() => roomItemsFor(catalogQ.data?.items ?? EMPTY_ITEMS, guest?.zone ?? null), [catalogQ.data?.items, guest?.zone]);
   const filteredItems = useMemo(() => {
@@ -246,8 +248,14 @@ export function RoomWaitsPage() {
       refresh();
       return;
     }
-    if (res !== true) refresh(res);
-    else refresh();
+    if (res !== true) {
+      refresh(res);
+      const created = res.waits.find((w) => w.visitId === guest.visitId);
+      setLastWait(created ? { id: created.id, tagCode: guest.tagCode, categoryName: selectedCatStat.cat.name, itemName: selectedItem.name, held: created.status === 'held' } : null);
+    } else {
+      refresh();
+      setLastWait(null);
+    }
     toast({
       tone: 'success',
       title: `手牌 ${guest.tagCode} 已加入「${selectedCatStat.cat.name}」排队`,
@@ -663,6 +671,19 @@ export function RoomWaitsPage() {
                     <Button variant="primary" size="lg" className="w-full" loading={waitOp.busy} disabled={submitDisabled} onClick={() => void submitWait()} data-testid="wait-submit-btn">
                       确认加入排队等房
                     </Button>
+
+                    {lastWait && waits.some((w) => w.id === lastWait.id) && (
+                      <Notice tone="success" title={`手牌 ${lastWait.tagCode} 已排入「${lastWait.categoryName}」`} data-testid="wait-submit-done">
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <PrintButton path={`/print/room-wait/${lastWait.id}`} size="sm" testId="wait-print-latest">
+                            {lastWait.held ? '打印领位单' : '打印排队凭条'}
+                          </PrintButton>
+                          <Button size="sm" variant="ghost" onClick={() => setLastWait(null)}>
+                            关闭
+                          </Button>
+                        </div>
+                      </Notice>
+                    )}
                   </>
                 )}
               </div>
@@ -703,7 +724,10 @@ export function RoomWaitsPage() {
                           </p>
                         </div>
                         {canOp && (
-                          <div className="flex shrink-0 items-center gap-2">
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            <PrintButton path={`/print/room-wait/${w.id}`} size="sm" testId={`room-wait-held-print-${w.id}`}>
+                              打印领位单
+                            </PrintButton>
                             <Button size="sm" variant="primary" onClick={() => goArrangeHeldWait(w)} data-testid={`room-wait-held-arrange-${w.id}`}>
                               安排进房
                             </Button>
@@ -852,6 +876,9 @@ export function RoomWaitsPage() {
 
                             {canOp && (
                               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <PrintButton path={`/print/room-wait/${w.id}`} size="sm" testId={`room-wait-print-${w.id}`}>
+                                  打凭条
+                                </PrintButton>
                                 {!w.vip &&
                                   !w.priorityProtected &&
                                   (canProtect ? (

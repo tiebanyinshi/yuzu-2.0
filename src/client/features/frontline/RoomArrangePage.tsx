@@ -44,6 +44,7 @@ import { serverNowMs } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { PrintButton } from '../print/PrintButton';
 import { SWIPE_TEXT, useDeskCardSwipe, type CardMessage } from './deskCard';
 import { ArrangeColumn } from './RoomArrangeColumn';
 import { GuestMassageAlerts, canViewGuestMassageOrders } from './GuestMassageAlerts';
@@ -106,6 +107,7 @@ export function RoomArrangePage() {
   const [problems, setProblems] = useState<RowProblem[]>([]);
   const [confirm, setConfirm] = useState<PlannedRow[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [doneSpaces, setDoneSpaces] = useState<number[]>([]);
   /** 点了「自动排房」：排进了哪几间、哪几位没排上（店主 2026-12-12） */
   /** confirm：首选房满了推的能做的几间（店主 2026-12-15 FJ35），前台点「确认排进去」才填上 */
   const [autoNote, setAutoNote] = useState<{ tone: 'success' | 'warning' | 'info'; title: string; lines: string[]; confirm?: { rowId: string; room: RoomCard; line: string }[] } | null>(null);
@@ -138,6 +140,7 @@ export function RoomArrangePage() {
     setRows((list) => list.map((r) => (r.id === id ? { ...r, ...p } : r)));
     setProblems([]);
     setDone(null);
+    setDoneSpaces([]);
     setAutoNote(null);
   };
   const lookup = async (r: ArrangeRow) => {
@@ -474,6 +477,7 @@ export function RoomArrangePage() {
     });
     setProblems([]);
     setAutoTypes(null);
+    setDoneSpaces([...new Set(out.map((o) => o.spaceId).filter((x): x is number => x !== null))]);
     setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：康美养生、钟房跟着更新`);
   };
 
@@ -701,7 +705,17 @@ export function RoomArrangePage() {
       )}
       <OpErrorNotice state={op.state} prefix="一单都没出 · " onRoom={() => navigate('/crm/room-center')} />
       <PendingPanel op={op} onResolved={() => finished(null)} />
-      {done && <Notice tone="success" title={done} data-testid="arrange-done" />}
+      {done && (
+        <Notice tone="success" title={done} data-testid="arrange-done">
+          {doneSpaces.length > 0 && (
+            <div className="mt-2">
+              <PrintButton path={`/print/room-open/${doneSpaces.join(',')}`} size="sm" testId="arrange-print-open">
+                {doneSpaces.length > 1 ? `打印开房单（${doneSpaces.length} 间）` : '打印开房单'}
+              </PrintButton>
+            </div>
+          )}
+        </Notice>
+      )}
       {slipErr.length > 0 && (
         <Notice tone="error" title={`单已经出了，${slipErr.length} 位的${NIGHT_SLIP}没挂上：去康美养生选中那间房，在这位客人下面点「拍照补传」`} data-testid="arrange-slip-error">
           <ul className="mt-1 space-y-0.5 text-[13px]">

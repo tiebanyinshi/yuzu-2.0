@@ -20,6 +20,7 @@ import { keyed } from '../../lib/keysMode';
 import { Money } from '../../components/Money';
 import { Badge, Button, Kbd, Notice } from '../../components/ui';
 import { GuestNoteStrip } from '../frontdesk/guest';
+import { PrintButton } from '../print/PrintButton';
 import { NightPick } from './NightPick';
 import { NightSlipLine } from './NightSlip';
 import { GUEST_LABEL } from './roomDeskGuest';
@@ -215,6 +216,7 @@ export function RoomDetailBox({
   protectBusy = false,
   orderActs,
   primary,
+  canPrint = false,
   children,
 }: {
   room: Room;
@@ -251,6 +253,8 @@ export function RoomDetailBox({
   showMoney: boolean;
   /** 能不能去预约看板（「预约派对房、客房」权限 booking.manage，照旧版房间详情） */
   canBook: boolean;
+  /** 能不能打印康美开房单 / 包房开房单 / 留夜确认单 */
+  canPrint?: boolean;
   children?: ReactNode;
 }) {
   const overdue = overdueOf(room, now);
@@ -259,10 +263,26 @@ export function RoomDetailBox({
   const dirtyMin = room.dirtySince ? minutesSince(room.dirtySince, now) : 0;
   const mLate = room.maintenance ? minutesSince(room.maintenance.expectedAt, now) : 0;
   const mOver = !!room.maintenance && new Date(room.maintenance.expectedAt).getTime() < now;
+  const roomOnlyOpen = room.guests.length > 0 && room.guests.every((g) => g.kind === 'room');
+  const printPath =
+    canPrint && room.status === 'in_use' && room.spaceId !== null && !room.hotel
+      ? room.guests.length > 0
+        ? roomOnlyOpen
+          ? `/print/room-usage/${room.spaceId}`
+          : `/print/room-open/${room.spaceId}`
+        : room.usage || room.usageOpen
+          ? `/print/room-usage/${room.spaceId}`
+          : null
+      : null;
   return (
     <div className={box} data-testid="room-detail">
-      <div className="flex items-baseline gap-2">
+      <div className="flex items-center gap-2">
         <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold">{roomName(room)}</h2>
+        {printPath && (
+          <PrintButton path={printPath} size="sm" testId="room-detail-print-open">
+            打房单
+          </PrintButton>
+        )}
         <span className={cn('text-[13px] font-bold', overdue || mOver ? 'text-clay' : 'text-ink-2')} data-testid="room-detail-status">
           {overdue ? '下钟超时' : mOver ? '维修超时' : ROOM_STATUS_LABELS[room.status]}
         </span>
@@ -348,7 +368,12 @@ export function RoomDetailBox({
             </span>
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
             {g.overnight && g.registrationId !== null && (
-              <NightSlipLine photos={g.overnightPhotos} onAdd={onNightSlip ? (photo) => onNightSlip(g, photo) : undefined} testId={`room-detail-slip-${g.tagCode}`} />
+              <NightSlipLine
+                photos={g.overnightPhotos}
+                onAdd={onNightSlip ? (photo) => onNightSlip(g, photo) : undefined}
+                printPath={canPrint && room.spaceId !== null ? `/print/room-overnight/${room.spaceId}/${g.visitId}` : undefined}
+                testId={`room-detail-slip-${g.tagCode}`}
+              />
             )}
           </li>
         ))}

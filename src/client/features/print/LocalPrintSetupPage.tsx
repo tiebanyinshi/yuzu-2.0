@@ -14,7 +14,7 @@ const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.he
 export function LocalPrintSetupPage() {
   const navigate = useNavigate();
   const session = useSession();
-  const { labelPaper, assetLayout, touchill } = useLocalPrint();
+  const { labelPaper, assetLayout, touchill, hideRoomPrice } = useLocalPrint();
   const preset = labelPaper ? LABEL_PAPER_PRESETS.find((p) => sameLabelPaper(p, labelPaper)) : undefined;
   const [custom, setCustom] = useState(!!labelPaper && !preset);
   const [w, setW] = useState(labelPaper ? String(labelPaper.widthMm) : '50');
@@ -77,10 +77,20 @@ export function LocalPrintSetupPage() {
               }}
             >
               <option value="standard">通用</option>
-              <option value="touchill">汤崎 · C 款杯贴和顾客结账单</option>
+              <option value="touchill">汤崎 · 极简高定版（全店票据与 C 款杯贴）</option>
             </Select>
           </Field>
           <p className="text-[12.5px] text-ink-3">杯贴支持 40×30 和 50×70 毫米，发布饮品资料后显示对应二维码。服务器直连请在后台设备里单独选打印样式。</p>
+          <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-ink-2">
+            <input
+              type="checkbox"
+              className="size-4 accent-[var(--color-pine)]"
+              checked={hideRoomPrice}
+              onChange={(e) => localPrintActions.setHideRoomPrice(e.target.checked)}
+              data-testid="local-print-hide-room-price"
+            />
+            <span>康美开房单隐藏项目参考价（仅印房号、手牌、项目、技师与备注，适合直接挂门夹）</span>
+          </label>
         </Card>
         <Card className="space-y-3 p-4" data-testid="local-print-receipt">
           <h2 className="text-[15px] font-bold">小票（80mm 热敏机）</h2>

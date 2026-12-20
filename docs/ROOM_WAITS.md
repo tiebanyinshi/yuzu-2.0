@@ -69,3 +69,12 @@
   - 优先服务队列包含「加入 VIP 队列的客人」与「普通客人主动反馈且员工核实等满 20 分钟后手动纳入优先保护的客人」，两类同等优先、按原登记/排队时间先后排序（保留原时间，绝不自动转入；未满 20 分钟服务端拒 `422 WAIT_TOO_SHORT`）。
   - 严格执行 **2:1 实际插队原则**：普通客人先登记时，最多先安排 2 位后登记优先客人再安排普通客人；优先客人原登记更早按序安排不占名额；只有一队有人时连续安排不预留。
 - **数据与回滚**：迁移 `1027_room_wait_vip_priority.sql` 与 `1028_room_wait_vip_priority_validate.sql`；回滚先执行 `docs/rollback/1028_room_wait_vip_priority_validate.down.sql` 再执行 `docs/rollback/1027_room_wait_vip_priority.down.sql`。
+
+## 9. 康美部 80mm 票据打印（店主 2026-12-20，汤崎极简高定风）
+
+- **全套 5 类 80mm 票据**（共享视觉底座 `src/client/features/print/TouchillSlip.tsx`，零数据库迁移，复用浏览器 80mm 打印）：
+  - **康美开房单**（`/print/room-open/:spaces`）：支持单间及「项目安排」多人跨房批量出单（每间房独立成页），印出房号、楼层房型、开房时刻、开单员、手牌与项目档次、点钟黑标 / 轮钟细框 / 候排待派与 VIP / 优先保护标记、客人偏好左竖线置顶与领位核对签字栏；支持本机「隐藏参考价」开关。
+  - **排队等房凭条 / 排房到号领位单**（`/print/room-wait/:id`）：`waiting` 状态自动出 45° 斜纹顶带「排队等房凭条」（实时按 `predictPriorityOrder` 算当前排位与队列总人数）；空房自动锁定后（`status = 'held'`）自动切为全宽黑顶横幅「排房到号 · 请领位」联，突出已锁房号与手牌。
+  - **包房 / 派对房开房单**（`/print/room-usage/:id`）：兼容轰趴房 / 派对房 / 娱乐室开单即占用（`usages`）与足浴包房「只开房」（`openRoomOnly`），列出计费方案、同房手牌、备注与客人确认签字。
+  - **80mm 留夜确认单**（`/print/room-overnight/:spaceId/:visitId`）：开房勾选「过夜」时在房间详情一键直打，自动带出房号、手牌、项目、登记日期与过夜须知，客人签字后可直接拍照上传留档。
+- **只读接口与权限**：`src/server/modules/room-print.ts`（`GET /api/print/rooms/open|wait/:id|usage/:id|overnight/:spaceId/:visitId`），要求具备 `room.arrange`、`room.dispatch`、`room.session`、`technician.dispatch` 或 `room.operate` 其一，严格按门店隔离并遵守 FT-13 脱敏口径；集成测试见 `tests/room-print.test.ts`。

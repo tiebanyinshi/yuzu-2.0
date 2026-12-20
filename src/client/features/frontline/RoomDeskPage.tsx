@@ -1391,6 +1391,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 }
                 showMoney={showMoney || can('room.session')}
                 canBook={can('booking.manage')}
+                canPrint={can('room.arrange') || can('room.dispatch') || can('room.session') || dispatcher || can('room.operate')}
                 onOvernight={canNight ? (g) => void toggleNight(sel, g) : undefined}
                 overnightBusy={moves.busy || moves.locked}
                 onNightSlip={canSlip ? (g, photo) => addSlip(sel, g, photo) : undefined}

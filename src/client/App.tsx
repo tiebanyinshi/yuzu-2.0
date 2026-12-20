@@ -108,6 +108,10 @@ const CashierKeysPrintPage = lazyPage(() => import('./features/print/CashierKeys
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
+const RoomOpenPrintPage = lazyPage(() => import('./features/print/RoomOpenPrintPage').then((m) => m.RoomOpenPrintPage));
+const RoomWaitPrintPage = lazyPage(() => import('./features/print/RoomWaitPrintPage').then((m) => m.RoomWaitPrintPage));
+const RoomUsagePrintPage = lazyPage(() => import('./features/print/RoomUsagePrintPage').then((m) => m.RoomUsagePrintPage));
+const RoomOvernightPrintPage = lazyPage(() => import('./features/print/RoomOvernightPrintPage').then((m) => m.RoomOvernightPrintPage));
 const LocalPrintSetupPage = lazyPage(() => import('./features/print/LocalPrintSetupPage').then((m) => m.LocalPrintSetupPage));
 const TestReceiptPrintPage = lazyPage(() => import('./features/print/TestPrintPages').then((m) => m.TestReceiptPrintPage));
 const TestLabelPrintPage = lazyPage(() => import('./features/print/TestPrintPages').then((m) => m.TestLabelPrintPage));
@@ -497,6 +501,11 @@ const router = createBrowserRouter([
       { path: 'test-label', element: <TestLabelPrintPage /> },
       // 合同（8.0.21）：A4，打印或存为 PDF
       { path: 'contract/:id', element: <ContractPrintPage /> },
+      // 康美部出单（2026-12-20，80mm 汤崎极简高定风）：开房派钟单、排队等房凭条/到号领位单、包房派对房开房单、留夜确认单
+      { path: 'room-open/:spaces', element: <RoomOpenPrintPage /> },
+      { path: 'room-wait/:id', element: <RoomWaitPrintPage /> },
+      { path: 'room-usage/:id', element: <RoomUsagePrintPage /> },
+      { path: 'room-overnight/:spaceId/:visitId', element: <RoomOvernightPrintPage /> },
     ],
   },
   // 对客导览的大屏模式（v0.7.19）8.3.55 删了（店主 2026-12-04 QM15）：书签、导览屏上开着的跳到新版大屏的「对客导览」，按 F10 全屏

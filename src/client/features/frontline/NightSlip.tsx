@@ -10,6 +10,7 @@ import { NIGHT_SLIP, NIGHT_SLIP_MAX, type RoomCenterBoard, type RoomOvernightPho
 import { api, errorMessage } from '../../lib/api';
 import { ImagePicker, ImageThumbs } from '../../components/Images';
 import { uploadPhoto } from '../oa/oaImage';
+import { PrintButton } from '../print/PrintButton';
 import { roomUrl } from './roomQueries';
 
 /** 拍好（选好）的一张：压缩、传成通用附件，还没挂到登记单上。格子里看缩略图（自己传的，挂上之前只有自己看得到） */
@@ -59,14 +60,21 @@ export function NightSlipDraft({ photos, onChange, onBusyChange, testId }: { pho
  * 房间详情里一位过夜的客人：已经传了的缩略图（点开看大图），能补传的有「拍照补传」。
  * onAdd 把传好的那张挂到登记单上（挂不上的原因写在格子下面，比如开房超过 72 小时）
  */
-export function NightSlipLine({ photos, onAdd, testId }: { photos: readonly RoomOvernightPhoto[]; onAdd?: (photo: ImageRef) => Promise<void>; testId: string }) {
+export function NightSlipLine({ photos, onAdd, printPath, testId }: { photos: readonly RoomOvernightPhoto[]; onAdd?: (photo: ImageRef) => Promise<void>; printPath?: string; testId: string }) {
   const left = NIGHT_SLIP_MAX - photos.length;
   return (
     <div className="mt-1.5 grid gap-1" data-testid={testId}>
-      <p className="text-[12px] text-ink-3">
-        <span className="font-semibold text-ink-2">{NIGHT_SLIP}</span>
-        <span data-testid={`${testId}-state`}>{photos.length ? ` · 已传 ${photos.length} 张` : onAdd ? ' · 待补传（选填）' : ' · 没传'}</span>
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[12px] text-ink-3">
+          <span className="font-semibold text-ink-2">{NIGHT_SLIP}</span>
+          <span data-testid={`${testId}-state`}>{photos.length ? ` · 已传 ${photos.length} 张` : onAdd ? ' · 待补传（选填）' : ' · 没传'}</span>
+        </p>
+        {printPath && (
+          <PrintButton path={printPath} size="sm" testId={`${testId}-print`}>
+            打印确认单
+          </PrintButton>
+        )}
+      </div>
       {(photos.length > 0 || (onAdd && left > 0)) && (
         <div className="flex flex-wrap items-start gap-1.5">
           <ImageThumbs images={photos.map((p) => ({ id: p.id, url: p.url, thumb: p.thumbUrl }))} size={56} />

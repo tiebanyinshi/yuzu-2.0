@@ -9,6 +9,7 @@ import { parseLabelPaper, type LabelPaper } from '@shared/label-paper';
 const TOUCHILL_KEY = 'yuzu.print.touchill';
 const LABEL_PAPER_KEY = 'yuzu.print.labelPaper';
 const ASSET_LAYOUT_KEY = 'yuzu.print.assetLabels';
+const HIDE_ROOM_PRICE_KEY = 'yuzu.print.hideRoomPrice';
 
 export type AssetLabelLayout = 'a4' | 'label';
 
@@ -18,6 +19,8 @@ export interface LocalPrintSettings {
   labelPaper: LabelPaper | null;
   /** 资产标签：A4 一页三列，或标签机一张一个（要先设标签纸） */
   assetLayout: AssetLabelLayout;
+  /** 康美开房单隐藏参考价（仅印房号、手牌、项目、技师与备注，适合直接挂门夹） */
+  hideRoomPrice: boolean;
 }
 
 const read = (key: string) => {
@@ -46,9 +49,14 @@ function readPaper(): LabelPaper | null {
   }
 }
 
-const load = (): LocalPrintSettings => ({ touchill: read(TOUCHILL_KEY) === '1', labelPaper: readPaper(), assetLayout: read(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4' });
+const load = (): LocalPrintSettings => ({
+  touchill: read(TOUCHILL_KEY) === '1',
+  labelPaper: readPaper(),
+  assetLayout: read(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4',
+  hideRoomPrice: read(HIDE_ROOM_PRICE_KEY) === '1',
+});
 
-let state: LocalPrintSettings = typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4' } : load();
+let state: LocalPrintSettings = typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false } : load();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -60,7 +68,7 @@ const subscribe = (l: () => void) => {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (ev) => {
-    if (ev.key === TOUCHILL_KEY || ev.key === LABEL_PAPER_KEY || ev.key === ASSET_LAYOUT_KEY || ev.key === null) {
+    if (ev.key === TOUCHILL_KEY || ev.key === LABEL_PAPER_KEY || ev.key === ASSET_LAYOUT_KEY || ev.key === HIDE_ROOM_PRICE_KEY || ev.key === null) {
       state = load();
       emit();
     }
@@ -82,6 +90,11 @@ export const localPrintActions = {
   setAssetLayout(layout: AssetLabelLayout) {
     write(ASSET_LAYOUT_KEY, layout === 'label' ? 'label' : null);
     state = { ...state, assetLayout: layout };
+    emit();
+  },
+  setHideRoomPrice(hideRoomPrice: boolean) {
+    write(HIDE_ROOM_PRICE_KEY, hideRoomPrice ? '1' : null);
+    state = { ...state, hideRoomPrice };
     emit();
   },
 };

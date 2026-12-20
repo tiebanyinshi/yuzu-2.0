@@ -13,6 +13,7 @@ import { Badge, Button } from '../../components/ui';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { keyed, noKeys } from '../../lib/keysMode';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { openPrintWindow } from '../print/localPrint';
 import type { useAsk } from './deskKit';
 import { newOrder, type Order } from './roomDeskArrange';
 import { roomName, waitFound } from './roomDeskModel';
@@ -208,6 +209,9 @@ export function WaitsBar({
                 {' '}
                 <button type="button" className={link} disabled={busyId === w.id} onClick={() => onArrange(w, room)} data-testid="room-wait-arrange">
                   安排
+                </button>{' '}
+                <button type="button" className={link} onClick={() => openPrintWindow(`/print/room-wait/${w.id}?auto=1`)} data-testid="room-wait-held-print">
+                  领位单
                 </button>{' '}
                 <button type="button" className={`${link} text-ink-3`} disabled={busyId === w.id} onClick={() => onCancel(w)}>
                   取消排队
