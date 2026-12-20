@@ -4,7 +4,7 @@
 // 找脸（YuNet）的输入排版与结果解码前后端共用，在 src/shared/face-detect.ts（饭堂门口终端的浏览器里也跑找脸，8.4.x）。
 
 import type { LivenessAction } from '@shared/oa-face';
-import type { DetectedFace, Point, RgbaImage } from '@shared/face-detect';
+import { frontFaces, type DetectedFace, type Point, type RgbaImage } from '@shared/face-detect';
 
 export type { Point } from '@shared/face-detect';
 
@@ -157,21 +157,23 @@ export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
 export const QUALITY = {
   /** 脸框的宽至少多少像素，且至少占图片短边的多少 */
   minFacePx: 64,
-  minFaceRatio: 0.15,
-  /** 主脸的检测分数 */
+  minFaceRatio: 0.14,
+  /** 主脸的检测分数（正脸 / 侧脸：转头侧脸 YuNet 分数略低，单独给 0.72 免得误杀） */
   minScore: 0.8,
-  /** 对齐后 112×112 的拉普拉斯方差 */
-  minSharpness: 20,
-  /** 脸部亮度 */
-  minBrightness: 45,
-  maxBrightness: 225,
-  /** 正面：鼻尖横向偏离正中不超过（约 11°） */
-  frontalMaxDu: 0.1,
-  /** 稍向左 / 稍向右：偏离正中至少、至多（约 11°–40°） */
+  minTurnScore: 0.72,
+  /** 对齐后 112×112 的拉普拉斯方差（兼容安卓前置美颜与压缩，明显虚焦仍拦下） */
+  minSharpness: 14,
+  /** 脸部亮度（兼容门店偏暖偏暗灯光与顶光） */
+  minBrightness: 38,
+  maxBrightness: 232,
+  /** 正面：鼻尖横向偏离正中不超过（约 16°，手持自拍自然偏差内不误杀） */
+  frontalMaxDu: 0.15,
+  /** 稍向左 / 稍向右：偏离正中至少、至多（约 11°–40°）；挑帧优先靠拢 turnIdealDu（约 22°） */
   turnMinDu: 0.1,
+  turnIdealDu: 0.22,
   turnMaxDu: 0.45,
-  /** 三张录入照片两两的相似度至少（同一个人） */
-  sameEnrollMin: 0.4,
+  /** 三张录入照片两两的相似度至少（同一个人；SFace 推荐比对门槛 0.363，左右侧脸间允许到 0.35） */
+  sameEnrollMin: 0.35,
 } as const;
 
 export type QualityIssue = 'no_face' | 'many_faces' | 'small' | 'low_score' | 'blurry' | 'dark' | 'bright' | 'pose';
@@ -197,14 +199,21 @@ export interface FaceMeasure {
   feature?: number[];
 }
 
+export interface QualityOptions {
+  /** 过滤远景小脸（宽不到主脸该比例的当背后路人，不算多人；默认不过滤） */
+  frontFaceRatio?: number;
+}
+
 /** 质量问题（没有就是空数组）；pose：要的角度（front 正面、turn 稍侧，不管左右）；不传不看角度 */
-export function qualityIssues(m: FaceMeasure, pose?: 'front' | 'turn'): QualityIssue[] {
-  if (m.faces.length === 0 || !m.main) return ['no_face'];
+export function qualityIssues(m: FaceMeasure, pose?: 'front' | 'turn', opts: QualityOptions = {}): QualityIssue[] {
+  const faces = opts.frontFaceRatio ? frontFaces(m.faces, opts.frontFaceRatio) : m.faces;
+  if (faces.length === 0 || !m.main) return ['no_face'];
   const issues: QualityIssue[] = [];
-  if (m.faces.length > 1) issues.push('many_faces');
-  const face = m.faces[0]!;
+  if (faces.length > 1) issues.push('many_faces');
+  const face = faces[0]!;
   if (face.box.w < QUALITY.minFacePx || face.box.w < QUALITY.minFaceRatio * Math.min(m.width, m.height)) issues.push('small');
-  if (face.score < QUALITY.minScore) issues.push('low_score');
+  const minScore = pose === 'turn' ? QUALITY.minTurnScore : QUALITY.minScore;
+  if (face.score < minScore) issues.push('low_score');
   if (m.main.sharpness < QUALITY.minSharpness) issues.push('blurry');
   if (m.main.brightness < QUALITY.minBrightness) issues.push('dark');
   if (m.main.brightness > QUALITY.maxBrightness) issues.push('bright');
@@ -221,10 +230,10 @@ export type { LivenessAction };
 export const LIVENESS = {
   /** 转头时鼻尖横向坐标至少要变多少（约 13°；平面照片怎么斜拿都几乎不变） */
   minTurnDu: 0.12,
-  /** 开头、结尾两帧正脸与本人录入的特征都要过比对门槛；两帧之间也要像同一个人 */
-  sameSessionMin: 0.45,
-  /** 相邻两帧脸框中心移动不超过框宽的多少（中途换成别的照片） */
-  maxJump: 0.6,
+  /** 开头、结尾两帧正脸之间也要像同一个人（高于 SFace 推荐门槛 0.363，避免轻微角度/光线差误杀） */
+  sameSessionMin: 0.38,
+  /** 相邻两帧脸框中心移动不超过框宽的多少（兼容手持转头时的自然位移，换人仍会超出） */
+  maxJump: 0.9,
 } as const;
 
 /** 随机出 2–3 个动作，相邻不重复（左右交替），开头随机 */
@@ -243,6 +252,7 @@ export interface LivenessFrame {
 }
 
 export type LivenessFailure = 'frames' | 'face' | 'jump' | 'action' | 'identity';
+export type LivenessFailureReason = 'no_face' | 'many_faces' | 'action_no_face' | 'action_small' | 'action_reversed';
 export const LIVENESS_FAILURE_LABELS: Record<LivenessFailure, string> = {
   frames: '画面不全',
   face: '有的画面里没找到脸或不止一张脸',
@@ -251,31 +261,87 @@ export const LIVENESS_FAILURE_LABELS: Record<LivenessFailure, string> = {
   identity: '前后不像同一个人',
 };
 
+export interface LivenessOptions {
+  /** 允许整体水平镜像（部分安卓机型忽略 selfieMirror=false 时，两步均朝反方向清晰转出立体位移，仍判定为真人并标 mirrored） */
+  allowMirror?: boolean;
+  /** 过滤远景背景路人（脸宽不到主脸该比例的不算多人） */
+  frontFaceRatio?: number;
+  /** 允许同一动作的多帧中局部丢脸（例如转到最大角度那一帧漏检），只要该动作至少有 1 帧清晰检出主脸且转头达标即可 */
+  allowPartialActionDrop?: boolean;
+}
+
+export interface LivenessVerdict {
+  ok: boolean;
+  failure?: LivenessFailure;
+  /** 更细的失败原因，便于前端给员工明确的操作建议 */
+  reason?: LivenessFailureReason;
+  turns: number[];
+  /** 是否因整体水平镜像而按反向动作通过 */
+  mirrored?: boolean;
+}
+
 /**
  * 判断动作活体（不看是不是本人，那一步在外面拿开头 / 结尾两帧的特征比）：
- *   · 每帧恰好一张脸；相邻帧的脸框中心不能跳太远；
- *   · 每个动作的几帧里，鼻尖横向坐标相对开头正脸的变化取最大的那一帧，方向对、幅度够；
+ *   · 开头、结尾帧恰好一张主脸（可选过滤远景小脸）；相邻有效帧的脸框中心不能跳太远；
+ *   · 每个动作的几帧里，鼻尖横向坐标相对开头正脸的变化取最大的那一帧，方向对、幅度够（开启 allowMirror 时接受整体双侧镜像转头）；
  *   · 开头、结尾两帧的特征要像同一个人。
  */
-export function judgeLiveness(actions: LivenessAction[], frames: LivenessFrame[]): { ok: boolean; failure?: LivenessFailure; turns: number[] } {
-  const start = frames.find((f) => f.step === 'start');
-  const end = frames.find((f) => f.step === 'end');
-  if (!start || !end || actions.some((_, i) => !frames.some((f) => f.step === i))) return { ok: false, failure: 'frames', turns: [] };
-  if (frames.some((f) => f.measure.faces.length !== 1 || !f.measure.main)) return { ok: false, failure: 'face', turns: [] };
-  for (let i = 1; i < frames.length; i++) {
-    const p = frames[i - 1]!.measure.faces[0]!.box;
-    const q = frames[i]!.measure.faces[0]!.box;
+export function judgeLiveness(actions: LivenessAction[], frames: LivenessFrame[], opts: LivenessOptions = {}): LivenessVerdict {
+  const facesOf = (m: FaceMeasure) => (opts.frontFaceRatio ? frontFaces(m.faces, opts.frontFaceRatio) : m.faces);
+  const starts = frames.filter((f) => f.step === 'start');
+  const ends = frames.filter((f) => f.step === 'end');
+  if (!starts.length || !ends.length || actions.some((_, i) => !frames.some((f) => f.step === i))) return { ok: false, failure: 'frames', turns: [] };
+
+  // 先检查多人（近景并排站两人无论哪一帧都不能过）
+  if (frames.some((f) => facesOf(f.measure).length > 1)) return { ok: false, failure: 'face', reason: 'many_faces', turns: [] };
+
+  const validStarts = starts.filter((f) => facesOf(f.measure).length === 1 && !!f.measure.main);
+  const validEnds = ends.filter((f) => facesOf(f.measure).length === 1 && !!f.measure.main);
+  const start = opts.allowPartialActionDrop ? validStarts[0] : starts.length === validStarts.length ? starts[0] : undefined;
+  const end = opts.allowPartialActionDrop ? validEnds[validEnds.length - 1] : ends.length === validEnds.length ? ends[0] : undefined;
+  if (!start || !end) return { ok: false, failure: 'face', reason: 'no_face', turns: [] };
+
+  const actionFrames: LivenessFrame[][] = [];
+  for (let i = 0; i < actions.length; i++) {
+    const stepFrames = frames.filter((f) => f.step === i);
+    const valid = stepFrames.filter((f) => facesOf(f.measure).length === 1 && !!f.measure.main);
+    if (!opts.allowPartialActionDrop && valid.length !== stepFrames.length) {
+      return { ok: false, failure: 'face', reason: 'no_face', turns: [] };
+    }
+    if (valid.length === 0) return { ok: false, failure: 'face', reason: 'action_no_face', turns: [] };
+    actionFrames.push(valid);
+  }
+
+  const validSequence = frames.filter((f) => facesOf(f.measure).length === 1 && !!f.measure.main);
+  for (let i = 1; i < validSequence.length; i++) {
+    const p = facesOf(validSequence[i - 1]!.measure)[0]!.box;
+    const q = facesOf(validSequence[i]!.measure)[0]!.box;
     const jump = Math.hypot(p.x + p.w / 2 - (q.x + q.w / 2), p.y + p.h / 2 - (q.y + q.h / 2));
     if (jump > LIVENESS.maxJump * Math.max(p.w, q.w)) return { ok: false, failure: 'jump', turns: [] };
   }
+
   const base = start.measure.main!.pose.u;
-  const turns = actions.map((action, i) => {
-    const sign = action === 'left' ? 1 : -1;
-    return Math.max(...frames.filter((f) => f.step === i).map((f) => sign * (f.measure.main!.pose.u - base)));
-  });
-  if (turns.some((t) => t < LIVENESS.minTurnDu)) return { ok: false, failure: 'action', turns };
-  if (start.measure.feature && end.measure.feature && cosine(start.measure.feature, end.measure.feature) < LIVENESS.sameSessionMin) {
-    return { ok: false, failure: 'identity', turns };
+  const evalTurns = (flip: number) =>
+    actions.map((action, i) => {
+      const sign = (action === 'left' ? 1 : -1) * flip;
+      return Math.max(...actionFrames[i]!.map((f) => sign * (f.measure.main!.pose.u - base)));
+    });
+
+  const normalTurns = evalTurns(1);
+  let turns = normalTurns;
+  let mirrored = false;
+  if (normalTurns.some((t) => t < LIVENESS.minTurnDu)) {
+    const mirroredTurns = evalTurns(-1);
+    const mirroredOk = actions.length > 0 && mirroredTurns.every((t) => t >= LIVENESS.minTurnDu);
+    if (opts.allowMirror && mirroredOk) {
+      turns = mirroredTurns;
+      mirrored = true;
+    } else {
+      return { ok: false, failure: 'action', reason: mirroredOk ? 'action_reversed' : 'action_small', turns: normalTurns };
+    }
   }
-  return { ok: true, turns };
+  if (start.measure.feature && end.measure.feature && cosine(start.measure.feature, end.measure.feature) < LIVENESS.sameSessionMin) {
+    return { ok: false, failure: 'identity', turns, mirrored };
+  }
+  return { ok: true, turns, mirrored };
 }

@@ -10,7 +10,7 @@ import { applyCopy, collectCopy, copyFromCsv, copyToCsv, type StudioCommentView,
 import { api, errorMessage } from '../../lib/api';
 import { readImportFile } from '../../lib/import-file';
 import { storeToday } from '../../lib/storeTime';
-import { cn, downloadBlob, uuid } from '../../lib/utils';
+import { cn, downloadBlob, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -299,7 +299,7 @@ export function CommentPins({
 }
 
 function When({ at }: { at: string }) {
-  return <span className="text-[12px] text-ink-3">{new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>;
+  return <span className="text-[12px] text-ink-3">{formatDateTime(at)}</span>;
 }
 
 export function CommentsPanel({

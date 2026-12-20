@@ -4,7 +4,7 @@
 // 纯 TS，不画东西、不引新版页面，地址登记（frontlinePaths.ts）、横幅也能引。
 import type { Permission } from '@shared/permissions';
 
-export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'overview' | 'limits' | 'ledger';
+export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'overview' | 'limits' | 'ledger';
 /** 这个页签画的是哪一种：new 是前端线的新版整页（frontline/*DeskPage），old 是餐饮页自己的页签（取餐叫号、后厨总览、台账，不换） */
 export type DiningImpl = 'old' | 'new';
 
@@ -53,16 +53,9 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '档口屏：开始做、做好、撤回一步；传菜口：一桌一格，做好的上菜；5 秒刷新',
     impl: 'new',
   },
-  // 8.3.20（D1）：水吧、果吧的制作与取餐（新版吧台）；取餐叫号屏照旧在下一个页签，水吧门口的电视不动
-  { key: 'bar', label: '吧台', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧、果吧的单：做好出餐、按取餐号取走，撤回一步', impl: 'new' },
-  // 8.2.19：水吧取餐叫号屏（制作中 / 请取餐）；D1：水吧门口的电视照旧开这里，不换
-  {
-    key: 'pickup',
-    label: '取餐叫号',
-    perms: ['dining.kitchen', 'dining.order'],
-    subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
-    impl: 'old',
-  },
+  // 8.3.20（D1）：水吧、果吧的制作与取餐（新版吧台）。水吧功能变更需求第 1 条：顶层「取餐叫号」页签删了（和制作屏重复），
+  // 叫号屏、叫号收进吧台的「待取餐」页；旧地址 /crm/dining/pickup 跳到那一页（DiningPage）
+  { key: 'bar', label: '吧台', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧、果吧的单：做好出餐、按取餐号叫号取走，撤回一步', impl: 'new' },
   // 店主 2026-12-05「厨房要怎么完善」（docs/KITCHEN_OVERVIEW.md）：一屏看后厨各档口、水吧果吧、自助餐、员工食堂此刻怎样（只读）
   {
     key: 'overview',

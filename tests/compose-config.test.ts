@@ -107,6 +107,14 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     expect(mount({ BRAND_FONT_DIR: '/srv/yuzu-fonts' })).toMatchObject({ source: '/srv/yuzu-fonts', read_only: true });
   });
 
+  it('门店应用的安装包（店主 2026-12-20）：compose.yaml 旁边的 app-downloads 只读挂到容器的 /app/app-downloads；APP_DOWNLOADS_DIR 可以换目录', () => {
+    const mount = (vars: Record<string, string>) => app(vars).volumes?.find((v) => v.target === '/app/app-downloads');
+    const byDefault = mount({})!;
+    expect(byDefault).toMatchObject({ type: 'bind', read_only: true });
+    expect(byDefault.source).toMatch(/[/\\]app-downloads$/);
+    expect(mount({ APP_DOWNLOADS_DIR: '/srv/yuzu-apps' })).toMatchObject({ source: '/srv/yuzu-apps', read_only: true });
+  });
+
   it('附件存到库外（QM14 S3）：app 与 backup 的 YUZU_BLOB_DIR 默认为空、不额外挂载卷，配了就传进两个容器', () => {
     const off = services({});
     expect(off.app.environment.YUZU_BLOB_DIR ?? '').toBe('');

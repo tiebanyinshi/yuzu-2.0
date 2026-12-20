@@ -263,7 +263,7 @@ describe('不收服务费的项目（第 3 批 3d-3，FJ26）', () => {
     const id = t.body.tables.find((x: { name: string }) => x.name === '包2').id as number;
     const cur = t.body.tables.find((x: { name: string }) => x.name === '包2');
     expect((await api(ctx.app, boss, 'PUT', `/api/admin/dining/tables/${id}`, { ...cur, minSpend: 30000, serviceFeeBp: 1500 })).status).toBe(200);
-    // 菜品还没有这个勾选的入口（餐饮包房的开瓶费随 FJ29 另做），这里直接在库里勾上
+    // 菜的勾选在服务费卡片里设（FJ56，service-fee-exempt.test.ts 走接口）；这里只看桌台结账的算法，直接在库里勾上
     await ctx.sql`UPDATE service_items SET no_service_fee = true WHERE id = ${item['开瓶费']!}`;
     try {
       const s = await open(id);

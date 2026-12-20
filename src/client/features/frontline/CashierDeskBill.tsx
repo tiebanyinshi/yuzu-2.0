@@ -46,7 +46,7 @@ import { LineOpStrip, type LineOp } from './CashierLineOps';
 import { DealTag, TeamSelfDue, TeamCard } from './TeamCard';
 import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import type { DoneSplit } from './cashierDeskStay';
-import { isKid, KidMark, kidTicketNote } from './cashierDeskKid';
+import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
@@ -61,6 +61,7 @@ import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { CashierMemberActs } from './cashierDeskMember';
 import { teamLeftPrepay } from './cashierDeskTeam';
+import type { usePerks } from './cashierDeskPerks';
 import { stayText, type useBoard, type useCheckout, type useCheckoutPreview, type useCheckouts, type useRefreshFrontdesk, type useVisit } from '../frontdesk/queries';
 
 /** 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏上面多出收款要确认的几块 */
@@ -129,7 +130,8 @@ export function CashierDeskBill({
   countCard,
   setCardUses,
   perkCoupon,
-  setPerk,
+  perks,
+  waiveShown,
   activeCoupons,
   removeCoupon,
   heldDeposits,
@@ -175,8 +177,9 @@ export function CashierDeskBill({
   /** 操作记录里的撤销（8.3.30 I17）：我是谁、点了哪一条 */
   me: number;
   undo: (u: NonNullable<VisitHistoryEvent['undo']>, text: string) => void;
-  supplement: null | 'add' | 'buy';
-  setSupplement: (x: null | 'add' | 'buy') => void;
+  /** 账单区换成下单台（出单）或补单台（不出单）：店主 2026-12-20 收银台两个入口分开；null 是看账单 */
+  supplement: null | 'order' | 'supplement';
+  setSupplement: (desk: null | 'order' | 'supplement') => void;
   paying: boolean;
   op: ReturnType<typeof useFrontdeskOp<CheckoutDetail>>;
   finish: (detail: CheckoutDetail) => void;
@@ -215,7 +218,10 @@ export function CashierDeskBill({
   countCard: CountCardPick;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
   perkCoupon: CheckoutCouponOption | null;
-  setPerk: (x: null | { key: string; code: string }) => void;
+  /** 权益里的券、整单免掉（SY5）：撤销券、撤销整单免掉，扫的券码用不上时写原因 */
+  perks: Pick<ReturnType<typeof usePerks>, 'setPerk' | 'setWaive' | 'typedNote' | 'typedCode'>;
+  /** F4 整单免掉（只记在页面上，收款时授权）；没有为 null */
+  waiveShown: { amount: number; reason: string } | null;
   activeCoupons: StagedCoupon[];
   /** 撤掉登记在账单上的团购券（8.3.34，写原因） */
   removeCoupon: (c: StagedCoupon) => void;
@@ -470,15 +476,17 @@ export function CashierDeskBill({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <AddItemsDialog
             open
-            inline
             visit={v}
-            buyCodes={supplement === 'buy' ? (board.data?.rules.buyCodes ?? []) : undefined}
-            noKitchen={supplement === 'add'}
+            mode={supplement}
             onClose={() => setSupplement(null)}
             onDone={(x) => {
               setSupplement(null);
               refresh([x.id]);
-              toast({ tone: 'success', title: `已挂到 ${x.tag.code}` });
+              toast(
+                supplement === 'order'
+                  ? { tone: 'success', title: `下单：已挂到 ${x.tag.code}`, body: '照常出单：菜进厨房，按摩进钟房' }
+                  : { tone: 'success', title: `补单：已挂到 ${x.tag.code}`, body: '只记账，不出单' },
+              );
             }}
           />
         </div>
@@ -492,12 +500,13 @@ export function CashierDeskBill({
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
                 <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟：按已做完收费、记技师钟数`}>
-                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '客人确实做完了：在明细上面的提醒里勾上，或按回车先确认一次；客人没做的先退项（选中那一行按 Del）。'}
+                  {unstartedOk === waitingNos.join(',') ? '已确认按做完收。' : '客人确实做完了：在明细上面的提醒里勾上，或收齐以后在核对清单里回车确认；客人没做的先退项（选中那一行按 Del）。'}
                 </Notice>
               )}
               {(showRows || (pay.rows.length > 0 && !pay.ok)) && (
                 <PaymentsSection
                   pay={pay}
+                  adders={false}
                   total={due}
                   members={p?.members ?? []}
                   canWallet={can('consume.create') && !backfill.state.active}
@@ -537,6 +546,8 @@ export function CashierDeskBill({
               {v.member ? v.member.name : v.guestLabel || '散客'}
               {/* 前台体验 04：发卡台标了儿童的，收银台看得见 */}
               {isKid(v.guest.category) && <KidMark code={v.tag.code} />}
+              {/* 店主 2026-12-17：记在这张牌上的 1 米以下儿童，跟着这张牌离店 */}
+              <SmallKidsMark kids={v.kids} code={v.tag.code} note />
               {v.memberGrade && (
                 <span className={cn('rounded-sm px-1 text-[12px] font-bold', v.memberGrade.graceUntil ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')} data-testid="bill-member-grade">
                   {v.memberGrade.label}
@@ -837,9 +848,20 @@ export function CashierDeskBill({
                 )}
               </div>
             )}
-            {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
+            {v.lines.length === 0 && (
+              <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。要后厨现做、进钟房的敲 /xd（下单，出单）；已经吃完、做完的敲 /bd（补单，不出单）。</p>
+            )}
             {mateStream.after}
-            {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
+            {(activeReduce ||
+              waiveShown ||
+              perks.typedNote ||
+              Object.keys(payByMap).length > 0 ||
+              activeCoupons.length > 0 ||
+              heldDeposits.length > 0 ||
+              refundedDeposits.length > 0 ||
+              perkCoupon ||
+              autoDiscount ||
+              countCard) && (
               <div className="border-t border-line bg-paper-2 px-5 py-2.5" data-testid="bill-adjust">
                 {/* 收银改版第一批：押金、预付是开着的这张的，几张一起时写清是哪张（原来写「整单」，看着像整单的或下一张的） */}
                 <div className="text-[12px] font-semibold text-ink-3">
@@ -852,6 +874,18 @@ export function CashierDeskBill({
                     </span>
                     <Money cents={-activeReduce.amount} signed className="font-semibold" />
                     <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>
+                      撤销
+                    </Button>
+                  </div>
+                )}
+                {/* SY5：F4 整单免掉只记在页面上，收款时带成一笔优惠 / 免单、在结账区按回车请值班经理授权 */}
+                {waiveShown && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid="bill-waive">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">整单免掉</span> · {waiveShown.reason} <span className="text-[12px] text-ink-3">收款时带上，值班经理当场授权</span>
+                    </span>
+                    <Money cents={-waiveShown.amount} signed className="font-semibold" />
+                    <Button variant="secondary" size="sm" onClick={() => perks.setWaive(null)} disabled={paying}>
                       撤销
                     </Button>
                   </div>
@@ -883,7 +917,18 @@ export function CashierDeskBill({
                       <span className="text-[12px] text-ink-3">{perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣</span>
                     </span>
                     <Money cents={-perkCoupon.amount} signed className="font-semibold" />
-                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => setPerk(null)}>
+                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => perks.setPerk(null)}>
+                      撤销
+                    </Button>
+                  </div>
+                )}
+                {/* 权益里扫的券码现在用不上（账单变了、过期……）：写原因，撤销了再扫 */}
+                {!perkCoupon && perks.typedNote && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid="bill-coupon-note">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">券</span> · 尾号 {perks.typedCode?.slice(-4)} <span className="text-[12px] font-semibold text-clay">{perks.typedNote}</span>
+                    </span>
+                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => perks.setPerk(null)}>
                       撤销
                     </Button>
                   </div>

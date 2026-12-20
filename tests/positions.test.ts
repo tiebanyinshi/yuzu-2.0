@@ -236,7 +236,7 @@ describe('权限模板（表 3 逐列）', () => {
       expect(ALL_PERMISSIONS.some((p) => p.startsWith('pool.'))).toBe(false);
       expect(positionDefaults('outreach.staff', ALL_PERMISSIONS)).toContain('petty.use');
     });
-    await step('退菜按出品口（8.1.17）跟着下单：能在哪个出品口下单就能退哪个出品口的菜；康美部没有餐厅', () => {
+    await step('退菜按出品口（8.1.17）跟着下单：能在哪个出品口下单就能退哪个出品口的菜；康美部支持餐厅点单/退菜（店主 2026-12-19，迁移 1033）', () => {
       for (const pos of POSITIONS.filter((p) => p.key !== 'president')) {
         const perms = positionDefaults(pos.key, ALL_PERMISSIONS);
         for (const [order, voids] of [
@@ -246,10 +246,17 @@ describe('权限模板（表 3 逐列）', () => {
         ] as [Permission, Permission][])
           expect(perms.includes(voids), `${pos.title} ${voids}`).toBe(perms.includes(order));
       }
-      expect(positionDefaults('kangmei.staff', ALL_PERMISSIONS)).not.toContain('dining.voidRestaurant');
+      for (const key of ['kangmei.lead', 'kangmei.staff'] as const) {
+        const perms = positionDefaults(key, ALL_PERMISSIONS);
+        expect(perms, key).toEqual(expect.arrayContaining(['dining.orderRestaurant', 'dining.voidRestaurant', 'dining.orderWater', 'dining.voidWater', 'dining.orderFruit', 'dining.voidFruit']));
+        expect(perms, key).not.toContain('frontdesk.read');
+        expect(perms, key).not.toContain('frontdesk.operate');
+        expect(perms, key).not.toContain('frontdesk.correct');
+      }
     });
-    await step('能点单的岗位都能在平板上确认下单（要「餐饮点单」+「前台挂账」，Codex 审查 4e118c1）', () => {
+    await step('能点单的岗位除康美部外都能在平板上确认下单（要「餐饮点单」+「前台挂账」；康美部 2026-12-19 去掉前台与挂账权限，只在房态/点单页点餐）', () => {
       for (const pos of POSITIONS) {
+        if (pos.department === 'kangmei') continue;
         const perms = positionDefaults(pos.key, ALL_PERMISSIONS);
         if (perms.includes('dining.order')) expect(perms, pos.title).toContain('frontdesk.operate');
       }

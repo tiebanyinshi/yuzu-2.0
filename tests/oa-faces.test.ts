@@ -140,6 +140,55 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
       expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: randomUUID(), captureId: others.challenge.id, consentVersion: FACE_CONSENT_VERSION }))).toBe(
         'FACE_CHALLENGE_INVALID',
       );
+      // 侧脸不是同一个人（两两相似度过低）：交帧阶段直接拦下，不等到提交审核才炸
+      const badSideCh = (await api<FaceChallenge>(ctx.app, a.cookie, 'POST', '/api/oa/face/challenge', { purpose: 'enroll' })).body;
+      const badSideFrames = [frame('start', 0), ...badSideCh.actions.map((act, i) => frame(i, (act === 'left' ? 1 : -1) * 0.22, { other: i === 0 })), frame('end', 0.01)];
+      const badSideRes = await api<FaceChallengeResult>(ctx.app, a.cookie, 'POST', `/api/oa/face/challenge/${badSideCh.id}/frames`, {
+        frames: badSideFrames,
+        device: 'staffmp TestPhone',
+        captureMode: 'vk',
+      });
+      expect(badSideRes.status).toBe(200);
+      expect(badSideRes.body).toMatchObject({ blocked: true, liveness: 'pass' });
+      expect(badSideRes.body.message).toContain('差异较大');
+      const [badDetail] = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM oa_face_challenges WHERE id = ${badSideCh.id}`;
+      expect(badDetail!.detail).toMatchObject({ device: 'staffmp TestPhone', captureMode: 'vk' });
+      expect(Array.isArray(badDetail!.detail.frames)).toBe(true);
+
+      // 双侧镜像转头（部分安卓机忽略 selfieMirror=false）＋ 远景小脸路人 ＋ 动作局部丢帧：独立员工端到端验证通过并成功提交录入
+      const mirroredEmp = await hire('face_mirror', 'front.staff');
+      const mirrorCh = (await api<FaceChallenge>(ctx.app, mirroredEmp.cookie, 'POST', '/api/oa/face/challenge', { purpose: 'enroll' })).body;
+      const passerbyStart = {
+        step: 'start' as const,
+        data: Buffer.from(
+          JSON.stringify({
+            mock: {
+              faces: [
+                { box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.95, landmarks: [] },
+                { box: { x: 10, y: 20, w: 80, h: 100 }, score: 0.9, landmarks: [] },
+              ],
+              main: { sharpness: 120, brightness: 130, pose: { u: 0.02, v: 0.55 } },
+            },
+          }),
+        ).toString('base64'),
+      };
+      const droppedFrame = (step: number) => ({
+        step,
+        data: Buffer.from(JSON.stringify({ mock: { faces: [], main: null } })).toString('base64'),
+      });
+      const mirrorFrames = [passerbyStart, ...mirrorCh.actions.flatMap((act, i) => [frame(i, (act === 'left' ? -1 : 1) * 0.22), droppedFrame(i)]), frame('end', 0)];
+      const mirrorRes = await api<FaceChallengeResult>(ctx.app, mirroredEmp.cookie, 'POST', `/api/oa/face/challenge/${mirrorCh.id}/frames`, { frames: mirrorFrames, captureMode: 'vk' });
+      expect(mirrorRes.status).toBe(200);
+      expect(mirrorRes.body).toMatchObject({ faceResult: 'pass', liveness: 'pass', blocked: false });
+      const [mirrorRow] = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM oa_face_challenges WHERE id = ${mirrorCh.id}`;
+      expect(mirrorRow!.detail).toMatchObject({ mirrored: true, captureMode: 'vk' });
+      const mirrorSaved = await api<FaceEnrollSaved>(ctx.app, mirroredEmp.cookie, 'POST', '/api/oa/face/enroll', {
+        clientKey: randomUUID(),
+        captureId: mirrorCh.id,
+        consentVersion: FACE_CONSENT_VERSION,
+      });
+      expect(mirrorSaved.status, JSON.stringify(mirrorSaved.body)).toBe(200);
+      expect(mirrorSaved.body.enrollment).toMatchObject({ status: 'pending', v2: true });
       expect(await ctx.sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${a.id}`).toHaveLength(0);
     });
     await checkStep('提交：拍好的三帧、待审核、记同意与特征（加密）；同一人同时只有一份待审核；原样重提返回原来那份；别人重提不了', async () => {

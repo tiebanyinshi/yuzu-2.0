@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, HandHeart, Minus, Plus, Trash2 } from 'lucide-react';
 import { categoryHotkeyMap, itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
-import { ZONE_LABELS, type BuyCode, type VisitDetail } from '@shared/frontdesk';
+import { ZONE_LABELS, type VisitDetail } from '@shared/frontdesk';
 import { parseYuan } from '@shared/money';
 import { technicianText, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -13,7 +13,6 @@ import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { LoadFailed } from '../../components/LoadFailed';
 import { ALL_CATEGORIES, CategoryTabs } from '../../components/CategoryTabs';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
 import { QtyInput } from '../../components/QtyInput';
 import { Button, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
 import { CartLineName, cartKey, cartLines, ItemCard } from '../catalog/ItemCard';
@@ -22,11 +21,11 @@ import { BackfillNotice, backfillBody, backfillSummary, useBackfill } from './ba
 import { PendingPanel, useFrontdeskOp } from './pending';
 import { useDiningMenu } from '../dining/queries';
 import { useOrderOutlets } from '../dining/OrderExtras';
+import { DINING_OUTLET_LABELS } from '@shared/dining';
 import { outletBlockedText } from '@shared/dining-v8115';
+import { windowsText } from '@shared/dining-v8139';
 import { useFrontdeskTechnicians } from './queries';
 import { TechnicianPicker } from './TechnicianPicker';
-import { windowsText } from '@shared/dining-v8139';
-import { BuyCodeEntry } from './BuyCodeEntry';
 
 const isVisitDetail = (r: unknown): r is VisitDetail => !!r && typeof r === 'object' && 'tag' in r && 'lines' in r;
 
@@ -37,32 +36,36 @@ const techOfKey = (key: string): { technicianId: number; callType: CallType } | 
   return id ? { technicianId: Number(id), callType: callType as CallType } : null;
 };
 
+/** 下单台、补单台的叫法与说明（店主 2026-12-20：两个入口写明出不出单，免得点错） */
+export const ADD_ITEMS_MODES = {
+  order: { title: '下单', badge: '出单', desc: '菜出厨房单、后厨现做；按摩进钟房等上钟。挂账不是收款。' },
+  supplement: { title: '补单', badge: '不出单', desc: '客人已经吃完、做完才补挂：只记账，菜不出厨房单，选了技师的按摩记成已做完、不进钟房。挂账不是收款。' },
+} as const;
+
 /**
- * 挂账：点选项目（多档项目按档位点选）累加数量，确认后一次登记到手牌账单（只挂账，不收款）；需要技师的项目先选技师。
- * buyCodes（8.1.44 收银台「买角」）：带上时先敲数字代号，回车把对应的项目加进本次挂账；之后照常提交，与加项目同一个挂账
+ * 收银台「补单台」（8.2.33，店主 2026-11-29，参照领浴收银台）：不弹窗，占账单区整块——左边本次的项目与已下单的项目，右边搜项目、分类、项目卡片；
+ * 「返回」回到账单。点选项目（多档项目按档位点选）累加数量，确认后一次登记到手牌账单（只挂账，不收款）；需要技师的项目先选技师。
+ * 店主 2026-12-20（取代 12-16 的「收银台一律只记账」）：收银台分两个入口——
+ * · 补单（mode="supplement"）：请求带 noKitchen，餐饮的菜不出厨房单、不看余量与供应时段，选了技师的钟单记成已做完、不进钟房；没选技师的带 techNone，只记账。
+ * · 下单（mode="order"，原「买角」的位置）：照常出单——菜进厨房（看余量、供应时段，水吧发取餐号），选了技师的钟单进钟房等上钟；
+ *   没选技师的照后台「挂账必须选技师」：要求选的必须选，不要求的交给钟房「待派钟」。补录纸质单开着时不能下单（纸上的都已经做过，用补单）
  */
 export function AddItemsDialog({
   open,
   visit,
-  buyCodes,
-  inline,
-  noKitchen,
+  mode,
   onClose,
   onDone,
 }: {
   open: boolean;
   visit: VisitDetail;
-  buyCodes?: readonly BuyCode[];
-  /**
-   * 8.2.33 收银台「补单台」（店主 2026-11-29，参照领浴收银台）：不弹窗，占账单区整块——左边本次补单与已下单的项目，右边搜项目、分类、项目卡片；
-   * 「返回」回到账单
-   */
-  inline?: boolean;
-  /** 8.2.33 收银台补单：餐饮的菜只记账、不出厨房单（后厨已经做过），也不看今天的余量与供应时段 */
-  noKitchen?: boolean;
+  /** 下单（出单）还是补单（不出单） */
+  mode: 'order' | 'supplement';
   onClose: () => void;
   onDone: (v: VisitDetail) => void;
 }) {
+  const order = mode === 'order';
+  const label = ADD_ITEMS_MODES[mode];
   const can = useCan();
   const session = useSession();
   const catalog = useCatalog();
@@ -73,21 +76,20 @@ export function AddItemsDialog({
   const [search, setSearch] = useState('');
   /** 数量输得不对时的一句提示（输空了、超过上限） */
   const [qtyHint, setQtyHint] = useState<string | null>(null);
-  // 8.2.4：临时项目可以选出品档口（选了的照常出厨房单）；stationId 为空的不进厨房
+  // 8.2.4：临时项目可以选出品档口（选了的记在餐饮；下单照常出厨房单，补单只记账、不出）；stationId 为空的记在洗浴
   const [custom, setCustom] = useState<{ name: string; amount: string; stationId: number | null }[]>([]);
   const techs = useFrontdeskTechnicians(open);
-  // 进厨房的菜的余量（8.0.8，B03）：厨房沽清设的今天还能卖几份（null 不限量，0 沽清）；余量不够时服务端照旧整单拒绝。
-  // 补录纸质单时不看今天的余量：那些菜之前已经上过了，服务端补录也不扣沽清（Codex 审查 fb67dca）
   const backfill = useBackfill();
   const dining = useDiningMenu(open && session.dining);
-  // 收银台补单（8.2.33）的菜已经做过：同样不看余量、供应时段
-  const served = backfill.state.active || !!noKitchen;
+  // 补单与补录纸质单的菜已经做过：不看今天的余量与供应时段（服务端也不扣沽清、不核对时段）；下单的菜照常看
+  const served = !order || backfill.state.active;
+  // 进厨房的菜的余量（8.0.8，B03）：厨房沽清设的今天还能卖几份（null 不限量，0 沽清）；余量不够时服务端照旧整单拒绝
   const remainingOf = useMemo(() => new Map(served ? [] : (dining.data?.dishes ?? []).map((d) => [d.id, d.remaining])), [dining.data, served]);
+  // 8.1.39（R3）：到点停售的菜
+  const offSaleOf = useMemo(() => new Map(served ? [] : (dining.data?.dishes ?? []).filter((d) => d.offSale).map((d) => [d.id, `${windowsText(d.saleWindows)} 供应`])), [dining.data, served]);
   // 进厨房的菜按出品口的下单权限（8.1.17 BW-3）：不能下单的出品口的菜标「不能在水吧下单」、不能点；服务端照样逐行核对
   const orderOutlets = useOrderOutlets();
   const outletOf = useMemo(() => new Map((dining.data?.dishes ?? []).map((d) => [d.id, d.outlet])), [dining.data]);
-  // 8.1.39（R3）：到点停售的菜（补录纸质单不管时段）
-  const offSaleOf = useMemo(() => new Map(served ? [] : (dining.data?.dishes ?? []).filter((d) => d.offSale).map((d) => [d.id, `${windowsText(d.saleWindows)} 供应`])), [dining.data, served]);
   const techRules = techs.data?.rules;
   const techOn = !!techRules?.enabled;
   const [picking, setPicking] = useState<{ item: ServiceItem; tier: PriceTier } | null>(null);
@@ -128,7 +130,7 @@ export function AddItemsDialog({
     setQtyHint(null);
     setCart((m) => {
       const next = new Map(m);
-      // 限量的菜：同一道菜（不分价格档）一共不超过余量
+      // 限量的菜（下单）：同一道菜（不分价格档）一共不超过余量
       const left = remainingOf.get(Number(key.split(':')[0]));
       if (delta > 0 && left != null) {
         const itemId = key.split(':')[0];
@@ -142,7 +144,7 @@ export function AddItemsDialog({
     });
   };
 
-  /** 这一行最多能填几份：99，限量的菜再减去同一道菜别的行已经点的（与点加号同一条规矩） */
+  /** 这一行最多能填几份：99，限量的菜（下单）再减去同一道菜别的行已经点的（与点加号同一条规矩） */
   const maxOf = (key: string) => {
     const itemId = key.split(':')[0];
     const left = remainingOf.get(Number(itemId));
@@ -192,9 +194,20 @@ export function AddItemsDialog({
       : (outletBlockedText(outletOf.get(i.id), orderOutlets) ??
         offSaleOf.get(i.id) ??
         (remainingOf.get(i.id) === 0 ? '已沽清' : i.technicianRequired && techs.isPending ? '正在加载技师…' : i.technicianRequired && !techs.data ? '技师名单没有加载出来' : null));
-  // 1206-01（店主 2026-12-06，取代 1205-08 的「交给钟房派钟」）：补单台是客人准备买单时补的单，要技师的项目没选技师的只记账、
-  // 不进钟房「待派钟」——请求里带 techNone，服务端把这几行记成「只记账、不派钟」
-  const techNone = techOn && lines.some((l) => l.item.technicianRequired && !l.technicianId);
+  // 1206-01（店主 2026-12-06）：补单是客人准备买单时补的单，要技师的项目没选技师的只记账、不进钟房「待派钟」——
+  // 请求里带 techNone，服务端把这几行记成「只记账、不派钟」。下单不带：没选技师的交给钟房派钟
+  const techNone = !order && techOn && lines.some((l) => l.item.technicianRequired && !l.technicianId);
+  // 每一行去哪儿（店主 2026-12-20「钟房和餐饮逻辑要保持一致」）：下单两边都出单——菜进出品口现做、按摩进钟房等上钟；
+  // 补单两边都不出——菜记成已上、按摩记成已做完。不进钟房也不进出品口的（洗浴、零售）不标
+  const lineDestination = (l: (typeof lines)[number]): string | null => {
+    if (needsTech(l.item)) {
+      if (!l.technicianId) return order ? '没选技师 · 交给钟房派钟' : '没选技师 · 只记账，不记钟';
+      return order ? '进钟房 · 等上钟' : '记成已做完 · 不进钟房';
+    }
+    const outlet = outletOf.get(l.item.id);
+    if (!outlet) return null;
+    return order ? `出单 · ${DINING_OUTLET_LABELS[outlet]}现做` : '记成已上 · 不出单';
+  };
   const staleTech = lines.some((l) => l.technicianId && !techById.has(l.technicianId));
   const customParsed = custom.map((c) => ({ name: c.name.trim(), amount: parseYuan(c.amount), stationId: c.stationId }));
   // 能选的档口：菜单上有菜的、在用的档口（8.2.4）
@@ -203,7 +216,9 @@ export function AddItemsDialog({
   const total = lines.reduce((s, l) => s + l.amount, 0) + customParsed.reduce((s, c) => s + (c.amount ?? 0), 0);
   const ready = (lines.length > 0 || custom.length > 0) && customValid && total > 0 && !staleTech;
 
-  const backfillBlocked = backfill.state.active && !backfill.request;
+  // 补录纸质单开着时不能下单：纸上的都已经做过，出单会让后厨、钟房再做一遍（用补单）
+  const orderBackfill = order && backfill.state.active;
+  const backfillBlocked = (backfill.state.active && !backfill.request) || orderBackfill;
   const submit = async () => {
     if (backfillBlocked) return;
     const result = await op.submit((key) => ({
@@ -213,12 +228,13 @@ export function AddItemsDialog({
         lines: lines.map((l) => ({ itemId: l.item.id, quantity: l.quantity, tier: l.tier, technicianId: l.technicianId, callType: l.callType })),
         customLines: customParsed.map((c) => ({ name: c.name, amount: c.amount, ...(c.stationId ? { stationId: c.stationId } : {}) })),
         expectedTotal: total,
-        ...(noKitchen ? { noKitchen: true } : {}),
+        ...(order ? {} : { noKitchen: true }),
         ...(techNone ? { techNone: true } : {}),
         ...backfillBody(backfill),
       },
       tagCodes: [visit.tag.code],
-      summary: [...lines.map((l) => `${l.name} ×${l.quantity}${l.techLabel ? `（${l.techLabel}）` : ''}`), ...customParsed.map((c) => c.name)].join('、') + backfillSummary(backfill),
+      summary:
+        `${label.title}：` + [...lines.map((l) => `${l.name} ×${l.quantity}${l.techLabel ? `（${l.techLabel}）` : ''}`), ...customParsed.map((c) => c.name)].join('、') + backfillSummary(backfill),
       amount: total,
     }));
     if (result) onDone(result);
@@ -231,15 +247,15 @@ export function AddItemsDialog({
         本次 <b className="num text-ink">{lines.reduce((s, l) => s + l.quantity, 0) + custom.length}</b> 项，合计 <Money cents={total} className="text-[17px] font-bold text-ink" />
       </span>
       <Button variant="ghost" onClick={onClose} disabled={busy}>
-        {inline ? '返回账单' : '取消'}
+        返回账单
       </Button>
       <Button variant="primary" size="lg" disabled={!ready || op.locked || backfillBlocked} loading={busy} onClick={submit} data-testid="add-items-submit">
-        挂到 {visit.tag.code}
+        {order ? `下单 · 出单并挂到 ${visit.tag.code}` : `补单 · 挂到 ${visit.tag.code}（不出单）`}
       </Button>
     </>
   );
-  /** 已下单的项目（补单台左栏下面，灰着；8.2.33） */
-  const ordered = inline ? visit.lines.filter((l) => l.status === 'active') : [];
+  /** 已下单的项目（左栏下面，灰着；8.2.33） */
+  const ordered = visit.lines.filter((l) => l.status === 'active');
   const body = (
     <>
       <PendingPanel
@@ -251,18 +267,18 @@ export function AddItemsDialog({
         }}
       />
       <BackfillNotice action="挂账" />
-      <div className={cn('grid gap-5', inline ? 'md:grid-cols-[300px_minmax(0,1fr)]' : 'md:grid-cols-[minmax(0,1fr)_280px]', backfill.state.active && 'mt-4')}>
+      {orderBackfill && <Notice tone="warning" title="补录纸质单开着：纸上的都已经做过，请用「补单」挂（下单会让后厨、钟房再做一遍）" className="mt-4" data-testid="order-backfill-blocked" />}
+      <div className={cn('grid gap-5 md:grid-cols-[300px_minmax(0,1fr)]', backfill.state.active && 'mt-4')}>
         <div className="min-w-0">
           {picking ? (
             <TechnicianPicker
-              backfill={backfill.state.active}
+              mode={mode}
               item={picking.item}
               tier={picking.tier}
               data={techs.data}
               loading={techs.isPending}
               callType={callType}
               onCallType={setCallType}
-              allowSkip
               onPick={(pick) => {
                 add(lineKey(picking.item.id, pick?.tier ?? picking.tier, pick ? { id: pick.tech.id, callType } : null), 1);
                 setPicking(null);
@@ -271,21 +287,8 @@ export function AddItemsDialog({
             />
           ) : (
             <>
-              {buyCodes && (
-                <BuyCodeEntry
-                  codes={buyCodes}
-                  items={items}
-                  disabled={locked}
-                  unavailableFor={unavailableFor}
-                  onPick={(item, tier) => {
-                    if (!needsTech(item)) return add(cartKey(item.id, tier), 1);
-                    touch();
-                    setPicking({ item, tier });
-                  }}
-                />
-              )}
               <Input className="mb-2" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜项目名称或编号" aria-label="搜项目" data-testid="add-items-search" />
-              {!search.trim() && <CategoryTabs tabs={tabs} value={category} onChange={setCategory} total={items.length} testId="add-items-categories" hotkeys={hotkeys} bareDigits={!inline} />}
+              {!search.trim() && <CategoryTabs tabs={tabs} value={category} onChange={setCategory} total={items.length} testId="add-items-categories" hotkeys={hotkeys} bareDigits={false} />}
               {catalog.isPending ? (
                 <Skeleton className="h-40" />
               ) : catalog.isError && !catalog.data ? (
@@ -369,7 +372,7 @@ export function AddItemsDialog({
                       aria-label="临时项目的出品档口"
                       data-testid="custom-station"
                     >
-                      <option value="">不进厨房</option>
+                      <option value="">不记档口</option>
                       {stations.map(([id, name]) => (
                         <option key={id} value={id}>
                           {name}
@@ -396,8 +399,8 @@ export function AddItemsDialog({
           )}
         </div>
 
-        <aside className={cn('rounded-lg border border-line bg-paper/70 p-3', inline && 'md:order-first md:self-start')} aria-label="本次挂账">
-          <p className="text-[12.5px] font-bold text-ink-2">{inline ? '本次补单' : '本次挂账'}</p>
+        <aside className="rounded-lg border border-line bg-paper/70 p-3 md:order-first md:self-start" aria-label="本次挂账">
+          <p className="text-[12.5px] font-bold text-ink-2">本次{label.title}</p>
           {lines.length === 0 && custom.length === 0 ? (
             <p className="py-6 text-center text-[13px] text-ink-3">点左侧项目添加</p>
           ) : (
@@ -412,7 +415,11 @@ export function AddItemsDialog({
                         {l.techLabel}
                       </span>
                     )}
-                    {techOn && l.item.technicianRequired && !l.technicianId && <span className="block text-[12px] font-semibold text-ink-3">没选技师 · 只记账，不派钟</span>}
+                    {lineDestination(l) && (
+                      <span className="block text-[12px] font-semibold text-ink-3" data-testid={`add-items-dest-${l.item.id}`}>
+                        {lineDestination(l)}
+                      </span>
+                    )}
                   </span>
                   <span className="flex items-center rounded-md border border-line bg-card">
                     <button type="button" aria-label={`减少 ${l.name}`} onClick={() => add(l.key, -1)} className="tap relative flex size-7 items-center justify-center text-ink-2 hover:text-ink">
@@ -420,7 +427,7 @@ export function AddItemsDialog({
                     </button>
                     <QtyInput
                       value={l.quantity}
-                      max={maxOf(l.key)}
+                      max={99}
                       onChange={(n) => setQty(l.key, n)}
                       onHint={setQtyHint}
                       label={`${l.name} 的数量`}
@@ -479,42 +486,36 @@ export function AddItemsDialog({
           }
         />
       )}
-      {techNone && <Notice tone="info" title="有要技师的项目没选技师：只记账，不进钟房「待派钟」（要给技师记钟就点那一项选技师）" className="mt-4" data-testid="tech-none-notice" />}
+      {techNone && <Notice tone="info" title="有要技师的项目没选技师：只记账，不给技师记钟（要记钟、算提成就点那一项选技师，记成已做完）" className="mt-4" data-testid="tech-none-notice" />}
       {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-4" />}
     </>
   );
-  if (inline) {
-    return (
-      <section className="flex h-full min-h-0 flex-col" aria-label={`补单台 · ${visit.tag.code}`} data-testid="supplement-desk">
-        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-5 py-3">
-          <Button variant="ghost" size="sm" icon={<ArrowLeft className="size-4" />} onClick={onClose} disabled={busy} data-testid="supplement-back">
-            返回
-          </Button>
-          <h2 className="flex items-center gap-2 text-[16px] font-bold text-ink">
-            补单台 · <span className="num">{visit.tag.code}</span> <ZoneChip zone={visit.zone} size="md" />
-          </h2>
-          <p className="text-[12.5px] text-ink-3">点项目累加数量，确认后挂到这张手牌；餐饮的菜只记账、不出厨房单（后厨已经做过）。挂账不是收款。</p>
-        </header>
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{body}</div>
-        <footer className="flex shrink-0 items-center gap-2 border-t border-line bg-card px-5 py-3">{footer}</footer>
-      </section>
-    );
-  }
 
   return (
-    <Dialog
-      open={open}
-      onClose={busy ? () => {} : onClose}
-      width="max-w-3xl"
-      title={
-        <span className="flex items-center gap-2">
-          {buyCodes ? '买角' : '补单'} · <span className="num">{visit.tag.code}</span> <ZoneChip zone={visit.zone} size="md" />
-        </span>
-      }
-      description={buyCodes ? '敲数字代号回车加一份，也可以点下面的项目；确认后挂到这张手牌的账单上。挂账不是收款。' : '点项目累加数量；确认后挂到这张手牌的账单上，价格按当前价格留存。挂账不是收款。'}
-      footer={footer}
-    >
-      {body}
-    </Dialog>
+    <section className="flex h-full min-h-0 flex-col" aria-label={`${label.title}台 · ${visit.tag.code}`} data-testid={order ? 'cashier-order-desk' : 'supplement-desk'} data-add-desk={mode}>
+      {/* 两个入口一眼分得开（店主 2026-12-20「入口清晰一点 不要让人误操作」）：下单顶上一条黄边、徽标「出单」，补单蓝边、徽标「不出单」 */}
+      <header
+        className={cn(
+          'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t-4 border-b border-b-line px-5 py-3',
+          order ? 'border-t-yuzu-deep bg-yuzu-tint/50' : 'border-t-lake bg-lake-soft/40',
+        )}
+      >
+        <Button variant="ghost" size="sm" icon={<ArrowLeft className="size-4" />} onClick={onClose} disabled={busy} data-testid="supplement-back">
+          返回
+        </Button>
+        <h2 className="flex items-center gap-2 text-[16px] font-bold text-ink">
+          {label.title}台 · <span className="num">{visit.tag.code}</span> <ZoneChip zone={visit.zone} size="md" />
+          <span
+            className={cn('rounded-full px-2 py-0.5 text-[12.5px] font-bold', order ? 'border border-yuzu-deep/40 bg-yuzu-soft text-yuzu-deep' : 'border border-lake/40 bg-card text-lake')}
+            data-testid="add-items-mode-badge"
+          >
+            {label.badge}
+          </span>
+        </h2>
+        <p className="text-[12.5px] text-ink-2">点项目累加数量，确认后挂到这张手牌。{label.desc}</p>
+      </header>
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{body}</div>
+      <footer className="flex shrink-0 items-center gap-2 border-t border-line bg-card px-5 py-3">{footer}</footer>
+    </section>
   );
 }

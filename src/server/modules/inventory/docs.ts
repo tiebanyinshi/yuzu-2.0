@@ -134,6 +134,11 @@ const ReceiptLine = z.object({
   shelf: z.string().trim().max(SHELF_MAX, `货架位置最多 ${SHELF_MAX} 个字`).optional(),
   /** 扫码加入的行扫到的条形码（IB12）：保存时逐行核对仍与物料档案的条码一致；不另存 */
   barcode: z.string().trim().min(1).max(32, '条形码最多 32 位').nullable().default(null),
+  /**
+   * 改单时这一行原来的明细编号（#549）：没有采购单、不带单价的行按它沿用原来那一行的单价，删掉同一样物料中间的一行，后面的行不会对上前一行的价。
+   * 只认这张单上、同一样物料、没有采购单的明细；对不上的（别人先改过、换了物料）、新加的行和升级前的页面、导入不带，照旧按第几行对上。不另存
+   */
+  lineId: id.nullable().default(null),
   note: note(),
 });
 
@@ -936,7 +941,7 @@ async function prepare(
     id: number;
     lines: { materialId: number; bookMilli: number | null; bookMoveId: number | null }[];
     /** 修改收货单：这张单上没有采购单的行原来的单价，按行号排（2026-12-13：页面不再带单价，没带的沿用原来的）；没记单价的是 null */
-    noPoPrices?: { materialId: number; priceCents: number | null }[];
+    noPoPrices?: { id: number; materialId: number; priceCents: number | null }[];
   } | null,
   wh: WarehouseRef | null,
   actor: Actor,
@@ -1204,11 +1209,17 @@ async function prepare(
       // 没有采购单的行、请求里没带单价的（店主 2026-12-13：登记收货的页面不填、不显示单价，docs/ERP_SUPPLY_1209.md 第 22 节）：
       // 修改已有的单沿用这张单上同一样物料原来的单价（采购登记或导入时带的成交价不被冲掉），其余取物料档案的参考价；
       // 都没有的拒绝，不按 0 入账（应付与成本会记错）。
-      // 同一样物料可以有几行、各是各的价（导入、采购登记的）：按「这样物料没有采购单的第几行」对上原来的第几行，不合成一个价
+      // 同一样物料可以有几行、各是各的价（导入、采购登记的）：编辑页带着原明细编号（lineId，#549）的按编号对上原来那一行，
+      // 删掉同一样物料中间的一行，后面的行照旧是自己的价；不带编号或对不上的，按「这样物料没有采购单的第几行」对上原来的第几行，不合成一个价
       // （Codex 审查 1875829：只改备注再保存，两行都变成第一行的价）；比原来多出来的行沿用这样物料原来最后一行的价。
-      // 请求里的行不带原明细的编号，删掉同一样物料中间的一行时后面的行按顺序对上（编辑页按原来的行号带回各行）。
       const priorPrices = new Map<number, (number | null)[]>();
       for (const x of existing?.noPoPrices ?? []) priorPrices.set(x.materialId, [...(priorPrices.get(x.materialId) ?? []), x.priceCents]);
+      const priorLines = new Map((existing?.noPoPrices ?? []).map((x) => [x.id, x]));
+      /** 按原明细编号对上的原来那一行：只认这张单上、同一样物料、没有采购单的 */
+      const priorLineOf = (l: { lineId: number | null; materialId: number }) => {
+        const x = l.lineId === null ? undefined : priorLines.get(l.lineId);
+        return x && x.materialId === l.materialId ? x : undefined;
+      };
       const nthNoPo = new Map<number, number>();
       const noPoOrdinal = body.lines.map((l) => {
         if (l.poLineId !== null) return -1;
@@ -1259,7 +1270,8 @@ async function prepare(
         } else if (price === null) {
           // 急采是采购登记的，照旧要填成交价；库管登记的收货页面不填单价（店主 2026-12-13），由系统取
           if (body.urgent) throw badRequest(`「${m.name}」请填写成交价（每${m.purchaseUnit}）`);
-          price = priorPriceOf(m.id, noPoOrdinal[i]!) ?? m.refPriceCents;
+          const prior = priorLineOf(l);
+          price = (prior ? prior.priceCents : priorPriceOf(m.id, noPoOrdinal[i]!)) ?? m.refPriceCents;
           if (price === null) {
             throw unprocessable(
               'RECEIPT_PRICE_UNKNOWN',
@@ -1883,7 +1895,8 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
   const noMeasure = <L extends object>(l: L): L => {
     const out = { ...l } as Record<string, unknown>;
     // 点数用的单位与换算（2026-12-13）不带时同样不进摘要
-    for (const k of ['measure', 'warehouseId', 'barcode', 'measureUnit', 'measureFactorMilli']) if (k in out && out[k] === null) out[k] = undefined;
+    // 改单时带的原明细编号（#549）同样不带时不进摘要（新建的单不带）
+    for (const k of ['measure', 'warehouseId', 'barcode', 'measureUnit', 'measureFactorMilli', 'lineId']) if (k in out && out[k] === null) out[k] = undefined;
     return out as L;
   };
   const hashLines = receipt ? body.lines.map((l) => noMeasure('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
@@ -2109,12 +2122,14 @@ export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & {
       const [cur] = await tx<{ direct: boolean }[]>`SELECT direct FROM inv_docs WHERE id = ${docId}`;
       if (cur!.direct !== body.direct) throw badRequest('库管入库与按采购单收货不能互相改，请撤回后重新登记');
     }
-    const existingLines = await tx<{ materialId: number; bookMilli: number | null; bookMoveId: number | null; priceCents: number | null; poLineId: number | null }[]>`
-      SELECT material_id, book_milli, book_move_id, price_cents, po_line_id FROM inv_doc_lines WHERE doc_id = ${docId} ORDER BY line_no`;
+    const existingLines = await tx<{ id: number; materialId: number; bookMilli: number | null; bookMoveId: number | null; priceCents: number | null; poLineId: number | null }[]>`
+      SELECT id, material_id, book_milli, book_move_id, price_cents, po_line_id FROM inv_doc_lines WHERE doc_id = ${docId} ORDER BY line_no`;
     // 盘点换了仓：原来记下的账面不能沿用
     const keepBook = (doc.warehouseId ?? CENTRAL_WAREHOUSE_ID) === (wh?.id ?? CENTRAL_WAREHOUSE_ID);
     // 收货单上没有采购单的行原来的单价：这次没带单价的沿用（2026-12-13 起页面不带单价）
-    const noPoPrices = existingLines.flatMap((l) => (l.poLineId === null ? [{ materialId: Number(l.materialId), priceCents: l.priceCents === null ? null : Number(l.priceCents) }] : []));
+    const noPoPrices = existingLines.flatMap((l) =>
+      l.poLineId === null ? [{ id: Number(l.id), materialId: Number(l.materialId), priceCents: l.priceCents === null ? null : Number(l.priceCents) }] : [],
+    );
     const prepared = await prepare(tx, deps, body, { id: docId, lines: keepBook ? existingLines : [], noPoPrices }, wh, actor);
     await tx`
       UPDATE inv_docs SET doc_date = ${body.docDate}, supplier_id = ${prepared.supplierId}, purchase_order_id = ${prepared.purchaseOrderId},

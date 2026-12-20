@@ -15,7 +15,11 @@ import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
 import {
   isPlaceholderTag,
+  kidsCount,
+  kidsLabel,
   matchTags,
+  MAX_KIDS_PER_VISIT,
+  NO_KIDS,
   normalizeTagCode,
   tagArea,
   tagBlockedText,
@@ -27,6 +31,7 @@ import {
   type FrontdeskBoard,
   type TagLockKind,
   type VisitDetail,
+  type VisitKids,
 } from '@shared/frontdesk';
 import { cardProblem, INCIDENT_KIND_LABELS, type IncidentTodoList, type MemberRisk } from '@shared/frontdesk-risk';
 import {
@@ -63,6 +68,8 @@ import {
   highRiskCount,
   KEYS,
   keyText,
+  kidHosts,
+  kidsLeftAfterPartial,
   leftAfterPartial,
   MAX_GRANT_TAGS,
   MAX_GUESTS,
@@ -74,7 +81,7 @@ import {
   type TagAskKind,
   type View,
 } from './issueDeskModel';
-import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, KID_CAT, setAllCat, setCatCount, type CatState } from './issueDeskCats';
+import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
@@ -113,6 +120,8 @@ function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
     ...(stats.outOfService > 0 ? [['暂停 / 维修', stats.outOfService] as [string, number]] : []),
     ['同行', stats.groups, ' 组'],
   ];
+  // 1 米以下儿童（店主 2026-12-17）：不占牌、不算在「在店」里，单写一项；没有时不写
+  const kids = stats.kids ?? NO_KIDS;
   return (
     <span className="inline-flex flex-wrap gap-x-1 text-[12.5px] text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
       {items.map(([label, n, unit], i) => (
@@ -122,6 +131,11 @@ function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
           {unit}
         </span>
       ))}
+      {kidsCount(kids) > 0 && (
+        <span className="whitespace-nowrap" data-testid="desk-stats-kids" title="1 米以下儿童：免票、不发牌，记在大人的牌上，不算在「在店」里">
+          · 儿童 <b className="num text-yuzu-deep">{kidsCount(kids)}</b>（{kidsLabel(kids)}）
+        </span>
+      )}
     </span>
   );
 }
@@ -195,6 +209,12 @@ export function IssueDeskPage() {
   }, [openTodos]);
   const incidentOp = useFrontdeskOp<VisitDetail>({ type: 'visit_incident', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  // 客人卡上改 1 米以下儿童的人数（店主 2026-12-17）
+  const kidsOp = useFrontdeskOp<VisitDetail>({ type: 'visit_kids', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (kidsOp.state.phase === 'error') toast({ tone: 'error', title: '儿童人数没改成', body: kidsOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kidsOp.state]);
   useEffect(() => {
     if (incidentOp.state.phase === 'error') toast({ tone: 'error', title: '没记上', body: incidentOp.state.message });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,10 +269,10 @@ export function IssueDeskPage() {
   const [catMode, setCatMode] = useState(false);
   const [catCur, setCatCur] = useState(0);
   const [vipAuth, setVipAuth] = useState<VipGrantTag[] | null>(null);
-  // 儿童一格（1205-02，店主 2026-12-05：男宾、女宾、儿童三个格）。儿童没有自己的分区，用同性别家长那边的牌：
-  // 格里切男童 / 女童（默认男童），这几张牌的类型固定是「儿童」；后台类型清单里没有「儿童」就不显示这一格
-  const kidOn = cats.includes(KID_CAT) && cats[0] !== KID_CAT;
-  const [kidBuf, setKidBuf] = useState('');
+  // 1 米以下儿童（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发牌，只登记人数、分男童女童。平时只有一个小按钮「＋ 儿童」，
+  // 点开（或 Tab 到）才出人数框；男童记在这一单第一张男宾牌、女童记在第一张女宾牌（kidHosts）。kidSex 是框里正在敲的那一行。
+  // 原来的「儿童」格（拿同性别家长那边最后几张牌标儿童，1205-02）去掉：1 米以上的孩子照大人发牌，要标儿童用「按类型」
+  const [small, setSmall] = useState<VisitKids>(NO_KIDS);
   const [kidSex, setKidSex] = useState<Sex>('male');
   const [kidMode, setKidMode] = useState(false);
   // 柚子原有：每位客人的称呼；票种一律默认票种（CRMZ3，店主 2026-12-15：散客发牌不选票种，收银台调）；默认票种是免票的要当场授权；页头的工具框
@@ -265,21 +285,20 @@ export function IssueDeskPage() {
   const [cancelling, setCancelling] = useState(false);
 
   const typedCount = (s: Sex) => (/^\d{1,2}$/.test(buf[s]) ? Number(buf[s]) : 0);
-  const kidN = kidOn && /^\d{1,2}$/.test(kidBuf) ? Number(kidBuf) : 0;
-  /** 这一边要几张牌：男 / 女格里的人数，加上切到这一边的儿童 */
-  const countFor = (s: Sex) => typedCount(s) + (kidSex === s ? kidN : 0);
+  /** 这一边要几张牌：男 / 女格里的人数（1 米以下儿童不占牌） */
+  const countFor = (s: Sex) => typedCount(s);
   // 敲满三位、或者以字母开头（A8001、V12 这种带字母的牌号）就当牌号
   const codeMode = buf[focus].length >= 3 || /^[A-Za-z]/.test(buf[focus]);
+  /** 这一格写的是手动进单的张数（敲牌号、点牌进单以后页面自己写的人数）：再敲字母是下一张牌号（#820） */
+  const shownManualCount = (s: Sex) => manual[s].length > 0 && buf[s] === String(manual[s].length);
   // 只跟着两格的人数重算（敲牌号、读卡器打进来的字不改人数，不用每个字都重新分一遍牌）
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const plan = useMemo(() => planTags(tags, areas, countFor, pref, manual), [tags, areas, countFor('male'), countFor('female'), pref, manual]);
   const allCodes = [...plan.male.codes, ...plan.female.codes];
-  // 儿童用的是那一边排在最后的几张（先手点 / 刷进来的算大人，自动分的排后面）；类型固定「儿童」，不进「按类型」
-  const kidCodes = kidN > 0 ? plan[kidSex].codes.slice(-kidN) : [];
-  const kidSet = new Set(kidCodes);
-  const adultCodes = allCodes.filter((c) => !kidSet.has(c));
-  const typeCats = kidOn ? cats.filter((c) => c !== KID_CAT) : cats;
-  const serving = allCodes.length > 0 || typedCount('male') > 0 || typedCount('female') > 0 || kidN > 0;
+  const typeCats = cats;
+  /** 1 米以下儿童记在哪几张牌上、各几位（男童记第一张男宾牌、女童记第一张女宾牌，没有那一边的记第一张） */
+  const hosts = kidHosts(plan, small);
+  const serving = allCodes.length > 0 || typedCount('male') > 0 || typedCount('female') > 0 || kidsCount(small) > 0;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const mine = useMemo(() => new Set(allCodes), [plan]);
 
@@ -309,7 +328,7 @@ export function IssueDeskPage() {
     setPref({ male: null, female: null });
     setManual({ male: [], female: [] });
     setFocus('male');
-    setKidBuf('');
+    setSmall(NO_KIDS);
     setKidSex('male');
     setKidMode(false);
     setCatSt(EMPTY_CATS);
@@ -324,54 +343,59 @@ export function IssueDeskPage() {
     op.clearError();
     if (say) toast({ tone: 'info', title: '已清空这一单，没有发牌' });
   };
-  /** 每张牌的类型（显示与提交同一份）；左边「按类型」列儿童以外的类型（儿童在儿童格里），当前是哪一类 */
-  const catOfCode = assignCats(adultCodes, typeCats, catSt);
-  const catFor = (code: string) => (kidSet.has(code) ? KID_CAT : (catOfCode[code] ?? cats[0] ?? ''));
-  const inCat = catMode && adultCodes.length > 0 && typeCats.length > 1;
+  /** 每张牌的类型（显示与提交同一份），当前是哪一类 */
+  const catOfCode = assignCats(allCodes, typeCats, catSt);
+  const catFor = (code: string) => catOfCode[code] ?? cats[0] ?? '';
+  const inCat = catMode && allCodes.length > 0 && typeCats.length > 1;
   const curCat = typeCats.length > 1 ? (typeCats[catCur % typeCats.length] ?? null) : null;
   /** 类型格里敲数字：这一类几位（别的类型已填的照留）；填多了就停在最多能填的数上并提示。第一类是剩下的人，不能直接填 */
   const typeCat = (digit: string | null) => {
     if (!curCat) return;
     if (curCat === typeCats[0]) return toast({ tone: 'info', title: `「${typeCats[0]}」是没分到别的类型的人`, body: '← → 换到别的类型再敲人数' });
-    const had = catTally(adultCodes, typeCats, catSt)[curCat] ?? 0;
-    const room = catRoom(adultCodes, typeCats, catSt, curCat);
+    const had = catTally(allCodes, typeCats, catSt)[curCat] ?? 0;
+    const room = catRoom(allCodes, typeCats, catSt, curCat);
     const joined = digit === null ? Math.floor(had / 10) : Number(`${had}${digit}`);
     const want = digit === null || joined <= room ? joined : Number(digit);
-    const r = setCatCount(adultCodes, typeCats, catSt, curCat, want);
+    const r = setCatCount(allCodes, typeCats, catSt, curCat, want);
     if (r.clamped) toast({ tone: 'info', title: `这一单只剩 ${r.room} 位可以改成${curCat}` });
     setCatSt(r.state);
   };
   /** 点右边某一类：左边「按类型」跳到这一类、进类型格，接着敲数字就是这一类几位（不再跑进男宾格） */
   const pickCat = (i: number) => {
-    if (!adultCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
+    if (!allCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
     setKidMode(false);
     setCatCur(i);
     setCatMode(true);
   };
   /** 点「按类型」格两边的 ‹ ›（1205-02：鼠标也能换类型，键盘 ← → 照旧） */
   const stepCat = (dir: 1 | -1) => {
-    if (!adultCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
+    if (!allCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
     setKidMode(false);
     setCatMode(true);
     setCatCur((c) => (c + dir + typeCats.length) % typeCats.length);
   };
-  /** 进儿童格：敲数字 = 几位儿童，← → 或点一下换男童 / 女童 */
-  const pickKid = () => {
+  /** 打开「＋ 儿童」的人数框：敲数字 = 这一行几位，Tab / ← → 换男童、女童，回车收起；再点一下按钮也收起 */
+  const pickKid = (row: Sex = 'male') => {
     setCatMode(false);
+    setKidSex(row);
     setKidMode(true);
   };
-  /** 点接待单上的一张牌：单独换这一位的类型；儿童的牌在左边儿童格里改人数 */
+  /** 人数框里改一行：0–MAX_KIDS_PER_VISIT（一张牌上最多记几位） */
+  const setKid = (row: Sex, n: number) => {
+    op.clearError();
+    setSmall((k) => ({ ...k, [row === 'male' ? 'boys' : 'girls']: Math.max(0, Math.min(MAX_KIDS_PER_VISIT, n)) }));
+  };
+  /** 点接待单上的一张牌：单独换这一位的类型 */
   const cycleCat = (code: string) => {
-    if (kidSet.has(code)) return toast({ tone: 'info', title: `${code} 是儿童`, body: '儿童几位在左边「儿童」格里改' });
-    setCatSt(cycleTagCat(adultCodes, typeCats, catSt, code));
+    setCatSt(cycleTagCat(allCodes, typeCats, catSt, code));
   };
   /** ↑ ↓ 整单换类型：全部牌换成下一类，单独改过的也放开（儿童不动） */
   const shiftAllCat = (dir: 1 | -1) => {
-    if (typeCats.length < 2 || !adultCodes.length) return;
-    const tally = catTally(adultCodes, typeCats, catSt);
-    const now = typeCats.find((c) => tally[c] === adultCodes.length) ?? null;
+    if (typeCats.length < 2 || !allCodes.length) return;
+    const tally = catTally(allCodes, typeCats, catSt);
+    const now = typeCats.find((c) => tally[c] === allCodes.length) ?? null;
     const next = now === null ? (dir === 1 ? typeCats[1]! : typeCats[0]!) : typeCats[(typeCats.indexOf(now) + dir + typeCats.length) % typeCats.length]!;
-    setCatSt(setAllCat(adultCodes, typeCats, next));
+    setCatSt(setAllCat(allCodes, typeCats, next));
     setCatCur(typeCats.indexOf(next));
   };
   /**
@@ -489,7 +513,11 @@ export function IssueDeskPage() {
       list = rest;
     }
     const over = list.some((t) => stayMinutes(t.visit!.checkedInAt, now) >= limit);
-    const what = only ? `手牌 ${only.code}` : list.length === g.tags.length && list.length > 1 ? `主牌 ${g.lead.code} 这一组 ${list.length} 张` : `手牌 ${list.map((t) => t.code).join('、')}`;
+    // 1 米以下儿童记在牌上（店主 2026-12-17）：取消这张牌，记在上面的儿童一起取消；孩子还在店里的，先在客人卡上记到同组别的牌上
+    const withKids = list.filter((t) => kidsCount(t.visit!.kids));
+    const what = `${only ? `手牌 ${only.code}` : list.length === g.tags.length && list.length > 1 ? `主牌 ${g.lead.code} 这一组 ${list.length} 张` : `手牌 ${list.map((t) => t.code).join('、')}`}${
+      withKids.length ? `（${withKids.map((t) => `${t.code} 带${kidsLabel(t.visit!.kids)}`).join('、')}，一起取消）` : ''
+    }`;
     const reason = over
       ? await kit.askFor({
           title: '取消发牌',
@@ -652,7 +680,11 @@ export function IssueDeskPage() {
   const issue = async (grants: { vip?: VipGrant; ticket?: TicketGrant; risk?: CheckinRiskGrant } = {}) => {
     const grant = grants.vip;
     if (op.locked) return;
-    if (!allCodes.length) return toast({ tone: 'info', title: '这一单还没有手牌', body: '输入人数（Tab 切换男 / 女）或点一张空牌，再按 Enter 发牌' });
+    if (!allCodes.length) {
+      // 1 米以下儿童记在大人的牌上：只填了儿童不能发
+      if (kidsCount(small)) return toast({ tone: 'error', title: '儿童要跟大人一起登记', body: '先输入大人人数（或点一张空牌），儿童记在大人的牌上' });
+      return toast({ tone: 'info', title: '这一单还没有手牌', body: '输入人数（Tab 切换男 / 女）或点一张空牌，再按 Enter 发牌' });
+    }
     const short = SEXES.find((s) => plan[s].short > 0);
     if (short) return toast({ tone: 'error', title: `${ZONE_LABELS[short].title}区空牌不够`, body: `还差 ${plan[short].short} 张；改少人数，或等有人离场` });
     // VIP 柜：后台打开「只许等级够的会员用」时，会员等级够不够用这一级的柜（哪一档能用几级以柚子后台「VIP 柜」的设置为准）；不够先问。
@@ -722,6 +754,9 @@ export function IssueDeskPage() {
           guestLabel: labelOf[code] ?? '',
           ...(ticket ? { ticketTypeId: ticket } : {}),
           ...(cat && cat !== cats[0] ? { category: cat } : {}),
+          // 1 米以下儿童（店主 2026-12-17）：记在这张牌上的几位；没有时不带（不进请求摘要）
+          ...(hosts[code]?.boys ? { boys: hosts[code]!.boys } : {}),
+          ...(hosts[code]?.girls ? { girls: hosts[code]!.girls } : {}),
         };
       }),
     );
@@ -735,6 +770,7 @@ export function IssueDeskPage() {
     for (let i = 0; i < guests.length; i += MAX_GUESTS) {
       const part = guests.slice(i, i + MAX_GUESTS);
       const first = i === 0;
+      const partKids = { boys: part.reduce((n, g) => n + (g.boys ?? 0), 0), girls: part.reduce((n, g) => n + (g.girls ?? 0), 0) };
       const target = groupVisit;
       const done = await op.submit((key) => ({
         url: '/api/frontdesk/checkins',
@@ -747,7 +783,7 @@ export function IssueDeskPage() {
           ...(first && owingCodes.length && grants.risk ? { riskGrantId: grants.risk.grantId } : {}),
         },
         tagCodes: part.map((g) => g.tagCode),
-        summary: `接待 ${part.length} 位${guests.length > part.length ? `（这一单共 ${guests.length} 位，第 ${i / MAX_GUESTS + 1} 次提交）` : ''}${joined ? `（加到 ${joined.lead} 这一组）` : ''}${first && needs.length && grant ? `，VIP 柜 ${needs.map((x) => x.code).join('、')} 由${grant.approverName}授权` : ''}${first && freeItems.length && grants.ticket ? `，${freeItems.map((f) => f.tagCode).join('、')} 免票由${grants.ticket.approverName}授权` : ''}${first && owingCodes.length && grants.risk ? `，上次未结离店由${grants.risk.approverName}授权放行` : ''}`,
+        summary: `接待 ${part.length} 位${kidsCount(partKids) ? `，登记 1 米以下儿童 ${kidsLabel(partKids)}` : ''}${guests.length > part.length ? `（这一单共 ${guests.length} 位，第 ${i / MAX_GUESTS + 1} 次提交）` : ''}${joined ? `（加到 ${joined.lead} 这一组）` : ''}${first && needs.length && grant ? `，VIP 柜 ${needs.map((x) => x.code).join('、')} 由${grant.approverName}授权` : ''}${first && freeItems.length && grants.ticket ? `，${freeItems.map((f) => f.tagCode).join('、')} 免票由${grants.ticket.approverName}授权` : ''}${first && owingCodes.length && grants.risk ? `，上次未结离店由${grants.risk.approverName}授权放行` : ''}`,
         amount: null,
       }));
       if (!done) break;
@@ -763,24 +799,26 @@ export function IssueDeskPage() {
     const codes = sent.map((x) => x.tagCode);
     const lead = [...codes].sort(byCode)[0]!;
     if (allCodes.every((c) => got.has(c))) {
+      const kidsSaid = kidsCount(small) ? `登记 1 米以下儿童 ${kidsLabel(small)}，记在 ${Object.keys(hosts).join('、')}` : '';
       toast({
         tone: 'success',
         title: `已发 ${codes.length} 张：${codes.slice(0, 6).join('、')}${codes.length > 6 ? ' 等' : ''}`,
-        body: joined ? `加到主牌 ${joined.lead} 这一组` : codes.length > 1 ? `同一组，主牌 ${lead}` : undefined,
+        body: [joined ? `加到主牌 ${joined.lead} 这一组` : codes.length > 1 ? `同一组，主牌 ${lead}` : '', kidsSaid].filter(Boolean).join('；') || undefined,
       });
       clear();
       setGroupCur(0);
       return;
     }
-    const left = leftAfterPartial(plan, got, kidSet, kidSex);
+    const left = leftAfterPartial(plan, got);
     const rest = left.manual;
     const keep: Record<string, string> = {};
-    for (const c of [...rest.male, ...rest.female]) if (!kidSet.has(c)) keep[c] = catFor(c);
+    for (const c of [...rest.male, ...rest.female]) keep[c] = catFor(c);
     setCatSt({ counts: {}, pinned: keep });
     setCatMode(false);
     setManual(rest);
     setBuf(left.buf);
-    setKidBuf(left.kidBuf);
+    // 记在已发出去的牌上的儿童已经登记了；记在没发的牌上的留下，接着发时再记
+    setSmall(kidsLeftAfterPartial(hosts, got));
     setPref({ male: null, female: null });
     setJoin({ visitId: joined?.visitId ?? sent[0]!.id, lead: joined?.lead ?? lead });
     setGroupCur(0);
@@ -838,7 +876,7 @@ export function IssueDeskPage() {
     if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
     const next = [...manual[s], code];
     setManual({ ...manual, [s]: next });
-    if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length - (kidSex === s ? kidN : 0)) }));
+    if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
     else setBuf((b) => ({ ...b, [focus]: b[focus].length >= 3 ? '' : b[focus] }));
     setFocus(s);
     return true;
@@ -903,7 +941,7 @@ export function IssueDeskPage() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
       // 客人卡开着：数字键 = 卡上的动作；异常待办开着：↑↓ 选，回车写处理结果；Esc 关掉
-      if (!serving && (cardId !== null || todoOpen) && !buf.male && !buf.female && !kidBuf) {
+      if (!serving && (cardId !== null || todoOpen) && !buf.male && !buf.female && !kidMode) {
         if (e.key === 'Escape') {
           setCardId(null);
           setTodoOpen(false);
@@ -934,20 +972,32 @@ export function IssueDeskPage() {
         else typeCat(e.key);
         return;
       }
-      // 儿童格里：敲数字 = 几位儿童（最多两位数），← → 换男童 / 女童，退格清掉
-      if (kidMode && kidOn && (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-        e.preventDefault();
-        op.clearError();
-        if (e.key === 'Backspace') setKidBuf((b) => b.slice(0, -1));
-        else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setKidSex((x) => (x === 'male' ? 'female' : 'male'));
-        else setKidBuf((b) => (b.length >= 2 ? e.key : b + e.key));
-        return;
+      // 「＋ 儿童」人数框开着：敲数字 = 这一行几位，退格 = 0，← → ↑ ↓ 换男童 / 女童，Tab 从男童到女童再到下一格，回车 / Esc 收起
+      if (kidMode) {
+        if (/^[0-9]$/.test(e.key) || e.key === 'Backspace') {
+          e.preventDefault();
+          return setKid(kidSex, e.key === 'Backspace' ? 0 : Number(e.key));
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          return setKidSex((x) => (x === 'male' ? 'female' : 'male'));
+        }
+        if (e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault();
+          return setKidMode(false);
+        }
+        if (e.key === 'Tab' && (e.shiftKey ? kidSex === 'female' : kidSex === 'male')) {
+          e.preventDefault();
+          return setKidSex(e.shiftKey ? 'male' : 'female');
+        }
       }
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         type(e.key);
-      } else if (/^[a-zA-Z]$/.test(e.key) && (codeMode || buf[focus] === '')) {
+      } else if (/^[a-zA-Z]$/.test(e.key) && (codeMode || buf[focus] === '' || shownManualCount(focus))) {
         e.preventDefault();
+        // 格子里是进单以后写的人数：先清掉再收，字母开头的当成新的牌号（原来字母被丢、数字接在人数后面，#820）；进单的牌不动，人数照张数算
+        if (!codeMode) setBuf((b) => ({ ...b, [focus]: '' }));
         type(e.key.toUpperCase());
       } else if (e.key === 'Backspace') {
         e.preventDefault();
@@ -956,15 +1006,15 @@ export function IssueDeskPage() {
         e.preventDefault();
         if (codeMode) setBuf((b) => ({ ...b, [focus]: '' }));
         // Tab / Shift+Tab：男 → 女 → 儿童 →「按类型分人数」→ 男
-        const seq: (Sex | 'kid' | 'cat')[] = ['male', 'female', ...(kidOn ? (['kid'] as const) : []), ...(typeCats.length > 1 ? (['cat'] as const) : [])];
-        const at = inCat ? 'cat' : kidMode && kidOn ? 'kid' : focus;
+        const seq: (Sex | 'kid' | 'cat')[] = ['male', 'female', 'kid', ...(typeCats.length > 1 ? (['cat'] as const) : [])];
+        const at = inCat ? 'cat' : kidMode ? 'kid' : focus;
         const next = seq[(seq.indexOf(at) + (e.shiftKey ? seq.length - 1 : 1)) % seq.length]!;
-        if (next === 'kid') pickKid();
+        if (next === 'kid') pickKid(e.shiftKey ? 'female' : 'male');
         else if (next !== 'cat') {
           setCatMode(false);
           setKidMode(false);
           setFocus(next);
-        } else if (adultCodes.length) {
+        } else if (allCodes.length) {
           setKidMode(false);
           setCatMode(true);
           // 第一类（普通）是剩下的人：进类型格时先落在第二类
@@ -995,7 +1045,7 @@ export function IssueDeskPage() {
         else void issue();
       } else if (e.key === 'Escape') {
         if (op.locked) return;
-        if (serving || buf.male || buf.female || kidBuf) clear(true);
+        if (serving || buf.male || buf.female) clear(true);
         else if (join) {
           setJoin(null);
           toast({ tone: 'info', title: '不加人了' });
@@ -1074,7 +1124,7 @@ export function IssueDeskPage() {
   };
   const inTool = tool?.kind === 'find' || tool?.kind === 'lock';
   // 一个读卡器：男 / 女数量框里滴卡只记张数、接待单列出牌号（就是 sense：按刷到的牌的分区记男或女、顶替自动分的牌）
-  useDeskCardSwipe<{ buf: Record<Sex, string>; kidBuf: string; catSt: CatState; askText: string }>({
+  useDeskCardSwipe<{ buf: Record<Sex, string>; small: VisitKids; catSt: CatState; askText: string }>({
     // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、异常手牌开着时不收
     active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
     paused: op.locked ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷' : kit.ask && !tagAskNow() ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步` : null,
@@ -1092,12 +1142,12 @@ export function IssueDeskPage() {
       if (f.tag.zone !== 'male' && f.tag.zone !== 'female') return `手牌 ${f.tag.code} 是${ZONE_LABELS[f.tag.zone].title}牌，这一页只发男宾、女宾的牌`;
       return null;
     },
-    snapshot: () => ({ buf, kidBuf, catSt, askText: kit.text }),
+    snapshot: () => ({ buf, small, catSt, askText: kit.text }),
     restore: (x) => {
       guard.cancel();
       askHeld.current = null;
       setBuf(x.buf);
-      setKidBuf(x.kidBuf);
+      setSmall(x.small);
       setCatSt(x.catSt);
       if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
     },
@@ -1215,7 +1265,7 @@ export function IssueDeskPage() {
           }}
           setCatMode={setCatMode}
           stepCat={stepCat}
-          kid={kidOn ? { n: kidN, buf: kidBuf, sex: kidSex, active: kidMode, pick: pickKid, flip: () => setKidSex((x) => (x === 'male' ? 'female' : 'male')) } : null}
+          kid={{ kids: small, row: kidSex, open: kidMode, pick: pickKid, close: () => setKidMode(false), set: setKid }}
           codeMode={codeMode}
           inCat={inCat}
           serving={serving}
@@ -1223,7 +1273,7 @@ export function IssueDeskPage() {
           buf={buf}
           plan={plan}
           cats={typeCats}
-          allCodes={adultCodes}
+          allCodes={allCodes}
           curCat={curCat}
           catFor={catFor}
           view={view}
@@ -1249,6 +1299,7 @@ export function IssueDeskPage() {
                 acts={CARD_ACTS}
                 incidentOp={incidentOp}
                 swapOp={swapOp}
+                kidsOp={kidsOp}
                 after={after}
               />
               <PendingPanel op={member.detachOp} onResolved={(x) => after(x, '撤下会员处理好了')} />
@@ -1273,7 +1324,8 @@ export function IssueDeskPage() {
                 now={now}
                 join={join}
                 cats={typeCats}
-                kid={kidOn ? { n: kidCodes.length, active: kidMode, pick: pickKid } : null}
+                kids={small}
+                hosts={hosts}
                 catFor={catFor}
                 pickCat={pickCat}
                 inCat={inCat}

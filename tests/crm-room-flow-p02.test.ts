@@ -245,7 +245,8 @@ test('需求 6 重房检查', async ({ step }) => {
 describe('需求 9 点钟只派当班、空闲的技师', () => {
   it('在钟上的点钟拒绝 TECHNICIAN_NOT_IDLE，整笔不做；后台关了「只派空闲的」照旧可以等钟', async () => {
     const [a, b] = [await enter(), await enter()];
-    expect((await board()).designatedIdleOnly).toBe(true);
+    expect((await board()).designatedIdleOnly).toBe(false);
+    await rules({ designatedIdleOnly: true });
     expect((await register('S401', { tagCode: a.tagCode, technicianId: tech['01'] })).status).toBe(200);
     const lines = await lineCount();
     const r = await register('S403', { tagCode: b.tagCode, technicianId: tech['01'] });
@@ -256,7 +257,6 @@ describe('需求 9 点钟只派当班、空闲的技师', () => {
     expect((await room('S403')).status).toBe('free');
     await rules({ designatedIdleOnly: false });
     expect((await register('S403', { tagCode: b.tagCode, technicianId: tech['01'] })).status).toBe(200);
-    await rules({ designatedIdleOnly: true });
     // 等钟的那一钟取消派钟，两间都收掉
     const waiting = (await room('S403')).guests[0]!.sessions[0]!;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${waiting.id}/void`, { reason: '合成：收掉' })).status).toBe(200);
@@ -476,10 +476,12 @@ describe('需求 12「项目安排」一次出单', () => {
       expect(gone.status).toBe(409);
       expect(gone.body.error.code).toBe('TAG_NOT_IN_STORE');
       expect(gone.body.error.message.startsWith('第 1 位：')).toBe(true);
+      await rules({ designatedIdleOnly: true });
       const busy = await batch([row(a.tagCode, 'S401', tech['01']!), row(b.tagCode, 'S403', tech['01']!)]);
       expect(busy.status).toBe(409);
       expect(busy.body.error.code).toBe('TECHNICIAN_NOT_IDLE');
       expect(busy.body.error.details.row).toBe(2);
+      await rules({ designatedIdleOnly: false });
       expect((await room('S401')).status).toBe('free');
       expect((await batch([])).status).toBe(400);
       const many = Array.from({ length: 13 }, (_, i) => row(`F0${40 + i}`, 'S404', tech['01']!));
@@ -489,7 +491,7 @@ describe('需求 12「项目安排」一次出单', () => {
 });
 
 describe('康美部用「项目安排」与平面图（店主 2026-12-15，docs/CRM_ROOM_FLOW.md 第 55 节，RF85–RF89）', () => {
-  it('康美部员工：查手牌、钟房、平面图只给精简的；能一次出单（挂账、派钟照常）；康美养生照旧只看房态；后台去掉两项以后都拒绝', async () => {
+  it('康美部员工：查手牌、钟房、平面图只给精简的；能一次出单（挂账、派钟照常）；康美养生房内看明细；后台撤权以后拒绝', async () => {
     const username = 'km_arrange';
     const made = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: '合成康美部员工', position: 'kangmei.staff', password: PASSWORD });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
@@ -511,7 +513,7 @@ describe('康美部用「项目安排」与平面图（店主 2026-12-15，docs/
     expect([kmClock.sessions, kmClock.pending, kmClock.calls, kmClock.announcer]).toEqual([[], [], [], null]);
     expect(kmClock.technicians.every((t) => t.note === '')).toBe(true);
 
-    // 一次出单：挂账、派钟与钟房出的一样；回来的看板照旧只看房态
+    // 一次出单：挂账、派钟与钟房出的一样；房内明细单独授权，历史和结账仍受限
     const idle = full.technicians.filter((t) => t.state === 'on' && !t.busy && !t.suspendedAt).sort((x, y) => x.position! - y.position!)[0]!;
     const before = await lineCount();
     const r = await api(ctx.app, km, 'POST', '/api/room-center/arrange-batch', {
@@ -536,6 +538,78 @@ describe('康美部用「项目安排」与平面图（店主 2026-12-15，docs/
     expect((await api(ctx.app, km, 'GET', `/api/room-center/seller?no=${username.toUpperCase()}`)).body).toEqual({ no: username, name: '合成康美部员工' });
     expect((await api(ctx.app, km, 'POST', on('S401', 'register'), { clientKey: randomUUID() })).status).toBe(403);
 
+    // 店主 2026-12-18 照默认定（RF116，照换房的写法改）：康美部就地开房、同房加人被拦时照样拦，说法里没有房里客人的钟单号与技师、
+    // 预约的单号与客人和时段、维修原因，也不带 details.conflicts（只剩第几位）；钟房的照旧全写
+    const message = (r: { body: unknown }) => (r.body as { error: { message: string } }).error.message;
+    const errDetails = (r: { body: unknown }) => (r.body as { error: { details?: Record<string, unknown> } }).error.details;
+    const one = (cookie: string, tagCode: string, code: string, extra: Record<string, unknown> = {}) =>
+      api(ctx.app, cookie, 'POST', '/api/room-center/arrange-batch', {
+        clientKey: randomUUID(),
+        sellerNo: '',
+        start: 'now',
+        rows: [{ tagCode, spaceId: spaceId[code], itemId: foot, tier: 'standard', technicianId: idle.id, callType: 'designated', expectedTotal: 19800, ...extra }],
+      });
+    const k = await enter();
+    const sessionNo = (await room('S403')).guests[0]!.sessions[0]!.sessionNo;
+    const inUse = await one(km, k.tagCode, 'S403');
+    expect([inUse.status, inUse.body.error.code]).toEqual([409, 'ROOM_IN_USE']);
+    expect(message(inUse)).toMatch(/^第 1 位：.*S403.*现在有客人/);
+    for (const hidden of [sessionNo, idle.techNo, idle.name, g.tagCode]) expect(message(inUse)).not.toContain(hidden);
+    expect(errDetails(inUse)).toEqual({ row: 1 });
+    const clerkInUse = await one(ctx.clerk, k.tagCode, 'S403');
+    expect([clerkInUse.status, clerkInUse.body.error.code]).toEqual([409, 'ROOM_IN_USE']);
+    expect(message(clerkInUse)).toContain(sessionNo);
+    expect(errDetails(clerkInUse)!.conflicts).toBeTruthy();
+
+    const today = (await board()).businessDate;
+    await ctx.sql`
+      INSERT INTO bookings (booking_no, kind, source, status, guest_name, guests, space_id, starts_at, ends_at, business_date, created_by, client_key, request_hash, confirmed_by, confirmed_at)
+      VALUES ('YY-SYN-KM', 'space', 'phone', 'confirmed', '电话合成客人', 2, ${spaceId.S401!}, now() + interval '30 minutes', now() + interval '180 minutes', ${today},
+              ${ctx.clerkId}, ${randomUUID()}, ${'a'.repeat(64)}, ${ctx.clerkId}, now())`;
+    try {
+      const booked = await one(km, k.tagCode, 'S401');
+      expect([booked.status, booked.body.error.code]).toEqual([409, 'ROOM_BOOKED']);
+      expect(message(booked)).toMatch(/^第 1 位：.*S401.*这个时段已有预约/);
+      for (const hidden of ['YY-SYN-KM', '电话合成客人']) expect(message(booked)).not.toContain(hidden);
+      expect(errDetails(booked)).toEqual({ row: 1 });
+      const clerkBooked = await one(ctx.clerk, k.tagCode, 'S401');
+      expect(message(clerkBooked)).toContain('YY-SYN-KM');
+    } finally {
+      await ctx.sql`UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancel_reason = '合成：收掉' WHERE booking_no = 'YY-SYN-KM'`;
+    }
+
+    const soon = new Date(Date.now() + 3 * 3600_000).toISOString();
+    const broken = await api(ctx.app, ctx.owner, 'POST', on('S402', 'maintenance'), {
+      clientKey: randomUUID(),
+      expectedVersion: (await room('S402')).version,
+      reason: '合成：空调漏水',
+      expectedAt: soon,
+    });
+    expect(broken.status, JSON.stringify(broken.body)).toBe(200);
+    try {
+      // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：维修的房间只是不参与自动派房（手动指定照常派，见 tests/room-block.test.ts），被拦的是自动排的那一行
+      const fixing = await one(km, k.tagCode, 'S402', { autoRoom: true });
+      expect([fixing.status, fixing.body.error.code]).toEqual([409, 'ROOM_MAINTENANCE']);
+      expect(message(fixing)).toMatch(/^第 1 位：.*S402.*在维修/);
+      expect(message(fixing)).not.toContain('空调漏水');
+      expect(message(await one(ctx.clerk, k.tagCode, 'S402', { autoRoom: true }))).toContain('空调漏水');
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'POST', on('S402', 'restore'), { clientKey: randomUUID(), expectedVersion: (await room('S402')).version })).status).toBe(200);
+    }
+    // 占用（第 70 节）：手动、自动都拦，康美部的说法里没有占用原因
+    const held = await api(ctx.app, ctx.owner, 'POST', on('S402', 'block'), { clientKey: randomUUID(), expectedVersion: (await room('S402')).version, reason: '合成：留给老板的朋友' });
+    expect(held.status, JSON.stringify(held.body)).toBe(200);
+    try {
+      const blocked = await one(km, k.tagCode, 'S402');
+      expect([blocked.status, blocked.body.error.code]).toEqual([409, 'ROOM_BLOCKED']);
+      expect(message(blocked)).toMatch(/^第 1 位：.*S402.*占用中/);
+      expect(message(blocked)).not.toContain('老板的朋友');
+      expect(message(await one(ctx.clerk, k.tagCode, 'S402'))).toContain('老板的朋友');
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'POST', on('S402', 'unblock'), { clientKey: randomUUID(), expectedVersion: (await room('S402')).version })).status).toBe(200);
+    }
+    expect(await lineCount()).toBe(before + 1);
+
     // 平面图：能看，钟单只剩手牌与状态；钟房的岗位照旧看全
     const fm = await api(ctx.app, km, 'GET', '/api/floormap');
     expect(fm.status, JSON.stringify(fm.body)).toBe(200);
@@ -553,6 +627,11 @@ describe('康美部用「项目安排」与平面图（店主 2026-12-15，docs/
     await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['room.arrange', 'room.map'] })} WHERE username = ${username}`;
     const h = await enter();
     expect((await api(ctx.app, km, 'GET', `/api/room-center/guest?tag=${h.tagCode}`)).status).toBe(403);
+    // 加项目、换技师仍需精简技师列表。再撤掉房内操作才不可读取。
+    const minimal = await api(ctx.app, km, 'GET', '/api/clockroom');
+    expect(minimal.status).toBe(200);
+    expect(minimal.body.sessions).toEqual([]);
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['room.arrange', 'room.map', 'room.session'] })} WHERE username = ${username}`;
     expect((await api(ctx.app, km, 'GET', '/api/clockroom')).status).toBe(403);
     expect((await api(ctx.app, km, 'GET', `/api/room-center/seller?no=${username}`)).status).toBe(403);
     expect((await api(ctx.app, km, 'GET', '/api/floormap')).status).toBe(403);

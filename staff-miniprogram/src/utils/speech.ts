@@ -1,73 +1,74 @@
-// 语音提示（员工小程序 1.13.0，人脸录入的「请正对镜头」「请慢慢向左转头」……，店主 2026-12-05 选「用微信同声传译插件」）：
-// 用微信官方插件「微信同声传译」（WechatSI，app.json 的 plugins）的 textToSpeech 转成语音再播。
-// 插件没加上（小程序后台「设置 → 第三方设置 → 插件管理」要店主先添加）、没网、转不出来时不报错，只剩字幕与震动。
-// 开拍前先 prepare 把要说的几句都转好，说的时候直接播，不等网络。
+// 语音提示（人脸录入本地内置标准普通话语音包，不联网、不依赖微信同声传译插件）：
+// 6 句固定提示打包在 /assets/voice/*.m4a（44100Hz 单声道 AAC，iOS/安卓 InnerAudioContext 原生支持），
+// 零等待播放，同时配短震（静音或无声环境也能察觉换步）；播放出错静默退回字幕与震动。
 
-interface SpeechPlugin {
-  textToSpeech(opts: { lang: string; tts: boolean; content: string; success: (r: { retcode: number; filename: string }) => void; fail: (e: unknown) => void }): void;
-}
+export type VoiceKey = 'front' | 'left' | 'right' | 'back' | 'ok' | 'fail';
 
-let plugin: SpeechPlugin | null | undefined;
-const cache: Record<string, string> = {};
+export const VOICE_ASSETS: Record<VoiceKey, string> = {
+  front: '/assets/voice/front.m4a',
+  left: '/assets/voice/left.m4a',
+  right: '/assets/voice/right.m4a',
+  back: '/assets/voice/back.m4a',
+  ok: '/assets/voice/ok.m4a',
+  fail: '/assets/voice/fail.m4a',
+};
+
+export const PHRASE_VOICE: Record<string, VoiceKey> = {
+  请正对镜头: 'front',
+  请慢慢向左转头: 'left',
+  请慢慢向右转头: 'right',
+  请再正对镜头: 'back',
+  录好了: 'ok',
+  '人脸录入成功，已提交人事审核': 'ok',
+  '没录好，请再来一次': 'fail',
+  '人脸录入失败，请重新尝试': 'fail',
+};
+
 let audio: WechatMiniprogram.InnerAudioContext | null = null;
 
-function pluginOf(): SpeechPlugin | null {
-  if (plugin !== undefined) return plugin;
-  try {
-    plugin = requirePlugin('WechatSI') as SpeechPlugin;
-  } catch {
-    plugin = null;
-  }
-  return plugin;
+/** 文本或语音键对应的本地音频路径（找不到的返回 null，只出字幕与震动） */
+export function voiceAssetFor(textOrKey: string): string | null {
+  if (textOrKey in VOICE_ASSETS) return VOICE_ASSETS[textOrKey as VoiceKey];
+  const key = PHRASE_VOICE[textOrKey];
+  return key ? VOICE_ASSETS[key] : null;
 }
 
-function convert(p: SpeechPlugin, text: string): Promise<string | null> {
-  return new Promise((resolve) => {
+function ensureAudio(): WechatMiniprogram.InnerAudioContext | null {
+  if (audio) return audio;
+  try {
+    audio = wx.createInnerAudioContext({ useWebAudioImplement: false });
+    audio.obeyMuteSwitch = false;
+    audio.onError(() => {
+      // 播放异常静默退回字幕与震动，不打断拍摄
+    });
+    return audio;
+  } catch {
+    return null;
+  }
+}
+
+/** 提前备好播放器实例（本地语音包零网络等待） */
+export async function prepareSpeech(_texts?: readonly string[]): Promise<void> {
+  ensureAudio();
+}
+
+/** 播报一句：短震一下 + 播放对应的本地语音包 */
+export function speak(textOrKey: string, opts?: { vibrate?: boolean }): void {
+  if (!opts || opts.vibrate !== false) {
     try {
-      p.textToSpeech({
-        lang: 'zh_CN',
-        tts: true,
-        content: text,
-        success: (r) => resolve(r.retcode === 0 && r.filename ? r.filename : null),
-        fail: () => resolve(null),
-      });
+      wx.vibrateShort({ type: 'medium' });
     } catch {
-      resolve(null);
+      // 不支持震动的不管
     }
-  });
-}
-
-/** 把要说的几句先转好（最多等 4 秒；没转好的到时候只出字幕） */
-export async function prepareSpeech(texts: readonly string[]): Promise<void> {
-  const p = pluginOf();
-  if (!p) return;
-  const todo = texts.filter((t) => !cache[t]);
-  const all = Promise.all(
-    todo.map(async (t) => {
-      const url = await convert(p, t);
-      if (url) cache[t] = url;
-    }),
-  );
-  await Promise.race([all, new Promise((r) => setTimeout(r, 4000))]);
-}
-
-/** 说一句：有转好的语音就播，另外短震一下（静音的手机也知道该换动作了） */
-export function speak(text: string): void {
-  try {
-    wx.vibrateShort({ type: 'medium' });
-  } catch {
-    // 不支持震动的不管
   }
-  const url = cache[text];
-  if (!url) return;
+  const src = voiceAssetFor(textOrKey);
+  if (!src) return;
   try {
-    if (!audio) {
-      audio = wx.createInnerAudioContext({ useWebAudioImplement: false });
-      audio.obeyMuteSwitch = false;
-    }
-    audio.stop();
-    audio.src = url;
-    audio.play();
+    const player = ensureAudio();
+    if (!player) return;
+    player.stop();
+    player.src = src;
+    player.play();
   } catch {
     // 播不了只剩字幕
   }
@@ -79,4 +80,17 @@ export function stopSpeech(): void {
   } catch {
     // 不管
   }
+}
+
+/** 页面销毁时释放音频句柄，避免句柄泄漏 */
+export function disposeSpeech(): void {
+  try {
+    if (audio) {
+      audio.stop();
+      audio.destroy();
+    }
+  } catch {
+    // 不管
+  }
+  audio = null;
 }

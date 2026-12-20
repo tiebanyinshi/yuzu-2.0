@@ -18,6 +18,8 @@
 - 下拉、气泡、浮层要逃出 `overflow` 的祖先：用 `Overlay` 或 `fixed` 定位，不在卡片里绝对定位（IMP operate）。
 - 贴着输入框、按钮弹出的下拉（物料搜索、分类级联这类）不只往下开：用 `lib/dropPlacement` 的 `useDropPlacement` 按看得见的范围（屏幕减去会裁剪它的滚动区）算，下面放不下、上面更宽敞就往上翻，高度收到放得下为止（2026-12-14：单据页的「添加物料」在 1280 × 720 上被底部操作条盖住、只露出一行；`e2e/inventory-layers.spec.ts`）。
 - 同一行里「一组说明 + 按钮」：说明那组写 `flex-1 basis-*`（起始宽，例如 `basis-56`），窄屏放不下时整组换到按钮上面一行；只写 `flex-1` 起始宽是 0，永远不换行，手机上被按钮挤成一列一个字（2026-12-14，单据页底部操作条）。
+- 长文字旁边的短标签（单位「/盒」、状态「已生效」、「这一行不要了」、小标题「商品图」）写 `shrink-0 whitespace-nowrap`，让长文字去换行；单号、日期这种一串的写 `whitespace-nowrap`，一行放不下就整段换到下一行（`flex-wrap`，靠右的用 `ml-auto`）。固定宽的几栏（例如三个 84px 的数）手机上放不下时拆成两行排，不让 `1fr` 那栏被挤到 0（2026-12-17，#555 扫供应链 113 个弹窗与抽屉；`e2e/inventory-layers.spec.ts` ④）。
+- 页面过场的 `animation` 不用 `both` 收尾带 `transform`：播完留下的 `translateY(0)` 也算 transform，里面 `position: fixed` 的条改成相对这一块定位（成本卡手机底部的合计条贴着这一页的底、盖住「一键生成成本」）。只要开始前的起点就写 `backwards`（2026-12-17，#555；`e2e/cost-cards.spec.ts`）。
 - 新浮层的层级跟着同类公共部件用，不写 `z-[9999]` 这类随手的大数（UUPM z-index-management）。
 - 内层滚动区（抽屉内容、长列表、侧栏）加 `overscroll-contain`，滚到头不带动整页（EMIL mobile-native；与 CONVENTIONS「侧边栏划不动」同一类）。
 - 侧栏里的卡片不压缩，矮屏时整栏滚（一致 DESIGN「布局」）。

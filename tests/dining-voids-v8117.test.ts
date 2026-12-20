@@ -71,31 +71,39 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 test('BW-4 退菜按出品口', async ({ step }) => {
-  await step('默认：原来能退菜的岗位三项都有，康美部有水吧、果吧（没有餐厅、没有「前台挂账」）', async () => {
+  await step('默认：原来能退菜的岗位三项都有，康美部也有餐厅、水吧、果吧三项退菜权限（没有「前台挂账」，店主 2026-12-19 迁移 1033）', async () => {
     for (const role of ['owner', 'store_manager', 'duty_manager', 'clerk'] as const) {
       expect(permissionsOf({ position: null, role })).toEqual(expect.arrayContaining(['frontdesk.operate', 'dining.voidRestaurant', 'dining.voidWater', 'dining.voidFruit']));
     }
     expect(permissionsOf({ position: null, role: 'backoffice' }).filter((p) => p.startsWith('dining.void'))).toEqual([]);
     const me = (await api(ctx.app, km, 'GET', '/api/auth/me')).body as { permissions: string[] };
-    expect(me.permissions).toEqual(expect.arrayContaining(['dining.voidWater', 'dining.voidFruit']));
-    expect(me.permissions).not.toContain('dining.voidRestaurant');
+    expect(me.permissions).toEqual(expect.arrayContaining(['dining.voidRestaurant', 'dining.voidWater', 'dining.voidFruit']));
     expect(me.permissions).not.toContain('frontdesk.operate');
   });
-  await step('康美部自己退水吧、果吧的菜（小额直接退，照旧写原因与责任岗位）；餐厅的菜、不是餐饮的明细都退不了', async () => {
+  await step('康美部可退餐厅、水吧、果吧的菜（小额直接退，照旧写原因与责任岗位）；不是餐饮的明细照旧退不了；去掉餐厅退菜后退餐厅菜被拒', async () => {
     const v = await enter();
-    expect((await order(v, ['柠檬茶', '果盘'], km)).status).toBe(200);
-    expect((await order(v, ['宫保鸡丁'])).status).toBe(200);
+    expect((await order(v, ['柠檬茶', '果盘', '宫保鸡丁'], km)).status).toBe(200);
     expect((await charge(v, ['搓澡'])).status).toBe(200);
     const tea = await lineOf(v, '柠檬茶');
     const ok = await voidLine(tea.id, km);
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(await auditOf(tea.id)).toMatchObject({ approval: 'small', blame: 'guest', reason: '客人不要了' });
     expect((await voidLine((await lineOf(v, '果盘')).id, km)).status).toBe(200);
+    // 康美部默认支持餐厅退菜
+    const kmChicken = await lineOf(v, '宫保鸡丁');
+    expect((await voidLine(kmChicken.id, km)).status).toBe(200);
+    // 再点一道餐厅菜，临时去掉餐厅退菜权限，验证按出品口拦截
+    expect((await order(v, ['宫保鸡丁'])).status).toBe(200);
     const chicken = await lineOf(v, '宫保鸡丁');
-    const denied = await voidLine(chicken.id, km);
-    expect(denied.status).toBe(403);
-    expect(denied.body.error).toMatchObject({ code: 'OUTLET_VOID_FORBIDDEN', details: { outlet: 'restaurant' } });
-    expect(denied.body.error.message).toContain('餐厅');
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['dining.voidRestaurant'] })} WHERE username = 'vkm'`;
+    try {
+      const denied = await voidLine(chicken.id, km);
+      expect(denied.status).toBe(403);
+      expect(denied.body.error).toMatchObject({ code: 'OUTLET_VOID_FORBIDDEN', details: { outlet: 'restaurant' } });
+      expect(denied.body.error.message).toContain('餐厅');
+    } finally {
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: [] })} WHERE username = 'vkm'`;
+    }
     const rub = await lineOf(v, '搓澡');
     expect((await voidLine(rub.id, km)).status).toBe(403);
     // 被拒的两条没动
@@ -105,7 +113,7 @@ test('BW-4 退菜按出品口', async ({ step }) => {
     expect((await voidLine(chicken.id, ctx.clerk)).status).toBe(200);
     expect((await voidLine(rub.id, ctx.clerk)).status).toBe(200);
   });
-  await step('超过小额的：康美部本人 15 分钟内直接退；别人点的要当场授权——康美部也能申请，授权照旧绑定这一条', async () => {
+  await step('超过小额的：康美部本人 15 分钟内直接退；别人点的要当场授权——康美部也能申请，授权照旧绑定这一条；缺少出品口退菜权限时连授权都申请不了', async () => {
     const v = await enter();
     expect((await order(v, ['大果盘'], km)).status).toBe(200);
     const own = await lineOf(v, '大果盘');
@@ -128,12 +136,17 @@ test('BW-4 退菜按出品口', async ({ step }) => {
     const done = await voidLine(other.id, km, { grantId: grant.body.grantId });
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(await auditOf(other.id)).toMatchObject({ approval: 'grant', approverName: '值班丙' });
-    // 餐厅的菜，康美部连授权都申请不了
+    // 去掉餐厅退菜权限后，餐厅的菜连授权都申请不了
     expect((await order(v, ['宫保鸡丁'])).status).toBe(200);
     const chicken = await lineOf(v, '宫保鸡丁');
-    const r = await api(ctx.app, km, 'POST', '/api/auth/authorize', { purpose: 'line_void', username: 'vduty', password: PASSWORD, scope: { lineId: chicken.id, reason: '客人不要了' } });
-    expect(r.status).toBe(403);
-    expect(r.body.error.code).toBe('OUTLET_VOID_FORBIDDEN');
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['dining.voidRestaurant'] })} WHERE username = 'vkm'`;
+    try {
+      const r = await api(ctx.app, km, 'POST', '/api/auth/authorize', { purpose: 'line_void', username: 'vduty', password: PASSWORD, scope: { lineId: chicken.id, reason: '客人不要了' } });
+      expect(r.status).toBe(403);
+      expect(r.body.error.code).toBe('OUTLET_VOID_FORBIDDEN');
+    } finally {
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: [] })} WHERE username = 'vkm'`;
+    }
   });
   await step('后台去掉店员的「退菜：水吧」：手牌、桌台都退不了水吧的菜，别的出品口照旧；改回去又能退', async () => {
     expect((await setClerkPermissions(['dining.voidWater'])).status).toBe(200);

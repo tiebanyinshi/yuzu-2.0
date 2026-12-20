@@ -10,6 +10,7 @@ import { DINING_OUTLET_LABELS, diningSlotOf, type DiningOutlet, type DiningRules
 import { loadDiningOutlets } from './dining-v8139';
 import { assertBarLocations, sheetRulesOn } from './dish-locations';
 import { MAX_DELIVER_ROOM, MAX_ORDER_NOTE, OUTLET_ORDER_PERMISSIONS, VOID_BLAMES } from '@shared/dining-v8115';
+import { ORDER_SWITCH_LABELS, type OrderSwitch } from '@shared/room-orders';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
@@ -18,7 +19,7 @@ import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import { currentGuestOfSpace } from './room-state';
+import { currentGuestOfSpace, roomSwitchesByCode, roomSwitchesOf } from './room-state';
 
 /** 整单备注（选填）：空的当没带，请求摘要与升级前一样 */
 export const OrderNoteField = z
@@ -156,6 +157,38 @@ const OrderBody = z
   .passthrough();
 
 /**
+ * 房间点单开关核对（店主 2026-12-19，迁移 1033）：点单页送到房间（deliverRoom 或 toRoom）时，若匹配到本店实际空间或客房，
+ * 必须校验本次所有菜品的出品口（餐饮/水吧/果吧）均在该房间的有效点单开关内，避免按摩/SPA/大厅等关闭点单的房型通过点单页绕过。
+ */
+async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; toRoom?: boolean; visitId: number }, itemIds: number[]): Promise<void> {
+  if (itemIds.length === 0) return;
+  let room: { code: string; outlets: OrderSwitch[] } | null = null;
+  if (target.toRoom) {
+    const [stay] = await db<{ roomId: number; roomNo: string }[]>`
+      SELECT s.room_id, r.room_no FROM room_stays s JOIN rooms r ON r.id = s.room_id
+      WHERE s.visit_id = ${target.visitId} AND s.status = 'open' AND r.store_id = ${currentStoreId()} ORDER BY s.id LIMIT 1`;
+    if (stay) room = { code: stay.roomNo, outlets: await roomSwitchesOf(db, { roomId: Number(stay.roomId) }) };
+  } else if (target.deliverRoom) {
+    room = await roomSwitchesByCode(db, target.deliverRoom);
+  }
+  if (!room) return;
+  const ids = [...new Set(itemIds)];
+  const rows = await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
+    SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
+    FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
+  const slots = await loadDiningOutlets(db);
+  const closed = new Set<OrderSwitch>();
+  for (const r of rows) {
+    const outlet = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots).outlet;
+    if (!room.outlets.includes(outlet)) closed.add(outlet);
+  }
+  if (closed.size > 0) {
+    const names = [...closed].map((o) => ORDER_SWITCH_LABELS[o]).join('、');
+    throw conflict('ROOM_ORDER_CLOSED', `${room.code} 没有开放${names}点单（默认仅足浴房、客房、轰趴房开放，可在后台「房型配置」调整），请核对房间`);
+  }
+}
+
+/**
  * 点单页下单之前（不在事务里）：按出品口核对下单权限；只填房号的给出挂账事务里再核对一次的钩子（PostOptions.toRoom，
  * 出品单的「送到哪」写「房 W301」）。同一编号已有结果的照原样返回第一次的结果，不再核对
  */
@@ -166,6 +199,9 @@ export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown): Pr
   if (!(await replayed(db, body.clientKey))) {
     const itemIds = (body.lines ?? []).flatMap((l) => (typeof l.itemId === 'number' && Number.isInteger(l.itemId) ? [l.itemId] : []));
     await assertOrderOutlets(db, actor, itemIds);
+    if (body.toRoom || body.deliverRoom) {
+      await assertRoomDiningSwitches(db, { deliverRoom: body.deliverRoom, toRoom: body.toRoom, visitId: body.visitId }, itemIds);
+    }
     // 菜单配置第 3a 批（MC16）：开着「餐厅点单必须填桌号」时，餐厅的菜要选桌台再点；送到客房、按房号点的不算（客人不在餐厅坐）。
     // 菜品 SKU 表第 2 批：按表点单的门店常开（SM17），吧台刷手牌点的水吧、果吧按「水吧台」「果吧台」那一列核对（SM18）
     if (!body.toRoom && !body.roomOnly && !body.deliverRoom) {

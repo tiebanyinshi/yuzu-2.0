@@ -22,7 +22,7 @@ import {
   askTier,
   byTechNo,
   canDo,
-  canHost,
+  canHostByHand,
   cantServe,
   dispatchable,
   isDual,
@@ -78,7 +78,7 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
 
   const pickBed = async (): Promise<Room | 'menu' | null> => {
     const free = arrangeRooms(
-      rooms.filter((r) => isLobbyBed(r) && canHost(r) && !rows.some((x) => x.bed.key === r.key)),
+      rooms.filter((r) => isLobbyBed(r) && canHostByHand(r) && !rows.some((x) => x.bed.key === r.key)),
       { order: 'asc', overnightOnly: false },
     );
     const list = preferBed && free.some((r) => r.key === preferBed.key) ? [preferBed, ...free.filter((r) => r.key !== preferBed.key)] : free;
@@ -98,7 +98,7 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
       no(`没有大厅床位「${v}」`);
       return pickBed();
     }
-    if (!canHost(bed) || rows.some((x) => x.bed.key === bed.key)) {
+    if (!canHostByHand(bed) || rows.some((x) => x.bed.key === bed.key)) {
       no(`${roomName(bed)}${rows.some((x) => x.bed.key === bed.key) ? '前面一行选过了' : '现在不空'}`, '换一张');
       return pickBed();
     }

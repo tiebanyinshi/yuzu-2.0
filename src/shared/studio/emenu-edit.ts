@@ -10,10 +10,12 @@
 //     在 base 这一种上改出来的另一种；用它的页在 pages[那一页].variant 里记，那一页的「版式那一层」换成它的 slots（不再叠 templates[base]）。
 
 import type { StudioCustomLayout, StudioDoc, StudioPageOverride, StudioPartOverride, StudioPartPatch, StudioSlotOverride } from './format';
+import { dropLayoutNodes, layoutPinOf } from './emenu-images';
 import {
   cleanOverride,
   emenuTemplate,
   EMENU_HEADER_LAYOUT,
+  EMENU_PGAP,
   findSlotDef,
   resolveSlot,
   scalableSize,
@@ -105,6 +107,11 @@ export function pageVariant(doc: Pick<StudioDoc, 'pages' | 'layouts'>, pageKey: 
   return v && doc.layouts?.[v]?.base === layout ? v : null;
 }
 
+/**
+ * 一页的图、字跟着哪一种版式（店主 2026-12-19，emenu-images.ts 的 onLayout）：这一页用了新增版式的是它的编号，不然是这一页的版式
+ */
+export const pagePinOf = (doc: Pick<StudioDoc, 'pages' | 'layouts'>, pageKey: string | null | undefined, layout: string): string => layoutPinOf(layout, pageVariant(doc, pageKey, layout));
+
 /** 这个范围里「版式那一层」用的是哪一种新增版式（没有是 null：templates[layout]） */
 export function scopeVariant(doc: Pick<StudioDoc, 'pages' | 'layouts'>, scope: EmenuScope): string | null {
   if (scope.layout === EMENU_HEADER_LAYOUT) return null;
@@ -150,7 +157,7 @@ export function mergeOverride(t: StudioSlotOverride | undefined, p: StudioSlotOv
     if (p.big.bottom !== undefined) delete big.y;
     out.big = { ...big, ...p.big };
   }
-  for (const f of ['hidden', 'locked', 'fixedH', 'z', 'focus', 'zoom'] as const) if (p[f] !== undefined) (out as Record<string, unknown>)[f] = p[f];
+  for (const f of ['hidden', 'locked', 'fixedH', 'z', 'focus', 'zoom', 'pgap'] as const) if (p[f] !== undefined) (out as Record<string, unknown>)[f] = p[f];
   if (p.parts) {
     const parts: Record<string, StudioPartOverride> = { ...t.parts };
     for (const [k, v] of Object.entries(p.parts)) parts[k] = mergePart(parts[k], v)!;
@@ -207,6 +214,8 @@ function diffOverride(layout: string, def: EmenuSlotDef, t: StudioSlotOverride |
   if (next.z !== t?.z) out.z = next.z ?? (emenuTemplate(layout)?.slots.indexOf(def) ?? 0) + 1;
   if (!eq(next.focus?.x, t?.focus?.x) || !eq(next.focus?.y, t?.focus?.y)) out.focus = next.focus ?? { x: 50, y: 50 };
   if (!eq(next.zoom ?? 1, t?.zoom ?? 1)) out.zoom = next.zoom ?? 1;
+  // 段间距（2026-12-19）：与版式不一样的存明确的值（改回 0 也存，盖住版式里改过的）
+  if (!eq(next.pgap ?? 0, t?.pgap ?? 0)) out.pgap = next.pgap ?? 0;
   const parts: Record<string, StudioPartOverride> = {};
   for (const k of new Set([...Object.keys(t?.parts ?? {}), ...Object.keys(next.parts ?? {})])) {
     const tp = t?.parts?.[k];
@@ -355,7 +364,16 @@ export function deleteCustomLayout(doc: StudioDoc, id: string): StudioDoc {
   delete all[id];
   next = { ...next, layouts: all };
   if (!Object.keys(all).length) delete next.layouts;
-  return next;
+  // 跟着这一种的图与字（2026-12-19）一起去掉：留着平板上哪一页都不画（撤销时一起回来）
+  return dropLayoutPins(next, id);
+}
+
+/** 版面里跟着这一种版式的图与字去掉（删掉一种新增的、自定义的版式时） */
+export function dropLayoutPins(doc: StudioDoc, layoutPin: string): StudioDoc {
+  const menu = doc.screens.menu;
+  if (!menu) return doc;
+  const nodes = dropLayoutNodes(menu.nodes, layoutPin);
+  return nodes === menu.nodes ? doc : { ...doc, screens: { ...doc.screens, menu: { ...menu, nodes: [...nodes] } } };
 }
 
 /** 新增的一种版式整个恢复成基础版式（设计稿）的样子 */
@@ -430,6 +448,17 @@ export function syncedGapEdit(def: EmenuSlotDef, o: StudioSlotOverride, mode: Em
     const k = slotSpot(s, other).w / Math.max(1, slotSpot(s, mode).w);
     set(other, gap === null ? null : gap * k);
   }
+  return out;
+}
+
+/**
+ * 段间距（店主 2026-12-19《工作台优化需求》第 2、3 条，docs/EMENU_STUDIO_1219.md 第 3、4 节）：在登记的间距上多（少）多少。
+ * 存的是块里面的像素、两档一起（放大一档整块放大，间距跟着大）；夹在 EMENU_PGAP 里、舍到一位小数；null 或 0 是照登记的
+ */
+export function pgapEdit(o: StudioSlotOverride, value: number | null): StudioSlotOverride {
+  const out = structuredClone(o);
+  const v = value === null || !Number.isFinite(value) ? 0 : round1(Math.min(EMENU_PGAP.max, Math.max(EMENU_PGAP.min, value)));
+  out.pgap = v;
   return out;
 }
 

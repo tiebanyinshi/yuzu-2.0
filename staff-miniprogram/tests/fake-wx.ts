@@ -13,6 +13,7 @@ export interface Sent {
   method: string;
   data: unknown;
   header: Record<string, string>;
+  timeout?: number;
 }
 
 export interface FakeWxOptions {
@@ -41,8 +42,8 @@ export function installFakeWx(opts: FakeWxOptions = {}) {
     getAccountInfoSync: () => ({ miniProgram: { envVersion: opts.envVersion ?? 'develop', version: '' } }),
     ...(opts.oldBaseLib ? { getSystemInfoSync: () => ({ ...deviceInfo(), fontSizeSetting: 16 }) } : { getDeviceInfo: deviceInfo }),
     login: (o: { success: (r: { code: string }) => void }) => o.success({ code: loginCode }),
-    request: (o: { url: string; method: string; data: unknown; header: Record<string, string>; success: (r: unknown) => void; fail: () => void }) => {
-      sent.push({ url: o.url, method: o.method, data: o.data, header: o.header });
+    request: (o: { url: string; method: string; data: unknown; header: Record<string, string>; timeout?: number; success: (r: unknown) => void; fail: () => void }) => {
+      sent.push({ url: o.url, method: o.method, data: o.data, header: o.header, timeout: o.timeout });
       const r = replies.shift();
       if (!r) throw new Error(`没有排好回复：${o.method} ${o.url}`);
       if (r.fail) o.fail();

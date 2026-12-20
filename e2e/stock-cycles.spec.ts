@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { receiptPhotoIds } from './receipt-photo';
+import { logoutByApi as logout } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -16,7 +17,6 @@ async function login(page: Page, username: string, landing: RegExp | string) {
   await expect(page.getByRole('heading', { name: landing })).toBeVisible({ timeout: 30_000 });
 }
 
-const logout = (page: Page) => page.request.post('/api/auth/logout');
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
 async function send<T = Record<string, any>>(page: Page, method: 'POST' | 'PUT', url: string, data: unknown, status = [200, 201]): Promise<T> {
   const res = method === 'POST' ? await page.request.post(url, { data }) : await page.request.put(url, { data });

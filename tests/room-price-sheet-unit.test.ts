@@ -17,14 +17,14 @@ describe('《房间与房价》的表头', () => {
     expect(spaceImportKindOf(HEADER)).toBe('prices');
     expect(retiredImportOf(HEADER)).toBeNull();
     // 拦的缺陷：去掉八列房型台账、《房间列表》以后，它们只报「认不出是哪一张表」，门店不知道改导哪一张
-    for (const [header, name] of [
-      [['房型', '总数', '区域', '房间备注', '房间号'], '房型台账'],
-      [['房型名称', '间数', '区域', '房间明细'], '房型台账'],
-      [['房型', '总数'], '房型台账'],
-      [['房号', '房间类型', '消费分区', '可容纳人数'], '房间列表'],
+    for (const [header, name, use] of [
+      [['房型', '总数', '区域', '房间备注', '房间号'], '房型台账', '房间与房价'],
+      [['房型名称', '间数', '区域', '房间明细'], '房型台账', '房间与房价'],
+      [['房型', '总数'], '房型台账', '房间与房价'],
+      [['房号', '房间类型', '消费分区', '可容纳人数'], '房间列表', '房间列表（空间台账）'],
     ] as const) {
       expect(spaceImportKindOf(header), name).toBeNull();
-      expect(retiredImportOf(header), name).toMatchObject({ name, use: '房间与房价' });
+      expect(retiredImportOf(header), name).toMatchObject({ name, use });
     }
     expect(isRoomPriceHeader(['房型', '总数'])).toBe(false);
   });

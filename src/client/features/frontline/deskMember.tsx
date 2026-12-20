@@ -22,7 +22,7 @@ import { api, ApiError, errorMessage, isRejected, UncertainError } from '../../l
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
-import { uuid } from '../../lib/utils';
+import { formatTime, uuid } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
 
 /** 两个台「就地问一句」的共同部分 */
@@ -390,11 +390,7 @@ export function useDeskMember(o: {
     setGrant({
       kind: 'detach',
       request: { purpose: 'member_detach', scope: { visitId: x.id, reason } },
-      lines: [
-        `手牌 ${x.tag.code} 撤下会员「${x.member.name}」`,
-        x.memberAttach ? `${x.memberAttach.byName} ${new Date(x.memberAttach.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 挂的` : '',
-        `原因：${reason}`,
-      ].filter(Boolean),
+      lines: [`手牌 ${x.tag.code} 撤下会员「${x.member.name}」`, x.memberAttach ? `${x.memberAttach.byName} ${formatTime(x.memberAttach.at)} 挂的` : '', `原因：${reason}`].filter(Boolean),
       next: (grantId) => void submit(grantId),
     });
   };

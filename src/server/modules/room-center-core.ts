@@ -8,7 +8,7 @@
 //          福田店整改（2026-11-26）：撤房（FT-09）作废的钟、补单（FT-19）补录的钟与它们的登记单不算用过（钟单记 room_neutral）。
 // 「维修」：房态行上记着。  「已预订」：今天有订这间房、还没到店的预约（派对房等按房间订；技师预约、客房预约不订具体房间）。
 
-import { isLobbyBusinessType, isPartyHostType, roomStatusOf, type RegistrationKind, type RoomEventKind, type RoomStatus } from '@shared/room-center';
+import { isLobbyBusinessType, isPartyHostType, roomStatusOf, type RegistrationKind, type RoomEventKind, type RoomMaintenance, type RoomStatus } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import type { PriceTier } from '@shared/catalog';
 import type { CallType } from '@shared/technicians';
@@ -48,6 +48,10 @@ export interface StateRow {
   autoDirtyAt: string | null;
   /** 店主 2026-12-14（迁移 890）：清洁完成、等查房的那一刻；没在等查房的为空 */
   inspectAt: string | null;
+  /** 店主 2026-12-18（迁移 1020）：占用的时刻、原因、经办人；没占用为空 */
+  blockedAt: string | null;
+  blockedReason: string | null;
+  blockedByName: string | null;
 }
 
 export interface SessionFact {
@@ -111,6 +115,8 @@ export interface RegistrationFact {
   /** 开单时加进 VIP 队列（房态功能优化需求 6）与那时的会员等级（0 = 没有等级） */
   vip: boolean;
   vipLevel: number;
+  /** 等满 20 分钟后由员工手动纳入「优先保护」的时刻（迁移 1027） */
+  priorityProtectedAt: string | null;
 }
 
 /** 房间里的一位客人：登记单（钟房直接派进来的没有）与他在这间房的钟单 */
@@ -162,13 +168,13 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   const states = await db<StateRow[]>`
     SELECT st.space_id, st.cleaned_at, st.dirty_at, st.dirty_note, st.maintenance, st.maintenance_reason, st.maintenance_until, st.maintenance_at,
            ms.display_name AS maintenance_by_name, st.merged_into, st.version,
-           st.auto_dirty_from, st.auto_dirty_at, st.inspect_at
-    FROM space_room_states st LEFT JOIN staff ms ON ms.id = st.maintenance_by
+           st.auto_dirty_from, st.auto_dirty_at, st.inspect_at, st.blocked_at, st.blocked_reason, bs.display_name AS blocked_by_name
+    FROM space_room_states st LEFT JOIN staff ms ON ms.id = st.maintenance_by LEFT JOIN staff bs ON bs.id = st.blocked_by
     WHERE st.store_id = ${store} ${only('st.space_id')}`;
   // 开着的登记单（客人还在店；结账、撤销来访时登记单一起结束，这里再按来访核对一次）
   const regs = await db<RegistrationFact[]>`
     SELECT r.id, r.space_id, r.visit_id, r.session_id, r.seller_no, r.seller_name, r.note, r.opened_at, r.overnight, r.kind,
-           r.vip, r.vip_level, r.pending_item_id, pi.name AS pending_item_name, r.pending_tier, r.pending_quantity
+           r.vip, r.vip_level, r.priority_protected_at, r.pending_item_id, pi.name AS pending_item_name, r.pending_tier, r.pending_quantity
     FROM room_registrations r JOIN visits v ON v.id = r.visit_id LEFT JOIN service_items pi ON pi.id = r.pending_item_id
     WHERE r.status = 'open' AND v.status = 'open' AND r.store_id = ${store} ${only('r.space_id')}
     ORDER BY r.id`;
@@ -295,7 +301,7 @@ export function statusOfFacts(f: RoomFacts): RoomStatusFacts {
   const dirty = f.lastUsedAt !== null && new Date(f.lastUsedAt).getTime() > cleaned;
   // 待查：清洁完成时记下了等查房的时刻；查房以前又用了的是待清（再清洁完成重新记）
   const inspect = !dirty && !!f.state?.inspectAt;
-  const status = roomStatusOf({ maintenance: f.state?.maintenance ?? false, inUse, dirty, inspect, booked: f.booking !== null });
+  const status = roomStatusOf({ maintenance: f.state?.maintenance ?? false, blocked: !!f.state?.blockedAt, inUse, dirty, inspect, booked: f.booking !== null });
   return {
     status,
     inUse,
@@ -304,6 +310,13 @@ export function statusOfFacts(f: RoomFacts): RoomStatusFacts {
     inspect,
     inspectSince: status === 'inspect' && f.state?.inspectAt ? new Date(f.state.inspectAt).toISOString() : null,
   };
+}
+
+/** 卡片上的维修（不在维修为 null）：维修期间客人走了、还没清洁或查房的写 pending（店主 2026-12-18，第 70 节） */
+export function maintenanceView(f: RoomFacts, st: RoomStatusFacts): RoomMaintenance | null {
+  const s = f.state;
+  if (!s?.maintenance) return null;
+  return { reason: s.maintenanceReason ?? '', expectedAt: s.maintenanceUntil!, at: s.maintenanceAt!, byName: s.maintenanceByName ?? '', pending: st.dirty ? 'dirty' : st.inspect ? 'inspect' : null };
 }
 
 export const roomLabel = (sp: Pick<SpaceRow, 'code' | 'displayName'>) => spaceLabel(sp.code, sp.displayName);

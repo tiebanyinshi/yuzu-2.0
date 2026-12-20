@@ -17,8 +17,6 @@ import { loadDiningOutlets } from './dining-v8139';
 import { loadDishLocations } from './dish-locations';
 import { MAX_ORDER_NOTE } from '@shared/dining-v8115';
 import {
-  effectiveOrderSwitches,
-  type OrderSwitch,
   MAX_ROOM_ORDER_LINES,
   MAX_ROOM_ORDER_QUANTITY,
   ROOM_ORDER_HISTORY_LIMIT,
@@ -52,7 +50,7 @@ import { diningMenu } from './dining';
 import type { DiningMenu } from '@shared/dining';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { hashRequest, runIdempotent } from './frontdesk/common';
-import { currentGuestOfSpace, leftRegsDrop, leftRegSql } from './room-state';
+import { currentGuestOfSpace, leftRegsDrop, leftRegSql, roomSwitchesOf } from './room-state';
 
 type RoomRef = { spaceId: number } | { roomId: number };
 
@@ -108,28 +106,12 @@ async function resolveRoom(db: Db, key: string): Promise<{ ref: RoomRef; code: s
   return { ref, code: room.roomNo };
 }
 
-/** 这间房开放的点单（8.2.37 第六项：单间覆盖 → 房型 → 默认）；客房按客房房型 */
-async function switchesOf(db: Db, ref: RoomRef): Promise<OrderSwitch[]> {
-  // 房型台账按房号直接指定的房型（在用）在先，没指定的按业态（迁移 910）
-  const catOf = (bt: string, categoryId: number | null = null) => db<{ orderOutlets: OrderSwitch[] | null }[]>`
-    SELECT order_outlets FROM room_categories WHERE store_id = ${currentStoreId()} AND active AND (id = ${categoryId} OR ${bt} = ANY(business_types))
-    ORDER BY (id = ${categoryId}) IS TRUE DESC, sort_order, id LIMIT 1`;
-  if ('spaceId' in ref) {
-    const [sp] = await db<{ businessType: string; orderOutlets: OrderSwitch[] | null; roomCategoryId: number | null }[]>`
-      SELECT business_type, order_outlets, room_category_id FROM spaces WHERE id = ${ref.spaceId}`;
-    if (!sp) return [];
-    const [c] = await catOf(sp.businessType, sp.roomCategoryId === null ? null : Number(sp.roomCategoryId));
-    return effectiveOrderSwitches(c?.orderOutlets ?? null, sp.orderOutlets, sp.businessType);
-  }
-  const [c] = await catOf(ROOM_BUSINESS_TYPE);
-  return effectiveOrderSwitches(c?.orderOutlets ?? null, null, ROOM_BUSINESS_TYPE);
-}
+const switchesOf = roomSwitchesOf;
 
 /** 这间房现在的客人（点单挂在他的手牌上）：空间按 currentGuestOfSpace（开着的使用单、先登记的、最早的钟）；客房取在住的那一张入住单；没人为 null */
 async function guestOf(db: Db, ref: RoomRef): Promise<{ visitId: number; tagCode: string } | null> {
   if ('spaceId' in ref) {
-    const [st] = await db<{ maintenance: boolean }[]>`SELECT maintenance FROM space_room_states WHERE space_id = ${ref.spaceId}`;
-    if (st?.maintenance) return null;
+    // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：维修的房间能手动派进客人，房里有人照常点单（以前维修的房一律当没人）；占用的房间不会有人
     const g = await currentGuestOfSpace(db, ref.spaceId);
     return g ? { visitId: g.visitId, tagCode: g.tagNo } : null;
   }
@@ -140,7 +122,7 @@ async function guestOf(db: Db, ref: RoomRef): Promise<{ visitId: number; tagCode
 }
 
 /** 这间房里现在的几位客人（卡片上的单数与金额只算他们的）：空间是登记、钟、使用单上的全部在店来访（轰趴房、休息大厅的床位上钟都下了的登记不算，leftRegSql）；客房是在住的入住单 */
-async function currentVisitIds(db: Db, ref: RoomRef): Promise<number[]> {
+export async function currentVisitIds(db: Db, ref: RoomRef): Promise<number[]> {
   const drop = 'spaceId' in ref && (await leftRegsDrop(db, ref.spaceId));
   const rows =
     'spaceId' in ref
@@ -415,7 +397,7 @@ export function registerRoomOrderRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   // 点：有水吧或果吧的下单权限（逐行再按出品口核对）；看记录：能点的、能看房态的
   const order = guardAny('dining.orderWater', 'dining.orderFruit');
-  const read = guardAny('dining.orderWater', 'dining.orderFruit', 'room.operate', 'technician.dispatch', 'frontdesk.checkout');
+  const read = guardAny('dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'room.operate', 'technician.dispatch', 'frontdesk.checkout', 'room.session', 'room.dispatch');
   const roomKey = (req: { params: unknown }) => parse(z.object({ id: z.string().max(24) }), req.params).id;
 
   app.get('/api/room-center/order-menu', { preHandler: order }, async (req) => roomOrderMenu(sql, deps, req.actor));

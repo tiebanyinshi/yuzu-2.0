@@ -26,6 +26,9 @@ import { runWecomDailySensitive, runWecomWeekly } from './modules/wecom';
 import { runDailySensitiveNotice } from './modules/daily-sensitive-notice';
 import { WECOM_MAX_ATTEMPTS } from '@shared/wecom';
 import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
+import { sweepPos } from './modules/pay-pos';
+import { sweepEinvoice } from './modules/einvoice-allinpay';
+import { runPayReconcile } from './modules/pay-reconcile';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
 import { runAiSummaries } from './modules/ai';
 import { sweepOvertimeReminders } from './modules/frontdesk/overtime';
@@ -367,6 +370,16 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepPaying({ sql, config }, now);
     if (n > 0) log.info(`扫码收款：${n} 笔支付中的出了结果`);
   });
+  // POS 刷卡（通联云MIS，docs/ALLINPAY.md 第 7 节）：推出去 2 分钟还没结果的去云MIS 查；不自动作废（没配置时什么都不做）
+  await step('POS 推单的查询', 'POS 推单的查询失败，下一分钟重试', async () => {
+    const n = await sweepPos({ sql, config }, now);
+    if (n > 0) log.info(`POS 刷卡：${n} 笔支付中的出了结果`);
+  });
+  // 通联全电发票（TL28，docs/ALLINPAY.md 第 13 节）：交了的、冲红中的、PDF 没下的去通联查，小票上的码按「越久查得越少」查（没接通联开票时什么都不做）
+  await step('通联开票的查询', '通联开票的查询失败，下一分钟重试', async () => {
+    const n = await sweepEinvoice({ sql, config }, now);
+    if (n > 0) log.info(`通联开票：查了 ${n} 张`);
+  });
   // 扫码收款的原路退款：停在「退款中」超过 1 分钟的再去支付方退一次（同一个退款编号）
   await step('扫码收款的原路退款重试', '扫码收款的原路退款重试失败，下一分钟再试', async () => {
     const n = await sweepRefunds({ sql, config }, now);
@@ -384,6 +397,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
       if (r.status === 'failed') log.error(`AI 经营小结（${r.date}${r.storeId === null ? ' 全公司' : ''}）没生成出来，隔 5 分钟再试`);
       else log.info(`AI 经营小结（${r.date}${r.storeId === null ? ' 全公司' : ''}）：${r.status === 'done' ? '已生成' : '没配模型服务，只记了数字'}`);
     }
+  });
+  // 通联每天对账（docs/ALLINPAY.md 第 9 节）：过了 06:20 把最近 3 个营业日本店记没收成、还在支付中的正式交易去通联逐笔查，每分钟最多 20 笔（只读不改账；没配通联时什么都不做）
+  await step('通联对账', '通联对账失败，下一分钟重试', async () => {
+    const r = await runPayReconcile({ sql, config }, now);
+    if (r.checked > 0 || r.closed.length) log.info(`通联对账：查了 ${r.checked} 笔${r.closed.length ? `，对完 ${r.closed.join('、')}` : ''}`);
   });
   // 平台验券（8.0.21）：每天过了设定的时间（默认 06:10），按平台拉前一个营业日的核销明细对账（没配置时什么都不做）
   await step('平台验券对账', '平台验券对账失败，下一分钟重试', async () => {

@@ -11,9 +11,12 @@
 
 import { z } from 'zod';
 import { can } from '@shared/permissions';
-import { FEE_REVOKE_MINUTES, MAX_FEE_REVOKE_REASON, type RoomFeeAction } from '@shared/room-center';
+import { FEE_REVOKE_MINUTES, MAX_FEE_REVOKE_REASON, type RoomFeeAction, isFeeRegistration } from '@shared/room-center';
 import { newRoomFeeApplies, newRoomFeeUsed } from '@shared/room-center-rules';
-import { feeChoicesOf, feeQuoteText, roomFeeQuote, type FeeChoice } from '@shared/room-fee-calc';
+import { feeChoicesOf, type FeeChoice } from '@shared/room-fee-calc';
+import { feeRunQuoteOf, priceChoicesOf, priceStartProblem, type FeeRunPrice } from '@shared/room-fee-run-quote';
+import { clockTextOf } from '@shared/business-date';
+import { planFreeMinutes } from '@shared/room-price-plan';
 import { feePlanText } from '@shared/room-fees';
 import { formatYuan } from '@shared/money';
 import type { Tx } from '../db';
@@ -26,8 +29,8 @@ import { assertBillUnlocked, assertOpen, assertVisitWritable, hashRequest, lockV
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { chargeRoomEndFeeTx, loadRoomCenterRules, roomSegmentOf, type RoomFeeQuote } from './room-center-fees';
 import { openRooms, roomCategoryOf, roomOf, runRoomOp } from './room-center-ops';
-import { runningFeeRun, type FeeRunSegment } from './room-fee-runs-core';
-import { feePlansByCategory } from './room-fee-plans';
+import { feeClock, runningFeeRun, type FeeRunSegment } from './room-fee-runs-core';
+import { feePlansByCategory, feeSourceOf, pricePlansByCategory } from './room-fee-plans';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const expectedVersion = z.number('缺少房态版本号，请刷新页面后重试').int().min(0);
@@ -75,7 +78,7 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
     if (x.kind !== 'service') throw unprocessable('FEE_NOT_SERVICE', `${x.label} 不是技师服务房：这一步只管技师服务房，派对房、客房照原来的开单、入住单收`);
     const rules = await loadRoomCenterRules(tx);
     if (!newRoomFeeUsed(rules)) throw unprocessable('NEW_ROOM_FEE_OFF', '门店还没打开「新房费计价」：房费照原来的规矩在退房、结账时算');
-    const registered = x.room.guests.filter((g) => g.registration && (g.registration.kind === 'normal' || g.registration.kind === 'bracket'));
+    const registered = x.room.guests.filter((g) => g.registration && isFeeRegistration(g.registration.kind));
     const first = registered[0];
     if (!first) throw conflict('NO_REGISTRATION', `${x.label} 现在没有登记的客人：先开房登记手牌，再开始计费`);
     // 来访 → 账单 → 登记单（与退房同一个顺序）；房费挂先登记的那位（FJ40）
@@ -102,12 +105,18 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
     if (await runningFeeRun(tx, spaceId, true)) throw conflict('FEE_RUNNING', `${x.label} 已经在计费了，请刷新`);
     const cat = await roomCategoryOf(tx, x.room.space);
     const categoryId = cat.key.startsWith('c') ? Number(cat.key.slice(1)) : null;
-    const plan = categoryId === null ? undefined : (await feePlansByCategory(tx)).get(categoryId);
-    if (!plan || plan.mode === 'none') {
-      throw unprocessable('NO_FEE_PLAN', `${x.label} 的房型「${cat.name}」${plan ? '不收房费' : '还没定收费'}：店主在后台「房间 → 房型与房价」改收费`);
-    }
-    if (plan.mode === 'hotel') throw unprocessable('FEE_NOT_SERVICE', `${x.label} 的房型按客房收，入住在入住单里办`);
-    const options = feeChoicesOf(plan);
+    // 5e-1：照价格表还是旧收费方案收，只在 feeSourceOf 一处分（待确认的默认做法 a）
+    const source = feeSourceOf(categoryId, await pricePlansByCategory(tx), await feePlansByCategory(tx));
+    const price = source?.kind === 'price' ? source.price : undefined;
+    const plan = source?.kind === 'legacy' ? source.plan : undefined;
+    if (price) {
+      const problem = priceStartProblem(price.plan);
+      if (problem) throw unprocessable('FEE_NOT_SERVICE', `${x.label}：${problem}`);
+      if (price.plan.mode === 'free') throw unprocessable('NO_FEE_PLAN', `${x.label} 的房型「${cat.name}」不收房费`);
+    } else if (!plan || plan.mode === 'none') {
+      throw unprocessable('NO_FEE_PLAN', `${x.label} 的房型「${cat.name}」${plan ? '不收房费' : '还没定收费'}：店主在后台「房间 → 价格表」设收法`);
+    } else if (plan.mode === 'hotel') throw unprocessable('FEE_NOT_SERVICE', `${x.label} 的房型按客房收，入住在入住单里办`);
+    const options = price ? priceChoicesOf(price.plan) : feeChoicesOf(plan!);
     let choice: FeeChoice | null = null;
     if (options.length) {
       const picked = options.find((o) => o.value === input.choice);
@@ -116,17 +125,37 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
     } else if (input.choice) {
       throw unprocessable('FEE_CHOICE', `${x.label} 按小时收，不用选档`);
     }
-    const segment: FeeRunSegment = { at: at.toISOString(), spaceId, room: x.room.space.code, categoryId: categoryId!, plan };
-    // 起开费：这一刻按计费单算（按小时的是起开，只卖套餐的是选的那一档）
-    const q0 = roomFeeQuote([{ startMs: at.getTime(), plan, room: segment.room }], at.getTime(), choice);
+    const clock = await feeClock(tx);
+    let snapshot: FeeRunPrice | undefined;
+    if (price) {
+      snapshot = { plan: price.plan, department: price.department };
+      if (price.plan.mode === 'massage') {
+        // 按摩后计时（JG3）：最后一位技师下钟、免费到点以后，「开始计费」当一次「还在」，从免费结束那一刻起按小时（5e-2 接右栏「待确认」）
+        const sessions = registered.flatMap((g) => g.sessions);
+        if (sessions.length === 0 || sessions.some((s) => s.status !== 'done' || !s.startedAt || !s.endedAt)) {
+          throw conflict('FEE_MASSAGE_SERVING', `${x.label} 还有钟没下（或还没上钟）：按摩期间不收房费，最后一位技师下钟、免费到点以后再开始计费`);
+        }
+        const services = sessions.map((s) => ({ startMs: Date.parse(s.startedAt!), endMs: Date.parse(s.endedAt!) }));
+        const freeEnd = Math.max(...services.map((s) => s.endMs)) + planFreeMinutes(price.plan) * 60_000;
+        if (at.getTime() < freeEnd) {
+          throw conflict('FEE_MASSAGE_FREE', `${x.label} 还在下钟后免费里（到 ${clockTextOf(freeEnd, clock.timeZone)}）：免费到点客人还在，再开始计费`);
+        }
+        snapshot = { ...snapshot, services, stillHereAt: [at.getTime()] };
+      }
+    }
+    const segment: FeeRunSegment = { at: at.toISOString(), spaceId, room: x.room.space.code, categoryId: categoryId!, ...(snapshot ? { price: snapshot } : { plan: plan! }) };
+    // 起开费：这一刻按计费单算（按小时的是起开，只卖套餐的是选的那一档，按摩后计时的是免费结束到现在）
+    const q0 = feeRunQuoteOf([segment], choice, at.getTime(), clock);
     if (typeof q0 === 'string') throw unprocessable('FEE_PLAN', `${x.label}：${q0}`);
     const [run] = await tx<{ id: number }[]>`
       INSERT INTO room_fee_runs (space_id, visit_id, started_at, started_by, segments, choice)
       VALUES (${spaceId}, ${visitId}, ${at}, ${ctx.actor.id}, ${tx.json([segment] as never)}, ${choice ? tx.json(choice as never) : null})
       RETURNING id`;
     const runId = Number(run!.id);
-    const startText = feeQuoteText(q0);
-    const detail = { room: x.label, tag: first.visit.tagCode, plan: startText, amount: q0.amount, runId, ...(choice ? { choice: options.find((o) => o.value === input.choice)!.label } : {}) };
+    const startText = q0.text;
+    // 按摩后计时没有起开：开始计费那一刻不先挂，房间结束时照计费单一次挂（免得过 0 点封顶以后已挂的比应收多，Codex 审查 #758）
+    const posted = snapshot?.plan.mode === 'massage' ? 0 : q0.amount;
+    const detail = { room: x.label, tag: first.visit.tagCode, plan: startText, amount: posted, runId, ...(choice ? { choice: options.find((o) => o.value === input.choice)!.label } : {}) };
     // 记成「房费」事件、写明是开始计费（不另加事件种类，见 @shared/room-center ROOM_FEE_ACTIONS）
     const eventId = await logRoomEvent(tx, {
       spaceId,
@@ -136,14 +165,14 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
       staffId: ctx.actor.id,
       at,
     });
-    if (q0.amount > 0) {
-      const hours = q0.lines.reduce((n, l) => n + l.hours * l.count, 0);
+    if (posted > 0) {
+      const hours = q0.startHours;
       const quote: RoomFeeQuote = {
         mode: 'plan',
         itemId: null,
         tier: null,
         itemName: '房费',
-        priceText: feePlanText(plan),
+        priceText: snapshot ? startText : feePlanText(plan!),
         hourPrice: 0,
         stepMinutes: 60,
         minutes: 0,
@@ -159,6 +188,7 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
         tagCode: first.visit.tagCode,
         planText: startText,
         runId,
+        ...(snapshot ? { roomCategoryId: categoryId!, department: snapshot.department } : {}),
       };
       await chargeRoomEndFeeTx(tx, quote, {
         registrationId: Number(first.registration!.id),
@@ -179,7 +209,7 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
       action: 'room_fee_start',
       targetType: 'space',
       targetId: spaceId,
-      detail: { ...detail, plan: feePlanText(plan), start: startText },
+      detail: { ...detail, plan: snapshot ? `价格表 ${cat.name}` : feePlanText(plan!), start: startText },
       ip: ctx.ip,
       businessDate: today,
     });
@@ -283,7 +313,7 @@ export async function changeRoomFeePayer(deps: Deps, spaceId: number, raw: unkno
     assertRoomVersion(x.version, input.expectedVersion, x.label);
     const peek = await runningFeeRun(tx, spaceId);
     if (!peek || peek.id !== input.runId) throw conflict('FEE_NOT_RUNNING', `${x.label} 现在没在计费（可能已经撤销或房间已经结束），请刷新`);
-    const registered = x.room.guests.filter((g) => g.registration && (g.registration.kind === 'normal' || g.registration.kind === 'bracket'));
+    const registered = x.room.guests.filter((g) => g.registration && isFeeRegistration(g.registration.kind));
     const target = registered.find((g) => Number(g.visit.id) === input.visitId);
     if (!target) throw conflict('FEE_PAYER_NOT_IN_ROOM', `${x.label} 现在没有这位登记的客人：房费只能改挂房里登记了的手牌，先登记再换`);
     if (peek.visitId === input.visitId) throw conflict('FEE_PAYER_SAME', `房费已经挂在手牌 ${target.visit.tagCode} 上了`);
@@ -310,8 +340,21 @@ export async function changeRoomFeePayer(deps: Deps, spaceId: number, raw: unkno
     const run = await runningFeeRun(tx, spaceId, true);
     if (!run || run.id !== peek.id || run.visitId !== peek.visitId) throw conflict('FEE_NOT_RUNNING', `${x.label} 的计费刚有变化，请刷新`);
     const lines = moving.length
-      ? await tx<{ id: number; billId: number; itemId: number | null; tier: string | null; name: string; unitPrice: number; quantity: number; amount: number }[]>`
-          SELECT id, bill_id, item_id, tier, name, unit_price, quantity, amount FROM bill_lines
+      ? await tx<
+          {
+            id: number;
+            billId: number;
+            itemId: number | null;
+            tier: string | null;
+            name: string;
+            unitPrice: number;
+            quantity: number;
+            amount: number;
+            roomCategoryId: number | null;
+            roomDepartment: string | null;
+          }[]
+        >`
+          SELECT id, bill_id, item_id, tier, name, unit_price, quantity, amount, room_category_id, room_department FROM bill_lines
           WHERE id IN ${tx(moving.map((c) => Number(c.lineId)))} AND status = 'active' AND source = 'room' ORDER BY id FOR UPDATE`
       : [];
     if (lines.length !== moving.length) throw conflict('FEE_LINES_CHANGED', `${x.label} 的房费明细刚有变化（作废或结账了），请刷新`);
@@ -333,8 +376,9 @@ export async function changeRoomFeePayer(deps: Deps, spaceId: number, raw: unkno
       const span = spans.find((c) => Number(c.billLineId) === Number(l.id))!;
       await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${voidText}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
       const [copy] = await tx<{ id: number }[]>`
-        INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
-        VALUES (${to.billId}, 'room', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${today}, ${ctx.actor.id}, ${at})
+        INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, room_category_id, room_department)
+        VALUES (${to.billId}, 'room', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${today}, ${ctx.actor.id}, ${at},
+                ${l.roomCategoryId}, ${l.roomDepartment})
         RETURNING id`;
       await tx`
         INSERT INTO room_fee_charges (registration_id, bill_line_id, amount, starts_at, ends_at, charged_minutes, run_id)

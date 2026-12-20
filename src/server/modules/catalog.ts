@@ -24,10 +24,12 @@ import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { dishPriceState, recordPriceChanges, recordStorePriceChange } from './dish-prices';
 import { assertDraftComplete } from './dish-drafts';
 import { assertNotPriceLinked } from './price-catalog/linked';
+import { syncItemRoomsToMassageTypes } from './price-catalog';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { MAX_ITEM_ROOMS } from '@shared/room-waits';
 import { skuCodesOf } from './product-sku-codes';
+import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 
 const PlanInput = z.object({
   name: z.string().trim().min(1, '请填写套餐名称').max(32, '名称最多 32 个字'),
@@ -98,7 +100,8 @@ const ItemRoomsInput = z.object({
 
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
-  i.technician_required, i.no_service_fee, i.room_category_ids, i.room_space_ids, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
+  i.technician_required, i.no_service_fee, i.room_category_ids, i.room_space_ids, i.massage_room_types, i.room_group_id::int AS room_group_id,
+  (SELECT g.name FROM item_room_groups g WHERE g.id = i.room_group_id) AS room_group, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
   i.dish_deleted_at IS NOT NULL AS deleted, (i.station_id IS NOT NULL AND NOT i.technician_required) AS dish, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
@@ -154,6 +157,7 @@ export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'ti
   await tx`
     INSERT INTO service_item_prices (item_id, tier, price)
     SELECT ${itemId}, unnest(${i.tiers.map((t) => t.tier)}::text[]), unnest(${i.tiers.map((t) => t.price)}::bigint[])`;
+  wakeGuestMassageCatalogWatchers();
   return itemId;
 }
 
@@ -307,6 +311,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       await tx`UPDATE service_items SET room_category_ids = ${rooms.roomCategoryIds}::bigint[], room_space_ids = ${rooms.roomSpaceIds}::bigint[], updated_at = now() WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: { name: cur.name, ...rooms }, ip: req.ip });
     });
+    await syncItemRoomsToMassageTypes({ sql }, ctxOf(req), id);
     return loadCatalog(sql, true);
   });
 
@@ -352,6 +357,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
         ip: req.ip,
       });
     });
+    wakeGuestMassageCatalogWatchers();
     return loadCatalog(sql, true);
   };
   app.post('/api/items/:id/delete', { preHandler: guard('catalog.manage') }, (req) => setDeleted(req, true));
@@ -424,6 +430,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
         detail: { name: item.name, tier: input.tier, before, after: input.price, basePrice: Number(p.price), reason: input.reason, dish: recorded },
         ip: req.ip,
       });
+      wakeGuestMassageCatalogWatchers();
       return { ok: true, changed: true };
     });
   });

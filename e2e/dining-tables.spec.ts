@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { DiningAdmin, DiningMenu, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
 import { ensureDish } from './dish-fixture';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 // 8.1.7：点单页先选一处（餐厅 / 水吧 / 果吧）再点菜；两道菜的点单分类在准备时写明（不靠默认归类）
@@ -31,7 +32,7 @@ async function login(page: Page, username: string) {
 }
 
 async function relogin(page: Page, username: string) {
-  await page.request.post('/api/auth/logout');
+  await logoutByApi(page);
   await login(page, username);
 }
 

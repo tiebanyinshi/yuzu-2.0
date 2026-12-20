@@ -207,7 +207,7 @@ test('页面出错：只换掉这一块（导航还能用）、报给服务器�
   await expect(page.getByTestId('network-store-errors')).toContainText('故意让这一页出错');
 });
 
-test('系统更新了：提示方便时刷新（不自动刷新），可以先「稍后」', async ({ page }) => {
+test('系统更新了：提示会自动换成新版、也可以现在刷新，可以先「稍后」', async ({ page }) => {
   await login(page);
   await page.route('**/api/ping', async (route) => {
     const res = await route.fetch();
@@ -223,4 +223,71 @@ test('系统更新了：提示方便时刷新（不自动刷新），可以先�
   await expect(banner(page, 'updated')).toContainText('9.9.9');
   await banner(page, 'updated').getByRole('button', { name: '稍后' }).click();
   await expect(page.getByTestId('network-banner')).toHaveCount(0);
+});
+
+// 店主 2026-12-20「不要每次更新还要人手动点」（lib/autoRefresh.ts，docs/STORE_APPS.md 第 5 节）：
+// 系统更新后页面空闲两分钟自己刷新；敲过字还留着内容的输入框在、光标在输入框里时不刷；同一个新入口只自动刷一次（还是旧页就不再刷）。
+test('系统更新了：空闲两分钟自动刷新，有没提交的内容时不刷，只刷一次', async ({ page }) => {
+  await page.clock.install();
+  await login(page);
+  await page.route('**/api/ping', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), version: '9.9.9', client: '/assets/index-e2e-new.js' } });
+  });
+  // 先整页打开钟房，再在页面里换到会员工作台（不整页加载）：自动刷新开始看的是钟房这一页
+  await page.goto('/crm/clockroom');
+  await expect(page.getByRole('heading', { name: '钟房' }).first()).toBeVisible({ timeout: 20_000 });
+  await clickNav(page, '会员');
+  await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 1));
+  const marker = () => page.evaluate(() => (window as unknown as { __beforeReload?: number }).__beforeReload ?? 0);
+  // 搜索框里敲了字、还留着，而且是在发现更新以前、换了页面以后敲的（PR #901 审查 P1：发现更新时按换过页面把这一页的也清掉了）：等多久都不刷
+  await page.getByLabel('搜索会员').fill('还没提交的字');
+  await page.getByLabel('搜索会员').blur();
+  // 页面开着时每 60 秒问一次服务器（lib/connection.ts），这一次就知道更新了
+  await page.clock.fastForward('01:05');
+  await expect(banner(page, 'updated')).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page, 'updated')).toContainText('空闲时会自动换成新版');
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  expect(await marker()).toBe(1);
+
+  // 清空以后、没人碰满两分钟：自己刷新
+  await page.getByLabel('搜索会员').fill('');
+  await page.getByLabel('搜索会员').blur();
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  await expect.poll(marker, { timeout: 15_000 }).toBe(0);
+  await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 30_000 });
+
+  // 刷新以后服务器还说是那个新入口（例如缓存给回了旧页）：提示照旧在，不再自动刷
+  await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 2));
+  await page.clock.fastForward('01:10');
+  await expect(banner(page, 'updated')).toBeVisible({ timeout: 15_000 });
+  await page.getByLabel('搜索会员').blur();
+  await page.clock.fastForward('03:00');
+  await page.clock.fastForward('00:20');
+  expect(await marker()).toBe(2);
+});
+
+// #649：页面上的钟点按门店时区显示（docs/CONVENTIONS.md 第 7 节），这台设备的时区设成纽约也一样。
+// 「网络与同步」页的「几点起在跑」原来不写 timeZone，按设备时区显示，差 13 个小时。
+test.describe('设备时区不是门店时区', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('「网络与同步」页的钟点照门店时区显示，不照这台设备的时区', async ({ page }) => {
+    await login(page);
+    const ping = (await (await page.request.get('/api/ping')).json()) as { timezone: string };
+    const runtime = (await (await page.request.get('/api/admin/runtime')).json()) as { startedAt: string };
+    const shown = (timeZone: string) =>
+      new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone }).format(
+        new Date(runtime.startedAt),
+      );
+    expect(ping.timezone).not.toBe('America/New_York');
+    expect(shown(ping.timezone)).not.toBe(shown('America/New_York')); // 两个时区写出来确实不一样，这条才验得出
+    expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('America/New_York');
+    await page.goto('/network');
+    await expect(page.getByTestId('network-runtime')).toContainText(`${shown(ping.timezone)} 起在跑`);
+    await expect(page.getByTestId('network-runtime')).not.toContainText(shown('America/New_York'));
+  });
 });

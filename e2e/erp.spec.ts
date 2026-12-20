@@ -5,6 +5,7 @@
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、物资经办 lixiao，密码 yuzu2026。结束时把模块开关恢复为全部开启。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -118,7 +119,7 @@ test.describe('ERP 工作区', () => {
     const dining = (await (await page.request.get('/api/admin/dining')).json()) as { rules: { enabled: boolean } };
     if (!dining.rules.enabled) expect((await page.request.put('/api/admin/dining/rules', { data: { enabled: true } })).ok()).toBe(true);
     try {
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'lixiao');
       await expect(page).toHaveURL(/\/inventory/);
       await page.getByTestId('erp-exit').click();
@@ -127,7 +128,7 @@ test.describe('ERP 工作区', () => {
       await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '餐饮', exact: true })).toBeVisible();
     } finally {
       if (!dining.rules.enabled) {
-        await page.request.post('/api/auth/logout');
+        await logoutByApi(page);
         await login(page, 'linlan');
         expect((await page.request.put('/api/admin/dining/rules', { data: { enabled: false } })).ok()).toBe(true);
       }

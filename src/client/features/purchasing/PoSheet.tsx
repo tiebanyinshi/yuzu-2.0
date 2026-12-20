@@ -346,12 +346,18 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
             <ul className="space-y-1.5">
               {po.receipts.map((r) => (
                 <li key={r.id}>
-                  <Link to={`/inventory/docs?doc=${r.id}`} className="flex items-center gap-3 rounded-md border border-line bg-card px-3 py-2 text-[13px] hover:border-line-strong">
-                    <span className="num font-semibold">{r.docNo}</span>
-                    <span className="num text-ink-3">{r.docDate}</span>
-                    <span className="flex-1" />
-                    <Money cents={r.amountCents} className="font-semibold" />
-                    <span className={cn('text-[12px] font-semibold', r.status === 'confirmed' ? 'text-pine' : 'text-ink-3')}>{INV_STATUS_LABELS[r.status]}</span>
+                  {/* 窄屏放不下时金额与状态换到第二行靠右，单号、日期、状态各自不拆行（#555） */}
+                  <Link
+                    to={`/inventory/docs?doc=${r.id}`}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-line bg-card px-3 py-2 text-[13px] hover:border-line-strong"
+                    data-testid="po-receipt-row"
+                  >
+                    <span className="num font-semibold whitespace-nowrap">{r.docNo}</span>
+                    <span className="num whitespace-nowrap text-ink-3">{r.docDate}</span>
+                    <span className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
+                      <Money cents={r.amountCents} className="font-semibold" />
+                      <span className={cn('text-[12px] font-semibold', r.status === 'confirmed' ? 'text-pine' : 'text-ink-3')}>{INV_STATUS_LABELS[r.status]}</span>
+                    </span>
                   </Link>
                 </li>
               ))}

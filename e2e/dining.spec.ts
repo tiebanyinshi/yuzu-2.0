@@ -15,6 +15,7 @@ import { ensureDish } from './dish-fixture';
 import { useKitchenScreen } from './kitchen-screen';
 import { clickNav } from './nav';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 // 8.1.7：点单页先选一处（餐厅 / 水吧 / 果吧）再点菜；两道菜的点单分类在准备时写明（不靠默认归类）
@@ -119,7 +120,7 @@ test.describe('S5 餐饮', () => {
       // ② 一张专用桌开台（店主，接口）：餐厅的菜要先开台、在桌上点（菜品 SKU 表第 2 批 SM17）
       table = await ensureOrderTable(page.request, 'E2E点单桌', { guestLabel: 'E2E 点单客人' });
       const tableBill = `/api/dining/tables/sessions/${table.sessionId}`;
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       // 前台：主导航有「餐饮」
       await login(page, 'xiaozhou');
       // ③ 柠檬茶今天限量 2 份（上一轮留下的先取消）。8.3.23 起旧版沽清删了（店主 2026-12-03 QM9）：限量用接口设，新版沽清页见 frontline-soldout.spec.ts
@@ -173,7 +174,7 @@ test.describe('S5 餐饮', () => {
       // ⑤–⑥ 厨房开始做 → 出餐 → 上菜、柠檬茶退菜（接口；厨房屏、平板上菜的新版见 frontline-kitchen / frontline-tablet.spec.ts）：退菜按原份数加回
       const kitchenOf = async () => (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((k) => k.tableSessionId === table!.sessionId);
       const hotItem = (await kitchenOf()).find((k) => k.name === HOT.name)!;
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       for (const action of ['start', 'done', 'serve'] as const) await send(page, 'post', `/api/kitchen/items/${hotItem.id}/${action}`, {});
       const teaLine = lines.find((l) => l.name === TEA.name)!;
@@ -210,7 +211,7 @@ test.describe('S5 餐饮', () => {
       ]);
     } finally {
       // 收尾：还在账上的菜退掉、撤台（不结账、不碰钱箱）；关闭餐饮功能（不影响其他流程）；档口与专用菜品留着，下次沿用
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       if (table) await closeOrderTable(page.request, table.name);
       const res = await page.request.put('/api/admin/dining/rules', { data: { enabled: false } });
@@ -223,7 +224,7 @@ test.describe('S5 餐饮', () => {
     await login(page, 'linlan');
     try {
       await prepareByApi(page);
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'xiaozhou');
       const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
       const tag = board.tags
@@ -295,7 +296,7 @@ test.describe('S5 餐饮', () => {
       await send(page, 'post', `/api/frontdesk/visits/${visitId}/cancel`, { reason: 'E2E：餐饮流程收尾' });
     } finally {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       const res = await page.request.put('/api/admin/dining/rules', { data: { enabled: false } });
       expect(res.ok(), await res.text()).toBe(true);

@@ -29,6 +29,8 @@ export const STORE_SCOPED_SETTING_KEYS = [
   'clockroom_alerts',
   // 技师板块第 5 批（店主 2026-12-16，docs/TECH_1216.md 第 7 节）：对客屏技师榜单的口径（周期、权重、置顶）
   'technician_ranking',
+  // 对客按摩双 APK（店主 2026-12-19）：包房按摩 / 休息按摩系统项目分类映射与解锁有效期
+  'guest_massage_config',
   'location_rules',
   'guide_rules',
   'stock_usage_rules',

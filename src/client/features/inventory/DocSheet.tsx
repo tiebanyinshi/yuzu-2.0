@@ -507,11 +507,15 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             <ul className="space-y-1.5">
               {doc.children.map((c) => (
                 <li key={c.id}>
-                  <Link to={`/inventory/docs?doc=${c.id}`} className="flex items-center gap-2 rounded-md border border-line bg-card px-3 py-2 text-[13px] hover:border-line-strong">
+                  {/* 窄屏放不下时状态换到第二行靠右，单号不拆行（#555） */}
+                  <Link
+                    to={`/inventory/docs?doc=${c.id}`}
+                    className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-line bg-card px-3 py-2 text-[13px] hover:border-line-strong"
+                    data-testid="doc-child-row"
+                  >
                     <DocTypeChip type={c.docType} />
-                    <span className="num font-semibold">{c.docNo}</span>
-                    <span className="flex-1" />
-                    <StatusChip status={c.status} />
+                    <span className="num font-semibold whitespace-nowrap">{c.docNo}</span>
+                    <StatusChip status={c.status} className="ml-auto" />
                   </Link>
                 </li>
               ))}

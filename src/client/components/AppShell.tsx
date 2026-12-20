@@ -36,7 +36,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <GlobalHotkeys />
       {/* 门户页改造（店主 2026-11-24）：换店、实例标识、版本号、头像、通知铃铛移到门户页顶栏；侧栏最下面是「返回门户」 */}
       <StoreRail footer={<PortalBackRail />} />
-      <div ref={content} className="scroll-thin flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto" data-testid="app-content">
+      <div ref={content} className="scroll-thin relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto" data-testid="app-content">
         <PendingOpsBanner />
         {can('frontdesk.operate') && <FrontdeskPendingBanner />}
         {children}

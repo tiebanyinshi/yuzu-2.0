@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { clickNav, navItem } from './nav';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -55,7 +56,7 @@ test.describe('v0.6.0 管理后台', () => {
         await card.getByTestId('channels-save').click();
         await expect(page.getByText('渠道来源已保存')).toBeVisible();
       }
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
 
       await login(page, 'xiaozhou');
       await page.goto('/crm');
@@ -76,7 +77,7 @@ test.describe('v0.6.0 管理后台', () => {
       await expect(page.getByTestId('member-grade-label')).toHaveText('L0 青溪');
       await expect(page.getByTestId('member-grade-next')).toContainText('升到「L1 云涧」');
     } finally {
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       const list = (await channels()).map((c) => (c.label === label ? { ...c, active: false } : c));
       expect((await page.request.put('/api/settings', { data: { memberChannels: list } })).ok()).toBe(true);
@@ -96,21 +97,21 @@ test.describe('v0.6.0 管理后台', () => {
       await expect(cell).toHaveAttribute('aria-checked', 'false');
       await page.getByTestId('permissions-save').click();
       await expect(page.getByText('岗位权限已保存')).toBeVisible();
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
 
       await login(page, 'zhangjl');
       expect((await page.request.get('/api/ledger?date=2020-01-01')).status()).toBe(403);
       await page.goto('/crm/ledger');
       await expect(page.getByRole('heading', { name: '流水' })).toBeVisible();
       await expect(page.getByRole('button', { name: '前一天' })).toHaveCount(0);
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
     } finally {
       const m = (await (await page.request.get('/api/admin/permissions')).json()) as { defaults: Record<string, string[]> };
       const roles = Object.fromEntries(Object.entries(m.defaults).filter(([r]) => r !== 'owner'));
       expect((await page.request.put('/api/admin/permissions', { data: { roles } })).ok()).toBe(true);
     }
-    await page.request.post('/api/auth/logout');
+    await logoutByApi(page);
     await login(page, 'zhangjl');
     expect((await page.request.get('/api/ledger?date=2020-01-01')).status()).toBe(200);
   });
@@ -131,7 +132,7 @@ test.describe('v0.6.0 管理后台', () => {
     await page.getByTestId('dashboard-tab-members').click();
     await expect(page.getByTestId('members-total')).toContainText('位');
     await expect(page.getByTestId('members-levels')).toContainText('L0 青溪');
-    await page.request.post('/api/auth/logout');
+    await logoutByApi(page);
 
     await login(page, 'xiaozhou');
     await clickNav(page, 'CRM 设置');

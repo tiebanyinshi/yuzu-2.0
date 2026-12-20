@@ -1,16 +1,19 @@
 // 后台「房间 → 项目与房间」（店主 2026-12-15 FJ24、FJ35，docs/ROOM_BILLING_1215.md 第 5 节）：一张表——横着是房型（技师服务的房间、休息大厅），
 // 店主 2026-12-16 JG9（docs/ROOM_PRICE_TABLE.md 第 5 节，5d-4）起一列一个房间类型（价格表的组）：改一格，这一组里的房型一起改（还没归组的旧房型照旧一个一列）；
 // 组里几个房型原来设得不一样的，列头标「不一样」，改了就都照这一列。
-// 竖着是项目分类，每格「首选 / 能做 / 不能做」。房型能做的项目、首选的项目都存在房态中心规则里（按房型编号）；没设过的房型不限（全都能做）。
+// 竖着是项目分类（店主 2026-12-18 起是按摩项目分类，在「价目与套餐 → 按摩项目分类」里加、改名、归项目，docs/ITEM_ROOM_GROUPS.md；没归类的项目照原来的分类单列一行），每格「首选 / 能做 / 不能做」。房型能做的项目、首选的项目都存在房态中心规则里（按房型编号）；没设过的房型不限（全都能做）。
 // 一行点开是这一类里的单个项目：项目自己配了可用房型、房间的（例外）照项目的，在这里单独设或改回跟分类（原来在「价目与套餐 → 消费项目」里配）。
 // 前台先选房间只列能做的项目；先选项目只列能做的房间，首选的排前面；自动排房先排首选的，首选都满了推一间能做的、前台确认才排进去。
+// 店主 2026-12-18（RF136，docs/CRM_ROOM_FLOW.md 第 72 节）：按小时收的足浴包房（业态是技师服务类）、轰趴房也进表。轰趴房那一列设过的照表（价目表的支持房型不再管它），
+// 没设的照价目表（RF124：只做大堂按摩），表上照实写出来；改一格就照表。
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
-import type { RoomCategoriesAdmin } from '@shared/room-center';
 import type { RoomPriceTableView } from '@shared/room-groups';
-import { pickedRooms, ROOM_FIT_LABELS, suggestedItemCategories, type ItemRooms, type RoomFitLevel } from '@shared/room-waits';
+import { massageFits } from '@shared/massage-rooms';
+import { isPartyHostType, type RoomCategoriesAdmin, type RoomCategory } from '@shared/room-center';
+import { itemColumnKind, pickedRooms, ROOM_FIT_LABELS, roomGroupOf, suggestedItemCategories, type ItemRooms, type RoomFitLevel } from '@shared/room-waits';
 import type { Catalog, ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useCatalog } from '../../lib/queries';
@@ -20,6 +23,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
+import { useItemRoomGroups } from './ItemRoomGroupsPane';
 import { hostsItems } from './roomItemCategories';
 
 const KEY = ['admin', 'room-categories'] as const;
@@ -32,6 +36,10 @@ interface TypeColumn {
   ids: number[];
   businessTypes: string[];
   source: string;
+  /** normal 照原来（没设的不限）；party 轰趴房（没设的照价目表，RF136） */
+  kind: 'normal' | 'party';
+  /** 价格表组头的业态让这一组的房开不了房时怎么改（第 69 节）；没问题、没归组的为 null */
+  problem: string | null;
 }
 const LEVELS: RoomFitLevel[] = ['preferred', 'ok', 'no'];
 const LEVEL_TONE: Record<RoomFitLevel, string> = { preferred: 'border-pine bg-pine-soft text-pine', ok: 'text-ink', no: 'bg-paper-2 text-ink-3' };
@@ -48,6 +56,15 @@ const savedColumn = (d: RoomCategoriesAdmin, id: number): Column => {
   return { limited: allowed !== undefined, allowed: allowed ?? [], preferred: d.itemPreferred[String(id)] ?? [] };
 };
 const levelOf = (c: Column, cat: string): RoomFitLevel => (c.preferred.includes(cat) ? 'preferred' : !c.limited || c.allowed.includes(cat) ? 'ok' : 'no');
+/**
+ * 轰趴房那一列没设过时照价目表（RF124）：一类里的项目都能进轰趴房的（大堂按摩、不在价目表里的技师项目）写「能做」，别的「不能做」；没有在用项目的类写「不能做」。
+ * partyType 是这一列轰趴房的业态
+ */
+const partyDefault = (rows: readonly string[], items: readonly ServiceItem[], partyType: string): string[] =>
+  rows.filter((cat) => {
+    const mine = items.filter((i) => roomGroupOf(i) === cat);
+    return mine.length > 0 && mine.every((i) => massageFits(i, partyType) !== false);
+  });
 const sameColumn = (a: Column, b: Column) =>
   a.limited === b.limited && (!a.limited || [...a.allowed].sort().join('\n') === [...b.allowed].sort().join('\n')) && [...a.preferred].sort().join('\n') === [...b.preferred].sort().join('\n');
 
@@ -75,6 +92,8 @@ export function RoomItemMatrixCard() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RoomCategoriesAdmin>('/api/admin/room-categories') });
   const table = useQuery({ queryKey: TABLE_KEY, queryFn: () => api.get<RoomPriceTableView>('/api/admin/room-price-table') });
   const catalog = useCatalog(true);
+  // 有生效的全品类价目表时只列价目表里的项目（店主 2026-12-18「只列价目表的，其余停用」，XF7）；取不到（没权限等）照旧全列
+  const priceItems = useItemRoomGroups().data;
   const [edits, setEdits] = useState<Record<string, Column>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [itemDialog, setItemDialog] = useState<ServiceItem | null>(null);
@@ -84,17 +103,31 @@ export function RoomItemMatrixCard() {
   const d = q.data;
   const types = useMemo((): TypeColumn[] => {
     if (!d) return [];
-    const hosts = d.categories.filter((c) => c.active && hostsItems(c));
-    const byId = new Map(hosts.map((c) => [c.id, c]));
+    const active = d.categories.filter((c) => c.active);
+    const byId = new Map(active.map((c) => [c.id, c]));
+    // 房型的房间实际的业态（价格表建的房型自己不写业态，房间照组头的），加上房型自己写的
+    const typesOf = (id: number) => [...new Set([...(byId.get(id)?.businessTypes ?? []), ...d.spaces.filter((s) => s.categoryId === id).map((s) => s.businessType)])];
+    const kindOf = (c: RoomCategory) => itemColumnKind(c.source, typesOf(c.id));
+    const column = (key: string, name: string, cats: RoomCategory[], problem: string | null): TypeColumn => ({
+      key,
+      name,
+      ids: cats.map((c) => c.id),
+      businessTypes: [...new Set(cats.flatMap((c) => typesOf(c.id)))],
+      source: cats[0]!.source,
+      kind: cats.some((c) => kindOf(c) === 'normal') ? 'normal' : 'party',
+      problem,
+    });
     const out: TypeColumn[] = [];
     const used = new Set<number>();
     for (const g of table.data?.groups ?? []) {
-      const ids = g.rows.map((r) => r.categoryId).filter((id) => byId.has(id));
-      if (!ids.length) continue;
-      ids.forEach((id) => used.add(id));
-      out.push({ key: `g${g.id}`, name: g.name, ids, businessTypes: [...new Set(ids.flatMap((id) => byId.get(id)!.businessTypes))], source: byId.get(ids[0]!)!.source });
+      const cats = g.rows.map((r) => byId.get(r.categoryId)).filter((c) => c !== undefined);
+      cats.forEach((c) => used.add(c.id));
+      // 组里有技师服务的房间、休息大厅的只列它们（与服务端先读它们一样）；没有的列按小时收的足浴包房、轰趴房（RF136）
+      const hosts = cats.filter((c) => hostsItems(c));
+      const pick = hosts.length ? hosts : cats.filter((c) => kindOf(c) !== null);
+      if (pick.length) out.push(column(`g${g.id}`, g.name, pick, hosts.length ? null : (g.businessTypeProblem ?? null)));
     }
-    for (const c of hosts) if (!used.has(c.id)) out.push({ key: `c${c.id}`, name: c.name, ids: [c.id], businessTypes: c.businessTypes, source: c.source });
+    for (const c of active) if (!used.has(c.id) && kindOf(c) !== null) out.push(column(`c${c.id}`, c.name, [c], null));
     return out;
   }, [d, table.data]);
   // 行：在用、要技师的项目的分类；存过、现在没有在用项目的也列出来（改回去用）
@@ -103,13 +136,20 @@ export function RoomItemMatrixCard() {
     const saved = [...Object.values(d.itemCategories).flat(), ...Object.values(d.itemPreferred).flat()];
     return [...new Set([...d.itemCategoryOptions, ...saved])];
   }, [d]);
-  const items = useMemo(() => (catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired), [catalog.data]);
+  const items = useMemo(() => {
+    const listed = priceItems?.priceList ? new Set(priceItems.items.map((i) => i.id)) : null;
+    return (catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired && (listed === null || listed.has(i.id)));
+  }, [catalog.data, priceItems]);
+  const outside = priceItems?.priceList ? priceItems.outside.length : 0;
   if (q.isError) return <Notice tone="error" title={errorMessage(q.error)} />;
   if (!d) return <Skeleton className="h-64" />;
   /** 一列现在的样子：组里第一个房型存的；组里几个不一样的看 mixed */
   const savedOf = (t: TypeColumn) => savedColumn(d, t.ids[0]!);
   const mixed = (t: TypeColumn) => t.ids.some((id) => !sameColumn(savedColumn(d, id), savedOf(t)));
   const col = (t: TypeColumn) => edits[t.key] ?? savedOf(t);
+  /** 轰趴房那一列没设过：照价目表（RF124），表上照实写；normal 的没设照旧不限 */
+  const byPrice = (t: TypeColumn) => t.kind === 'party' && !col(t).limited;
+  const shown = (t: TypeColumn): Column => (byPrice(t) ? { limited: true, allowed: partyDefault(rows, items, t.businessTypes.find(isPartyHostType) ?? t.name), preferred: [] } : col(t));
   const changed = types.filter((t) => edits[t.key] && (mixed(t) || !sameColumn(edits[t.key]!, savedOf(t))));
   const change = (t: TypeColumn, next: Column) => {
     setEdits((e) => ({ ...e, [t.key]: next }));
@@ -119,8 +159,10 @@ export function RoomItemMatrixCard() {
     let n = 0;
     const next = { ...edits };
     for (const t of types) {
-      if (col(t).limited) continue;
-      const s = suggestedItemCategories(t, d.itemCategoryOptions);
+      // 轰趴房那一列没设的照价目表，不按名称猜（RF136）
+      if (col(t).limited || t.kind === 'party') continue;
+      // 按小时收的足浴包房（业态是技师服务类）照技师房猜
+      const s = suggestedItemCategories({ ...t, source: t.source === 'party' ? 'service' : t.source }, d.itemCategoryOptions);
       if (s === null) continue;
       next[t.key] = { limited: true, allowed: s, preferred: col(t).preferred.filter((p) => s.includes(p)) };
       n += 1;
@@ -139,6 +181,9 @@ export function RoomItemMatrixCard() {
       const next = await api.put<RoomCategoriesAdmin>('/api/admin/room-item-matrix', body);
       qc.setQueryData(KEY, next);
       void qc.invalidateQueries({ queryKey: ['room-center'] });
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
+      void qc.invalidateQueries({ queryKey: ['admin', 'price-catalog'] });
+      void qc.invalidateQueries({ queryKey: ['price-catalog'] });
       setEdits((e) => Object.fromEntries(Object.entries(e).filter(([k, c]) => sent.get(k) !== c)));
       setHint(null);
       toast({ tone: 'success', title: `项目与房间已保存（${sent.size} 列）` });
@@ -166,9 +211,13 @@ export function RoomItemMatrixCard() {
         )}
       </div>
       <p className="text-[13px] text-ink-2">
-        每格选「首选 / 能做 / 不能做」。前台先选房间只列能做的项目；先选项目只列能做的房间，首选的排前面；自动排房先排首选的房型，首选都满了推一间能做的、前台确认才排进去。
-        没设过的房型写着「不限」，全都能做。只管以后新安排的，已经在做的不动。{!editable && '改要「系统设置」权限。'}
+        每格选「首选 / 能做 / 不能做」，与「全品类价目表」及「价目与套餐 →
+        按摩项目分类」双向同步：价目表切换生效时自动按表格支持房型填好（保留原有「首选」），在这里手动调整保存后也立即同步回写生效中的支持房型。
+        前台先选房间只列能做的项目；先选项目只列能做的房间，首选的排前面；自动排房先排首选的房型。没设过的房型写着「不限」，全都能做。轰趴房没设过的写着「照价目表」（只做大堂按摩），改一格以后照表；轰趴房、按小时收的足浴包房这两种列只管排房，不回写价目表。只管以后新安排的，已经在做的不动。行是按摩项目分类：加分类、改名、排先后、调整项目归哪一类在「价目与套餐
+        → 按摩项目分类」里。
+        {!editable && '改要「系统设置」权限。'}
       </p>
+      {outside > 0 && <Notice tone="info" title={`还有 ${outside} 个在用的技师项目不在全品类价目表里，这里不列：在「价目与套餐 → 按摩项目分类」最下面停用`} data-testid="rim-outside" />}
       {hint && <Notice tone="info" title={hint} />}
       {error && <Notice tone="error" title={error} data-testid="rim-error" />}
       {types.length === 0 ? (
@@ -187,7 +236,20 @@ export function RoomItemMatrixCard() {
                   {t.name}
                 </span>
                 {mixed(t) && !edits[t.key] && <Badge tone="yuzu">组里不一样</Badge>}
-                {!col(t).limited ? (
+                {t.problem && (
+                  <span className="block" title={t.problem}>
+                    <Badge tone="ember" data-testid={`rim-col-problem-${t.name}`}>
+                      开不了房
+                    </Badge>
+                  </span>
+                )}
+                {byPrice(t) ? (
+                  <span className="block" title="没设过：照价目表的支持房型，轰趴房只做大堂按摩。改一格以后这一列照表">
+                    <Badge tone="neutral" data-testid={`rim-col-price-${t.name}`}>
+                      照价目表
+                    </Badge>
+                  </span>
+                ) : !col(t).limited ? (
                   <Badge tone="neutral">不限</Badge>
                 ) : (
                   editable && (
@@ -195,10 +257,10 @@ export function RoomItemMatrixCard() {
                       type="button"
                       className="tap relative text-[12px] font-normal text-pine underline-offset-2 hover:underline disabled:opacity-60"
                       disabled={busy}
-                      onClick={() => change(t, { limited: false, allowed: [], preferred: col(t).preferred })}
+                      onClick={() => change(t, { limited: false, allowed: [], preferred: t.kind === 'party' ? [] : col(t).preferred })}
                       data-testid={`rim-col-any-${t.name}`}
                     >
-                      改回不限
+                      {t.kind === 'party' ? '改回照价目表' : '改回不限'}
                     </button>
                   )
                 )}
@@ -206,7 +268,7 @@ export function RoomItemMatrixCard() {
             ))}
           </div>
           {rows.map((cat) => {
-            const mine = items.filter((i) => i.category.trim() === cat);
+            const mine = items.filter((i) => roomGroupOf(i) === cat);
             const expanded = open === cat;
             return (
               <div key={cat} className="border-t border-line" data-testid={`rim-row-${cat}`}>
@@ -226,14 +288,14 @@ export function RoomItemMatrixCard() {
                     </button>
                   </span>
                   {types.map((t) => {
-                    const level = levelOf(col(t), cat);
+                    const level = levelOf(shown(t), cat);
                     return (
                       <span key={t.key} className="border-l border-line px-1.5 py-1" role="cell">
                         <Select
                           aria-label={`${t.name} · ${cat}`}
                           value={level}
                           disabled={!editable || busy}
-                          onChange={(e) => change(t, setLevel(col(t), cat, e.target.value as RoomFitLevel, rows))}
+                          onChange={(e) => change(t, setLevel(shown(t), cat, e.target.value as RoomFitLevel, rows))}
                           className={cn('h-9 text-[13px]', LEVEL_TONE[level])}
                           data-testid={`rim-cell-${t.name}-${cat}`}
                         >
@@ -300,6 +362,8 @@ function ItemRoomsDialog({ item, onClose }: { item: ServiceItem; onClose: () => 
       qc.setQueryData(qk.catalog(true), next);
       void qc.invalidateQueries({ queryKey: ['catalog'] });
       void qc.invalidateQueries({ queryKey: ['room-center'] });
+      void qc.invalidateQueries({ queryKey: ['admin', 'price-catalog'] });
+      void qc.invalidateQueries({ queryKey: ['price-catalog'] });
       toast({ tone: 'success', title: none ? `「${item.name}」改回跟分类` : `「${item.name}」能在哪些房间做已保存` });
       onClose();
     } catch (e) {

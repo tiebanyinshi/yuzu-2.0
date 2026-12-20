@@ -159,6 +159,37 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expect(page.getByTestId('frontline-nav-frontdesk')).toHaveCount(0);
   });
 
+  test('同一格连着敲两张带字母的牌号：进了一张以后格子写着人数，再敲字母当下一张牌号，开头字母不丢（#820）；Esc 清空，没有发牌', async ({ page }) => {
+    await login(page, 'linlan');
+    // 从空牌的 3/8 处挑两张（别的用例挑最前面、1/4、中间附近、2/3），只进接待单、不发牌
+    const free = uniqueByDigits((await boardOf(page)).tags)
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit && /^[A-Za-z]/.test(t.code))
+      .map((t) => t.code)
+      .sort();
+    const at = Math.floor((free.length * 3) / 8);
+    const [first, second] = [free[at], free[at + 1]];
+    test.skip(!first || !second, '库里没有两张空闲、带字母的男宾普通柜');
+    await openDesk(page);
+
+    await page.keyboard.type(first!, { delay: 40 });
+    await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${first}`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId(`order-tag-${first}`)).toBeVisible();
+    await expect(page.getByTestId('count-male')).toContainText('1');
+
+    // 不换格接着敲：原来字母被丢、数字接在「1」后面
+    await page.keyboard.type(second!, { delay: 40 });
+    await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${second}`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId(`order-tag-${second}`)).toBeVisible();
+    expect((await orderCodes(page)).sort()).toEqual([first!, second!].sort());
+    await expect(page.getByTestId('count-male')).toContainText('2');
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('已清空这一单，没有发牌')).toBeVisible();
+    await expect(page.getByTestId('issue-order')).toContainText('接待单是空的');
+  });
+
   test('不用先点鼠标，直接敲人数：页面自动分牌；Tab 到女宾再敲；Esc 清空这一单，没有发牌', async ({ page }) => {
     await login(page, 'linlan');
     const before = (await boardOf(page)).stats.inStore;
@@ -507,6 +538,97 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
     } finally {
       // 收尾：撤销这一单发出去的（没有消费）
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：一单 14 位收尾' } });
+    }
+  });
+
+  // 店主 2026-12-17：1 米以下儿童免票、不发手牌，只登记人数、分男童女童（docs/KIDS_REGISTRATION.md，docs/PENDING_DECISIONS.md ET 各行）
+  test('1 米以下儿童：平时一个小按钮，点开填男童、女童 → 接待单写清记在哪张牌、只发大人的牌 → 右边标「童」→ 客人卡改人数要选原因；走完撤销', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const tags = uniqueByDigits((await boardOf(page)).tags).filter((t) => t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit);
+    // 男宾从中间往前第 3 张挑（不撞上面几条挑的中间、中间往后、前四分之一与从后往前），女宾挑中间那张
+    const males = tags
+      .filter((t) => t.zone === 'male')
+      .map((t) => t.code)
+      .sort();
+    const females = tags
+      .filter((t) => t.zone === 'female')
+      .map((t) => t.code)
+      .sort();
+    const dad = males[Math.floor(males.length / 2) - 3];
+    const mom = females[Math.floor(females.length / 2)];
+    expect(dad && mom, '有空闲的男宾、女宾普通柜').toBeTruthy();
+    const ids: number[] = [];
+    try {
+      await openDesk(page);
+      // 平时只有一个小按钮，没有人数框
+      const toggle = page.getByTestId('kids-toggle');
+      await expect(toggle).toHaveText('＋ 儿童');
+      await expect(page.getByTestId('kids-pop')).toHaveCount(0);
+
+      // 敲两张牌号进接待单：爸爸的在男宾格，Tab 到女宾格再敲妈妈的（妈妈的是女宾牌，换到女宾格敲）
+      for (const code of [dad!, mom!]) {
+        if (code === mom) await page.keyboard.press('Tab');
+        await page.keyboard.type(code, { delay: 40 });
+        await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${code}`);
+        await page.keyboard.press('Enter');
+        await expect(page.getByTestId(`order-tag-${code}`)).toBeVisible();
+      }
+
+      // 点开：+ 一位男童；键盘 Tab 到女童敲 2；回车收起，按钮写清几位
+      await toggle.click();
+      const pop = page.getByTestId('kids-pop');
+      await expect(pop).toContainText('1 米以下儿童');
+      await expect(pop).toContainText('不发牌 · 不收费');
+      await page.getByTestId('kids-male-inc').click();
+      await expect(page.getByTestId('kids-male')).toHaveAttribute('data-count', '1');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('2');
+      await expect(page.getByTestId('kids-female')).toHaveAttribute('data-count', '2');
+      await page.keyboard.press('Enter');
+      await expect(pop).toHaveCount(0);
+      await expect(toggle).toHaveText('儿童 3 · 男童 1 · 女童 2');
+
+      // 接待单：男童记第一张男宾牌、女童记第一张女宾牌；只发大人的两张
+      const block = page.getByTestId('order-kids');
+      await expect(block).toContainText('儿童 3 位 · 不发牌 · 不收费');
+      await expect(block).toContainText(`男童 1 位 → 记在 ${dad}`);
+      await expect(block).toContainText(`女童 2 位 → 记在 ${mom}`);
+      await expect(page.getByTestId('issue-go')).toContainText('发牌 2 张');
+
+      const sent = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/frontdesk/checkins'));
+      await page.keyboard.press('Enter');
+      const res = await sent;
+      expect(res.status()).toBe(201);
+      ids.push(...((await res.json()) as { visits: { id: number }[] }).visits.map((v) => v.id));
+      await expect(page.getByText(/已发 2 张：/)).toBeVisible({ timeout: 30_000 });
+      await expect(toggle).toHaveText('＋ 儿童');
+      const after = await getJson<{ tags: { code: string; visit: { id: number; kids?: { boys: number; girls: number } } | null }[] }>(page, '/api/frontdesk/board');
+      const dadVisitId = after.tags.find((t) => t.code === dad)!.visit!.id;
+      expect(after.tags.find((t) => t.code === dad)!.visit!.kids).toEqual({ boys: 1, girls: 0 });
+      expect(after.tags.find((t) => t.code === mom)!.visit!.kids).toEqual({ boys: 0, girls: 2 });
+
+      // 右边这一组标「童 3」
+      const lead = [dad!, mom!].sort(new Intl.Collator('en', { numeric: true }).compare)[0]!;
+      await expect(page.getByTestId(`group-kids-${lead}`)).toContainText('童 3（男童 1 · 女童 2）');
+
+      // 客人卡：敲爸爸的牌号打开；男童减一位要选原因才能保存
+      await page.keyboard.type(dad!, { delay: 40 });
+      await page.keyboard.press('Enter');
+      const card = page.getByTestId('guest-card');
+      await expect(card).toContainText(dad!);
+      await expect(page.getByTestId('card-kids-now')).toHaveText('男童 1');
+      await page.getByTestId('card-kids-toggle').click();
+      await page.getByTestId('card-kids-male-dec').click();
+      await expect(page.getByTestId('card-kids-reasons')).toBeVisible();
+      await expect(page.getByTestId('card-kids-save')).toBeDisabled();
+      await page.getByTestId('card-kids-reason-left').click();
+      await page.getByTestId('card-kids-save').click();
+      await expect(page.getByTestId('card-kids-now')).toHaveText('没有', { timeout: 30_000 });
+      expect((await getJson<{ kids: { boys: number; girls: number } }>(page, `/api/frontdesk/visits/${dadVisitId}`)).kids).toEqual({ boys: 0, girls: 0 });
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      // 收尾：撤销这一单发出去的（没有消费；记在上面的儿童跟着撤销）
+      for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：1 米以下儿童收尾' } });
     }
   });
 });

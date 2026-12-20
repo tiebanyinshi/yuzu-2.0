@@ -3,19 +3,20 @@
  * 上钟前核对客人（CRM 房态 P02 需求 8），对了才开始计时；到房核对开着的走技师填手牌那一步
  */
 import { normalizeTagCode } from '@shared/frontdesk';
-import type { RoomCard as Room } from '@shared/room-center';
+import type { RoomCard as Room, RoomCenterBoard } from '@shared/room-center';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { keyed } from '../../lib/keysMode';
 import type { useAsk } from './deskKit';
 import { askTag, awaitingOf, openSessionsOf, roomName } from './roomDeskModel';
 
 export interface ClockToggleCtx {
+  roomScoped?: boolean;
   kit: ReturnType<typeof useAsk>;
   say: (title: string, body: string | undefined, roomKey: string | null) => void;
   no: (title: string, body?: string) => void;
   bad: (title: string, body?: string) => void;
   fail: (title: string, e: unknown) => void;
-  refresh: () => void;
+  refresh: (board?: RoomCenterBoard) => void;
   refetchClock: () => void;
 }
 
@@ -44,6 +45,17 @@ export function clockToggle(c: ClockToggleCtx) {
       one = hit;
     }
     const { s } = one;
+    const endpoint = c.roomScoped ? `/api/room-center/rooms/${r.spaceId}/sessions/${s.id}` : `/api/clockroom/sessions/${s.id}`;
+    // 康美房内接口已经返回新房态。先更新卡片再报成功，紧接着点加钟也按上钟后的状态判断。
+    const applyClock = async (action: 'arrive' | 'start' | 'finish', body?: { tagCode: string }) => {
+      const url = `${endpoint}/${action}`;
+      if (c.roomScoped) refresh(await api.post<RoomCenterBoard>(url, body));
+      else {
+        await api.post(url, body);
+        refresh();
+      }
+      c.refetchClock();
+    };
     if (s.status === 'waiting' && s.needsTagCheck) {
       // 滴客人的手牌也行（认刷卡）：等于技师敲了这个牌号，照样由柚子核对
       const tag = await askTag(kit, {
@@ -53,9 +65,7 @@ export function clockToggle(c: ClockToggleCtx) {
       });
       if (!tag?.trim()) return;
       try {
-        await api.post(`/api/clockroom/sessions/${s.id}/arrive`, { tagCode: tag.trim() });
-        refresh();
-        c.refetchClock();
+        await applyClock('arrive', { tagCode: tag.trim() });
         return say(`${s.techNo} 号到房核对通过，开始计时`, `${roomName(r)} · ${s.itemName} · ${s.minutes} 分钟`, r.key);
       } catch (e) {
         refresh();
@@ -75,9 +85,7 @@ export function clockToggle(c: ClockToggleCtx) {
       if (ok !== 'go') return;
     }
     try {
-      await api.post(`/api/clockroom/sessions/${s.id}/${start ? 'start' : 'finish'}`);
-      refresh();
-      c.refetchClock();
+      await applyClock(start ? 'start' : 'finish');
       say(
         start ? `${s.techNo} 号 ${s.techName}上钟，开始计时` : `${s.techNo} 号 ${s.techName}下钟`,
         start ? `${roomName(r)} · ${s.itemName} · ${s.minutes} 分钟` : `${roomName(r)} · ${s.itemName}；技师按店里的规则回排位`,

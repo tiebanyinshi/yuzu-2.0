@@ -1,5 +1,5 @@
 // 房态功能优化（店主 2026-12-11《房态功能优化需求开发文档》10 条，docs/CRM_ROOM_FLOW.md 第 32–36 节）：
-// 页面与服务端共用的类型与纯计算——客人提醒（需求 2）、提成人 / 扩钟人（需求 3）、VIP 队列的先后（需求 6）、
+// 页面与服务端共用的类型与纯计算——客人提醒（需求 2）、VIP 队列的先后（需求 6）、
 // 待清房均匀分配（需求 7）、排房 / 下单 / 提醒 / 清扫记录（需求 9）。不连数据库，秒级用例 tests/room-desk-1211-unit.test.ts 核对。
 
 import { calendarDateOf, zonedTime } from './business-date';
@@ -69,41 +69,6 @@ export function reminderPhase(r: Pick<RoomReminderView, 'status' | 'remindAt'>, 
   if (r.status === 'notified' || left <= 0) return 'due';
   return left <= 10 * 60_000 ? 'soon' : 'later';
 }
-
-// ───────────────────────── 需求 3 提成人、扩钟人 ─────────────────────────
-
-export const CREDIT_KINDS = ['commission', 'extend'] as const;
-export type CreditKind = (typeof CREDIT_KINDS)[number];
-export const CREDIT_KIND_LABELS: Record<CreditKind, string> = { commission: '提成人', extend: '扩钟人' };
-
-/** 一位客人这一单现在的提成人、扩钟人（最新的那一行；清掉了的不列） */
-export interface RoomCreditView {
-  kind: CreditKind;
-  /** 扩钟人记在哪一钟上；提成人记在整张登记单上为 null */
-  sessionId: number | null;
-  personNo: string;
-  personName: string;
-  at: string;
-  byName: string;
-  /** 改过几次（第一次填不算） */
-  changes: number;
-}
-
-/** 提成人、扩钟人的一条历史（房间详情里看「改过的」） */
-export interface RoomCreditHistoryRow {
-  id: number;
-  kind: CreditKind;
-  sessionId: number | null;
-  personNo: string;
-  personName: string;
-  note: string;
-  byName: string;
-  at: string;
-  replacesId: number | null;
-}
-
-/** 写的是谁：工号与姓名；清掉的写「（清掉）」 */
-export const creditText = (c: Pick<RoomCreditView, 'personNo' | 'personName'>) => (c.personNo ? `${c.personNo} ${c.personName}` : '（清掉）');
 
 // ───────────────────────── 需求 6 VIP 队列 ─────────────────────────
 

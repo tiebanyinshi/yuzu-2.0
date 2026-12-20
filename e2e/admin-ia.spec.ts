@@ -149,12 +149,13 @@ test.describe('8.0.17 后台的信息架构', () => {
     // 店主 2026-12-16（JG1）：8 个页签收成 4 个，客房、休息大厅、台位、导入导出不画在页签条上（地址照样认）
     await tabs('/admin/rooms', ['价格表', '项目与房间', '规则', '渠道']);
     // 12.08 第 3 批：「技师项目正式表」（正式表核对与分类快捷键）排在全品类价目表后面
-    await tabs('/admin/catalog', ['消费项目', '全品类价目表', '技师项目正式表', '门票', '畅玩券', '充值套餐']);
+    // 店主 2026-12-18（docs/ITEM_ROOM_GROUPS.md）：「按摩项目分类」接在技师项目正式表后面，管「房间 → 项目与房间」的行
+    await tabs('/admin/catalog', ['消费项目', '全品类价目表', '技师项目正式表', '按摩项目分类', '门票', '畅玩券', '充值套餐']);
     await tabs('/admin/devices', ['设备登记表', '打印任务与设备事件', '导入']);
     await tabs('/admin/opening', ['会员余额期初', '旧系统逐笔流水']);
     // 8.0.19：批量发券、无记名券挪到门店「会员工作台 → 发券」（e2e/store-entries.spec.ts）
     await tabs('/admin/coupons', ['发券规则', '券模板', '统计', '使用率', '发放台账']);
-    await tabs('/admin/spaces', ['楼层与区域', '底图', '实时位置']);
+    await tabs('/admin/spaces', ['楼层与区域', '底图', '实时位置', '导入']);
     // 菜品理顺第 2 批（店主 2026-12-13）：「菜品图文」取消，图文在「餐饮 → 菜品管理」改
     await tabs('/admin/emenu', ['设置', '菜单', /^分类与版面（\d+）$/, '菜品图文']);
   });
@@ -218,7 +219,6 @@ test.describe('8.0.17 后台的信息架构', () => {
     for (const [from, to, sub] of [
       ['/admin/spaces/room-categories', /\/admin\/rooms$/, 'types'],
       ['/admin/spaces/room-rules', /\/admin\/rooms\/rules$/, 'rules'],
-      ['/admin/spaces/import', /\/admin\/rooms\/import$/, 'import'],
       ['/admin/rooms/rooms', /\/admin\/rooms\/hotel$/, 'hotel'],
     ] as const) {
       await page.goto(from);
@@ -232,6 +232,27 @@ test.describe('8.0.17 后台的信息架构', () => {
     await expect(page).toHaveURL(/\/admin\/emenu\/dishes$/);
     await expect(page.getByTestId('subnav-dishes')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('dish-media-tab')).toBeVisible();
+  });
+
+  // 2026-12-20 技术支持：后台「房间」滚到底以后整页跟着滚，外壳被推上去、侧栏断在半中间、下面只剩底色。
+  // 价格表里读屏用的隐藏标题（sr-only，绝对定位）没有定位参照、以整页为准，画在内容区外面把整页撑高了一截（演示库约 270 像素）。
+  // 内容区 main 做定位参照以后，里面的东西都关在内容区里：整页不比一屏高，内容区滚到底整页也不动
+  test('整屏外壳只让内容区滚：房间页表格的隐藏标题不把整页撑高，内容区滚到底顶栏还在屏幕上', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '宽屏的侧栏，只跑一次');
+    await login(page, 'linlan');
+    await page.goto('/admin/rooms');
+    await expect(page.getByTestId('room-price-table')).toBeVisible();
+    await expect(page.getByTestId('room-categories')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
+    const main = page.locator('main');
+    await main.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect.poll(() => main.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+    // 到底以后再往下滚：滚轮传到整页也没有可滚的
+    await main.hover();
+    await page.mouse.wheel(0, 1200);
+    expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0);
+    await expect(page.locator('header[data-surface="rail"]')).toBeInViewport();
+    await expect(page.getByTestId('admin-nav-rooms')).toBeInViewport();
   });
 
   test('窄屏（平板竖屏）：一级分区横排在顶上、二级页签在标题下面，都能横向滑，页面不横向滚动', async ({ page }, info) => {

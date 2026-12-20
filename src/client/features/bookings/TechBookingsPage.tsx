@@ -299,7 +299,6 @@ function BookingLine({
       <span className="text-[12px] text-ink-3">
         {TECH_BOOKING_TYPE_LABELS[b.bookingType]} · {b.bookingNo}
         {b.tagCode && ` · 手牌 ${b.tagCode}`}
-        {b.creditNo && ` · 提成人 ${b.creditNo} ${b.creditName}`}
         {b.cancelReason && ` · ${b.cancelReason}`}
       </span>
       {open && (

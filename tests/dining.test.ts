@@ -221,14 +221,23 @@ test('点单与厨房出品', async ({ step }) => {
       expect((await setDuty(before)).status).toBe(200);
     }
   });
-  await step('规则「出餐即算上菜」：出餐直接记为已上菜', async () => {
+  await step('规则「出餐即算上菜」：餐厅菜出餐直接记为已上菜，水吧照旧进待取餐（#815）', async () => {
     expect((await rules({ trackServed: false })).status).toBe(200);
     try {
       const v = await enter();
-      await order(v.id, [{ itemId: item['柠檬茶']!, quantity: 1 }], 1500);
-      const [k] = await itemsOf(v.id);
-      expect((await act(k!.id, 'done')).status).toBe(200);
-      expect((await itemsOf(v.id))[0]!.status).toBe('served');
+      await order(
+        v.id,
+        [
+          { itemId: item['拍黄瓜']!, quantity: 1 },
+          { itemId: item['柠檬茶']!, quantity: 1 },
+        ],
+        1800 + 1500,
+      );
+      const ks = await itemsOf(v.id);
+      for (const k of ks) expect((await act(k.id, 'done')).status).toBe(200);
+      const after = await itemsOf(v.id);
+      expect(after.find((k) => k.name === '拍黄瓜')!.status).toBe('served');
+      expect(after.find((k) => k.name === '柠檬茶')!.status).toBe('done');
     } finally {
       expect((await rules({ trackServed: true })).status).toBe(200);
     }

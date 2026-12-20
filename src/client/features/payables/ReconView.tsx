@@ -14,7 +14,7 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Skeleton, Spinner } from '../../components/ui';
+import { Badge, Button, Field, Input, KeepParens, Notice, Skeleton, Spinner } from '../../components/ui';
 import { useInvalidateAll, useStatement } from '../purchasing/queries';
 import { useReconciliationPages, useReconReminders } from '../cycles/queries';
 
@@ -424,7 +424,7 @@ function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose:
     <Dialog
       open={!!target}
       onClose={busy ? () => {} : onClose}
-      title={target ? `登记已对账 · ${target.supplierName} ${monthLabel(target.month)}` : '登记已对账'}
+      title={<KeepParens text={target ? `登记已对账 · ${target.supplierName} ${monthLabel(target.month)}` : '登记已对账'} />}
       description="和供应商核对过这个月的对账单后登记；系统记下当时的数字，之后单据有变动会提示。"
       footer={
         <>
@@ -495,7 +495,7 @@ function BatchDialog({ target, onClose }: { target: BatchTarget | null; onClose:
     <Dialog
       open={!!target}
       onClose={busy ? () => {} : () => onClose(false)}
-      title={target ? `登记已对账 · ${target.supplierName}` : '登记已对账'}
+      title={<KeepParens text={target ? `登记已对账 · ${target.supplierName}` : '登记已对账'} />}
       description="这几张收货单已经和供应商核对过；系统记下每张当时的货款。"
       footer={
         <>

@@ -3,7 +3,7 @@
 // 每道菜的出餐时间、出餐位置、档口、售价、做法按导出那张表的写法换算好。只读。
 
 import type { TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_KEYS, diningOutletsOf, diningSlotOf, slotKey, stationOutletByName, type DiningOutlet, type DiningOutletDef, type DiningRules, type DiningSlot } from '@shared/dining';
+import { DINING_OUTLET_KEYS, diningOutletsOf, dishSlotOf, slotKey, stationOutletByName, type DiningOutlet, type DiningOutletDef, type DiningRules, type DiningSlot } from '@shared/dining';
 import { MEAL_PERIOD_KEYS, type MealPeriod, type MealPeriodKey } from '@shared/dining-meals';
 import type { DishWindow } from '@shared/dining-v8139';
 import { DISH_SHEET_ROOMS, DISH_SHEET_STATIONS } from '@shared/dish-sheet';
@@ -193,7 +193,8 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
   const mealPeriods: readonly MealPeriod[] = rules.mealPeriods ?? [];
   // 档口属于哪一处：先看菜（实际出到这个档口的菜多数在哪）
   const slotOfRow = (r: (typeof rows)[number]) => {
-    const { assigned: _a, ...slot } = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
+    // 停售的菜存的分类不在名单里（没有在售的菜用、去掉了）照存的写，上架、表里又写着卖时加回名单（第 4.2 节）
+    const { assigned: _a, ...slot } = dishSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName, active: r.active }, outlets);
     return slot;
   };
   const counts = new Map<number, Map<DiningOutlet, number>>();

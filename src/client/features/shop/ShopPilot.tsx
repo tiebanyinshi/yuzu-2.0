@@ -607,8 +607,8 @@ export function ResubmitPanel({
           {mode === 'rewrite' &&
             items.map((x, i) => (
               <Card key={x.line.id} className={cn('space-y-3 p-4', !x.keep && 'opacity-60')}>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[14px] font-bold text-ink">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 text-[14px] font-bold text-ink">
                     第 {x.line.lineNo} 行 · {x.line.name}
                     {x.line.skuCode ? (
                       <span className="ml-1.5 text-[12px] font-normal text-ink-3">商城选品（只能改数量）</span>
@@ -616,7 +616,8 @@ export function ResubmitPanel({
                       x.line.materialId !== null && <span className="ml-1.5 text-[12px] font-normal text-ink-3">按物品下单（只能改数量）</span>
                     )}
                   </p>
-                  <label className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
+                  {/* 行名长时它换行，「这一行不要了」不被挤成三行（#555） */}
+                  <label className="flex shrink-0 items-center gap-1.5 text-[12.5px] whitespace-nowrap text-ink-2" data-testid={`shop-reorder-drop-${i}`}>
                     <input type="checkbox" className="size-4 accent-pine" checked={!x.keep} onChange={(e) => setItems(items.map((y, j) => (j === i ? { ...y, keep: !e.target.checked } : y)))} />
                     这一行不要了
                   </label>

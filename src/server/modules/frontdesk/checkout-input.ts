@@ -156,13 +156,33 @@ export const CheckoutInput = z.object({
    */
   massageGift: z.boolean().optional(),
   /**
-   * 收银台改版 CX12（买单不离场按手牌）：同组里「留下 · 先付到现在」的几张手牌与页面看到的各自此刻的全额；同一次收款里一起收，
+   * 收银台改版 CX12（买单不离场按手牌）：同组里买单不离场（原「留下 · 先付到现在」）的几张手牌与页面看到的各自此刻的全额；同一次收款里一起收，
    * 每张各记一笔「预付当前消费」（写付款人）。不带时不进请求摘要
    */
   stays: z
-    .array(z.object({ visitId: z.number().int().positive(), amount: positiveCents('先付的金额') }))
+    .array(z.object({ visitId: z.number().int().positive(), amount: positiveCents('买单不离场的金额') }))
     .min(1)
-    .max(30, '一次最多替 30 张手牌先付')
+    .max(30, '一次最多 30 张手牌买单不离场')
+    .optional(),
+  /**
+   * 收银台「退房并结账」（5e-4a，JG45）：还住着客房的手牌一步退房、结账——每张入住单与收银员看到的要补房费（与前台退房同一个算法）。
+   * 门店「新房费计价」打开以后才能用；不带时照旧「请先退房」（不进请求摘要）
+   */
+  roomCheckouts: z
+    .array(z.object({ stayId: z.number().int().positive(), expectedDue: cents('要补的房费') }))
+    .min(1)
+    .max(30, '一次最多 30 间客房')
+    .refine((list) => new Set(list.map((r) => r.stayId)).size === list.length, '同一张入住单只能退一次')
+    .optional(),
+  /**
+   * 收银台「结束并结账」（5e-4a）：按价格表开的轰趴房一步结束使用、结账——每张使用单与收银员看到的结束要收的房费（与「结束使用」同一个算法）。
+   * 门店「新房费计价」打开以后才能用；不带时照旧「请先结束使用」（不进请求摘要）
+   */
+  usageCheckouts: z
+    .array(z.object({ usageId: z.number().int().positive(), expectedFee: cents('结束要收的房费') }))
+    .min(1)
+    .max(30, '一次最多 30 间')
+    .refine((list) => new Set(list.map((r) => r.usageId)).size === list.length, '同一张使用单只能结束一次')
     .optional(),
   /** CX13：这次抵扣的押金 / 预付是别人付的、多出的当面退现金时，写一句退给了谁（记在审计与结账单备注上）。不带时不进请求摘要 */
   depositReturnNote: z.string().trim().min(2, '请写多出的预付退给了谁（至少 2 个字）').max(64, '最多 64 字').optional(),

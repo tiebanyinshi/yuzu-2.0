@@ -139,7 +139,7 @@ export function DataTable<T>({
   const boxed = variant === 'boxed';
   const alignOf = (c: DataColumn<T>) => ALIGN[c.align ?? (c.numeric ? 'right' : 'left')];
   return (
-    <div className={cn('max-w-full overflow-x-auto', boxed && 'rounded-lg border border-line', boxed && onPage && 'bg-card shadow-card', className)} data-testid={testId}>
+    <div className={cn('relative max-w-full overflow-x-auto', boxed && 'rounded-lg border border-line', boxed && onPage && 'bg-card shadow-card', className)} data-testid={testId}>
       <table className={cn('w-full text-[13px]', tableClassName)}>
         {caption && <caption className="sr-only">{caption}</caption>}
         <thead className={cn('text-[12px] text-ink-3', stickyHeader ? cn('sticky top-0 z-10', boxed ? 'bg-paper-2' : 'bg-card') : boxed && 'bg-paper-2/70', hideHeader && 'sr-only')}>

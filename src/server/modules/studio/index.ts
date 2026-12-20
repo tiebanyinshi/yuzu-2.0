@@ -80,6 +80,13 @@ const PreviewMenuQuery = z.object({
   dishes: z.enum(['all', 'live']).default('all'),
 });
 
+/** 预览码是这家店的、平板菜单的、没过期的；不是的当不存在 */
+async function assertEmenuPreviewCode(tx: Tx, code: string): Promise<void> {
+  const [r] = await tx<{ surface: StudioSurface }[]>`
+    SELECT surface FROM studio_preview_codes WHERE code = ${code} AND store_id = ${currentStoreId()} AND expires_at > now()`;
+  if (!r || r.surface !== 'emenu') throw notFound(PREVIEW_GONE);
+}
+
 const SurfaceParam = z.object({ surface: z.enum(STUDIO_SURFACES, '没有这个界面') });
 
 /** 存进库、读出来的版面：先升到现在的格式、按格式与界面登记核对 */
@@ -370,6 +377,12 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
   // 平板、维护电子菜单的人、设计师都要读已发布的版面与素材
   const reader = guardAny('studio.edit', 'emenu.view', 'emenu.manage');
   const surfaceOf = (params: unknown) => parse(SurfaceParam, params).surface;
+  // 这家店的菜单（停用的也列）、平板现在用的那一份、餐饮设置的各餐段（预览的「时间」，设计师 2026-12-17）
+  const studioMenuList = async (tx: Tx): Promise<StudioMenuList> => ({
+    menus: (await loadMenus(tx)).map((m) => ({ id: m.id, name: m.name, active: m.active, periods: m.periods })),
+    tabletMenuId: await tabletMenuId(tx, deps),
+    meals: (await storeMealPeriods(tx)).map((p) => ({ key: p.key, name: MEAL_PERIOD_LABELS[p.key], start: p.start, end: p.end })),
+  });
 
   app.get(
     '/api/studio',
@@ -493,15 +506,23 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     const { code } = parse(PreviewCodeParams, req.params);
     const q = parse(PreviewMenuQuery, req.query ?? {});
     return readSnapshot(sql, async (tx) => {
-      const [r] = await tx<{ surface: StudioSurface }[]>`
-        SELECT surface FROM studio_preview_codes WHERE code = ${code} AND store_id = ${currentStoreId()} AND expires_at > now()`;
-      if (!r || r.surface !== 'emenu') throw notFound(PREVIEW_GONE);
+      await assertEmenuPreviewCode(tx, code);
       if (q.menu !== undefined && !(await loadMenus(tx)).some((m) => m.id === q.menu)) throw notFound('菜单不存在，请在工作台重新选');
       // 门店的钟点（门店时区，不看设备的钟）
       const minute = q.at ?? minuteOfDay(new Date(), deps.config.timezone);
       const menuId = q.menu ?? (await previewMenuId(tx, minute)) ?? 0;
       const menu = await emenuMenu(tx, deps, req.actor, { menuId, minute });
       return q.dishes === 'all' ? allOrderableMenu(menu) : menu;
+    });
+  });
+
+  // 预览页里切条件（第二步，设计师 2026-12-17）：凭同一个预览码取「菜单」「时间」能选什么，与工作台弹窗里的一样。
+  // 点餐平板的账号没有工作台的权限，扫码打开的预览也要能切，所以不用下面那个只给工作台的接口
+  app.get('/api/studio/preview/:code/menus', { preHandler: reader }, async (req): Promise<StudioMenuList> => {
+    const { code } = parse(PreviewCodeParams, req.params);
+    return readSnapshot(sql, async (tx) => {
+      await assertEmenuPreviewCode(tx, code);
+      return studioMenuList(tx);
     });
   });
 
@@ -516,17 +537,7 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
   // 画布顶上的「菜单」下拉：这家店的菜单与平板现在用的那一份（Studio 的人不一定有「维护电子菜单」，单独给一份只读的）
-  app.get(
-    '/api/studio/emenu/menus',
-    { preHandler: edit },
-    async (): Promise<StudioMenuList> =>
-      readSnapshot(sql, async (tx) => ({
-        menus: (await loadMenus(tx)).map((m) => ({ id: m.id, name: m.name, active: m.active, periods: m.periods })),
-        tabletMenuId: await tabletMenuId(tx, deps),
-        // 预览的「时间」（设计师 2026-12-17）：餐饮设置的各餐段
-        meals: (await storeMealPeriods(tx)).map((p) => ({ key: p.key, name: MEAL_PERIOD_LABELS[p.key], start: p.start, end: p.end })),
-      })),
-  );
+  app.get('/api/studio/emenu/menus', { preHandler: edit }, async (): Promise<StudioMenuList> => readSnapshot(sql, (tx) => studioMenuList(tx)));
 
   // 后台排了什么（8.4.x，docs/STUDIO_DEVICE.md）：每个启用的分类、各页的版式与几道菜，不分时段。只读
   app.get(

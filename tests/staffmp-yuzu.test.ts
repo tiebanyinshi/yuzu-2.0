@@ -59,8 +59,8 @@ beforeAll(async () => {
   const s0 = (await admin('GET', '/api/erp/canteen/overview')).body.settings;
   expect((await admin('PUT', '/api/erp/canteen/settings', { ...s0, departmentId: canteenDept })).status).toBe(200);
   eater = await person('yz_eater', 'Y001', '吃饭的人', 'staff');
-  // 出品部员工：饭卡就是普通员工，改菜单、核餐看岗位
-  cook = await person('yz_cook', 'Y002', '阿厨', 'staff', 'kitchen.staff');
+  // 出品部负责人：饭卡就是普通员工，改菜单、核餐看岗位（2026-12-20 起仅出品部负责人有改菜单）
+  cook = await person('yz_cook', 'Y002', '阿厨', 'staff', 'kitchen.lead');
   hr = await person('yz_hr', 'Y003', '管信箱的', 'staff', 'hr.staff');
   // 饭卡上还是「食堂负责人」、岗位不在出品部（职责已经去除）
   oldBoss = await person('yz_oldboss', 'Y004', '原负责人', 'manager', 'front.staff');

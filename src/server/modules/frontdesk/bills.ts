@@ -96,21 +96,23 @@ export const PostInput = z
     /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间；平时不带 */
     backfill: BackfillInput,
     /**
-     * 收银台「补单」（8.2.33，店主 2026-11-29）：餐饮的菜只记账、不出厨房单（后厨已经做过，免得再做一遍）——出品单一建就是已上桌，
-     * 不扣今天的沽清（与补录纸质单同一个做法），用料照样扣。不带时与升级前的请求完全相同（幂等摘要不变）
+     * 收银台「补单」（8.2.33，店主 2026-11-29；2026-12-16 收银台一律只记账）：客人做完、吃完了才补挂的，只记账——
+     * 餐饮的菜不出厨房单（后厨已经做过，免得再做一遍）：出品单一建就是已上桌，不看售卖时段、不扣今天的沽清（与补录纸质单同一个做法），用料照样扣；
+     * 选了技师的技师项目钟单直接记为已下钟（不进钟房、不动排位，clockroom.ts `attachSessions` 的 supplement）。
+     * 只有收银台挂账接口认（`PostOptions.supplement`）；不带时与升级前的请求完全相同（幂等摘要不变）
      */
     noKitchen: z.literal(true).optional(),
     /**
-     * 补单台不选技师（1205-08，店主 2026-12-05）：需要技师的项目先挂上、交给钟房在「待派钟」里补派（同后台关掉「挂账必须选技师」时）。
-     * 只有收银台 / 发卡台的补单接口认（frontdesk/routes.ts）；不带时与升级前的请求完全相同（幂等摘要不变）
-     */
-    techLater: z.literal(true).optional(),
-    /**
      * 补单台的技师项目只记账、不派钟（1206-01，店主 2026-12-06）：客人准备买单离场，没选技师的技师项目不用再安排——
      * 挂上的那一行记 `no_dispatch`，不进钟房「待派钟」、不能补派，也不受「挂账必须选技师」限制。
-     * 与 `techLater` 一样只有补单接口认；不带时与升级前的请求完全相同（幂等摘要不变）
+     * 与 `noKitchen` 一样只有收银台挂账接口认；不带时与升级前的请求完全相同（幂等摘要不变）
      */
     techNone: z.literal(true).optional(),
+    /**
+     * 1205-08 的「先不选技师、交给钟房补派」：页面 1206-01 起不再带。店主 2026-12-16 收银台一律不派钟——升级前在途的请求带了照收
+     * （摘要不变，原样重提拿回第一次的结果），没入过账的按 `techNone` 记成只记账、不派钟
+     */
+    techLater: z.literal(true).optional(),
     /** 8.1.15（块 B3）：整单备注、送达房号，写进这一单每道菜的出品单；不带时与升级前的请求完全相同（幂等摘要不变） */
     orderNote: OrderNoteField,
     deliverRoom: DeliverRoomField,
@@ -118,13 +120,11 @@ export const PostInput = z
   .refine((v) => v.lines.length + v.customLines.length > 0, '请至少选择一个项目');
 export type PostInputData = z.input<typeof PostInput>;
 
-/** 钟房派钟、加钟时附带的钟单选项（前台挂账不带：需要技师的明细照样建钟单，等钟房上钟） */
+/** 钟房派钟、加钟时附带的钟单选项（前台挂账不带：需要技师的明细照样建钟单，等钟房上钟；收银台补单的直接记已下钟，见 `supplement`） */
 export interface PostOptions {
-  session?: Omit<SessionPostOptions, 'backfill'>;
+  session?: Omit<SessionPostOptions, 'backfill' | 'supplement'>;
   /** 房态排队的钟（8.3.57 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
   queued?: boolean;
-  /** 认不认请求里的 `techLater`（1205-08）、`techNone`（1206-01）：只有收银台 / 发卡台补单接口带 true，别的入口带了一律拒绝 */
-  allowTechLater?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };
   /**
@@ -143,11 +143,11 @@ export interface PostOptions {
   /** 点单页下单（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0（餐台自助） */
   buffet?: boolean;
   /**
-   * 认不认请求里的 `noKitchen`（8.2.33）：只有收银台挂账接口（frontdesk/routes.ts）带 true。
-   * 别的入口（点单页、房态、钟房、渠道……）共用这份请求格式，带了 `noKitchen` 一律拒绝，
-   * 免得只有点单权限的人让菜跳过沽清与厨房、直接记已上菜（Codex 安全审查 d26bceb 的 P2）
+   * 收银台挂账接口（frontdesk/routes.ts）：认请求里的 `noKitchen`（8.2.33）、`techNone`（1206-01）。
+   * 别的入口（点单页、房态、钟房、渠道……）共用这份请求格式，带了一律拒绝，
+   * 免得只有点单权限的人让菜跳过沽清与厨房、直接记已上菜（Codex 安全审查 d26bceb 的 P2），或让技师项目不派钟、直接记已下钟
    */
-  allowNoKitchen?: boolean;
+  supplement?: boolean;
 }
 
 export type PostInputParsed = z.output<typeof PostInput>;
@@ -219,9 +219,15 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
  */
 export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: PostInputParsed, meta: PostTxMeta, ctx: OpContext, options: PostOptions = {}): Promise<PostResult> {
   const { key, requestHash, backfill, channel } = meta;
-  if (input.noKitchen && !options.allowNoKitchen) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
-  if (input.techLater && !options.allowTechLater) throw badRequest('这个入口要选技师（只有收银台补单可以先不选）', { field: 'techLater' });
-  if (input.techNone && !options.allowTechLater) throw badRequest('这个入口要选技师（只有收银台补单可以只记账、不派钟）', { field: 'techNone' });
+  if (input.noKitchen && !options.supplement) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
+  // 升级前在途的 techLater（1205-08）按 techNone 记：收银台一律不派钟（店主 2026-12-16）
+  const techNone = input.techNone === true || input.techLater === true;
+  if (techNone && !options.supplement) throw badRequest('这个入口要选技师（只有收银台补单可以只记账、不派钟）', { field: input.techNone ? 'techNone' : 'techLater' });
+  // 收银台补单选了技师的直接记成已下钟、算提成：等于钟房的派钟 + 上钟 + 下钟一步做完，所以要有钟房派钟的权限
+  // （Codex 安全审查 ce09ae4 的 P1：只有「前台操作」的部门员工不能凭空给技师记钟）。补录纸质单另按补录权限核对（resolveBackfill）
+  if (input.noKitchen && !backfill && input.lines.some((l) => l.technicianId != null) && !can(ctx.actor, 'technician.dispatch')) {
+    throw forbidden('补单选技师要有「钟房派钟」权限（记成已做完的钟单算提成）；没有的请不选技师、只记账，或请钟房补派');
+  }
   const at = backfill?.at ?? ctx.at ?? new Date();
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
@@ -331,7 +337,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       }
       tier = chosen;
       tech = t;
-    } else if (withTech && techRules.requireTechnician && !options.queued && !input.techLater && !input.techNone) {
+    } else if (withTech && techRules.requireTechnician && !options.queued && !techNone) {
       throw unprocessable('TECHNICIAN_REQUIRED', `「${item!.name}」需要选技师与上钟方式（轮钟、点钟或扩钟）`);
     }
     const listed = priceLine(item, tier, l.quantity, '有项目已停用，请刷新后重新选择');
@@ -375,7 +381,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       techText: tech ? technicianText({ ...tech, callType: l.callType }) : null,
       techStar: tech?.star ?? null,
       // 1206-01：补单台没选技师的技师项目只记账、不派钟
-      noDispatch: withTech && tech === null && input.techNone === true,
+      noDispatch: withTech && tech === null && techNone,
       stationId,
       note: l.note ?? '',
       addonOf: null,
@@ -466,7 +472,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       date,
       at,
       actor: ctx.actor,
-      options: { ...options.session, backfill: !!backfill },
+      // 收银台补单（店主 2026-12-16）：选了技师的记为已下钟、不进钟房；同时开着补录纸质单的按纸质单的时刻补录
+      options: { ...options.session, backfill: !!backfill, supplement: !backfill && input.noKitchen === true },
     });
     techLines.forEach((l, i) => sessionIds.set(l, ids[i]!));
   } else if (options.session?.extendId !== undefined || options.session?.dispatch) {

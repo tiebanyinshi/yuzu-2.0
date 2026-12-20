@@ -1,5 +1,5 @@
 // 房间价格表一行的收费方案（店主 2026-12-16，房间价格表设计稿（PR #719）第 4 节，第 5 批 5a）：6 种收法的类型、校验与算价纯函数。
-// 这一批只是算法：不接库、不接服务端和页面，现有房费（@shared/room-fee-calc，门店开关「新房费计价」）照旧；5d 加字段、5e 接到结账与卡片。
+// 5a 只是算法；5d 加字段；5e（5e-1 起）门店开关「新房费计价」打开以后开始计费的房按它收，结账、卡片、试算同一套（旧计费单照 @shared/room-fee-calc 收完）。
 // 金额一律整数分；时间按整分钟（不满一分钟的秒舍去）；门店的日子与钟点按传进来的门店时区（APP_TIMEZONE），不按进程时区。
 //   · 按摩后计时（JG3、JG4、JG5、JG18）：按摩期间不收；最后一位技师下钟后免费 N 分钟；到点前台点「还在」从免费结束那一刻起按小时，
 //     整点后 10 分钟内不加收；过 0 点这一晚最多收过夜价（0 点前的也算在里面），管到次日 12:00，之后接着按小时。
@@ -41,7 +41,7 @@ export interface RoomPricePlan {
   startHours?: number | null; // hourly 起开管几小时；hotel 钟点几小时；person 起开几小时
   capPrice?: number | null; // 分。hourly 封顶
   capHours?: number | null; // hourly 封顶管几小时
-  overnightPrice?: number | null; // 分。massage 0 点后过夜价；hotel 过夜价；hourly 写纯数字的过夜价（JG26，怎么收 5e 定）
+  overnightPrice?: number | null; // 分。massage 0 点后过夜价；hotel 过夜价；hourly 写纯数字的过夜价（JG26、JG28 第 1 条：过 0 点这一晚最多收它）
   tiers?: RoomPriceTier[] | null; // package 套餐档（分）
   graceMinutes?: number | null; // 整点后几分钟不加收（默认 10）；hotel 钟点超时宽限（默认 15）
 }
@@ -154,6 +154,12 @@ export function roomPricePlanProblem(plan: RoomPricePlan): string | null {
         if (isSet(plan.startHours) && plan.capHours! <= plan.startHours!) return '封顶的小时数要比起开的多';
         if (isSet(plan.startPrice) && plan.capPrice! <= plan.startPrice!) return '封顶价要比起开价贵';
         if (plan.capPrice! <= plan.hourPrice!) return '封顶价要比每小时贵';
+      }
+      // 过夜价（JG28 第 1 条）：开始计费那一刻先挂起开（至少一小时），过 0 点这一晚最多收过夜价；过夜价不比它贵，
+      // 结账时已挂的起开就比应收多、退不回来（Codex 审查 #758），所以过夜价要比起开价、每小时都贵
+      if (isSet(plan.overnightPrice)) {
+        if (isSet(plan.startPrice) && plan.overnightPrice! <= plan.startPrice!) return '过夜价要比起开价贵';
+        if (plan.overnightPrice! <= plan.hourPrice!) return '过夜价要比每小时贵';
       }
       return null;
     }
@@ -347,6 +353,8 @@ function massageQuote(plan: RoomPricePlan, t: Extract<RoomPriceTimeline, { mode:
 /**
  * 计费的几段按小时收、过 0 点封顶：门店时区里某天 0:00–12:00 有计费的，这一晚从上一刀（上一晚的 12:00，没有就是开始计费）
  * 收到这天 12:00，最多收过夜价（0 点前的也算在里面）；最后一晚 12:00 以后接着按小时。每一刀里的分钟合起来按整点算（整点后不加收）。
+ * 当天 0 点以后才开始计费、到次日 0 点也没再过的（只有当天这一刀）：这一晚按小时没到过夜价就不在 12:00 切开，连着取整
+ *（JG53，店主 2026-12-18，#812）；过了 0 点的照上面切。
  */
 function massageBillLines(plan: RoomPricePlan, billable: readonly { startMs: number; endMs: number }[], clock: PlanClock): PlanLine[] {
   const segs = billable.filter((s) => s.endMs > s.startMs);
@@ -366,45 +374,49 @@ function massageBillLines(plan: RoomPricePlan, billable: readonly { startMs: num
   }
   const lines: PlanLine[] = [];
   let from = first;
-  const piece = (to: number, night: boolean) => {
+  /** 从上一刀算到 to：这一晚（night）按小时超过过夜价的写过夜、返回 true；别的只在 commit 时照按小时写 */
+  const piece = (to: number, night: boolean, commit: boolean): boolean => {
     const ms = segs.reduce((sum, s) => sum + Math.max(0, Math.min(s.endMs, to) - Math.max(s.startMs, from)), 0);
     const minutes = Math.floor(ms / MINUTE_MS);
     const h = billedHours(minutes, grace);
     const hourly = h * hour;
+    const capped = night && hourly > plan.overnightPrice!;
+    if (!capped && !commit) return false;
     // 一刀里实际计费的头尾（中间又上钟停过的照样从头写到尾）
     const a = Math.max(from, segs.find((s) => s.endMs > from)!.startMs);
     const b = Math.min(to, [...segs].reverse().find((s) => s.startMs < to)!.endMs);
-    if (night && hourly > plan.overnightPrice!) {
+    if (capped) {
       lines.push(line('night', `${span(a, b, tz)} 过夜 ${yuan(plan.overnightPrice!)}（按小时 ${yuan(hourly)}）`, plan.overnightPrice!, 1, a, b));
     } else if (h > 0) {
       lines.push(line('hourly', `${span(a, b, tz)} ${h} 小时 ${yuan(hourly)}`, hourly, h, a, b));
     } else if (minutes > 0) {
       lines.push(line('hourly', `${span(a, b, tz)} ${minutes} 分钟，整点后 ${grace} 分钟内不加收`, 0, 0, a, b));
     }
+    return capped;
   };
-  for (const noon of cuts) {
-    piece(noon, true);
-    from = noon;
-  }
-  if (last > from) piece(last, false);
+  // JG53：只有当天这一刀（当天 0 点以后开始、没再过 0 点）的，没到过夜价不切、连着算；别的照旧每晚 12:00 切开。
+  // 「当天」是门店时区的自然日（0 点切，跟过 0 点、过夜价一个口径），不是营业日切换点（R43）
+  const sameDay = cuts.length === 1 && cuts[0] === zonedTime(calendarDateOf(first, tz), OVERNIGHT_UNTIL_HOUR, 0, tz).getTime();
+  for (const noon of cuts) if (piece(noon, true, !sameDay) || !sameDay) from = noon;
+  if (last > from) piece(last, false, true);
   return lines;
 }
 
 // ───────────────────────── 按小时 ─────────────────────────
 
-function hourlyQuote(plan: RoomPricePlan, startMs: number, endMs: number): PlanQuote {
-  const used = minutesBetween(startMs, endMs);
+/** 按小时的一段 minutes 分钟：withStart 带起开（没设起开的至少收一小时，FJ50），满封顶按封顶、封顶用完接着按小时 */
+function hourlyLines(plan: RoomPricePlan, minutes: number, withStart: boolean): PlanLine[] {
   const grace = planGraceMinutes(plan);
   const hour = plan.hourPrice!;
-  const startH = plan.startHours ?? 0;
+  const startH = withStart ? (plan.startHours ?? 0) : 0;
   const capH = plan.capHours ?? 0;
-  // 没设起开的至少收一小时（FJ50）
-  const total = Math.max(billedHours(used, grace), startH, 1);
+  const natural = billedHours(minutes, grace);
+  const total = withStart ? Math.max(natural, startH, 1) : natural;
   const lines: PlanLine[] = [];
   /** 一段 h 小时：第一段带起开，满封顶按封顶 */
-  const block = (h: number, withStart: boolean, round: number) => {
-    const extra = withStart && startH ? Math.max(0, h - startH) : h;
-    const base = withStart && startH ? plan.startPrice! : 0;
+  const block = (h: number, first: boolean, round: number) => {
+    const extra = first && startH ? Math.max(0, h - startH) : h;
+    const base = first && startH ? plan.startPrice! : 0;
     const sum = base + extra * hour;
     if (capH && sum >= plan.capPrice!) {
       lines.push(line('cap', `${round > 0 ? '又' : ''}${h} 小时封顶 ${yuan(plan.capPrice!)}（按小时 ${yuan(sum)}）`, plan.capPrice!, h));
@@ -422,7 +434,49 @@ function hourlyQuote(plan: RoomPricePlan, startMs: number, endMs: number): PlanQ
       left -= h;
     }
   }
-  return quoteOf(lines);
+  return lines;
+}
+
+function hourlyQuote(plan: RoomPricePlan, startMs: number, endMs: number, clock: PlanClock): PlanQuote {
+  if (!isSet(plan.overnightPrice)) return quoteOf(hourlyLines(plan, minutesBetween(startMs, endMs), true));
+  // 写了纯数字过夜价的（JG26、JG28 第 1 条，待确认）：照按摩后计时的过 0 点（第 4.1 节第 5 条）——门店时区里某天 0:00–12:00 有计费的，
+  // 这一晚从上一刀（上一晚的 12:00，没有就是开房）收到这天 12:00，最多收过夜价（0 点前的、起开都算在里面）；最后一晚 12:00 以后接着按小时、不再起开
+  // 当天 0 点以后开、没再过 0 点的，没到过夜价不在 12:00 切开（JG53）
+  const tz = clock.timeZone;
+  const noons: number[] = [];
+  for (let d = calendarDateOf(startMs, tz); ; d = plusDays(d, 1)) {
+    const midnight = zonedTime(d, 0, 0, tz).getTime();
+    if (midnight >= endMs) break;
+    const noon = zonedTime(d, OVERNIGHT_UNTIL_HOUR, 0, tz).getTime();
+    if (noon > startMs) noons.push(noon);
+  }
+  if (!noons.length) return quoteOf(hourlyLines(plan, minutesBetween(startMs, endMs), true));
+  const lines: PlanLine[] = [];
+  let from = startMs;
+  /** 从上一刀算到 to：这一晚（night）按小时（含起开）超过过夜价的写过夜、返回 true；别的只在 commit 时照按小时写 */
+  const piece = (to: number, night: boolean, commit: boolean): boolean => {
+    const part = hourlyLines(plan, minutesBetween(from, to), from === startMs);
+    const sum = part.reduce((s, l) => s + l.amount, 0);
+    const capped = night && sum > plan.overnightPrice!;
+    if (capped) {
+      lines.push(line('night', `${span(from, to, tz)} 过夜 ${yuan(plan.overnightPrice!)}（按小时 ${yuan(sum)}）`, plan.overnightPrice!, 1, from, to));
+    } else if (commit) {
+      // 头一条写上这一刀从几点到几点
+      for (const [i, l] of part.entries()) lines.push({ ...l, text: i === 0 ? `${span(from, to, tz)} ${l.text}` : l.text, fromMs: from, toMs: to });
+    }
+    return capped;
+  };
+  // JG53（店主 2026-12-18，#812）：当天 0 点以后开的、没再过 0 点的（只有当天这一刀），没到过夜价不切、连着按小时；别的照旧每晚 12:00 切开。
+  // 「当天」是门店时区的自然日（0 点切），不是营业日切换点（R43）
+  const sameDay = noons.length === 1 && noons[0] === zonedTime(calendarDateOf(startMs, tz), OVERNIGHT_UNTIL_HOUR, 0, tz).getTime();
+  for (const noon of noons) {
+    // 还没到这一晚的 12:00：这一晚到现在为止最多收过夜价
+    const to = Math.min(noon, endMs);
+    if (piece(to, true, !sameDay) || !sameDay) from = to;
+    if (noon >= endMs) break;
+  }
+  if (endMs > from) piece(endMs, false, true);
+  return quoteOf(lines, { untilMs: noons.find((n) => n >= endMs) ?? null });
 }
 
 // ───────────────────────── 只卖套餐 ─────────────────────────
@@ -557,9 +611,7 @@ export function roomPriceQuote(plan: RoomPricePlan, timeline: RoomPriceTimeline,
     case 'massage':
       return massageQuote(plan, timeline, endMs, clock, opts.reservice ?? DEFAULT_RESERVICE_RULE);
     case 'hourly':
-      // 按小时写纯数字过夜价的（JG26）：存得下，过夜怎么收等 5e 接计费时定，先不试算，免得算出来的数跟以后收的不一样
-      if (isSet(plan.overnightPrice)) return '按小时的房带过夜价怎么收还没定（5e 接计费时定），先不试算';
-      return hourlyQuote(plan, timeline.startMs, endMs);
+      return hourlyQuote(plan, timeline.startMs, endMs, clock);
     case 'package':
       return packageQuote(plan, timeline.startMs, timeline.tierHours, endMs);
     case 'hotel':

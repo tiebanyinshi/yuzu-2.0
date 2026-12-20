@@ -89,7 +89,7 @@ export function WcpShell({ children }: { children: ReactNode }) {
         <nav aria-label="WCP 导航" className="scroll-thin hidden w-[200px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line bg-card px-3 py-4 lg:flex">
           {side.map((it) => link(it, false))}
         </nav>
-        <div ref={content} className="scroll-thin flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto" data-testid="app-content">
+        <div ref={content} className="scroll-thin relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto" data-testid="app-content">
           {children}
         </div>
       </div>

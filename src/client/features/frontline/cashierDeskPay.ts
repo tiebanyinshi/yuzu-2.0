@@ -14,6 +14,10 @@ import { waivedOf, type TagDeposit } from '@shared/tag-deposit';
 import type { PayMember, PayRow } from '../frontdesk/payments';
 import type { StagedCoupon, StagedReduce } from './cashierDeskModel';
 
+/** F4 整单免掉（SY5）收款时那一笔的原因写「整单免掉 · 原因」；授权的原因最多 64 字，原因本身最多 WAIVE_REASON_MAX 字 */
+export const WAIVE_REASON_MAX = 56;
+export const waiveRowReason = (reason: string) => `整单免掉 · ${reason}`;
+
 /** 会员够不够这一单（会员条，I14）：cap 是这次最多能用储值付的（余额与当天额度取小）；due 是这次要收的 */
 export function memberPayState(a: MemberAvailable, frozen: boolean, due: number | null): { state: 'frozen' | 'empty' | 'enough' | 'short' | 'unknown'; short: number } {
   if (frozen) return { state: 'frozen', short: 0 };
@@ -81,11 +85,12 @@ export function walletLeftOf(members: readonly PayMember[] | null | undefined, r
  * credited：收款区不用登记、自己就算进已收的（自动带上的会员折扣、次卡抵扣）；收银台抢救 2026-12-05：原来没扣它，
  * 押金够付时自动抵扣按折前应收带满，再加上会员折扣就多收了，「还差」变负数、回车结不了也没提示。
  * round（门店需求 1205-18 自动抹零）：押金只抵到抹零以后的还差（抹多少按 credited 那几样加上前面带上的团购券、减免、券算）
+ * reduce 没有 adjustmentId 的是 F4 整单免掉（SY5，只记在页面上）：带一笔「优惠 / 免单」，团购券抵掉的以外全免，没授权，收款时当场授权
  */
 export function seedPresets(
   p: Pick<CheckoutPreview, 'otaPrepaid'> & { deposits?: TagDeposit[] },
   due: number,
-  reduce: StagedReduce | null,
+  reduce: StagedReduce | { reason: string; kept?: number } | null,
   perkCoupon: CheckoutCouponOption | null,
   coupons: readonly StagedCoupon[],
   credited = 0,
@@ -99,7 +104,13 @@ export function seedPresets(
   };
   // 登记在账单上的团购券（8.3.34 I19）先带上、按服务端算好的抵扣整笔带（不截断，金额对不上结账会拒）；整单调整的基数已经扣掉了它们
   for (const c of coupons) if (c.amount > 0) take('coupon', c.amount, { platform: c.platform, code: c.code, dealName: c.dealName, holdId: c.holdId });
-  if (reduce) take('discount', reduce.amount, { reason: reduce.reason, adjustmentId: reduce.adjustmentId });
+  if (reduce && 'adjustmentId' in reduce) take('discount', reduce.amount, { reason: reduce.reason, adjustmentId: reduce.adjustmentId });
+  else if (reduce && left > 0) {
+    // 整单免掉：亲手登记、留着的几笔（kept）随后带回来，免的是扣掉它们以后剩下的；免完了别的（预付、押金）不再带
+    const own = Math.min(left, reduce.kept ?? 0);
+    if (left > own) take('discount', left - own, { reason: waiveRowReason(reduce.reason) });
+    left -= own;
+  }
   if (perkCoupon && !reduce) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
   for (const h of p.otaPrepaid ?? []) {
     const amount = Math.min(h.amountCents, left);
@@ -140,13 +151,21 @@ export function seedPresetsFor(
   due: number,
   s: {
     reduce: StagedReduce | null;
+    /** F4 整单免掉（SY5）：有整单减免时不算 */
+    waive?: { reason: string } | null;
+    /** 亲手登记、要跟着这次收款的钱（cashierDeskHeld 的 keptCents）：整单免掉扣掉它 */
+    kept?: number;
     perkCoupon: CheckoutCouponOption | null;
     coupons: readonly StagedCoupon[];
     autoDiscount: { amount: number } | null;
     countCard: { amount: number; payments: readonly unknown[] } | null;
   },
 ): [CheckoutMethod, number, Partial<PayRow>][] {
-  return seedPresets(p, due, s.reduce, s.perkCoupon, s.coupons, creditedOf(s.autoDiscount, s.countCard), { plan: p.roundOff, pays: creditedPays(s.autoDiscount, s.countCard), fee: p.serviceFee });
+  return seedPresets(p, due, s.reduce ?? (s.waive ? { ...s.waive, kept: s.kept ?? 0 } : null), s.perkCoupon, s.coupons, creditedOf(s.autoDiscount, s.countCard), {
+    plan: p.roundOff,
+    pays: creditedPays(s.autoDiscount, s.countCard),
+    fee: p.serviceFee,
+  });
 }
 
 /** 结账区常显的服务费（CX04）：收款中按登记的几笔算（usePayRows 的 serviceFee），收款前按 stagedCharges；不收服务费为 null */

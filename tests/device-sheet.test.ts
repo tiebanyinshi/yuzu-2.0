@@ -39,7 +39,7 @@ describe('认设备', () => {
     expect(m352.note).toContain('M352A');
     const m378 = hit('标签机', '', '爱普生 M378A');
     expect(m378).toMatchObject({ kind: 'label_printer', model: 'TM-L100', options: { labelLanguage: 'escpos' }, catalogKey: 'tml100' });
-    expect(m378.note).toContain('待核铭牌');
+    expect(m378.note).toBe('表里型号写 M378A，按 TM-L100 登记'); // 店主 2026-12-18 定照此登记，不再提示待核
     expect(hit('标签机', '', '得力-GE231')).toMatchObject({ kind: 'label_printer', brand: '得力', model: 'GE231', connection: 'print_server', catalogKey: null });
     expect(hit('V3', '商米', 'V3 NFC版')).toMatchObject({ kind: 'terminal', model: 'V3 NFC 版', connection: 'none', catalogKey: 'v3' });
     expect(hit('智能挂壁终端', '商米', 'V3NFC版')).toMatchObject({ kind: 'terminal', catalogKey: 'v3' });

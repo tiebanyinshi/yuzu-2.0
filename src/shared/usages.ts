@@ -259,6 +259,28 @@ export interface UsageDetail {
   } | null;
   /** 价目表「轰趴房」写了这间的房号（店主 2026-12-11）：结束时按这几档算房费，在 pricing 之前（docs/CRM_ROOM_FLOW.md 第 44 节） */
   catalog?: PartyRoomPriceView | null;
+  /**
+   * 房间价格表 5e-3a（FJ10）：「新房费计价」打开以后开的轰趴房按价格表收——开单选的档、能选的几档、按此刻（结束了的按结束那刻）算的应收与怎么算的。
+   * 有它的不看 catalog、pricing；升级前的服务端没有
+   */
+  price?: { tierHours: number | null; tiers: PartyTier[]; amount: number | null; text: string | null; round: string | null } | null;
+  /** 5e-3b（JG8）：按人按小时的房里登记的每张手牌一段（登记先后）；付费人那一位 payer；不是按人按小时的为空 */
+  people?: UsageGuestView[] | null;
+}
+
+/** 按人按小时的使用单里一张手牌的一段（5e-3b）：从登记起算、移出停 */
+export interface UsageGuestView {
+  visitId: number;
+  tagCode: string;
+  payer: boolean;
+  joinedAt: string;
+  leftAt: string | null;
+}
+
+/** 价格表「只卖套餐」的一档：几小时、多少钱（分） */
+export interface PartyTier {
+  hours: number;
+  price: number;
 }
 
 /** 派对房看板（8.0.8，A03）：开单即占用的业态下在用、可售的房间，与开着的使用单；不需要底图 */
@@ -275,6 +297,8 @@ export interface UsageBoardSpace {
   pricing: UsageDetail['pricing'];
   /** 按价目表「轰趴房」那几档计费的（在 pricing 之前） */
   catalog?: PartyRoomPriceView | null;
+  /** 5e-3a：现在开单按价格表收的（开关打开着、价格表那一行只卖套餐）——开单要选的几档；不按价格表的为空 */
+  partyTiers?: PartyTier[] | null;
   /** 开着的使用单；空闲为 null */
   usage: UsageDetail | null;
 }

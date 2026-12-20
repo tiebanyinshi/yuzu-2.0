@@ -84,7 +84,7 @@ import {
 import { ClockCallsTable, useCallLog } from './ClockDeskCalls';
 import { SeatOrderAlerts } from './SeatOrderAlerts';
 import { ClockStartOverdueAlerts } from './ClockStartOverdueAlerts';
-import { ClockDeskKanban, type BoardAct, type BoardAlert } from './ClockDeskKanban';
+import { ClockDeskKanban, type BoardAlert } from './ClockDeskKanban';
 import { BoardAlertPanel, TechLookupPanel } from './ClockDeskLookup';
 import { inKind, laneOf } from '@shared/clockroom-board';
 import { RollDesk, useRollDesk } from './ClockDeskRoll';
@@ -175,11 +175,10 @@ export function ClockDeskPage() {
   const [phone, setPhone] = useState<{ id: number; phone: string | null } | null>(null);
 
   const [tab, setTab] = useState<TabKey>('board');
-  // 看板（技师板块第 1 批）：工种页签、显示没当班的、提醒条点开的那件事、点开菜单的卡片、右栏的技师查询（F8）
+  // 看板（技师板块第 1 批）：工种页签、显示没当班的、提醒条点开的那件事、右栏的技师查询（F8）
   const [kindTab, setKindTab] = useState<string | null>(null);
   const [showOff, setShowOff] = useState(false);
   const [boardAlert, setBoardAlert] = useState<BoardAlert | null>(null);
-  const [menuFor, setMenuFor] = useState<number | null>(null);
   const [lookupOn, setLookupOn] = useState(false);
   const [text, setText] = useState('');
   // 筛选（8.3.23 照旧版钟房：工种、项目分类各自多选，与状态、快到钟、敲的字叠加）；按状态排
@@ -662,11 +661,10 @@ export function ClockDeskPage() {
     setBoardAlert(null);
     setLookupOn(true);
   };
-  /** 看板上点一张卡片：选中这位、开关菜单 */
+  /** 看板上点一张卡片：选中这位，右栏换成他的详情、操作按钮与技师查询（JF26：不再弹菜单） */
   const pickCard = (t: BoardTechnician) => {
     setSelId(t.id);
     setBoardAlert(null);
-    setMenuFor((x) => (x === t.id ? null : t.id));
   };
   /**
    * 这位有一笔停牌、复牌、休假、调排位结果待确认（同旧版钟房）：先在右边查回或确认作废，才能做别的（叫号除外），
@@ -680,8 +678,6 @@ export function ClockDeskPage() {
   const act = (a: (typeof ACTS)[number], t: BoardTechnician) => {
     if (a.key === 'F5' || !blocked(t)) void a.run(t);
   };
-  /** 看板卡片菜单里的动作：同 F 键（结果待确认的照样先拦） */
-  const boardActs: BoardAct[] = ACTS.map((a) => ({ ...a, run: (t: BoardTechnician) => act(a, t) }));
   /** 回车：列出选中这位现在能做的事 */
   const listActs = async (t: BoardTechnician) => {
     if (blocked(t)) return;
@@ -825,7 +821,6 @@ export function ClockDeskPage() {
         if (tab !== 'techs' && tab !== 'board')
           return no(TAB_KEYS_HINT[tab] ?? (roll.mode ? '点到：↑ ↓ 选人，← → 改，Shift + ← → 换左右栏，回车两次确认' : '叫号记录只看不改'), '技师的事先按 Tab 回到「技师牌」');
         if (e.key === 'F12') return tab === 'board' ? no('看板上点顶上的工种页签筛', '要按状态筛、按项目筛，按 Tab 到「技师牌」') : void pickFilter();
-        setMenuFor(null);
         if (e.key !== 'F10') setArmed(null);
         if (!sel) return no('先选中一位技师', '↑ ↓ 选，或敲工号、名字');
         const a = ACTS.find((x) => x.key === e.key);
@@ -850,8 +845,7 @@ export function ClockDeskPage() {
         e.preventDefault();
         void enter();
       } else if (e.key === 'Escape') {
-        if (menuFor !== null) setMenuFor(null);
-        else if (boardAlert) setBoardAlert(null);
+        if (boardAlert) setBoardAlert(null);
         else if (text) setText('');
         else if (armed) setArmed(null);
         else if (roll.armed) roll.disarm();
@@ -868,7 +862,6 @@ export function ClockDeskPage() {
         setCur((c) => Math.max(0, Math.min(n - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'board') {
         e.preventDefault();
-        setMenuFor(null);
         const i = boardList.findIndex((t) => t.id === sel?.id);
         const next = boardList[Math.max(0, Math.min(boardList.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
         if (next) setSelId(next.id);
@@ -1050,23 +1043,13 @@ export function ClockDeskPage() {
                 list={boardList}
                 kinds={kinds}
                 kindTab={kindTab}
-                onKindTab={(k) => {
-                  setKindTab(k);
-                  setMenuFor(null);
-                }}
+                onKindTab={setKindTab}
                 showOff={showOff}
                 onShowOff={setShowOff}
                 alert={boardAlert}
-                onAlert={(a) => {
-                  setBoardAlert(a);
-                  setMenuFor(null);
-                }}
+                onAlert={setBoardAlert}
                 selId={sel?.id ?? null}
-                menuFor={menuFor}
                 onPick={pickCard}
-                onCloseMenu={() => setMenuFor(null)}
-                acts={boardActs}
-                onLookup={lookup}
               />
             )
           ) : tab === 'pending' ? (
@@ -1306,6 +1289,12 @@ export function ClockDeskPage() {
                 )}
               </ul>
               <div className="mt-2 flex flex-wrap gap-1.5" data-testid="clock-acts">
+                {/* 原来写在看板卡片菜单顶上的一句（JF26 去掉菜单后搬到这里）：说清下面几样为什么是灰的 */}
+                {sel.busy && (
+                  <p className="basis-full text-[12px] text-ink-3" data-testid="clock-acts-busy">
+                    {busyText(sel)}：下钟后才能暂离、休假、停牌、下牌
+                  </p>
+                )}
                 {ACTS.map((a) => (
                   <button
                     key={a.key}
@@ -1409,7 +1398,7 @@ export function ClockDeskPage() {
                 kit.ask
                   ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车')
                   : tab === 'board'
-                    ? '敲工号、名字、首字母找技师；点卡片出菜单，回车列出能做的事；F8 技师查询；qb = 全部上牌'
+                    ? '敲工号、名字、首字母找技师；点卡片选中，用右边的按钮或 F 键，回车列出能做的事；qb = 全部上牌'
                     : tab === 'techs'
                       ? '敲工号、名字、首字母、工种、状态找技师（空格隔开是叠加）；回车列出能做的事；qb = 全部上牌'
                       : tab === 'pending'

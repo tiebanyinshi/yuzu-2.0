@@ -146,6 +146,7 @@ E2E_BASE_URL=… npx playwright test e2e/studio-images.spec.ts --project=门店�
 E2E_BASE_URL=… npx playwright test e2e/emenu-studio-edit.spec.ts --project=门店电脑   # 8.4.x 工作台多选按参考对齐、删除撤回、返回上一版；后台删菜、页面预览、点图裁切（docs/EMENU_STUDIO_1211.md 第 7 节）
 E2E_BASE_URL=… npx playwright test e2e/emenu-studio-logo-delete.spec.ts --project=门店电脑   # 8.4.x 左上角字标按原图一比一、任何元素都能删（版权行、订单、价格、加号；docs/EMENU_STUDIO_1212.md 第 5 节）
 E2E_BASE_URL=… npx playwright test e2e/emenu-studio-paste-layouts.spec.ts --project=门店电脑   # 8.4.x 顶对齐、版式里复制粘贴、添加 / 导出 / 上传版式、文本框跟着字（docs/EMENU_STUDIO_1215.md 第 6 节）
+E2E_BASE_URL=… npx playwright test e2e/emenu-studio-1219.spec.ts --project=门店电脑   # 8.5.x 选中框不压字、段间距（菜名价格、竖排小标题）、版式里新增文字与编辑文案、复制粘贴；平板上跟着版式的文案与段间距（docs/EMENU_STUDIO_1219.md 第 8 节）
 E2E_BASE_URL=… npx playwright test e2e/v8022.spec.ts --project=门店电脑   # 8.0.22（docs/HANDOFF_V8022.md）：后台新建一家店（用完停用）、左侧导航换店、库存「调拨」页签；AI 辅助的昨日小结、问数、合同条款提示、后台开关（应用带 INTEGRATIONS_MOCK=true 时问一次；没带时核对「还没配置」）
 E2E_BASE_URL=… npx playwright test e2e/v8020.spec.ts --project=门店电脑   # 8.0.20（docs/ERP_V8020.md）：用料与扣料、成本、自动补货、布草洗涤、房型会员价；物料、项目、品类都是现造的，可重复执行
 E2E_BASE_URL=… npx playwright test e2e/store-entries.spec.ts --project=门店电脑   # 门店的日常入口（8.0.19，docs/IA_V8017.md 第 3.4 节）：会员工作台的「发券」「停车登记」、会员详情的「微信小程序」一行（解绑的接口在用例里是拦下来模拟的）、头像菜单的「本机终端」

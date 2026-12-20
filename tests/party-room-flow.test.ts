@@ -8,7 +8,20 @@
 import { expect } from 'vitest';
 import { test } from './steps';
 import { hostsTechnicians, isPartyHostType, notHostText, partyHostsItems, partyNotOpenText, takesSessions, type RoomCard } from '../src/shared/room-center';
-import { isPartyHost, isServiceRoom, noHostBlocks, noHostText, openable, opensLikeTable, partyOpen, tagOpenAt, TECH_ONLY_KEYS } from '../src/client/features/frontline/roomDeskModel';
+import {
+  canMoveIntoOccupiedRoom,
+  enterEndsUsageDirectly,
+  isPartyHost,
+  isServiceRoom,
+  noHostBlocks,
+  noHostText,
+  openable,
+  opensLikeTable,
+  partyOpen,
+  stateHintOf,
+  tagOpenAt,
+  TECH_ONLY_KEYS,
+} from '../src/client/features/frontline/roomDeskModel';
 import { leisureChoices, leisureTagRoute, wormholeGenderOf } from '../src/client/features/frontline/roomDeskTableLike';
 import { roomOrderTarget } from '../src/client/features/frontline/roomOutlets';
 
@@ -59,7 +72,7 @@ test('哪间算轰趴房（isPartyHostType、partyHostsItems）', async ({ step 
 
 test('房间页上轰趴房的键（noHostBlocks）：开房以后康美那一套能用，只不换房、不补单', async ({ step }) => {
   const party = card('party', '轰趴房', { usageTag: 'A001' });
-  await step('轰趴房：加钟、加项目、换技师、换项目、上下钟、F8、候排、提醒、提成人都不拦；换房（F7）、补单（bd）照旧拦', () => {
+  await step('轰趴房：加钟、加项目、换技师、换项目、上下钟、F8、候排、提醒都不拦；换房（F7）、补单（bd）照旧拦', () => {
     expect(isServiceRoom(party)).toBe(false);
     expect(isPartyHost(party)).toBe(true);
     for (const k of TECH_ONLY_KEYS) expect(noHostBlocks(party, k), k).toBe(k === 'F7' || k === 'bd');
@@ -95,10 +108,10 @@ test('跟台位一样开的（opensLikeTable）', async ({ step }) => {
     expect(opensLikeTable(card('party', '电竞房', { department: 'kangmei' }))).toBe(false);
     expect(opensLikeTable(card('service', 'SPA'))).toBe(false);
   });
-  await step('空闲、已预订的能开；待清、待查、维修、在用的不能', () => {
+  await step('空闲、已预订的能开；待清、待查、维修、占用、在用的不能', () => {
     expect(openable({ status: 'free' })).toBe(true);
     expect(openable({ status: 'booked' })).toBe(true);
-    for (const s of ['dirty', 'inspect', 'maintenance', 'in_use'] as const) expect(openable({ status: s }), s).toBe(false);
+    for (const s of ['dirty', 'inspect', 'maintenance', 'blocked', 'in_use'] as const) expect(openable({ status: s }), s).toBe(false);
   });
   await step('这张手牌开着哪一间：使用单的开单手牌、虫洞位上的客人', () => {
     const e = card('party', '电竞房', { key: 'E01', usageTag: 'A001' });
@@ -106,6 +119,26 @@ test('跟台位一样开的（opensLikeTable）', async ({ step }) => {
     expect(tagOpenAt([e, w], 'A001')).toBe(e);
     expect(tagOpenAt([e, w], 'A002')).toBe(w);
     expect(tagOpenAt([e, w], 'A003')).toBeNull();
+  });
+  await step('开着的电竞房按回车：非按人按小时直接结束（RF110）；按人按小时进加人/移出/换付费人（JG8/JG43）', () => {
+    const plain = card('party', '电竞房', { key: 'E01', usageTag: 'A001' });
+    const person = {
+      ...plain,
+      usage: { ...plain.usage!, people: [{ visitId: 900, tagCode: 'A001', payer: true, joinedAt: '2026-12-18T10:00:00Z', leftAt: null }] },
+    } as unknown as RoomCard;
+    expect(enterEndsUsageDirectly(plain)).toBe(true);
+    expect(stateHintOf(plain)).toContain('回车或按 F6 结束');
+    expect(enterEndsUsageDirectly(person)).toBe(false);
+    expect(stateHintOf(person)).toContain('回车加人、移出或换付费人');
+  });
+  await step('最后一位换到还有位置的在用房间（JG50）：非并房单人房允许，并房单人房与多人整间换不允许', () => {
+    const single = { guests: [{ visitId: 1 }], merged: [] };
+    const singleMerged = { guests: [{ visitId: 1 }], merged: ['M01', 'M02'] };
+    const multi = { guests: [{ visitId: 1 }, { visitId: 2 }], merged: [] };
+    expect(canMoveIntoOccupiedRoom(single, false)).toBe(true);
+    expect(canMoveIntoOccupiedRoom(singleMerged, false)).toBe(false);
+    expect(canMoveIntoOccupiedRoom(multi, false)).toBe(false);
+    expect(canMoveIntoOccupiedRoom(multi, true)).toBe(true);
   });
 });
 

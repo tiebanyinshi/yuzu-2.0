@@ -81,7 +81,7 @@ export interface StoreNavDomain {
 }
 
 /** 房态中心里前台、钟房、收银那几样岗位的权限：有其中一样的不看客房功能开没开都有入口 */
-const ROOM_CENTER_DESK_PERMISSIONS: readonly Permission[] = ['room.operate', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'];
+const ROOM_CENTER_DESK_PERMISSIONS: readonly Permission[] = ['room.session', 'room.operate', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'];
 
 const STORE_NAV: StoreNavDomain[] = [
   {
@@ -141,7 +141,7 @@ const STORE_NAV: StoreNavDomain[] = [
         label: '康美养生',
         icon: BedDouble,
         // 回测整改 P08：能在水吧、果吧下单的（康美部）也有入口，在「在用」的房间上点单
-        perm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
+        perm: ['room.session', 'room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
         when: (s) => s.rooms || ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p)),
         section: 'kangmei',
       },
@@ -159,7 +159,7 @@ const STORE_NAV: StoreNavDomain[] = [
         label: '项目安排',
         icon: ListChecks,
         perm: ['technician.dispatch', 'room.arrange'],
-        when: (s) => s.technicians && s.permissions.includes('frontdesk.operate'),
+        when: (s) => s.technicians && (s.permissions.includes('room.arrange') || (s.permissions.includes('technician.dispatch') && s.permissions.includes('frontdesk.operate'))),
         // 项目安排只排康美养生的房间：跟着康美养生按部门分
         section: 'kangmei',
       },
@@ -214,7 +214,7 @@ const STORE_NAV: StoreNavDomain[] = [
         to: '/crm/room-terminals',
         label: '包房终端',
         icon: TabletSmartphone,
-        perm: ['technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate'],
+        perm: ['technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch'],
         when: (s) => s.technicians && !canEnter('/crm/technicians', s.permissions),
       },
     ],

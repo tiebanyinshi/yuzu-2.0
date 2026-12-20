@@ -44,6 +44,9 @@ function NoticeList({ testId, tone, title, items, children }: { testId: string; 
 
 const Code = ({ children }: { children: ReactNode }) => <span className="num font-semibold">{children}</span>;
 
+/** 5e-4a（JG52 待确认）：轰趴房一步「结束并结账」的房费不打会员折扣、不进券和团购券的抵扣 */
+export const PARTY_ONE_STEP_HINT = '用团购券、会员折扣请先结束使用再结账';
+
 export function CashierDeskNotices({
   p,
   unstartedOk,
@@ -85,6 +88,10 @@ export function CashierDeskNotices({
   const plain = (p.usages ?? []).filter((u) => !u.priced);
   const dishes = p.dishes ?? [];
   const deals = (p.groupDeals ?? []).map((g) => (leaving ? { ...g, blockers: [] } : g)).filter((g) => g.note || g.blockers.length > 0);
+  // 5e-4a（JG45）：能在收银台一步「退房并结账」的（门店打开了「新房费计价」、没押金、有客房权限）
+  const oneStep = (r: (typeof rooms)[number]) => roomOk && r.due != null;
+  // 5e-4a：能在收银台一步「结束并结账」的（按价格表开的轰趴房、门店打开了「新房费计价」、有客房权限）
+  const usageOneStep = (u: (typeof priced)[number]) => roomOk && !u.guest && u.due != null;
   const noRoomRight = <span className="text-[12px] text-ink-3">请有客房权限的同事处理</span>;
   const done = () => {
     setStayId(null);
@@ -190,42 +197,71 @@ export function CashierDeskNotices({
           {rooms.length > 0 && (
             <NoticeList
               testId="checkout-rooms"
-              tone="warning"
-              title="有客人还住着客房：先退房，房费挂到手牌账单上再一起结账"
+              tone={rooms.every((r) => oneStep(r)) ? 'info' : 'warning'}
+              title={rooms.every((r) => oneStep(r)) ? '有客人还住着客房：结账时一起退房，要补的房费已算进应收（与前台退房同一个算法）' : '有客人还住着客房：先退房，房费挂到手牌账单上再一起结账'}
               items={rooms.map((r) => ({
                 key: r.stayId,
                 text: (
                   <>
                     <Code>{r.tagCode}</Code> · 客房 <Code>{r.roomNo}</Code>（{r.stayNo}）
+                    {oneStep(r) ? <span data-testid={`checkout-room-due-${r.roomNo}`}>，退房补房费 {formatYuan(r.due!)}</span> : r.blocked ? <span className="text-ink-3">（{r.blocked}）</span> : null}
                   </>
                 ),
                 action: roomOk ? (
                   <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setStayId(r.stayId)} data-testid={`checkout-room-close-${r.roomNo}`}>
-                    退房
+                    {oneStep(r) ? '先单独退房' : '退房'}
                   </Button>
                 ) : (
                   noRoomRight
                 ),
               }))}
-            />
+            >
+              {rooms.some((r) => oneStep(r)) && (p.storeCoupons ?? []).some((c) => c.stayHint) && (
+                <p className="mt-1 text-[13px] font-semibold text-ember-deep" data-testid="checkout-room-coupon-hint">
+                  {(p.storeCoupons ?? []).find((c) => c.stayHint)!.stayHint}
+                </p>
+              )}
+            </NoticeList>
           )}
           {priced.length > 0 && (
             <NoticeList
               testId="checkout-usages"
-              tone="warning"
-              title="有客人还在用按时长收费的房间：先结束使用，房费挂到手牌账单上再一起结账"
+              tone={priced.every((u) => usageOneStep(u)) ? 'info' : 'warning'}
+              title={
+                priced.every((u) => usageOneStep(u))
+                  ? '有客人还在用按价格表收费的房间：结账时一起结束，房费已算进应收（与「结束使用」同一个算法）'
+                  : '有客人还在用按时长收费的房间：先结束使用（按人计时的同伴先移出），房费挂到手牌账单上再一起结账'
+              }
               items={priced.map((u) => ({
                 key: u.usageId,
                 text: (
                   <>
                     <Code>{u.tagCode}</Code> · <Code>{u.spaceCode}</Code> {u.spaceName}
                     {u.minutes !== undefined ? `，已用 ${minutesText(u.minutes)}` : ''}
-                    {u.estimate != null ? `，房费约 ${formatYuan(u.estimate)}` : ''}
+                    {usageOneStep(u) ? (
+                      <>
+                        <span data-testid={`checkout-usage-due-${u.spaceCode}`}>，结束收房费 {formatYuan(u.due!)}</span>
+                        {/* 5e-4a（JG52 待确认）：一步结束的房费不打会员折扣、不进券和团购券的抵扣 */}
+                        <span className="ml-1 font-semibold text-ember-deep" data-testid={`checkout-usage-coupon-hint-${u.spaceCode}`}>
+                          （{PARTY_ONE_STEP_HINT}
+                          {(p.storeCoupons ?? []).some((c) => c.usable) ? '；会员有能用的券' : ''}）
+                        </span>
+                      </>
+                    ) : u.estimate != null ? (
+                      `，房费约 ${formatYuan(u.estimate)}`
+                    ) : (
+                      ''
+                    )}
                   </>
                 ),
-                action: roomOk ? (
+                // 5e-3b-2（JG44）：带门票的同伴那一段记在他自己手牌上——在房态这间房回车「移出」挂上，不结束整间
+                action: u.guest ? (
+                  <span className="text-[12px] text-ink-3" data-testid={`checkout-usage-guest-${u.spaceCode}`}>
+                    到房态这间房回车「移出 {u.tagCode}」
+                  </span>
+                ) : roomOk ? (
                   <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setUsageId(u.usageId)} data-testid={`checkout-usage-end-${u.spaceCode}`}>
-                    结束使用并挂房费
+                    {usageOneStep(u) ? '先单独结束' : '结束使用并挂房费'}
                   </Button>
                 ) : (
                   noRoomRight

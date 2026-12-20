@@ -22,13 +22,13 @@ interface SetRow {
 export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
   audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version,
-  room_area, room_module, room_note`;
+  room_area, room_module, room_note, massage_room_types`;
 
 /**
- * 价目表里还管着的条目（SQL 条件，表别名可选前缀）：没删（迁移 927 的 deleted_at），也不是以前导进来的零点菜品（3c）。
+ * 价目表里还管着的条目（SQL 条件，表别名可选前缀）：没删（迁移 927 的 deleted_at），也不是以前导进来的零点菜品（3c）或房间价格（2026-12-19 整合到价格表）。
  * 读条目、条数、编码、对接、商品库都用这一句，不各写各的
  */
-export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet <> 'dish'`;
+export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet NOT IN ('dish', 'room')`;
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
@@ -64,6 +64,7 @@ export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
     note: String(r.note),
     variants: (r.variants as PriceCatalogEntry['variants']) ?? [],
     orderable: Boolean(r.orderable),
+    ...(r.massageRoomTypes ? { massageRoomTypes: r.massageRoomTypes as string[] } : {}),
     roomArea: String(r.roomArea ?? ''),
     roomModule: String(r.roomModule ?? ''),
     roomNote: String(r.roomNote ?? ''),
@@ -171,6 +172,7 @@ export const rowOf = (setId: number, e: PriceCatalogEntry) => ({
   active: e.active,
   source_row: e.sourceRow,
   sort_order: e.sortOrder,
+  massage_room_types: e.massageRoomTypes ?? null,
   room_area: e.roomArea ?? '',
   room_module: e.roomModule ?? '',
   room_note: e.roomNote ?? '',

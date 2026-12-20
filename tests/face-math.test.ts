@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { DET_BROWSER_LONG, decodeDetections, detInput, detInputSize, DET_SIZE, mainFaceFirst, type DetInputSize, type RgbaImage } from '../src/shared/face-detect';
 import { createLocalEngine, mockMeasure, modelDir } from '../src/server/face/engine';
-import { DET_MODEL, DET_MODEL_ANYSIZE, workerThreads } from '../src/server/face/worker';
+import { applyExifOrientation, decodeJpeg, DET_MODEL, DET_MODEL_ANYSIZE, readJpegOrientation, workerThreads } from '../src/server/face/worker';
 import { cosine, judgeLiveness, poseOf, qualityIssues, randomActions, similarityTransform, type FaceMeasure, type LivenessFrame, type Point } from '../src/server/face/math';
 import { decryptFeature, encryptFeature, faceKeyOf } from '../src/server/face/crypto';
 
@@ -97,6 +97,171 @@ test('人脸 2.0 · 纯计算', async ({ step: checkStep }) => {
         ],
       ),
     ).toMatchObject({ ok: false, failure: 'face' });
+  });
+  await checkStep('录入容错：远景路人过滤、动作局部丢帧、双侧镜像自适配、侧脸置信度', () => {
+    // 远景小脸（宽不到主脸 0.75）不触发多人；并排差不多大的照旧触发
+    const withPasserby = measure(0, {
+      faces: [
+        { box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.95, landmarks: [] },
+        { box: { x: 10, y: 20, w: 90, h: 110 }, score: 0.9, landmarks: [] },
+      ],
+    });
+    expect(qualityIssues(withPasserby, 'front', { frontFaceRatio: 0.75 })).toEqual([]);
+    const sideBySide = measure(0, {
+      faces: [
+        { box: { x: 60, y: 160, w: 200, h: 250 }, score: 0.95, landmarks: [] },
+        { box: { x: 260, y: 160, w: 180, h: 230 }, score: 0.92, landmarks: [] },
+      ],
+    });
+    expect(qualityIssues(sideBySide, 'front', { frontFaceRatio: 0.75 })).toContain('many_faces');
+    // 侧脸分数 0.75（高于 0.72、低于正脸 0.8）：侧脸过，正脸不过
+    const turnScore = measure(0.2, { faces: [{ box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.75, landmarks: [] }] });
+    expect(qualityIssues(turnScore, 'turn')).toEqual([]);
+    expect(qualityIssues(measure(0, { faces: [{ box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.75, landmarks: [] }] }), 'front')).toContain('low_score');
+
+    const enrollOpts = { allowMirror: true, frontFaceRatio: 0.75, allowPartialActionDrop: true };
+    const noFace: FaceMeasure = { width: 480, height: 640, faces: [], main: null };
+    // 局部丢帧（转头最开那一帧漏检）＋ 远景路人：照样通过
+    expect(
+      judgeLiveness(
+        ['left', 'right'],
+        [
+          { step: 'start', measure: withPasserby },
+          { step: 0, measure: measure(0.22) },
+          { step: 0, measure: noFace },
+          { step: 1, measure: measure(-0.22) },
+          { step: 'end', measure: measure(0, { feature: [1, 0] }) },
+        ],
+        enrollOpts,
+      ),
+    ).toMatchObject({ ok: true, mirrored: false });
+    // 某一步全部丢脸：拒绝并标明 action_no_face
+    expect(
+      judgeLiveness(
+        ['left', 'right'],
+        [
+          { step: 'start', measure: measure(0) },
+          { step: 0, measure: noFace },
+          { step: 1, measure: measure(-0.22) },
+          { step: 'end', measure: measure(0) },
+        ],
+        enrollOpts,
+      ),
+    ).toMatchObject({ ok: false, failure: 'face', reason: 'action_no_face' });
+    // 双侧整体镜像（部分安卓机忽略 selfieMirror=false）：通过并标 mirrored=true；只转一边或平面照片照旧拦下
+    expect(
+      judgeLiveness(
+        ['left', 'right'],
+        [
+          { step: 'start', measure: measure(0, { feature: [1, 0] }) },
+          { step: 0, measure: measure(-0.22) },
+          { step: 1, measure: measure(0.22) },
+          { step: 'end', measure: measure(0, { feature: [1, 0] }) },
+        ],
+        enrollOpts,
+      ),
+    ).toMatchObject({ ok: true, mirrored: true });
+    expect(
+      judgeLiveness(
+        ['left', 'right'],
+        [
+          { step: 'start', measure: measure(0) },
+          { step: 0, measure: measure(-0.22) },
+          { step: 1, measure: measure(-0.22) },
+          { step: 'end', measure: measure(0) },
+        ],
+        enrollOpts,
+      ),
+    ).toMatchObject({ ok: false, failure: 'action' });
+    expect(
+      judgeLiveness(
+        ['left', 'right'],
+        [
+          { step: 'start', measure: measure(0) },
+          { step: 0, measure: measure(-0.04) },
+          { step: 1, measure: measure(0.04) },
+          { step: 'end', measure: measure(0) },
+        ],
+        enrollOpts,
+      ),
+    ).toMatchObject({ ok: false, failure: 'action' });
+  });
+  await checkStep('EXIF 方向自动旋正：readJpegOrientation 与 decodeJpeg 旋正 90°/270° 横图', () => {
+    /** 给标准 JPEG 的 SOI（FF D8）后面插入一个带 Orientation 的 APP1 EXIF 段（小端 II） */
+    const withExifOrientation = (raw: Uint8Array, orientation: number): Uint8Array => {
+      const app1 = new Uint8Array([
+        0xff,
+        0xe1,
+        0x00,
+        0x22, // APP1, length=34 (含长度2字节 + Exif\0\0 6字节 + TIFF 26字节)
+        0x45,
+        0x78,
+        0x69,
+        0x66,
+        0x00,
+        0x00, // "Exif\0\0"
+        0x49,
+        0x49,
+        0x2a,
+        0x00,
+        0x08,
+        0x00,
+        0x00,
+        0x00, // II, 42, IFD0 offset=8
+        0x01,
+        0x00, // 1 entry
+        0x12,
+        0x01,
+        0x03,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        orientation & 0xff,
+        0x00,
+        0x00,
+        0x00, // tag 0x0112 SHORT count=1 value=orientation
+        0x00,
+        0x00,
+        0x00,
+        0x00, // next IFD = 0
+      ]);
+      const out = new Uint8Array(raw.length + app1.length);
+      out.set(raw.subarray(0, 2), 0);
+      out.set(app1, 2);
+      out.set(raw.subarray(2), 2 + app1.length);
+      return out;
+    };
+    // 造一张 8×4 的测试图：左上角 2×2 涂红，其余黑；旋转 90° CW（orientation=6）后应变成 4×8 且红块移到右上角
+    const rawRgba = new Uint8Array(8 * 4 * 4);
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 8; x++) {
+        const i = (y * 8 + x) * 4;
+        const red = x < 2 && y < 2;
+        rawRgba[i] = red ? 255 : 0;
+        rawRgba[i + 3] = 255;
+      }
+    }
+    const baseJpeg = new Uint8Array(jpeg.encode({ width: 8, height: 4, data: rawRgba }, 100).data);
+    expect(readJpegOrientation(baseJpeg)).toBe(1);
+    const rot6Jpeg = withExifOrientation(baseJpeg, 6);
+    expect(readJpegOrientation(rot6Jpeg)).toBe(6);
+    const dec6 = decodeJpeg(rot6Jpeg);
+    expect([dec6.width, dec6.height]).toEqual([4, 8]);
+    // 90° CW：原左上 (0,0) → 新右上 (3,0)
+    expect(dec6.data[3 * 4]).toBeGreaterThan(200);
+    expect(dec6.data[0]).toBeLessThan(40);
+    // 270° CW（orientation=8）：原左上 (0,0) → 新左下 (0,7)
+    const rot8Jpeg = withExifOrientation(baseJpeg, 8);
+    expect(readJpegOrientation(rot8Jpeg)).toBe(8);
+    const dec8 = decodeJpeg(rot8Jpeg);
+    expect([dec8.width, dec8.height]).toEqual([4, 8]);
+    expect(dec8.data[7 * 4 * 4]).toBeGreaterThan(200);
+    expect(dec8.data[3 * 4]).toBeLessThan(40);
+    // 方向 1 零拷贝返回原对象
+    const plain = { width: 2, height: 2, data: new Uint8Array(16) };
+    expect(applyExifOrientation(plain, 1)).toBe(plain);
   });
   await checkStep('随机动作：2–3 个、左右交替', () => {
     for (let i = 0; i < 50; i++) {

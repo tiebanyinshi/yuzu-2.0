@@ -42,10 +42,10 @@ const row = (p: Partial<TechPerformanceRow>): TechPerformanceRow => ({
   ...p,
 });
 
-describe('第 2 条 呼叫服务顾问', () => {
-  it('弹窗写「××房呼叫服务顾问」，房号自带「房」的不重复', () => {
-    expect(callAlertText('F312')).toBe('F312房呼叫服务顾问');
-    expect(callAlertText('贵宾房')).toBe('贵宾房呼叫服务顾问');
+describe('第 2 条 一键呼叫服务', () => {
+  it('弹窗写「××房一键呼叫服务」，房号自带「房」的不重复', () => {
+    expect(callAlertText('F312')).toBe('F312房一键呼叫服务');
+    expect(callAlertText('贵宾房')).toBe('贵宾房一键呼叫服务');
   });
 });
 

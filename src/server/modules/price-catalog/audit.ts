@@ -7,7 +7,7 @@
 // 加锁：只在 --apply 时写；取全品类价目表的门店锁（与切换生效、对接排队），再按 id 升序锁要停用的收银项目（FOR NO KEY UPDATE，与 syncLinkedPrices 同一个顺序）。
 
 import { priceNameKey } from '@shared/price-catalog';
-import type { Sql, Tx } from '../../db';
+import type { Db, Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
 import { setTxTimeouts } from '../../lib/tx';
@@ -43,7 +43,8 @@ export interface PriceAuditReport {
 
 const nameKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 
-async function usageItemIds(db: Sql | Tx): Promise<Set<number>> {
+/** 「开单即占用」规则当房费、开台费用的项目（不停用；按摩项目分类停用不在价目表里的项目时同一条） */
+export async function usageItemIds(db: Db): Promise<Set<number>> {
   const rows = await db<{ value: unknown }[]>`
     SELECT value FROM settings WHERE key = 'usage_rules' UNION ALL SELECT value FROM store_settings WHERE key = 'usage_rules'`;
   const ids = new Set<number>();

@@ -315,7 +315,7 @@ export function ErpShell() {
           ))}
         </nav>
         {/* 不按地址重新挂载：库存的各个页签之间切换时，页面里的状态与原来在门店里一样保留 */}
-        <main ref={content} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        <main ref={content} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
           <ErpModuleGate module={erpModuleOfPage(pathname)}>
             <ErrorBoundary resetKey={pathname}>
               <Outlet />

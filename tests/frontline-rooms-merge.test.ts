@@ -272,15 +272,23 @@ test('地址上的筛选（照旧版房态认的那几样，R-13）', async ({ s
 
 test('右键改房态能改成什么（照旧版房态的右键菜单 stateTargets，R-11）', async ({ step: checkStep }) => {
   const keys = (x: Partial<RoomCard>) => stateTargets(room(x)).map((t) => t.key);
-  await checkStep('待清：清洁完成、维修；维修中：恢复使用、改维修信息；空闲、已预订：待清、维修', () => {
+  await checkStep('待清：清洁完成、维修；维修中：恢复使用、改维修信息；空闲、已预订：待清、维修、占用（店主 2026-12-18 加在最后，原来的 1、2 不变）', () => {
     expect(keys({ status: 'dirty' })).toEqual(['cleaned', 'maintenance']);
     expect(keys({ status: 'maintenance' })).toEqual(['restore', 'maintenance']);
-    expect(keys({ status: 'free' })).toEqual(['dirty', 'maintenance']);
-    expect(keys({ status: 'booked' })).toEqual(['dirty', 'maintenance']);
+    expect(keys({ status: 'free' })).toEqual(['dirty', 'maintenance', 'block']);
+    expect(keys({ status: 'booked' })).toEqual(['dirty', 'maintenance', 'block']);
   });
   await checkStep('有客人在用的不能改；客房不走这一张（客房按自己的房态改，R-19）', () => {
     expect(keys({ status: 'in_use' })).toEqual([]);
     expect(keys({ kind: 'hotel', status: 'free' })).toEqual([]);
+  });
+  await checkStep('店主 2026-12-18（第 70 节）占用：取消占用、改占用原因；维修的房间手动派进了客人只能恢复使用；维修期间客人走了先清洁、查房（还在维修）', () => {
+    expect(keys({ status: 'blocked' })).toEqual(['unblock', 'block']);
+    const fixing = { reason: '合成：空调漏水', expectedAt: '2026-12-18T12:00:00.000Z', at: '2026-12-18T09:00:00.000Z', byName: '合成后勤' };
+    expect(keys({ status: 'in_use', maintenance: fixing })).toEqual(['restore']);
+    expect(keys({ status: 'maintenance', maintenance: { ...fixing, pending: 'dirty' } })).toEqual(['cleaned', 'restore', 'maintenance']);
+    expect(keys({ status: 'maintenance', maintenance: { ...fixing, pending: 'inspect' } })).toEqual(['inspected', 'restore', 'maintenance']);
+    expect(keys({ kind: 'hotel', status: 'blocked' })).toEqual([]);
   });
   await checkStep('店主 2026-12-14 待查：查房完成（空闲）、标回待清、维修；待清的清洁完成按规则写转待查还是空闲（虫洞位直接空闲）', () => {
     expect(keys({ status: 'inspect' })).toEqual(['inspected', 'dirty', 'maintenance']);

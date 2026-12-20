@@ -28,6 +28,7 @@ import {
 import {
   componentUses,
   defaultStudioDoc,
+  isLayoutNode,
   isPageNode,
   SHADOWS,
   themeColor,
@@ -227,7 +228,7 @@ export function LayersPanel({
   onSelect: (ids: string[]) => void;
   onChange: (fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => void;
   /** 嵌在某一页里的图标出是哪一页（8.4.x 导入图片） */
-  pages?: Pick<ImageOps, 'page' | 'pageLabel'>;
+  pages?: Pick<ImageOps, 'page' | 'pageLabel' | 'layout' | 'layoutLabel'>;
 }) {
   const nodes = screenOf(doc, screen).nodes;
   // 必需的块也能藏（2026-12-12，任何元素都能删）：藏着时发布前检查拦下，版权行、待确认提示除外（藏起来照样起作用）
@@ -276,6 +277,15 @@ export function LayersPanel({
               data-testid={`studio-layer-page-${n.id}`}
             >
               {n.page === pages?.page?.key ? '这一页' : '别的页'}
+            </span>
+          )}
+          {isLayoutNode(n) && (
+            <span
+              className="shrink-0 rounded bg-paper-2 px-1 text-[12px] text-ink-3"
+              title={`跟着版式「${pages?.layoutLabel?.(n.onLayout) ?? '已经删掉的一种'}」，用它的每一页都有`}
+              data-testid={`studio-layer-layout-${n.id}`}
+            >
+              {n.onLayout === pages?.layout?.key ? '这种版式' : '别的版式'}
             </span>
           )}
           <button

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   normalizeTagCode,
   MAX_CHECKIN_GUESTS,
+  MAX_KIDS_PER_VISIT,
   TAG_CODE_PATTERN,
   ZONES,
   type CheckinResult,
@@ -72,6 +73,7 @@ import { remarkTagsSql, visitRemarks } from './remark-read';
 import { categoryChanges, categoryOf, guestProfile, loadGuestRules } from './guest-read';
 import { extraHistory } from './visit-history-extra';
 import { checkinCategory, derivedKey, GuestCheckinFields, recordBookedTechnician } from './guest-tx';
+import { kidHistory, kidsOfVisit } from './kids-read';
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
@@ -102,6 +104,12 @@ const GuestInput = z.object({
   ticketTypeId: z.number().int().positive().optional(),
   /** 客人类别、预约的技师（8.2.3，docs/V8223_FRONTDESK.md 第 1 条）；不带时不进入请求摘要 */
   ...GuestCheckinFields,
+  /**
+   * 记在这位身上的 1 米以下儿童（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发牌，只登记人数，跟着这张牌结账离店。
+   * 页面没有儿童时不带，不带时不进入请求摘要
+   */
+  boys: z.number().int('男童人数要是整数').min(0, '男童人数不能是负数').max(MAX_KIDS_PER_VISIT, `一张牌上男童最多记 ${MAX_KIDS_PER_VISIT} 位`).optional(),
+  girls: z.number().int('女童人数要是整数').min(0, '女童人数不能是负数').max(MAX_KIDS_PER_VISIT, `一张牌上女童最多记 ${MAX_KIDS_PER_VISIT} 位`).optional(),
 });
 
 export const CheckinInput = z.object({
@@ -388,6 +396,12 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
         RETURNING id`;
       // 发牌时写的预约技师（8.2.3）：记成这位客人的一条单人备注，全店刷手牌都看得到
       if (g.bookedTechnician) await recordBookedTechnician(tx, { visitId: visit!.id, note: g.bookedTechnician, opKey: derivedKey(key, `booked-tech:${i}`), staffId: ctx.actor.id, at });
+      // 1 米以下儿童（店主 2026-12-17）：记在这位大人的来访上（只追加一行；同一个事务，发牌不成这里也不生效）
+      if (g.boys || g.girls) {
+        await tx`
+          INSERT INTO visit_kids (visit_id, boys, girls, kind, op_key, business_date, created_by, created_at)
+          VALUES (${visit!.id}, ${g.boys ?? 0}, ${g.girls ?? 0}, 'checkin', ${key}, ${date}, ${ctx.actor.id}, ${at})`;
+      }
       if (!firstId) firstId = visit!.id;
       created.push(visit!.id);
       if (g.memberId !== null) visitOf.set(g.memberId, { visitId: visit!.id, tagCode: tag.code });
@@ -462,6 +476,8 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
             }
           : {}),
         ...backfillDetail(backfill),
+        // 1 米以下儿童（店主 2026-12-17）：记在哪几张牌上、各几位
+        ...(input.guests.some((g) => g.boys || g.girls) ? { kids: input.guests.filter((g) => g.boys || g.girls).map((g) => ({ tag: g.tagCode, boys: g.boys ?? 0, girls: g.girls ?? 0 })) } : {}),
       },
       ip: ctx.ip,
       businessDate: date,
@@ -821,6 +837,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
+      kidBoys: number | null;
+      kidGirls: number | null;
     })[]
   >`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.service_status, t.service_note,
@@ -844,7 +862,10 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) AS overtime_dismissed_hours,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
-           v.guest_category
+           v.guest_category,
+           -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
+           (SELECT sum(k.boys)::int FROM visit_kids k WHERE k.visit_id = v.id) AS kid_boys,
+           (SELECT sum(k.girls)::int FROM visit_kids k WHERE k.visit_id = v.id) AS kid_girls
     FROM hand_tags t
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     LEFT JOIN members m ON m.id = v.member_id
@@ -894,6 +915,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
           guestCategory: categoryOf(r.guestCategory ?? '', guestRules),
+          kids: { boys: r.kidBoys ?? 0, girls: r.kidGirls ?? 0 },
         }
       : null,
   }));
@@ -911,6 +933,10 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       outOfService: tags.filter((t) => !t.visit && !t.locked && t.serviceStatus !== 'normal').length,
       unsettledCents: inStore.reduce((s, t) => s + t.visit!.amountCents, 0),
       groups: new Set(inStore.map((t) => t.visit!.groupId).filter(Boolean)).size,
+      kids: {
+        boys: inStore.reduce((s, t) => s + t.visit!.kids.boys, 0),
+        girls: inStore.reduce((s, t) => s + t.visit!.kids.girls, 0),
+      },
     },
     rules: await (async () => {
       const vip = await loadVipLockerRules(db);
@@ -1191,6 +1217,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   }
   // 8.3.27 I03：退款单、收银申请、锁牌外出、结账锁单（visit-history-extra.ts）
   history.push(...(await extraHistory(db, id, v.billId, timezone)));
+  // 1 米以下儿童（店主 2026-12-17）：登记、加、减
+  history.push(...(await kidHistory(db, id)));
   history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -1243,6 +1271,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
     ...memberExtras,
+    kids: await kidsOfVisit(db, v.id),
     history,
     serverTime: now!.now,
   };
@@ -1295,6 +1324,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'team_preauth',
     // 收银台改版 CX37：取消超时提醒，编号记在那次来访上
     'overtime_dismiss',
+    // 1 米以下儿童（店主 2026-12-17）：在店里改人数，编号记在那次来访上
+    'visit_kids',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {
@@ -1318,8 +1349,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     return { found: true as const, type: row.opType as 'room_checkin' | 'room_extend' | 'room_deposit' | 'room_refund' | 'room_close', stay: await getStay(db, row.refId) };
   }
   // 派对房等的使用单（v0.7.19）：开单、结束、撤单查回这张使用单
-  if (row.opType === 'usage_open' || row.opType === 'usage_end' || row.opType === 'usage_cancel') {
-    return { found: true as const, type: row.opType as 'usage_open' | 'usage_end' | 'usage_cancel', usage: await getUsage(db, row.refId) };
+  if (row.opType === 'usage_open' || row.opType === 'usage_end' || row.opType === 'usage_cancel' || row.opType === 'usage_guest') {
+    return { found: true as const, type: row.opType as 'usage_open' | 'usage_end' | 'usage_cancel' | 'usage_guest', usage: await getUsage(db, row.refId) };
   }
   // 退款单（v0.7.20）：查回这张退款单
   if (row.opType === 'checkout_refund') return { found: true as const, type: 'checkout_refund' as const, refund: await getRefund(db, row.refId) };

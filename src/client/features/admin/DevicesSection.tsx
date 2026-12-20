@@ -497,13 +497,13 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
             className="sm:col-span-2"
             hint={
               draft.kind === 'printer'
-                ? '汤崎样式适用于 80 毫米水吧、果吧制作单和顾客结账单。其他单据沿用通用样式。'
+                ? '汤崎样式适用于 80 毫米厨房单（总单、分单、退菜催单、补打单）、水吧与果吧制作单和顾客结账单；58 毫米及超长单据沿用通用文字版式。'
                 : '汤崎 C 款适用于 TSPL 40×30 或 50×70 毫米。已发布的饮品可扫码查看介绍。其他规格、超长内容沿用通用样式。'
             }
           >
             <Select value={draft.touchill ? 'touchill' : 'standard'} onChange={(event) => set({ touchill: event.target.value === 'touchill' })}>
               <option value="standard">通用</option>
-              <option value="touchill">{draft.kind === 'printer' ? '汤崎 · 制作单和结账单' : '汤崎 · C 款杯贴'}</option>
+              <option value="touchill">{draft.kind === 'printer' ? '汤崎 · 厨房单、制作单和结账单' : '汤崎 · C 款杯贴'}</option>
             </Select>
           </Field>
         )}

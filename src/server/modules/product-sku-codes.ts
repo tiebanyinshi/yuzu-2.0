@@ -20,18 +20,25 @@ export async function skuCodesOf(db: Db, kind: ProductSourceKind): Promise<Map<s
  *   · 挂的项目、菜 → 消费项目；门票 → 票种；
  *   · 结账时按规则自动记的低消补差、包厢费、随票餐费、随票娱乐费 → 系统收费那几样；手牌丢失赔偿、超时加收 → 系统收费；
  *   · 别的没有项目的明细（手动金额、临时项目）→ 系统收费「手动金额」；
- *   · 服务费、客房房费、派对房的场地费是按价目表的条目算出来的，明细上没记是哪一条，先不对（为空）。
+ *   · 按价格表收的房费（5e-1，JG27）记了是哪个房型 → 价格表的房型（房间 FX、台位 YL）；
+ *   · 按价格表开的使用单（轰趴房 5e-3a、电竞房与拼豆房 5e-3b）记的房费：使用单开单那一刻的快照（space_usages.price）记了是哪个房型 → 同上（5e-4b）；
+ *   · 服务费、旧的客房房费、派对房的场地费是按价目表的条目算出来的，明细上没记是哪一条，先不对（为空）。
  * 判断「手动金额」的条件与来访明细的「改价」标记（visits.ts manual_price）同一套
  */
 export const lineSkuRefSql = (db: Db, line: string) => {
   const col = (c: string) => db(`${line}.${c}`);
+  /** 这一行是按价格表开的使用单记的房费：开单快照里的房型（5e-4b，JG27）；不是的为空。一行明细最多一条使用单计费 */
+  const usageCategory = db`(SELECT su.price->>'categoryId' FROM space_usage_charges uc JOIN space_usages su ON su.id = uc.usage_id
+                             WHERE uc.line_id = ${col('id')} AND su.price IS NOT NULL)`;
   /** 哪一种来源、来源里的键：两个 CASE 的分支一一对应（拆成两列才用得上 product_skus 的唯一索引） */
   const pick = (field: 'kind' | 'key') => {
     const v = (kind: string, key: ReturnType<typeof db>) => (field === 'kind' ? db`${kind}::text` : key);
     return db`CASE
       WHEN ${col('item_id')} IS NOT NULL THEN ${v('service_item', db`${col('item_id')}::text`)}
       WHEN ${col('ticket_type_id')} IS NOT NULL THEN ${v('ticket_type', db`${col('ticket_type_id')}::text`)}
+      WHEN ${col('room_category_id')} IS NOT NULL THEN ${v('room_category', db`${col('room_category_id')}::text`)}
       WHEN ${col('charge_kind')} IN ('min_spend', 'room_fee', 'meal_extra', 'leisure_extra') THEN ${v('builtin', db`'charge:' || ${col('charge_kind')}`)}
+      WHEN ${col('charge_kind')} IS NULL AND ${usageCategory} IS NOT NULL THEN ${v('room_category', db`${usageCategory}`)}
       WHEN ${col('charge_kind')} IS NOT NULL OR ${col('source')} = 'room' THEN NULL
       WHEN ${col('name')} LIKE '手牌丢失赔偿%' THEN ${v('builtin', db`'fee:lost_tag'`)}
       WHEN ${col('name')} = ${SURCHARGE_LINE_NAME} THEN ${v('builtin', db`'fee:overtime'`)}

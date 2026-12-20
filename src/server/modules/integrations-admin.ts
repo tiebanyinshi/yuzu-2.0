@@ -9,13 +9,14 @@ import { guard } from '../auth/guard';
 import { AI_DEFAULT_MODEL } from '../integrations/ai';
 import { DEEPSEEK_DEFAULT_BASE_URL, DEEPSEEK_DEFAULT_MODEL } from '../integrations/ai-deepseek';
 import { INTEGRATION_KINDS, LIVE_ENV, modeOf, type AiService, type IntegrationKind } from '../integrations/config';
+import { payTerminalAdapter } from '../integrations/pay-terminal';
 import { ctxOf, type Deps } from '../lib/context';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { parse } from '../lib/validate';
 import { loadIntegrationSwitches } from './pay-terminal';
 
 const KIND_LABELS: Record<IntegrationKind, string> = {
-  pay_terminal: '扫码收款（微信付款码、支付宝当面付）',
+  pay_terminal: '扫码收款（微信、支付宝付款码）',
   platform_voucher: '平台验券（美团、抖音）',
   einvoice: '开票服务商（数电票）',
   bank_direct: '银企直连（批量付款直接付）',
@@ -29,7 +30,13 @@ const LIVE_READY: Partial<Record<IntegrationKind, (aiService: AiService) => stri
     aiService === 'claude'
       ? `配了 YUZU_AI_API_KEY 就直接调 Claude（YUZU_AI_PROVIDER=claude；默认 ${AI_DEFAULT_MODEL}，YUZU_AI_MODEL 可换；正式服在大陆连不上，要经代理 YUZU_AI_BASE_URL）。开关在下面「AI 辅助」`
       : `配了 YUZU_AI_API_KEY（DeepSeek 开放平台的 API key）就直接调 DeepSeek（默认 ${DEEPSEEK_DEFAULT_MODEL}，YUZU_AI_MODEL 可换 deepseek-flash；地址默认 ${DEEPSEEK_DEFAULT_BASE_URL}）。开关在下面「AI 辅助」`,
+  // 通联全电发票（docs/ALLINPAY.md 第 13 节，TL28、TL34）
+  einvoice: () =>
+    '正式通道是通联全电发票：门店收银那套通联参数配齐、再把 ALLINPAY_EINVOICE 写成 on 就接（商户号要先开通数电发票）。开票内容、税率、印码和前台自动交的开关在「财务 → 开票」上方的「通联全电发票」卡片，税率没填不交通联',
 };
+/** 扫码收款正式走哪家（docs/ALLINPAY.md，店主 2026-12-19 TL1） */
+const PAY_TERMINAL_NOTE =
+  '正式通道是通联收银宝的付款码收款：服务器 .env 配齐通联的变量就直接调通联（ALLINPAY_ENV 写明 prod 正式 / test 测试；终端位置另配 ALLINPAY_LONGITUDE + ALLINPAY_LATITUDE 或 ALLINPAY_DEVICE_IP）。先在通联测试环境联调、再用正式商户号收退 1 分钱，店主放行后才给收银用。微信、支付宝各自直连的没有做';
 /** 这一版还只能用文件的（没有接口，也没有模拟） */
 const FILE_ONLY: Partial<Record<IntegrationKind, string>> = {
   bank_direct: '这一版只导出网银批量付款文件（「付款 → 批量付款」），银行开通银企直连后联调',
@@ -76,8 +83,9 @@ export function registerIntegrationsAdminRoutes(app: FastifyInstance, deps: Deps
       kind,
       label: KIND_LABELS[kind],
       mode: FILE_ONLY[kind] ? 'off' : modeOf(config.integrations, kind),
-      note: FILE_ONLY[kind] ?? LIVE_READY[kind]?.(config.integrations.aiService ?? 'deepseek') ?? null,
-      liveReady: !!LIVE_READY[kind],
+      note: FILE_ONLY[kind] ?? LIVE_READY[kind]?.(config.integrations.aiService ?? 'deepseek') ?? (kind === 'pay_terminal' ? PAY_TERMINAL_NOTE : null),
+      // 扫码收款：配好了通联的才是写好了正式实现的（docs/ALLINPAY.md）；只配了微信、支付宝各自直连的照旧「等联调」
+      liveReady: kind === 'pay_terminal' ? payTerminalAdapter(config.integrations)?.mode === 'live' : !!LIVE_READY[kind],
       live: Object.entries(LIVE_ENV)
         .filter(([, v]) => v.kind === kind)
         .map(([key, v]) => ({ key, label: v.label, vars: v.vars, configured: config.integrations.liveConfigured.includes(key) })),

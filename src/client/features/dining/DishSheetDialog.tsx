@@ -26,7 +26,7 @@ import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { useSession } from '../../lib/session';
-import { uuid } from '../../lib/utils';
+import { formatFullDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice, Skeleton } from '../../components/ui';
@@ -617,7 +617,7 @@ function DishSheetHistory({ open, onClose, onDone }: { open: boolean; onClose: (
               <span className="font-semibold">{u.kind === 'rollback' ? '退回' : u.fileName || '上传'}</span>
               <span className="min-w-0 flex-1 text-ink-3 [overflow-wrap:anywhere]">{u.summary}</span>
               <span className="text-ink-3">
-                {u.staffName} · {new Date(u.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                {u.staffName} · {formatFullDateTime(u.createdAt)}
               </span>
               {u.rolledBackAt && <Badge tone="neutral">已退回（{u.rolledBackBy}）</Badge>}
               {u.canRollback && (

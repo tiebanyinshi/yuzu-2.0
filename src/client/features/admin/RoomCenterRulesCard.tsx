@@ -8,7 +8,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import type { RoomCategoriesAdmin } from '@shared/room-center';
 import { MAX_CLEAN_WINDOWS, MAX_RULE_MINUTES, ROOM_FEE_STEP_OPTIONS, type RoomCenterRules, type RoomFeeRule } from '@shared/room-center-rules';
@@ -19,6 +19,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { InspectRules, OvernightRules, RoomPriceRules, VipQueueRules, fromPriceDraft, fromQueueDraft, toPriceDraft, toQueueDraft, type PriceDraft, type QueueDraft } from './RoomCenterRulesExtra';
+import { RoomAutoArrangeBatchDialog } from './RoomAutoArrangeBatchDialog';
 
 const KEY = ['admin', 'room-center-rules'] as const;
 
@@ -342,6 +343,7 @@ const wormholeHint = (kindTypes: readonly string[]) =>
 export function RoomArrangeRulesCard() {
   const catalog = useCatalog();
   const { q, draft, setDraft, busy, error, save } = useRulesCard(toArrange, '排房与清扫规则已保存');
+  const [batchOpen, setBatchOpen] = useState(false);
   if (q.isPending || !draft) return <RulesLoading q={q} />;
   const items = (catalog.data?.items ?? []).filter((i) => i.active);
   const body = (): Partial<RoomCenterRules> => ({
@@ -399,7 +401,12 @@ export function RoomArrangeRulesCard() {
         <ConfirmCheck checked={draft.designatedIdleOnly} onChange={(v) => setDraft({ ...draft, designatedIdleOnly: v })}>
           点钟（指定技师）只能选当班、空闲的技师：在钟上、派了没到、暂离、没上牌的拒绝，请重新选；默认按轮钟排（默认开）
         </ConfirmCheck>
-        <p className="text-[12.5px] text-ink-3">哪间房不参加自动排房，在「价格表」上点那间房的房号设。</p>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <p className="text-[12.5px] text-ink-3">默认全部房间参与自动排房（当前 {(q.data?.autoExcluded.length ?? 0) > 0 ? `有 ${q.data!.autoExcluded.length} 间设为不参加` : '全部参与'}）。</p>
+          <Button size="sm" variant="secondary" icon={<SlidersHorizontal className="size-3.5" />} onClick={() => setBatchOpen(true)} data-testid="rc-arrange-auto-batch">
+            批量设自动排房
+          </Button>
+        </div>
       </div>
 
       <VipQueueRules draft={draft.queue} onChange={(queue) => setDraft({ ...draft, queue })} />
@@ -468,6 +475,7 @@ export function RoomArrangeRulesCard() {
         </Field>
       </div>
       {error && <Notice tone="error" title={error} data-testid="rc-arrange-error" />}
+      {batchOpen && <RoomAutoArrangeBatchDialog onClose={() => setBatchOpen(false)} />}
     </Card>
   );
 }

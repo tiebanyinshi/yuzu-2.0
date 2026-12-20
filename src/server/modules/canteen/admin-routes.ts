@@ -16,7 +16,7 @@ import { batchEmployees, createEmployee, listEmployees, updateEmployee } from '.
 import { feedbackCsvRows, listFeedback, markFeedbackRead, replyFeedback, unreadFeedbackCount } from './feedback';
 import { applyMenuImport, previewMenuImport } from './menu-import';
 import { listMenus, topDishes } from './menus';
-import { canteenDepartmentName, createCanteenDepartment, loadCanteenSettings, saveCanteenSettings } from './settings';
+import { canteenDepartmentName, createCanteenDepartment, loadCanteenSettings, saveCanteenMeals, saveCanteenSettings } from './settings';
 
 const daysAgo = (date: string, n: number) => {
   const d = new Date(`${date}T00:00:00Z`);
@@ -27,6 +27,8 @@ const daysAgo = (date: string, n: number) => {
 export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
   const manage = { preHandler: guard('canteen.manage') };
+  // 出品部负责人（canteen.menu）可查看/导入一周菜单、调整开饭时间；不涉及名单、记录、终端、信箱或入口地址
+  const menuManage = { preHandler: guardAny('canteen.manage', 'canteen.menu') };
   // 柚子信箱（8.2.44）：人事（canteen.mailbox）没有饭堂的管理权限也能看、回
   const mailbox = { preHandler: guardAny('canteen.manage', 'canteen.mailbox') };
 
@@ -57,6 +59,8 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   );
 
   // ── 设置 ──
+  app.get('/api/erp/canteen/meals', menuManage, async () => (await loadCanteenSettings(sql)).meals);
+  app.put('/api/erp/canteen/meals', menuManage, async (req) => saveCanteenMeals(sql, req.body, ctxOf(req)));
   app.get('/api/erp/canteen/settings', manage, async () => loadCanteenSettings(sql));
   app.put('/api/erp/canteen/settings', manage, async (req) => saveCanteenSettings(sql, req.body, ctxOf(req)));
   /** 一键新建食堂部门（已有同名的就用那个） */
@@ -74,12 +78,12 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // ── 菜单：看一周；导入厨房发的一周菜单表（店主 2026-12-12，先预览再导入，docs/CANTEEN.md 第 7.1 节） ──
-  app.get('/api/erp/canteen/menus', manage, async (req) => {
+  app.get('/api/erp/canteen/menus', menuManage, async (req) => {
     const q = req.query as { from?: string; to?: string };
     return listMenus(sql, q.from, q.to, { drafts: true });
   });
   // 文件转成 base64 放在请求里（一周的菜单表几十 KB；上限 4 MB，与别的导入一样）
-  const importBody = { ...manage, bodyLimit: 4 * 1024 * 1024 };
+  const importBody = { ...menuManage, bodyLimit: 4 * 1024 * 1024 };
   app.post('/api/erp/canteen/menus/import/preview', importBody, async (req) => previewMenuImport(sql, req.body, config.timezone));
   app.post('/api/erp/canteen/menus/import', importBody, async (req) => applyMenuImport(sql, req.body, ctxOf(req), config.timezone));
 

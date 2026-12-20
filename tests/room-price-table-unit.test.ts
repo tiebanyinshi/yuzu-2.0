@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  applyRoomPriceTableFixes,
   diffRoomPriceTable,
   exportRoomPriceTable,
   isRoomPriceTableHeader,
@@ -11,6 +12,7 @@ import {
   parseRoomPriceTable,
   parseRoomPriceTableGrid,
   planCells,
+  roomPriceTableRowCells,
   snapshotOfTable,
   suggestRoomCode,
   suggestedRoomCodes,
@@ -414,5 +416,35 @@ describe('SKU 编码列（5d-3，JG27）', () => {
     const bad = rows.map((r) => [...r]);
     bad[0]![skuCol] = '甲1';
     expect(regrid(bad).issues.some((x) => /SKU 编码「甲1」写法不对/.test(x.message))).toBe(true);
+  });
+});
+
+describe('导入框里改格子（店主 2026-12-18：上传有问题在流程里解决）', () => {
+  const rows = [
+    { row: 3, cells: ['按摩房', '单人按摩房', '1', '1', MASSAGE, '88', '499', '', 'M301'] },
+    { row: 4, cells: ['', '双人按摩房', '2', '1', '', '128', '699', '', ''] },
+  ];
+
+  it('套上改的格子再读：漏填的补上就没有 error；文件没变', () => {
+    expect(parseRoomPriceTable(HEADER, rows, 2).ok).toBe(false);
+    const fixed = applyRoomPriceTableFixes(HEADER, rows, { '4': { 起开价: MASSAGE, 房号: 'M303' } });
+    expect(fixed.badRows).toEqual([]);
+    const p = parseRoomPriceTable(fixed.header, fixed.rows, 2);
+    expect(p.ok, JSON.stringify(p.issues)).toBe(true);
+    expect(p.groups[0]!.rows[1]).toMatchObject({ name: '双人按摩房', rooms: ['M303'] });
+    expect(rows[1]!.cells[8]).toBe('');
+  });
+
+  it('文件里没有的列补在表头最后，只有改过的行有值；行号不在表里的报出来', () => {
+    const short = HEADER.slice(0, 5).concat('房号');
+    const fixed = applyRoomPriceTableFixes(short, [{ row: 3, cells: ['按摩房', '单人按摩房', '1', '1', MASSAGE, 'M301'] }], { '3': { '超时每小时/其他时段': '88' }, '9': { 房号: 'X1' } });
+    expect(fixed.header).toEqual([...short, '超时每小时/其他时段']);
+    expect(fixed.rows[0]!.cells).toEqual(['按摩房', '单人按摩房', '1', '1', MASSAGE, 'M301', '88']);
+    expect(fixed.badRows).toEqual([9]);
+    // 按别名认列：表头写「房间号」，改「房号」改的是这一列，不另补一列
+    const alias = applyRoomPriceTableFixes(['房间类型', '房型', '人数', '起开', '房间号'], [{ row: 2, cells: ['按摩房', '单人按摩房', '1', MASSAGE, ''] }], { '2': { 房号: 'M301' } });
+    expect(alias.header).toHaveLength(5);
+    expect(alias.rows[0]!.cells[4]).toBe('M301');
+    expect(roomPriceTableRowCells(['房间类型', '房型', '人数', 'SKU'], ['按摩房', '单人', '1', 'FX0001'])).toEqual({ 房间类型: '按摩房', 房间名称: '单人', 可入住人数: '1' });
   });
 });

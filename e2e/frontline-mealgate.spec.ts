@@ -8,13 +8,15 @@
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给两位客人、一张空牌绑专用的芯片号（E2EC71 开头），
 //      快、慢读卡器滴卡都加进这一组、框里不留卡号；同一组再滴「本次已刷」；空牌、没绑的写原因；问作废原因时滴卡不读；人手 150 毫秒敲 8 位照旧是敲的字；
 //   ④ 五个尺寸（docs/DEVICES.md 三台目标设备 + 1024×768）下不横向溢出（另开窗口，只读）。
-// 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。此刻不在供餐时间的，临时把夜宵的结束时间拨到覆盖现在，
-// 结束时恢复原样；走查客人的明细作废、来访撤销，芯片号解绑，可重复执行。
+// 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。接下来 15 分钟不都在同一个供餐段的，临时把排在最前、有餐费的那一段挪成从现在开始的 1 小时，
+// 结束时恢复原样（挪法另有一条不开页面的用例核对，#493）；走查客人的明细作废、来访撤销，芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import { minuteOfDay } from '../src/shared/business-date';
 import type { DiningAdmin } from '../src/shared/dining';
-import type { MealEntryRow, MealPeriod } from '../src/shared/dining-meals';
+import { DEFAULT_MEAL_PERIODS, mealPeriodAt, type MealEntryRow, type MealPeriod } from '../src/shared/dining-meals';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
+import type { PingReply } from '../src/shared/resilience';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -78,25 +80,37 @@ test.afterAll(async () => {
   await api.dispose();
 });
 
-/** 门店时区一天里的第几分钟 */
-function minuteNow() {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
-  const part = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
-  return part('hour') * 60 + part('minute');
+/** 门店系统此刻是门店时区一天里的第几分钟：服务端按自己的钟和 APP_TIMEZONE 判餐段，这里照 /api/ping 取同一个钟、同一个时区、同一个算法（skill yuzu-time） */
+async function storeMinuteNow(page: Page) {
+  const ping = await getJson<PingReply>(page, '/api/ping');
+  return minuteOfDay(new Date(ping.time), ping.timezone);
 }
-const inPeriod = (p: MealPeriod, m: number) => p.price > 0 && (p.start <= p.end ? m >= p.start && m < p.end : m >= p.start || m < p.end);
+/** 一条用例从刷牌预览到按 Enter 登记都要在同一个餐段：中途换了段，服务端按设计回 MEAL_CHANGED（#493） */
+const STEADY_MINUTES = 15;
+/** 一天里第 m 分钟服务端按哪一段收（同 mealPeriodAt：不供餐的不算，落在几段里取排在前面的）；过了午夜的接着算 */
+const periodKeyAt = (periods: readonly MealPeriod[], m: number) => mealPeriodAt(periods, ((m % 1440) + 1440) % 1440)?.key ?? null;
 
 /**
- * 此刻不供餐就把夜宵挪成从现在开始、到 1 小时以后；返回原来的餐段（用完放回），本来就在供餐时间的返回 null。
- * 只拨结束不够：晚餐结束到夜宵开始之间（默认 21:00–22:00 前后）夜宵还没开始，照样不供餐（2026-12-02 晚上 CI 连着挂）
+ * 接下来 STEADY_MINUTES 分钟一直是同一个供餐的段就不动（返回 null）；否则把排在最前、有餐费的那一段挪成从现在开始、到 1 小时以后。
+ * 只看此刻在不在段里不够：段快到头时刷牌按这一段取价、按 Enter 时已经到了下一段（#493，合并列车北京 11:00 整红过）。
+ * 只挪夜宵也不够：夜宵排在最后，挪到两段之间（比如 10:50），下一段一开始服务端就按排在前面的那段收。挪排在最前的，这一小时里没有段抢得走。
  */
+function servingPlan(periods: readonly MealPeriod[], m: number): MealPeriod[] | null {
+  const now = periodKeyAt(periods, m);
+  if (now && Array.from({ length: STEADY_MINUTES }, (_, i) => periodKeyAt(periods, m + i + 1)).every((k) => k === now)) return null;
+  const first = periods.find((p) => p.price > 0);
+  if (!first) throw new Error('四个餐段的餐费都是 0，挪不出供餐的时间');
+  return periods.map((p) => (p === first ? { ...p, start: m, end: (m + 60) % 1440 } : p));
+}
+
+/** 接下来不能一直在同一个供餐段里就临时挪一段（见 servingPlan）；返回原来的餐段（用完放回），不用挪的返回 null */
 async function ensureServing(page: Page): Promise<MealPeriod[] | null> {
   const admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
   test.skip(!admin.rules.enabled, '餐饮功能没开');
-  const m = minuteNow();
-  if (admin.rules.mealPeriods.some((p) => inPeriod(p, m))) return null;
   const original = admin.rules.mealPeriods;
-  await send(page, 'put', '/api/admin/dining/rules', { mealPeriods: original.map((p) => (p.key === 'supper' ? { ...p, start: m, end: (m + 60) % 1440 } : p)) });
+  const plan = servingPlan(original, await storeMinuteNow(page));
+  if (!plan) return null;
+  await send(page, 'put', '/api/admin/dining/rules', { mealPeriods: plan });
   return original;
 }
 
@@ -462,6 +476,38 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
     } finally {
       await unbindAll(page);
       await tearDown(page, visits, periods);
+    }
+  });
+});
+
+test.describe('前端线 · 餐厅入口（新版）· 挪餐段（#493）', () => {
+  // 不开页面：核对 ensureServing 的挪法，挪完（或不用挪）接下来这段时间服务端一直按同一段收
+  test('段快到头、两段之间、跨午夜、早餐不供餐：接下来一直是同一餐；段中间不动', async () => {
+    test.skip(test.info().project.name !== '门店电脑', '不开页面，只在门店电脑这一组跑一次');
+    const hm = (h: number, min: number) => h * 60 + min;
+    const noBreakfast = DEFAULT_MEAL_PERIODS.map((p) => (p.key === 'breakfast' ? { ...p, price: 0 } : p));
+    const earlySupper = DEFAULT_MEAL_PERIODS.map((p) => (p.key === 'supper' ? { ...p, end: hm(23, 40) } : p));
+    const cases: { label: string; periods: readonly MealPeriod[]; m: number; moves: boolean }[] = [
+      { label: '午餐还剩 1 分钟', periods: DEFAULT_MEAL_PERIODS, m: hm(14, 29), moves: true },
+      { label: '早餐结束到午餐开始之间（离午餐 10 分钟）', periods: DEFAULT_MEAL_PERIODS, m: hm(10, 50), moves: true },
+      { label: '晚餐结束到夜宵开始之间', periods: DEFAULT_MEAL_PERIODS, m: hm(21, 30), moves: true },
+      { label: '夜宵还剩 5 分钟（过了午夜）', periods: DEFAULT_MEAL_PERIODS, m: hm(1, 55), moves: true },
+      { label: '夜宵 23:40 就结束、23:35 挪出跨午夜的一小时', periods: earlySupper, m: hm(23, 35), moves: true },
+      { label: '早餐不供餐、清早 7 点', periods: noBreakfast, m: hm(7, 0), moves: true },
+      { label: '午餐正中间', periods: DEFAULT_MEAL_PERIODS, m: hm(12, 0), moves: false },
+      { label: '夜宵跨午夜、离结束还早', periods: DEFAULT_MEAL_PERIODS, m: hm(23, 50), moves: false },
+    ];
+    for (const c of cases) {
+      const plan = servingPlan(c.periods, c.m);
+      expect(plan !== null, `${c.label}：要不要挪`).toBe(c.moves);
+      const used = plan ?? c.periods;
+      const span = plan ? 60 : STEADY_MINUTES + 1;
+      const keys = Array.from({ length: span }, (_, i) => periodKeyAt(used, c.m + i));
+      expect(keys[0], `${c.label}：此刻要在供餐`).not.toBeNull();
+      expect(
+        keys.flatMap((k, i) => (k === keys[0] ? [] : [`第 ${i} 分钟是 ${k ?? '不供餐'}`])),
+        `${c.label}：接下来 ${span} 分钟一直是 ${keys[0]}`,
+      ).toEqual([]);
     }
   });
 });

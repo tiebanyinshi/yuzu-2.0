@@ -423,8 +423,8 @@ export function CalcView({
                 <div key={it.id} className="row" data-testid="cc-row">
                   <div>
                     <div className="r-name">{it.name}</div>
-                    <div className="r-meta">
-                      {xrefText(it)}
+                    <div className={cn('r-meta', editingQuick && cc.canPrice && 'cc-meta-price')}>
+                      <span>{xrefText(it)}</span>
                       {editingQuick && cc.canPrice ? (
                         <button type="button" className="cc-price-btn" onClick={() => host.open(<PriceEditModal item={it} />)} aria-label={`改${it.name}的采购价`} data-testid="cc-row-price">
                           <Ic n="edit" w={2} />

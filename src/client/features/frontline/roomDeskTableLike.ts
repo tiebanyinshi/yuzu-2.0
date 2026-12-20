@@ -71,7 +71,7 @@ export interface WormholeCtx {
 
 /** 虫洞下单（FT-18 的三步：手牌、性别、哪一个）：已经刷了手牌的不再问；性别按入场的区带上，问的时候写清虫洞费 */
 export async function openWormhole(c: WormholeCtx, r: Room, preset: { tag?: string; zone?: RoomGuestLookup['zone'] | null } = {}) {
-  if (!c.canOpen) return c.no('虫洞下单要「前台操作」权限', '请前台或值班经理开');
+  if (!c.canOpen) return c.no('虫洞下单要「前台操作」或房态权限', '请前台、康美部或值班经理开');
   if (r.spaceId === null) return;
   const raw = preset.tag ?? (await askTag(c.kit, { title: `开台 · ${roomName(r)}`, prompt: '刷客人的手牌，或输牌号', placeholder: '手牌号' }));
   if (!raw?.trim()) return;
@@ -103,7 +103,7 @@ export async function openWormhole(c: WormholeCtx, r: Room, preset: { tag?: stri
 export async function leaveWormhole(c: WormholeCtx, r: Room) {
   const stay = r.wormhole?.stay;
   if (!stay) return c.no(`${roomName(r)}现在没人`);
-  if (!c.canLeave) return c.no('虫洞离开要「前台操作」或「钟房派钟」权限');
+  if (!c.canLeave) return c.no('虫洞离开要「前台操作」「钟房派钟」或房态权限');
   const v = await c.kit.askFor({
     title: `结束 · ${roomName(r)} · 手牌 ${stay.tagCode}`,
     prompt: `客人离开虫洞；${stay.fee > 0 ? `虫洞费 ${formatYuan(stay.fee)} 开的时候已挂到手牌，照收` : '没收虫洞费'}`,

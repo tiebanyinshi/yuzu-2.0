@@ -76,15 +76,20 @@ const TRANSITION_LAYOUT = new RegExp(`transition-\\[[^\\]]*\\b${LAYOUT_PROPS}\\b
  */
 export const CONVENTION_RULES = [
   // 2026-12-15（店主「饭卡码一个都刷不上」，docs/CONVENTIONS.md 第 7 节）：页面上的日期、钟点按门店时区显示。toLocaleTimeString、
-  // 带日期钟点选项又没写 timeZone 的 toLocaleString 按这台设备的时区显示，设备时区没设成上海时差几个小时；存量只降不升，
+  // 带日期钟点选项、或直接对 Date 调用又没写 timeZone 的 toLocaleString 按这台设备的时区显示，设备时区没设成上海时差几个小时；存量只降不升，
   // 新写的用 lib/utils 的 formatTime / formatDateTime / formatDate 或 lib/storeTime。按进程、设备时区取钟点的 getHours 这些是硬规则，在 check:code
   {
     key: 'locale-time',
     pattern: /\.toLocale(?:Date|Time)?String\(/g,
     count: (_file, text) =>
-      text
-        .split('\n')
-        .filter((line) => !/\btimeZone\b/.test(line) && (/\.toLocale(?:Date|Time)String\(/.test(line) || /\.toLocaleString\([^)]*\b(?:hour12|hour|minute|month|day|weekday)\b/.test(line))).length,
+      text.split('\n').filter(
+        (line) =>
+          !/\btimeZone\b/.test(line) &&
+          (/\.toLocale(?:Date|Time)String\(/.test(line) ||
+            /\.toLocaleString\([^)]*\b(?:hour12|hour|minute|month|day|weekday)\b/.test(line) ||
+            // 2026-12-17（#649 收尾）：不带选项的 new Date(…).toLocaleString('zh-CN') 默认就是年月日加钟点，同样按设备时区
+            /\bDate\([^()]*\)\.toLocaleString\(/.test(line)),
+      ).length,
     scope: ['src/client/'],
     allow: [],
     hint: '页面上的日期、钟点用 lib/utils 的 formatTime / formatDateTime / formatDate 或 lib/storeTime（门店时区），不用 toLocaleTimeString / 不写 timeZone 的 toLocaleString（按这台设备的时区，docs/CONVENTIONS.md 第 7 节）',

@@ -632,8 +632,8 @@ test('FT-03 留宿确认单照片 + FT-04 待清房标留宿', async ({ step }) 
   });
 });
 
-describe('FT-13 康美部只看房态与手牌号', () => {
-  it('康美部员工、康美部主管：卡片只有房态与手牌号，没有项目、技师、金额、客人姓名；历史拒绝，结账预览与查客人只给精简的；店主照常看全', async () => {
+describe('FT-13 / RF125 康美部房内明细与撤权', () => {
+  it('新建的康美部员工、主管看到完整房内明细，去掉房内项目操作后卡片只有房态与手牌号，没有项目、技师、金额、客人姓名；历史拒绝，结账预览与查客人只给精简的；店主照常看全', async () => {
     const hire = async (username: string, position: string) => {
       const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
@@ -644,7 +644,19 @@ describe('FT-13 康美部只看房态与手牌号', () => {
     const lead = await hire('km_lead', 'kangmei.lead');
     const [g] = await enter();
     expect((await register('S301', { tagCode: g!.tagCode, technicianId: tech['03'], note: '靠窗' })).status).toBe(200);
-    for (const cookie of [staff, lead]) {
+    const expected = await room('S301');
+    for (const [cookie, username] of [
+      [staff, 'km_staff'],
+      [lead, 'km_lead'],
+    ] as const) {
+      const detailed = (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
+      const own = detailed.rooms.find((r) => r.code === 'S301')!;
+      expect(own.guests).toEqual(expected.guests);
+      expect(own.orders).toEqual(expected.orders);
+      expect(own.techText).toBe(expected.techText);
+      expect(own.amount).toBe(19800);
+      expect((await api(ctx.app, cookie, 'GET', on('S301', 'history'))).status).toBe(403);
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['room.session'] })} WHERE username = ${username}`;
       const b = (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
       expect(b.statusOnly).toBe(true);
       const card = b.rooms.find((r) => r.code === 'S301')!;
@@ -662,6 +674,7 @@ describe('FT-13 康美部只看房态与手牌号', () => {
       expect(gl.status, JSON.stringify(gl.body)).toBe(200);
       expect(gl.body).toMatchObject({ tagCode: g!.tagCode, billAmount: 0, memberGradeLabel: null, profile: { phone: null, remark: '', dining: { amount: 0 }, massage: { amount: 0 } } });
       for (const secret of ['19800', '足疗', '技师03']) expect(JSON.stringify(gl.body), secret).not.toContain(secret);
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({})} WHERE username = ${username}`;
     }
     // 店主 2026-12-16（docs/CRM_ROOM_FLOW.md 第 60 节）：康美部靠「房间调度」退房，预览只给房费与几个没做完——账、项目、技师照 FT-13 不给
     const kmPreview = await api(ctx.app, lead, 'GET', on('S301', 'checkout-preview'));

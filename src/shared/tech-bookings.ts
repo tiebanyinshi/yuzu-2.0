@@ -1,6 +1,6 @@
 // 预约技师（店主 2026-12-13 第一份技师需求第 5 条，docs/TECH_1213.md 第 6 节；TO7–TO10）：
 // 「预约技师」「技师预约查询」两个页签共用的形状、订单状态与它们的算法。预约单本身仍是 bookings 那一张表（kind = technician），
-// 这里只加预约类型、项目等级、提成人与「待支付 → 待接单 → 待确认 → 待使用」几步。
+// 这里只加预约类型、项目等级与「待支付 → 待接单 → 待确认 → 待使用」几步（提成人标记已于 2026-12-19 按店主决定去掉）。
 
 import type { BookingSource, BookingStatus } from './bookings';
 import type { PriceTier } from './catalog';
@@ -47,10 +47,6 @@ export function bookingCallType(bookingType: TechBookingType | null | undefined,
   if (isInviteBooking(bookingType) && bookedTechId !== null && bookedTechId === pickedTechId) return 'call';
   return 'designated';
 }
-
-/** 提成人工号、名字的长度（与迁移 974 的约束一致） */
-export const MAX_CREDIT_NO = 16;
-export const MAX_CREDIT_NAME = 32;
 
 /** 新建时从哪一步开始：先付款的从待支付；技师邀约是技师自己约的，跳过接单（TO7、TO8） */
 export function firstStage(type: TechBookingType, payFirst: boolean): TechBookingStage {
@@ -116,8 +112,6 @@ export interface TechBookingRow {
   endsAt: string;
   businessDate: string;
   note: string;
-  creditNo: string;
-  creditName: string;
   createdByName: string;
   paidAt: string | null;
   acceptedAt: string | null;

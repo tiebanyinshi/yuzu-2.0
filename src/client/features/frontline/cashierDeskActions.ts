@@ -28,6 +28,7 @@ import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import type { useCan, useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
+import { confirmWaive, isWaiveWord, WAIVE_LIVE, type usePerks } from './cashierDeskPerks';
 import type { useToast } from '../../components/Toast';
 import { payKeys, savePending, type PendingScan } from '../pay/ScanPay';
 import type { LineOp } from './CashierLineOps';
@@ -45,6 +46,7 @@ import {
   type DeferredPick,
   type Mate,
   type PayMethods,
+  type PayNote,
   type PayStep,
   type StagedReduce,
 } from './cashierDeskModel';
@@ -57,11 +59,10 @@ import { askAwayPlan, awayMinutesLabel, awayPendingOf, awayTargetsOf, awayWallet
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { pinInto } from './deskMember';
 import type { PayRow, usePayRows } from '../frontdesk/payments';
-import { seedPresetsFor } from './cashierDeskPay';
+import { seedPresetsFor, WAIVE_REASON_MAX } from './cashierDeskPay';
 import { dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from './cashierDeskReduce';
 import { frontdeskPendingNow, type useFrontdeskOp } from '../frontdesk/pending';
 import { previewCovers, type useBoard, type useRefreshFrontdesk, type useTicketTypes } from '../frontdesk/queries';
-import { autoFocusField } from '../../lib/keysMode';
 
 type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
 
@@ -108,7 +109,7 @@ export function cashierDeskCommands({
   refundOp,
   moveOp,
   setCardUses,
-  setPerk,
+  perks,
   setReduce,
   setExtra,
   askPin,
@@ -162,7 +163,8 @@ export function cashierDeskCommands({
   refundOp: VisitOp;
   moveOp: VisitOp;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
-  setPerk: (x: null | { key: string; code: string }) => void;
+  /** 权益里的券（会员的、扫的券码）与 F4 整单免掉（SY5，cashierDeskPerks.ts） */
+  perks: Pick<ReturnType<typeof usePerks>, 'setPerk' | 'setWaive' | 'waive' | 'checkCode'>;
   /** 记一条整单调整（先授权，8.3.30 记到服务端）；null = 撤销现在这一条 */
   setReduce: (x: ReduceDraft | null) => void;
   setExtra: (x: { key: string; tags: Mate[] }) => void;
@@ -181,6 +183,9 @@ export function cashierDeskCommands({
   shiftReady: { required: boolean; loading: boolean; ready: boolean };
 }) {
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
+  // SY5：记着整单免掉（只在页面上，收款时带成一笔要授权的优惠 / 免单）时，别的整单优惠、券、次卡先撤销它
+  const waiveOn = !activeReduce && perks.waive?.key === teamKey;
+  const waiveBusy = (then: string) => waiveOn && (toast({ tone: 'info', title: '已经记了整单免掉', body: `先在账单上撤销整单免掉，再${then}` }), true);
 
   /**
    * F2 外出（店主 2026-12-13 外出改版 AW2–AW7，cashierDeskAway.ts）：锁着的按 F2 就是「客人回来了？」→ 回车解锁（AW7）；
@@ -353,17 +358,21 @@ export function cashierDeskCommands({
     const md = p.memberDiscounts?.[0] ?? null;
     const list = p.storeCoupons ?? [];
     const cards = p.countCards ?? [];
-    if (!md && !list.length && !cards.length)
-      return toast({ tone: 'info', title: '这几张手牌上没有能用的权益', body: p.members.length ? '这位会员现在没有折扣、券和次卡' : '先按 F1 把会员记到手牌上' });
+    const none = !md && !list.length && !cards.length;
+    // SY5：无记名券、本店的券也在这里扫券码、敲券码（原来在 ⌥0 的券抵扣里）；券码是扫的，读卡器打的字照常进框（同团购券码）
     const r = await askFor({
       title: '权益',
-      prompt: '这次能用的都在这里；选一张券就用上（一单一张）',
+      prompt: none
+        ? `${p.members.length ? '这位会员现在没有折扣、券和次卡' : '这几张手牌上没有会员（会员按 F1 记上）'}；客人拿着券的扫券码或敲券码，回车核对`
+        : '这次能用的都在这里，选一张券就用上（一单一张）；客人拿着别的券扫券码',
+      placeholder: '扫券码或敲券码',
+      swipe: 'off',
       options: [
         ...(md ? [{ label: `会员折扣 · ${md.name}`, sub: `省 ${formatYuan(md.amount)}，收款时自动带上${md.memberName ? `（${md.memberName}）` : ''}`, value: 'md' }] : []),
         ...list.map((c) => ({
           label: `券 · ${c.templateName}${c.gift ? '（签赠）' : ''}`,
-          // 签赠券写上来历（渠道、谁发的、谁授权、事由），同旧版权益里那一行
-          sub: `${c.usable ? `能抵 ${formatYuan(c.amount)} · ${c.validTo} 到期${c.memberName ? ` · ${c.memberName}` : ''}` : `现在不能用：${c.reason ?? '不符合使用条件'}`}${c.gift ? ` · ${giftOriginText(c.gift)}` : ''}`,
+          // 签赠券写上来历（渠道、谁发的、谁授权、事由），同旧版权益里那一行；认客房房费的券在一步退房时写「先到前台退房」（stayHint，同收款明细）
+          sub: `${c.usable ? `能抵 ${formatYuan(c.amount)} · ${c.validTo} 到期${c.memberName ? ` · ${c.memberName}` : ''}` : `现在不能用：${c.reason ?? '不符合使用条件'}`}${c.gift ? ` · ${giftOriginText(c.gift)}` : ''}${c.stayHint ? ` · ${c.stayHint}` : ''}`,
           value: `c:${c.code}`,
         })),
         ...cards.map((c) => ({
@@ -371,14 +380,19 @@ export function cashierDeskCommands({
           sub: c.coverable > 0 ? `剩 ${c.remaining} 次，这次最多抵 ${c.coverable} 次` : `这次用不上：${c.reason ?? '没有能抵的项目'}`,
           value: `k:${c.cardId}`,
         })),
+        ...(none ? [] : [{ label: '敲券码', sub: '无记名券、本店的券：选了再扫或敲', value: 'code' }]),
       ],
     });
     if (!r) return;
+    const picked = r === 'md' || r === 'code' || list.some((y) => `c:${y.code}` === r) || cards.some((y) => `k:${y.cardId}` === r);
+    const code = r === 'code' ? await askFor({ title: '权益', prompt: '扫券码或敲券码，回车核对', placeholder: '券码', swipe: 'off' }) : picked ? null : r;
+    if (code !== null) return code ? void takeCode(code) : undefined;
     if (r === 'md') return toast({ tone: 'info', title: '会员折扣不用选', body: '没用券、没减免时，收款会自动带上' });
     if (r.startsWith('k:')) {
       const card = cards.find((y) => `k:${y.cardId}` === r);
       if (!card) return;
       if (card.coverable <= 0) return toast({ tone: 'error', title: '这张次卡这次用不上', body: card.reason ?? '没有能抵的项目' });
+      if (waiveBusy('用次卡')) return;
       if (activeReduce || perkCoupon) return toast({ tone: 'error', title: '次卡不能和券、整单减免一起用', body: '先撤销那一项，再用次卡' });
       const n =
         card.coverable === 1
@@ -398,10 +412,32 @@ export function cashierDeskCommands({
     const c = list.find((y) => `c:${y.code}` === r);
     if (!c) return;
     if (!c.usable) return toast({ tone: 'error', title: '这张券现在不能用', body: c.reason ?? '不符合使用条件' });
-    if (activeReduce) return toast({ tone: 'error', title: '券和整单减免只能用一样', body: '先撤销整单减免，再用券' });
-    if (countCard) return toast({ tone: 'error', title: '券和次卡只能用一样', body: '先撤销次卡，再用券' });
-    setPerk({ key: teamKey, code: c.code });
+    if (!couponOk()) return;
+    perks.setPerk({ key: teamKey, code: c.code });
     toast({ tone: 'success', title: `用上了：${c.templateName}，抵 ${formatYuan(c.amount)}`, body: md ? '用了券，这一单就不打会员折扣了' : undefined });
+  };
+  /** 一单一张券，和整单减免、整单免掉、次卡只能用一样 */
+  const couponOk = () => {
+    if (waiveBusy('用券')) return false;
+    if (activeReduce) return (void toast({ tone: 'error', title: '券和整单减免只能用一样', body: '先撤销整单减免，再用券' }), false);
+    if (countCard) return (void toast({ tone: 'error', title: '券和次卡只能用一样', body: '先撤销次卡，再用券' }), false);
+    return true;
+  };
+  /** 权益里扫的、敲的券码（SY5）：按这次结的几张核对（同中栏券抵扣的「输入券码核对」），能用就记到这一单上，收款时带成一笔券抵扣 */
+  const takeCode = async (raw: string) => {
+    const code = raw.replace(/\s/g, '');
+    if (!code || code.length > 40) return toast({ tone: 'error', title: '券码不对', body: '照券上的码扫或敲' });
+    if (!couponOk()) return;
+    let c: CheckoutCouponOption | null;
+    try {
+      c = await perks.checkCode(code);
+    } catch (e) {
+      return fail(e, '券没核对上');
+    }
+    if (!c) return toast({ tone: 'error', title: `没找到券 ${code}`, body: '核对一下券码；团购平台的券按 F11 登记' });
+    if (!c.usable) return toast({ tone: 'error', title: '这张券现在不能用', body: c.reason ?? '不符合使用条件' });
+    perks.setPerk({ key: teamKey, code, typed: true });
+    toast({ tone: 'success', title: `用上了：${c.templateName}，抵 ${formatYuan(c.amount)}`, body: p?.memberDiscounts?.length ? '用了券，这一单就不打会员折扣了' : undefined });
   };
   /** 客诉、关照：带标签的备注（标签在数据字典「前台备注的标签」里），记到这位客人上 */
   const cmdTagNote = async (x: VisitDetail, word: string) => {
@@ -750,6 +786,7 @@ export function cashierDeskCommands({
     if (!which) return;
     if (which === 'line') return lineCmd('rate');
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    if (waiveBusy('打折')) return;
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '整单打折不能和券、次卡一起用', body: '先撤销那一项' });
     const base = baseOf(due);
     const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '85 = 八五折，9 = 九折' });
@@ -777,6 +814,7 @@ export function cashierDeskCommands({
     const auto = p?.roundOff && p.roundOff.mode !== 'none' ? ROUND_OFF_LABELS[p.roundOff.mode] : null;
     const autoBody = '后台「前台规则」开了自动抹零，应收已经抹掉了零头，结账时自动记成优惠，不用授权';
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再抹零' });
+    if (waiveBusy('抹零')) return;
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: auto ? autoBody : '柚子里抹零算优惠，和券、次卡只能用一样' });
     const amount = dueShown % 1000;
     if (amount <= 0) return toast(auto ? { tone: 'info', title: `已自动抹零（${auto}），没有零头可以再抹`, body: autoBody } : { tone: 'info', title: '没有零头可以抹' });
@@ -819,19 +857,22 @@ export function cashierDeskCommands({
   /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」，照柚子的规矩要当场授权 */
   const cmdReduce = async () => {
     if (due === null || dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    if (waiveBusy('减免')) return;
     // 前台体验 07：提示照屏上的应收写（基数、服务费、抹零分开），敲了金额当场算出减免后的应收；授权框里写同样的数（cashierDeskReduce.ts）
     const now: DueSplit = { base: due, ...dueNow, due: dueShown };
     const preview = (amount: number) => reducePreviewOf(p, due, amount, countCard);
     const a = await askFor({
       title: '整单减免',
-      prompt: `减多少钱？${dueSplitText(now, '现在应收')}${baseNote(due)}`,
-      placeholder: '例如 50',
-      live: (t) => reduceLiveText(t, { now, reducible: baseOf(due), preview, parse: parseYuan }),
+      prompt: `减多少钱？${dueSplitText(now, '现在应收')}${baseNote(due)}；整单免掉敲「免单」`,
+      placeholder: '例如 50，或「免单」',
+      live: (t) => (isWaiveWord(t) ? WAIVE_LIVE : reduceLiveText(t, { now, reducible: baseOf(due), preview, parse: parseYuan })),
     });
     if (!a) return;
+    // SY5：整单免掉（敲「免单」，或敲的不比能减的少、再确认一次）收款时带成一笔优惠 / 免单、当场授权（原来要到收款时从更多方式加）
+    if (isWaiveWord(a)) return void cmdWaive(null, due);
     const amount = parseYuan(a);
-    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 50' });
-    if (amount >= baseOf(due)) return toast({ tone: 'error', title: '减免不能比应收还多', body: baseOf(due) < due ? '团购券抵掉的不再减免' : '要整单免掉，收款时选优惠 / 免单' });
+    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 50；整单免掉敲「免单」' });
+    if (amount >= baseOf(due)) return void cmdWaive(amount, due);
     const after = preview(amount);
     const reason = await askFor({
       title: '整单减免',
@@ -840,10 +881,33 @@ export function cashierDeskCommands({
       placeholder: '也可以直接敲原因',
     });
     if (!reason) return;
-    if (perkCoupon) setPerk(null);
+    if (perkCoupon) perks.setPerk(null);
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
     const tagCodes = (p?.visits ?? []).map((x) => x.tagCode);
     setReduce({ amount, reason, rateBp: null, ...(after ? { lines: reduceAuthLines({ tagCodes, reason, amount, now, after, limits: board.data?.rules.compLimits }) } : {}) });
+  };
+  /**
+   * 整单免掉（SY5）：只记在页面上，收款时带成一笔「优惠 / 免单」（团购券抵掉的以外全免），在结账区按回车请值班经理当场授权。
+   * 服务端的整单调整不收免单（ADJUSTMENT_TOO_MUCH），授权只有 5 分钟，所以不在这里先授权。typed：敲的金额（敲「免单」的为 null，不再确认）
+   */
+  const cmdWaive = async (typed: number | null, d: number) => {
+    if (countCard) return toast({ tone: 'error', title: '整单免掉不能和次卡一起用', body: '先撤销次卡，再整单免掉' });
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再整单免掉' });
+    if (typed !== null && !(await confirmWaive(askFor, typed, baseOf(d)))) return;
+    const reason =
+      (
+        await askFor({
+          title: '整单免掉',
+          prompt: `${baseOf(d) < d ? '团购券抵掉的以外全免' : `应收 ${formatYuan(d)} 全免`}，原因是？收款时值班经理当场授权`,
+          options: ['服务补偿', '客诉补偿', '老客', '活动'].map((r) => ({ label: r, value: r })),
+          placeholder: '也可以直接敲原因',
+        })
+      )?.trim() ?? '';
+    if (!reason) return;
+    if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
+    if (perkCoupon) perks.setPerk(null);
+    perks.setWaive({ key: teamKey, reason: reason.slice(0, WAIVE_REASON_MAX) });
+    toast({ tone: 'success', title: '整单免掉记下了，还没授权', body: '按 F12 收款时带成一笔「优惠 / 免单」，回车请值班经理当场授权；不免了在账单上撤销' });
   };
 
   return {
@@ -1026,8 +1090,9 @@ export type CashierDeskScan = ReturnType<typeof useCashierDeskScan>;
  * ① 扫码通道没开时「扫码支付」不能选：已经选着、正在「等待扫码」时通道变成没开的，退回默认（能用的第一种），
  *    正在等的那一笔还没发出去的作废这一步（已经发出去、结果不确定或等客人输密码的照旧先查回，不丢）；
  *    收款中实际用的从扫码支付换成了别的（默认选着的也算），之后第一次回车只提示、不收（payHold）；通道没开的店没自己选过方式、空着回车（整单按默认收齐）也先确认一次；
- * ② 收款时 ⌥1–⌥9 选第几种收款方式（收款明细展开着时照明细按钮上写的加第几种）、⌥0 / ⌥N 只提示，都不跳页
+ * ② 收款时 ⌥1–⌥9 选第几种收款方式（只认底部那一排，收款明细展开着也一样：店主 2026-12-17，SY2）、⌥0 打开「更多方式」、⌥N 只提示，都不跳页
  *    （frontlineAltKeys.ts 排在全局快捷键前面拦）；不在收款时照全局的规矩。
+ * 「再按一次回车」这几句（payHold）写在结账区按钮正上方（note），不弹到屏幕顶上（SY1）
  */
 export function useCashierDeskPayKeys({
   paying,
@@ -1044,6 +1109,9 @@ export function useCashierDeskPayKeys({
   ask,
   askPick,
   toast,
+  note,
+  reviewing,
+  onMore,
 }: {
   paying: boolean;
   methods: PayMethods;
@@ -1059,6 +1127,12 @@ export function useCashierDeskPayKeys({
   ask: Ask | null;
   askPick: RefObject<DeferredPick | null>;
   toast: ReturnType<typeof useToast>;
+  /** 结账区按钮上方那一句（PayNote） */
+  note: (n: PayNote) => void;
+  /** 收齐了正在核对：⌥ 数字不换方式 */
+  reviewing: boolean;
+  /** ⌥0：更多方式（团购券、券抵扣、优惠、公司承担、其他） */
+  onMore: () => void;
 }) {
   const now = methods.list[methods.resolve(payM)]!;
   /**
@@ -1077,7 +1151,10 @@ export function useCashierDeskPayKeys({
       setPayText('');
     }
     if (r.confirm !== undefined) setConfirm(r.confirm);
-    if (r.toast) toast(r.toast);
+    if (r.toast) {
+      if (paying) note(r.toast);
+      else toast(r.toast);
+    }
     // 只跟着通道状态走；was 是上一次画的时候实际用的那一种（下面那个 effect 每次画完记一下）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [methods.scanOff]);
@@ -1101,22 +1178,22 @@ export function useCashierDeskPayKeys({
     if (confirm && payM === null) {
       setConfirm(false);
       offOk.current = true;
-      toast({ tone: 'info', title: `确认用「${now.label}」收：再按一次回车`, body: '扫码通道刚变成没开，收款方式是自动换的；不是这种就 ⌥数字 或 ↑↓ 换一种' });
+      note({ tone: 'confirm', title: `确认用「${now.label}」收：再按一次回车`, body: '扫码通道刚变成没开，收款方式是自动换的；不是这种就 ⌥数字 或 ↑↓ 换一种' });
       return true;
     }
     if (payM === null && methods.loading) {
-      toast({ tone: 'info', title: '正在查扫码通道开没开，这一笔先没收', body: '稍等就好；急的话先 ⌥数字 或 ↑↓ 自己选一种再回车' });
+      note({ tone: 'info', title: '正在查扫码通道开没开，这一笔先没收', body: '稍等就好；急的话先 ⌥数字 或 ↑↓ 自己选一种再回车' });
       return true;
     }
     // 敲了金额的是收银员自己定的，不再问；只拦空着回车（= 整单按默认方式收齐）
     if (payM === null && methods.scanOff && !offOk.current && !text.trim()) {
       offOk.current = true;
-      toast({ tone: 'info', title: `确认用「${now.label}」收：再按一次回车`, body: `${methods.scanOff}。不是这种就 ⌥数字 或 ↑↓ 换一种` });
+      note({ tone: 'confirm', title: `确认用「${now.label}」收：再按一次回车`, body: `${methods.scanOff}。不是这种就 ⌥数字 或 ↑↓ 换一种` });
       return true;
     }
     if (now.id !== 'scan' && AUTH_CODE_PATTERN.test(text.trim().replace(/\s/g, ''))) {
       setPayText('');
-      toast({ tone: 'error', title: `这像是付款码，「${now.label}」没有收`, body: methods.scanOff ?? '要扫码收先选「扫码支付」再回车' });
+      note({ tone: 'error', title: `这像是付款码，「${now.label}」没有收`, body: methods.scanOff ?? '要扫码收先选「扫码支付」再回车' });
       return true;
     }
     return false;
@@ -1125,18 +1202,10 @@ export function useCashierDeskPayKeys({
   useFrontlineAltKeys((k) => {
     if (!paying) return false;
     askPick.current?.cancel();
-    // 收款明细（旧版 PaymentsSection）展开着：照它按钮上写的 ⌥数字 加第几种；它自己挂的 ⌥ 监听排在后面收不到，这里替它点
-    const btns = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="pay-extra"] button[data-paykey]')];
-    const rows = btns.length ? btns.map((b) => ({ label: (b.textContent ?? '').replace(/⌥\d$/, '').trim(), disabled: b.disabled })) : null;
-    const r = payAltKey(k, { methods, payStep, busy, locked, asking: ask?.title ?? null, rows });
+    const r = payAltKey(k, { methods, payStep, busy, locked, asking: ask?.title ?? null, reviewing });
     if ('pick' in r) setPayM(r.pick);
-    else if ('row' in r) {
-      const b = btns[r.row]!;
-      const root = b.parentElement?.parentElement;
-      b.click();
-      // 新加的那一笔在列表最后：光标放到它的金额框（同 PaymentsSection）
-      requestAnimationFrame(() => autoFocusField(root?.querySelector<HTMLInputElement>('ul > li:last-child input')));
-    } else toast({ tone: 'info', title: r.text, body: r.body });
+    else if ('more' in r) onMore();
+    else note({ tone: 'info', title: r.text, body: r.body });
     return true;
   });
   return { payHold };
@@ -1180,6 +1249,8 @@ export function checkoutBlock(o: {
   needsTicket: boolean;
   backfillBlocked: boolean;
   canCheckout: boolean;
+  /** 5e-4a（JG45）：有客房操作的权限（收银台一步「退房并结账」要它）；不带按没有算 */
+  roomOk?: boolean;
   /** CX79：勾了主手牌、团里还没勾的在店团员（主手牌要最后结） */
   unticked?: readonly string[];
 }): string | null {
@@ -1190,8 +1261,10 @@ export function checkoutBlock(o: {
       .filter((x) => x.needsTicket)
       .map((x) => x.tagCode)
       .join('、')}）：切到那张手牌，敲 /改票种 选上`;
-  if ((o.p?.rooms ?? []).length > 0) return '还住着客房：先在明细上面的提醒里点「退房」，退完再结账';
-  if ((o.p?.usages ?? []).some((u) => u.priced)) return '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」';
+  // 5e-4a（JG45）：门店打开「新房费计价」、没押金、有客房权限的结账时一起退房（要补的房费已算进应收）；别的照旧先退房
+  if ((o.p?.rooms ?? []).some((r) => r.due == null || !o.roomOk)) return '还住着客房：先在明细上面的提醒里点「退房」，退完再结账';
+  // 5e-4a：按价格表开的轰趴房（门店打开「新房费计价」、有客房权限）结账时一起结束，房费已算进应收；别的照旧先结束
+  if ((o.p?.usages ?? []).some((u) => u.priced && (u.due == null || !o.roomOk))) return '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」';
   // 团队套餐（店主 2026-12-11 TD8、TD10）：主手牌不在这次里、套餐内的打过折或登了团购券，结账核对给了原因
   const deal = (o.p?.groupDeals ?? []).flatMap((g) => g.blockers)[0];
   if (deal) return deal;
@@ -1222,6 +1295,8 @@ export function useSeedPresets(
   due: number | null,
   s: Parameters<typeof seedPresetsFor>[2],
   pay: { rows: readonly unknown[]; addPreset: (method: CheckoutMethod, amount: number, patch: Partial<PayRow>) => void },
+  /** 权益里扫的券码还在核对（SY5）：等核对完再带，不然这一单收款里没有那张券 */
+  wait = false,
 ) {
   const seeded = useRef(false);
   useEffect(() => {
@@ -1229,9 +1304,26 @@ export function useSeedPresets(
       seeded.current = false;
       return;
     }
-    if (seeded.current || !p || due === null || pay.rows.length > 0) return;
+    if (seeded.current || !p || due === null || pay.rows.length > 0 || wait) return;
     seeded.current = true;
     for (const [method, amount, patch] of seedPresetsFor(p, due, s)) pay.addPreset(method, amount, patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paying, p, due, s.reduce, s.coupons, s.perkCoupon, pay.rows.length]);
+  }, [paying, p, due, s.reduce, s.waive, s.coupons, s.perkCoupon, pay.rows.length, wait]);
+}
+
+/**
+ * 5e-4a：结账请求里一步「退房并结账」（JG45）、「结束并结账」的部分——核对给了 due 的客房、轰趴房各带上看到的金额（服务端按此刻重算、对不上拒绝），
+ * 与待确认记录里的说明前缀
+ */
+export function oneStepCheckouts(p: CheckoutPreview): {
+  body: { roomCheckouts?: { stayId: number; expectedDue: number }[]; usageCheckouts?: { usageId: number; expectedFee: number }[] };
+  summary: string;
+} {
+  const roomCheckouts = (p.rooms ?? []).flatMap((r) => (r.due != null ? [{ stayId: r.stayId, expectedDue: r.due }] : []));
+  const usages = (p.usages ?? []).filter((u) => u.priced && u.due != null);
+  const usageCheckouts = usages.map((u) => ({ usageId: u.usageId, expectedFee: u.due! }));
+  return {
+    body: { ...(roomCheckouts.length ? { roomCheckouts } : {}), ...(usageCheckouts.length ? { usageCheckouts } : {}) },
+    summary: `${roomCheckouts.length ? `退房 ${roomCheckouts.length} 间并` : ''}${usages.length ? `结束 ${usages.map((u) => u.spaceCode).join('、')} 并` : ''}`,
+  };
 }

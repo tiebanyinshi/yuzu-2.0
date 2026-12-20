@@ -5,6 +5,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { clickNav, navItem } from './nav';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 const ITEM = 'E2E 技师足疗';
@@ -20,7 +21,7 @@ async function login(page: Page, username: string) {
 }
 
 async function relogin(page: Page, username: string) {
-  await page.request.post('/api/auth/logout');
+  await logoutByApi(page);
   await login(page, username);
 }
 

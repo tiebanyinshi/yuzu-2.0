@@ -7,7 +7,9 @@ import { cupDestination, touchillCup } from '../src/shared/touchill-print';
 import { receiptPaid } from '../src/shared/print';
 import { buildCupLabels, cupLabelOptionsOf } from '../src/server/devices/cup-labels';
 import { buildKitchenTicket, type KitchenTicketDoc } from '../src/server/devices/kitchen-slip';
+import { buildKitchenSlipV2Model, renderKitchenSlipV2Mono } from '../src/server/devices/kitchen-slip-raster';
 import { decodePrintedText } from '../src/server/devices/escpos';
+import { PRINT_PAYLOAD_MAX_BYTES } from '../src/shared/devices';
 
 const zone = 'Asia/Shanghai';
 const cup = { drinkUrl: 'https://tea.example/d/1-33-abcdefgh1234', seq: 1, name: '老椰清补凉', note: '少冰 · 三分糖' };
@@ -43,6 +45,29 @@ describe('汤崎 C 款', () => {
             for (let x = left + i * advance + 2; x < left + (i + 1) * advance - 2; x++) if (!(bitmap[y * 40 + (x >> 3)]! & (128 >> (x % 8)))) ink++;
           expect(ink, role + ' ' + text[i]).toBeGreaterThan(8);
         }
+      }
+      // 同步核对 V2 极简高定厨房/水吧光栅单在无系统字体镜像下也能清晰落墨中文（顶栏、桌号、菜名与底部）
+      for (const sample of [
+        { ...ticket, stationName: '01 中厨总单', title: '总单', where: '桌 A08', pickupNo: undefined },
+        { ...ticket, stationName: '09 海鲜', title: '退菜单', change: { kind: 'void' as const, note: '客人换菜' } },
+        { ...ticket, stationName: '小天使水吧', title: '厨房单' },
+      ]) {
+        const mono = renderKitchenSlipV2Mono(sample, meta)!;
+        expect(mono).not.toBeNull();
+        expect(mono.width).toBe(576);
+        // 整张单应有充足像素墨量（不仅剩分隔线与数字），且切分成 ESC/POS 指令不超上限
+        let totalInk = 0;
+        for (const b of mono.bytes) {
+          let v = b;
+          while (v) {
+            totalInk += v & 1;
+            v >>= 1;
+          }
+        }
+        expect(totalInk, sample.stationName).toBeGreaterThan(6000);
+        const esc = buildKitchenTicket(sample, meta);
+        expect(esc.includes(Buffer.from([0x1d, 0x76, 0x30])), sample.stationName).toBe(true);
+        expect(esc.length, sample.stationName).toBeLessThanOrEqual(PRINT_PAYLOAD_MAX_BYTES - 2048);
       }
     } finally {
       vi.unstubAllEnvs();
@@ -130,17 +155,28 @@ test('汤崎 80 毫米单据', async ({ step }) => {
   });
   await step('制作单保留档口、补充说明与做法，果吧不冒用水吧叫号', () => {
     for (const stationName of ['小天使水吧', '果吧']) {
-      const text = decodePrintedText(buildKitchenTicket({ ...ticket, stationName }, meta));
+      const sample = { ...ticket, stationName };
+      // 80mm 汤崎样式默认走 V2 光栅版
+      const v2 = buildKitchenTicket(sample, meta);
+      expect(v2.includes(Buffer.from([0x1d, 0x76, 0x30]))).toBe(true);
+      const model = buildKitchenSlipV2Model(sample, meta);
+      expect(model.header).toEqual({ kind: 'pill', pillText: '制作单', pillStyle: 'dark', stationName });
+      expect(model.hero.code === 'A001').toBe(stationName === '小天使水吧');
+      expect(model.nonProdBanner).toContain('不是正式服');
+      // 回退原生文本版同样保留全部信息，果吧不冒用水吧叫号
+      const text = decodePrintedText(buildKitchenTicket(sample, { ...meta, plainText: true }));
       for (const term of ['制作单', stationName, '手牌 B505', '加急', '等叫', '打包', '分开装', cup.note, order.orderNo, '不是正式服']) expect(text).toContain(term);
       expect(text.includes('A001')).toBe(stationName === '小天使水吧');
     }
   });
   await step('保留退菜单、非吧台和窄纸样式', () => {
-    for (const sample of [
-      { ...ticket, stationName: '中厨' },
-      { ...ticket, change: { kind: 'void' as const, note: '退菜' } },
-    ]) {
-      expect(decodePrintedText(buildKitchenTicket(sample, meta))).not.toContain('制作单');
+    const kitchenSample = { ...ticket, stationName: '中厨' };
+    const voidSample = { ...ticket, change: { kind: 'void' as const, note: '退菜' } };
+    expect(buildKitchenSlipV2Model(kitchenSample, meta).header).toEqual({ kind: 'pill', pillText: '厨房单', pillStyle: 'dark', stationName: '中厨' });
+    expect(buildKitchenSlipV2Model(voidSample, meta).header).toEqual({ kind: 'change', barTitle: '退 菜 · 停 做', stationName: '水吧' });
+    for (const sample of [kitchenSample, voidSample]) {
+      expect(buildKitchenTicket(sample, meta).includes(Buffer.from([0x1d, 0x76, 0x30]))).toBe(true);
+      expect(decodePrintedText(buildKitchenTicket(sample, { ...meta, plainText: true }))).not.toContain('制作单');
     }
     expect(buildKitchenTicket(ticket, { ...meta, paperWidth: 58 })).toEqual(buildKitchenTicket(ticket, { ...meta, touchill: false, paperWidth: 58 }));
   });

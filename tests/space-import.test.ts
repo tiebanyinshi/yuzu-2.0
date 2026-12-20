@@ -94,14 +94,14 @@ test('房间列表、八列房型台账不再收（FJ25）', async ({ step }) =>
   const ledger = [LEDGER_HEAD, '合成旧房,1间,,,SPA,房态中心,"Z691（1间）",'].join('\r\n');
   await step('预览、新的导入都拒绝，写明改导《房间与房价》（页面据此给「导出《房间与房价》」）；什么都不写', async () => {
     // 拦的缺陷：第 4 批去掉以后旧表照样建出房型与房间，或只报「认不出是哪张表」、门店不知道改导哪一张
-    for (const [csv, name] of [
-      [roomList, '房间列表'],
-      [ledger, '房型台账'],
+    for (const [csv, name, use, hint] of [
+      [roomList, '房间列表', '房间列表（空间台账）', '空间台账'],
+      [ledger, '房型台账', '房间与房价', '导出《房间与房价》'],
     ] as const) {
       const p = await preview(csv);
       expect(p.status, name).toBe(422);
-      expect(errorOf(p.body)).toMatchObject({ code: 'IMPORT_KIND_RETIRED', message: expect.stringContaining(`《${name}》不再收`), details: { retired: name, use: '房间与房价' } });
-      expect(errorOf(p.body).message).toContain('导出《房间与房价》');
+      expect(errorOf(p.body)).toMatchObject({ code: 'IMPORT_KIND_RETIRED', details: { retired: name, use } });
+      expect(errorOf(p.body).message).toContain(hint);
       const w = await writeRooms(csv, { confirmNew: ['合成旧房'] });
       expect(w.status, name).toBe(422);
       expect(errorOf(w.body).code).toBe('IMPORT_KIND_RETIRED');

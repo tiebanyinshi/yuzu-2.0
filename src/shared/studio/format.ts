@@ -33,6 +33,11 @@ const Id = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '节点编号只能是字�
 export const FocusSchema = z.object({ x: num(0, 100), y: num(0, 100) });
 /** 菜单页的一页：「分类编号-第几页」（从 0 起；单独改过的页 pages、嵌在一页里的图都用它） */
 export const PageKeySchema = z.string().regex(/^[0-9]{1,10}-[0-9]{1,3}$/, '页的编号不对');
+/**
+ * 跟着哪一种版式（店主 2026-12-19《工作台优化需求》第 4、5 条，docs/EMENU_STUDIO_1219.md 第 5 节）：11 种版式的名字、自定义版式的编号
+ * （grid_…）或新增版式的编号（u…）。写了的图、字只画在用这一种版式的页里（每一页同一个位置），跟着那一页左右翻
+ */
+export const LayoutPinSchema = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, '版式的编号不对');
 
 const Base = {
   id: Id,
@@ -92,6 +97,8 @@ export const TextSchema = z.object({
   autoSize: z.enum(TEXT_AUTO_SIZES).optional(),
   /** 只在菜单页的某一页（店主 2026-12-16，与图片的 page 一样，见 ImageSchema.page） */
   page: PageKeySchema.optional(),
+  /** 只在用这一种版式的页（店主 2026-12-19，见 ImageSchema.onLayout） */
+  onLayout: LayoutPinSchema.optional(),
 });
 
 /** 点了做什么：只能是界面登记的动作（打开哪一页、拨打门店电话……），arg 按登记核对 */
@@ -126,8 +133,8 @@ export const FieldSchema = z.object({
 });
 
 /** 矩形、圆形也能只在菜单页的某一页（店主 2026-12-16：分隔线、底块跟着那一页的字走，与图片的 page 一样） */
-export const RectSchema = z.object({ type: z.literal('rect'), ...Base, ...Box, page: PageKeySchema.optional() });
-export const EllipseSchema = z.object({ type: z.literal('ellipse'), ...Base, ...Box, page: PageKeySchema.optional() });
+export const RectSchema = z.object({ type: z.literal('rect'), ...Base, ...Box, page: PageKeySchema.optional(), onLayout: LayoutPinSchema.optional() });
+export const EllipseSchema = z.object({ type: z.literal('ellipse'), ...Base, ...Box, page: PageKeySchema.optional(), onLayout: LayoutPinSchema.optional() });
 
 /** 图片：素材库里的图（素材的编号是图片内容的 SHA-256） */
 export const ImageSchema = z.object({
@@ -148,6 +155,12 @@ export const ImageSchema = z.object({
    * 退回旧版本时那边读到就忽略（每一页都画）
    */
   page: PageKeySchema.optional(),
+  /**
+   * 跟着一种版式（店主 2026-12-19《工作台优化需求》第 4、5 条「选定版式后还能新增图片、文字」，docs/EMENU_STUDIO_1219.md 第 5 节）：
+   * 「版式」里选着整种版式时加的图、字写这一项——用这一种版式的每一页都在同一个位置画它、跟着那一页翻；别的版式的页没有。
+   * 与 page 只写一个（只这一页写 page）。文字、矩形、圆形一样。退回旧版本时那边读到就忽略（每一页都画）
+   */
+  onLayout: LayoutPinSchema.optional(),
 });
 
 /** 功能块的属性：只能是简单的值，按界面登记的格式再核对 */
@@ -298,6 +311,12 @@ export const SlotOverrideSchema = z.object({
   fixedH: z.boolean().optional(),
   focus: FocusSchema.optional(),
   zoom: num(1, 4).optional(),
+  /**
+   * 段间距（店主 2026-12-19《工作台优化需求》第 2、3 条，docs/EMENU_STUDIO_1219.md 第 3、4 节）：在登记的间距上多（少）多少，
+   * 块里面的像素，两档一起（放大一档整块放大，间距跟着大）。菜名价格那一块是菜名、介绍、价格几段之间；竖排小标题是中文、英文两列之间。
+   * 没写是 0（照登记的）；退回旧版本时那边读到就忽略
+   */
+  pgap: num(-40, 200).optional(),
 });
 export type StudioSlotOverride = z.infer<typeof SlotOverrideSchema>;
 /** 卡片模板的块的编号、版式的名字 */

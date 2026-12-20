@@ -240,21 +240,38 @@ export function roomsByGuestName(rooms: readonly RoomCard[], tok: string): RoomC
 
 // ── 改房态（R-11）：照柚子旧版房态的右键菜单（8.3.23 从 room-center/RoomStateMenu.tsx 挪到这里，新旧两版共用） ──
 
-/** 改房态能选的几样（店主 2026-12-14 加了待查：清洁完成 → 待查，查房完成 → 空闲，查房没过标回待清） */
-export type StateTarget = 'cleaned' | 'inspected' | 'restore' | 'dirty' | 'maintenance';
+/**
+ * 改房态能选的几样（店主 2026-12-14 加了待查：清洁完成 → 待查，查房完成 → 空闲，查房没过标回待清；
+ * 店主 2026-12-18 加了占用：block 占用 / 改占用原因，unblock 取消占用，docs/CRM_ROOM_FLOW.md 第 70 节）
+ */
+export type StateTarget = 'cleaned' | 'inspected' | 'restore' | 'dirty' | 'maintenance' | 'block' | 'unblock';
 
 /**
  * 右键菜单里能选的目标房态（按这间房现在的状态给）；空的说明为什么不能改（客房的另见 hotelStateTargets）。
- * inspectStep：后台「清洁完成以后先待查」开着没有（看板的 inspectStep，没带的按开）；虫洞位不走待查
+ * inspectStep：后台「清洁完成以后先待查」开着没有（看板的 inspectStep，没带的按开）；虫洞位不走待查。
+ * 占用（店主 2026-12-18）：空闲、已预订的才能占（要写原因）；占着的只能取消占用、改原因——不叠维修、待清。
+ * 维修的房间里手动派进了客人（照在用显示）：只能结束维修；维修期间客人走了还没清洁、查房的先清洁完成、查房完成
  */
 export function stateTargets(room: RoomCard, inspectStep = true): { key: StateTarget; label: string }[] {
-  if (room.kind === 'hotel' || room.status === 'in_use') return [];
+  if (room.kind === 'hotel') return [];
+  if (room.status === 'in_use') return room.maintenance ? [{ key: 'restore', label: '恢复使用（结束维修，房里的客人不动）' }] : [];
+  if (room.status === 'blocked')
+    return [
+      { key: 'unblock', label: '取消占用（取消以后才能用）' },
+      { key: 'block', label: '改占用原因' },
+    ];
   const out: { key: StateTarget; label: string }[] = [];
-  if (room.status === 'dirty') out.push({ key: 'cleaned', label: inspectStep && !room.wormhole ? '待查（清洁完成）' : '空闲（清洁完成）' });
+  const pending = room.status === 'maintenance' ? (room.maintenance?.pending ?? null) : null;
+  if (room.status === 'dirty' || pending === 'dirty')
+    out.push({ key: 'cleaned', label: pending ? '清洁完成（维修期间客人走了，还在维修）' : inspectStep && !room.wormhole ? '待查（清洁完成）' : '空闲（清洁完成）' });
   if (room.status === 'inspect') out.push({ key: 'inspected', label: '空闲（查房完成）' }, { key: 'dirty', label: '待清（查房没过，标回去）' });
+  if (pending === 'inspect') out.push({ key: 'inspected', label: '查房完成（还在维修）' });
   if (room.status === 'maintenance') out.push({ key: 'restore', label: '恢复使用（结束维修）' });
-  if (room.status === 'free' || room.status === 'booked') out.push({ key: 'dirty', label: '待清' });
+  const idle = room.status === 'free' || room.status === 'booked';
+  if (idle) out.push({ key: 'dirty', label: '待清' });
   out.push({ key: 'maintenance', label: room.status === 'maintenance' ? '改维修信息' : '维修…' });
+  // 占用排在维修后面：原来的 1 待清、2 维修不变
+  if (idle) out.push({ key: 'block', label: '占用…（不参与自动派房，不能安排项目、计费）' });
   return out;
 }
 

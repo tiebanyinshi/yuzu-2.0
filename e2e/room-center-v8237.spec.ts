@@ -114,13 +114,13 @@ test.describe('8.2.37 房态中心改造', () => {
     await send(page, 'put', `/api/admin/hall-zones/beds/${ids[B2]}/no`, { bedNo: null });
   });
 
-  test('第六项：房型点单开关——单间关掉水吧，看板不再开放；改回跟房型', async ({ page }) => {
+  test('第六项：房型点单开关——SPA 默认关闭，单间打开水吧后看板开放，改回跟房型恢复关闭', async ({ page }) => {
     await login(page, 'linlan');
     const ids = await ensureSpaces(page);
     const cats = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
     const spaCat = cats.categories.find((c) => c.active && c.businessTypes.includes('SPA'));
     test.skip(!spaCat, '演示库没有管 SPA 的房型');
-    expect((await cardBySpace(page, ids[SPA]!)).orderOutlets).toContain('water');
+    const wasOpen = (await cardBySpace(page, ids[SPA]!)).orderOutlets.includes('water');
     await page.goto('/admin/rooms');
     // 2026-12-10 起房态房型是左树右详情：先在树上点这个房型，「点单开关」在右边
     await page.getByTestId(`room-category-${spaCat!.name}`).click();
@@ -129,10 +129,10 @@ test.describe('8.2.37 房态中心改造', () => {
     await dlg.getByTestId(`order-switch-room-${SPA}-own`).click();
     await expect(dlg.getByTestId(`order-switch-room-${SPA}-follow`)).toBeVisible();
     await dlg.getByTestId(`order-switch-room-${SPA}-water`).click();
-    await expect(dlg.getByTestId(`order-switch-room-${SPA}-water`)).toHaveAttribute('aria-pressed', 'false');
-    await expect.poll(async () => (await cardBySpace(page, ids[SPA]!)).orderOutlets).not.toContain('water');
+    await expect(dlg.getByTestId(`order-switch-room-${SPA}-water`)).toHaveAttribute('aria-pressed', wasOpen ? 'false' : 'true');
+    await expect.poll(async () => (await cardBySpace(page, ids[SPA]!)).orderOutlets.includes('water')).toBe(!wasOpen);
     await dlg.getByTestId(`order-switch-room-${SPA}-follow`).click();
     await expect(dlg.getByTestId(`order-switch-room-${SPA}-own`)).toBeVisible();
-    await expect.poll(async () => (await cardBySpace(page, ids[SPA]!)).orderOutlets).toContain('water');
+    await expect.poll(async () => (await cardBySpace(page, ids[SPA]!)).orderOutlets.includes('water')).toBe(wasOpen);
   });
 });

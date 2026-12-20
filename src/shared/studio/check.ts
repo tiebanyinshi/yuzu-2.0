@@ -4,14 +4,14 @@
 //     黄的（warn）提醒一下：英文没填、字和底色对比不够、能点的块缩得太小、图片太大、整块在画布外面。
 
 import { isFlow, STUDIO_LIMITS, walkNodes, type StudioAction, type StudioBlockNode, type StudioColor, type StudioDoc, type StudioNode } from './format';
-import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
+import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHasPgap, slotResizable, slotScalable, slotSpot, type EmenuSlotDef } from './emenu-templates';
 import { findPartDef } from './emenu-edit';
-import { isPageNode, PAGE_NODE_LABELS } from './emenu-images';
+import { isInPageNode, isLayoutNode, isPageNode, PAGE_NODE_LABELS } from './emenu-images';
 import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
 import { deviceStage, imageUpscale, type EmenuDevice } from './devices';
 import { STUDIO_SURFACE_DEFS, themeColor, type StudioBlockDef, type StudioPropDef, type StudioSurfaceDef } from './surfaces';
-import { emenuHasZh } from '../emenu';
+import { emenuHasZh, isEmenuLayout } from '../emenu';
 
 export interface StudioIssue {
   level: 'error' | 'warn';
@@ -29,6 +29,7 @@ export function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc[
   if (o.radius !== undefined && slot.kind !== 'photo') err(`「${slot.label}」没有圆角这一项`);
   if ((o.focus || o.zoom !== undefined) && slot.kind !== 'photo') err(`「${slot.label}」不是图片，没有裁切这一项`);
   if (o.fixedH && slot.kind !== 'text') err(`「${slot.label}」没有「固定高」这一项`);
+  if (o.pgap !== undefined && !slotHasPgap(slot)) err(`「${slot.label}」没有「段间距」这一项`);
   for (const mode of ['design', 'big'] as const) {
     const p = o[mode];
     if (!p) continue;
@@ -138,6 +139,12 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
         const what = PAGE_NODE_LABELS[n.type];
         if (doc.surface !== 'emenu' || screen !== 'menu') err(`只有平板菜单「菜单页」上的${what}能嵌在某一页里`, screen, n.id);
         else if (parent) err(`嵌在某一页里的${what}不能放进框里`, screen, n.id);
+        if (n.onLayout) err(`${what}「只在这一页」与「跟着版式」只能选一个`, screen, n.id);
+      } else if (isLayoutNode(n)) {
+        // 跟着一种版式的图与字（2026-12-19，docs/EMENU_STUDIO_1219.md 第 5 节）：与嵌在一页里的一样，只有「菜单页」这一屏最外层的
+        const what = PAGE_NODE_LABELS[n.type];
+        if (doc.surface !== 'emenu' || screen !== 'menu') err(`只有平板菜单「菜单页」上的${what}能跟着版式`, screen, n.id);
+        else if (parent) err(`跟着版式的${what}不能放进框里`, screen, n.id);
       }
       if (n.type !== 'block') return;
       const b = def.blocks[n.block];
@@ -172,7 +179,7 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
       cids.add(n.id);
       if (depth > STUDIO_LIMITS.depth) err(`框最多套 ${STUDIO_LIMITS.depth} 层`, where, n.id);
       if (n.type === 'block') err(`功能块不能存进组件（「${c.name}」）`, where, n.id);
-      if (isPageNode(n)) err(`组件「${c.name}」里的${PAGE_NODE_LABELS[n.type]}不能嵌在某一页里`, where, n.id);
+      if (isInPageNode(n)) err(`组件「${c.name}」里的${PAGE_NODE_LABELS[n.type]}${isLayoutNode(n) ? '不能跟着版式' : '不能嵌在某一页里'}`, where, n.id);
       nodeRules(n, where);
     });
   }
@@ -341,6 +348,9 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
     const height = s?.height ?? def.size.h;
     walkNodes(nodes, (n, _depth, parent) => {
       if (n.hidden) return;
+      // 跟着的版式已经没有了（2026-12-19）：平板上哪一页都不画它
+      if (isLayoutNode(n) && !isEmenuLayout(n.onLayout) && !doc.layouts?.[n.onLayout])
+        add('warn', `「${n.name || n.id}」跟着的那种版式已经删掉了，平板上哪一页都不显示：删掉它，或在右边「放在哪」改成每一页都有`, screenDef.key, n.id);
       // 整块在画布外面（整屏自动排列时不看 x / y）
       if (!parent && !isFlow(s?.layout) && (n.x >= def.size.w || n.y >= height || n.x + n.w <= 0 || n.y + n.h <= 0))
         add('warn', `「${n.name || n.id}」整块在画布外面，${def.kind === 'tablet' ? '平板' : '手机'}上看不到`, screenDef.key, n.id);

@@ -77,6 +77,29 @@ export interface ExecutiveReport {
    * 页面合计成整段或某一小时的比例。儿童 = 发牌时客人类型选了「儿童」的（手牌照旧在男宾或女宾区）
    */
   arrivalMix: ArrivalMixRow[];
+  /**
+   * 1 米以下儿童（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发牌，记在大人的牌上，不算在到店人数里，单列；
+   * 按带他们的那张牌的接待时间分小时。敲错改掉的不算，孩子先走的照样算到过店。升级前的服务端没有这一项
+   */
+  arrivalKids?: ArrivalKidsRow[];
+}
+
+export interface ArrivalKidsRow {
+  hour: number;
+  boys: number;
+  girls: number;
+}
+
+/** 整段或某一小时到店的 1 米以下儿童 */
+export function arrivalKidsTotals(rows: readonly ArrivalKidsRow[], hour: number | null) {
+  let boys = 0;
+  let girls = 0;
+  for (const r of rows) {
+    if (hour !== null && r.hour !== hour) continue;
+    boys += r.boys;
+    girls += r.girls;
+  }
+  return { boys, girls };
 }
 
 /** 男宾 / 女宾 / 儿童（看板「到店时段」的比例，1205-12） */

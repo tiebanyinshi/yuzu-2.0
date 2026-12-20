@@ -32,7 +32,8 @@ test('座位屏：绑床位、照片墙选技师、选项目、刷手牌下单�
   test.setTimeout(120_000);
   const owner = page.request;
   const suffix = String(randomInt(100, 1000));
-  const bed = `Q${suffix}`;
+  // 床位编码带「E」再跟五位随机数：演示库里本来有 Q3xx 这一段，三位随机数会撞上已有编码（导入就说没有要新建的）
+  const bed = `QE${randomInt(10000, 100000)}`;
   const uid = `E2E5EA7${suffix}`;
   await login(page, 'linlan', 'yuzu2026');
   await passPortal(page);
@@ -134,7 +135,7 @@ test('后台预览座位屏：店员看照片墙、选到项目为止，不能�
   await login(page, 'linlan', 'yuzu2026');
   await passPortal(page);
   // 至少有一张休息大厅床位（预览的项目按店里排在最前的那张算）
-  const bed = `P${suffix}`;
+  const bed = `PE${randomInt(10000, 100000)}`;
   const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L2,P,${bed},休息大厅,1,E2E 预览床位 ${bed},,E2E 预览,E2E`].join('\r\n');
   await request(owner, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: `e2e-seat-preview-${bed}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
   await request(owner, 'put', '/api/admin/technicians/rules', { enabled: true });

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.yuzu.roomcall"
+    android:versionCode="100000"
+    android:versionName="1.0.0">
+
+    <uses-sdk
+        android:minSdkVersion="24"
+        android:targetSdkVersion="30" />
+
+    <!-- 同发布密钥签名权限：安全唤起本机「柚子包房终端」(com.yuzu.roomterminal) 的透明呼叫浮层 -->
+    <uses-permission android:name="com.yuzu.roomterminal.permission.QUICK_CALL" />
+
+    <!-- Android 11+ 包可见性声明：允许查询并显式唤起 com.yuzu.roomterminal -->
+    <queries>
+        <package android:name="com.yuzu.roomterminal" />
+    </queries>
+
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="一键呼叫服务"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.YuzuCallBridge">
+
+        <activity
+            android:name=".QuickCallEntryActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="一键呼叫服务"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity="com.yuzu.roomcall.entry"
+            android:theme="@style/Theme.YuzuCallBridge">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

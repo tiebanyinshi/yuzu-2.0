@@ -661,6 +661,10 @@ export async function setTagCard(deps: Deps, id: number, raw: unknown, ctx: OpCo
         // 8.3.29：员工当场授权的权限卡也不能当手牌（权限卡不分门店）
         const [auth] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${input.cardUid}`;
         if (auth) throw conflict('CARD_IS_AUTH', `这张卡是${auth.displayName}的权限卡，不能当手牌`);
+        const [unlockCard] = await tx<{ displayName: string }[]>`
+          SELECT s.display_name FROM massage_unlock_cards c JOIN staff s ON s.id = c.staff_id
+          WHERE c.store_id = ${currentStoreId()} AND c.card_uid = ${input.cardUid} AND c.active`;
+        if (unlockCard) throw conflict('CARD_IS_AUTH', `这张卡是${unlockCard.displayName}的按摩下单权限卡，不能当手牌`);
       }
       await tx`UPDATE hand_tags SET card_uid = ${input.cardUid}, updated_at = now() WHERE id = ${id}`;
       await writeAudit(tx, {

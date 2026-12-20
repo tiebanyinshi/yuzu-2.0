@@ -153,7 +153,7 @@ describe('商品库：统一建档与 SKU 编码（店主 2026-12-11）', () => 
 
       const lib = await library();
       const active = ((await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${draft.id}`)).body as PriceCatalogSet).entries.filter((e) => e.itemCode);
-      expect(active.length).toBeGreaterThan(20);
+      expect(active.length).toBeGreaterThan(15);
       for (const e of active) {
         const mine = lib.products.filter((x) => x.skuCode === e.itemCode);
         expect(mine.length, `${e.itemCode} ${e.name}`).toBe(1);

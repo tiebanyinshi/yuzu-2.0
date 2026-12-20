@@ -35,6 +35,7 @@
 - [`ACADEMY_PACKS.md`](ACADEMY_PACKS.md)：汤崎学堂 · 内置课件清单与核对单
 - [`ACCOUNT_UNIFY.md`](ACCOUNT_UNIFY.md)：柚子饭堂搬进 WCP：唯一账号、过渡期登录与原账号删除（方案）
 - [`AI_V8022.md`](AI_V8022.md)：8.0.22 设计 · AI 辅助（MD-D）
+- [`ALLINPAY.md`](ALLINPAY.md)：通联支付接入（扫码枪直连、POS 刷卡、小程序支付、全电发票）
 - [`APPROVALS.md`](APPROVALS.md)：审批中心（v0.7.30）
 - [`APPROVAL_V4.md`](APPROVAL_V4.md)：业财法审批流（V4.0，P01–P07）
 - [`BACKEND_REVIEW_V8148.md`](BACKEND_REVIEW_V8148.md)：后端评估与加固（8.1.48）
@@ -77,6 +78,7 @@
 - [`EMENU_STUDIO_1215.md`](EMENU_STUDIO_1215.md)：工作台优化：复制粘贴、文本框跟着字、顶对齐、添加版式（8.4.x）
 - [`EMENU_STUDIO_1216.md`](EMENU_STUDIO_1216.md)：工作台：只在某一页的文字、每份菜单的氛围大图、自定义版式（8.5.x）
 - [`EMENU_STUDIO_1217.md`](EMENU_STUDIO_1217.md)：工作台预览：任选菜单、门店的几点、全部能点（8.5.x）
+- [`EMENU_STUDIO_1219.md`](EMENU_STUDIO_1219.md)：工作台优化：选中框不压字、段间距、版式里新增图文与文案、复制粘贴（8.5.x）
 - [`ERP.md`](ERP.md)：ERP 独立工作区（含 SCM）
 - [`ERP_PURCHASING.md`](ERP_PURCHASING.md)：ERP 采购五项（v0.7.29）· 设计稿
 - [`ERP_ROUND2.md`](ERP_ROUND2.md)：供应链二次整改：草稿箱、部门表格导入、集采模板最终版
@@ -142,6 +144,8 @@
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
+- [`ITEM_ROOM_GROUPS.md`](ITEM_ROOM_GROUPS.md)：按摩项目分类（店主 2026-12-18）
+- [`KIDS_REGISTRATION.md`](KIDS_REGISTRATION.md)：发卡台登记 1 米以下儿童（店主 2026-12-17）
 - [`KITCHEN_ATTENTION.md`](KITCHEN_ATTENTION.md)：后厨出单机「注意项」与吧台去掉旧版取餐叫号
 - [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05；8.4.7 加损耗快记、备菜到期）
 - [`LEDGER.md`](LEDGER.md)：采购台账、四个视图与 12 条账目自检（v0.7.9，飞书需求 RQ-005 第三步）
@@ -190,6 +194,7 @@
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
+- [`STORE_APPS.md`](STORE_APPS.md)：门店应用：PWA、安卓「柚子门店」、Windows 外壳
 - [`STUDIO_DEVICE.md`](STUDIO_DEVICE.md)：工作台：11 寸目标设备、文字入口、后台菜单同步（8.4.x）
 - [`STUDIO_FREE_EDIT.md`](STUDIO_FREE_EDIT.md)：工作台元素自由编辑（8.4.x）
 - [`STUDIO_IMAGES.md`](STUDIO_IMAGES.md)：工作台：导入图片嵌进版面、英文页面不留中文（8.4.x）
@@ -291,6 +296,7 @@
 
 ## 交接说明（发版当时的快照，不随代码更新；与专题文档不一致时以专题文档为准）
 
+- [`HANDOFF_ALLINPAY.md`](HANDOFF_ALLINPAY.md)：通联支付与全电发票上线：交给本机 AI 的配置、联调与验收交接
 - [`HANDOFF_CONCIERGE_LINKS.md`](HANDOFF_CONCIERGE_LINKS.md)：管家服务同源联动交接（PR #99）
 - [`HANDOFF_CONCIERGE_MEMBER_CARE.md`](HANDOFF_CONCIERGE_MEMBER_CARE.md)：管家部会员情况与好评中心交接
 - [`HANDOFF_CUSTOMER_LOCAL.md`](HANDOFF_CUSTOMER_LOCAL.md)：客户部接入 Yuzu · 独立 PR 交接

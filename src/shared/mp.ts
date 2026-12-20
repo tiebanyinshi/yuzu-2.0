@@ -445,12 +445,12 @@ export interface MpRechargeOptions {
   bindVersion: number;
 }
 
-/** wx.requestPayment 的参数 */
+/** wx.requestPayment 的参数：微信支付直连由门店系统签（RSA）；走通联统一支付时是通联回的 payinfo 原样（签名方式以通联给的为准） */
 export interface MpPayParams {
   timeStamp: string;
   nonceStr: string;
   package: string;
-  signType: 'RSA';
+  signType: 'RSA' | 'MD5' | 'HMAC-SHA256';
   paySign: string;
 }
 
@@ -513,6 +513,10 @@ export interface MpRechargeAdminData {
   payMode: 'real' | 'mock' | null;
   /** 微信支付配错了的原因（只配了一部分、文件读不了、模拟开在别的环境）；没配或配好了为 null */
   payProblem: string | null;
+  /** 收新单的收款通道：wechat 微信支付直连、allinpay 通联统一支付；没配好为 null（旧版门店系统不给这一项） */
+  payChannel?: 'wechat' | 'allinpay' | null;
+  /** 通联的通知里要店主核对的（差错借贷记调整、不是本店申请的退款）：只记下来，不动余额（旧版门店系统不给这一项） */
+  payAlerts?: { id: number; createdAt: string; code: string; trxcode: string | null; transactionId: string | null; outTradeNo: string | null; amount: number | null }[];
   /** 启用的充值套餐（勾选用） */
   plans: { id: number; name: string; payAmount: number }[];
   /** 前台的单笔上限（分）：线上单笔上限不超过它 */

@@ -32,7 +32,7 @@ import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { onTabSignal } from '../../lib/tabSignal';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
-import { cn, uuid } from '../../lib/utils';
+import { cn, formatDateTime, formatFullDateTime, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -44,7 +44,7 @@ import { emenuEditorBlocks, flatPages } from './emenuBlocks';
 import { dropPages, fixPageImages } from './menuSync';
 import { MenuSyncBar, useMenuSync } from './MenuSyncBar';
 import { MoreMenu, ToolButton, useTargetDevice, Wide, ZoomControls } from './toolbar';
-import { deleteTemplatePicks, EditActions } from './editActions';
+import { EditActions } from './editActions';
 import { useStudioClipboard } from './clipboard';
 import { PreviousVersionDialog } from './previousVersion';
 import { useDocHistory } from './history';
@@ -60,11 +60,7 @@ import {
   geometryRules,
   patchTextNode,
   insertNode,
-  makeEllipse,
-  makeFrame,
   makeImage,
-  makeRect,
-  makeText,
   moveLayer,
   nodeLabel,
   removeNodes,
@@ -84,11 +80,11 @@ import { CommentPins, CommentsPanel, CopyDialog, PackDialog, PresenceChip, useCo
 import { SHOWN_ON } from './shownOn';
 import { DishStatePanel, SlotPanel, TemplatesPanel } from './templatePanels';
 import { useTplEditor } from './tplEditor';
+import { useTplNodeOps } from './tplNodes';
+import { useStudioShortcuts } from './shortcuts';
 import { AddLayoutDialog } from './layoutDialog';
 
 type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
-
-const isEditable = (el: Element | null) => !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable);
 
 export function StudioPage() {
   const params = useParams();
@@ -336,6 +332,22 @@ export function StudioPage() {
     },
     [change, screen, selection, def, toast, isEmenu],
   );
+  // 「版式」里新增的图片、文字（2026-12-19，tplNodes.tsx）：钉在哪、选中、「新增文字」「编辑文案」
+  const canvasAt = flat[Math.min(Math.max(pageIndex, 0), Math.max(flat.length - 1, 0))];
+  const tn = useTplNodeOps({
+    on: tplMode,
+    def,
+    doc,
+    latest,
+    tpl,
+    selection,
+    setSelection,
+    change,
+    setInlineId,
+    onPicked: () => setRight('props'),
+    pageNames,
+    canvasPage: isEmenu && screen === 'menu' && canvasAt ? { key: pageKeyOf(canvasAt.category.id, canvasAt.pageNo), layout: canvasAt.page.layout } : null,
+  });
   // 导入图片（8.4.x，docs/STUDIO_IMAGES.md）：窗口、放进版面、换一张、这一页是哪一页
   const img = useImageImport({
     def,
@@ -345,11 +357,16 @@ export function StudioPage() {
     change,
     insert,
     onPlaced: (id) => {
+      setInlineId(null);
+      // 「版式」里加的图（顶栏里加不了，照旧回到画布）：留在「版式」，选中它
+      if (tn.pin) return tn.select([id]);
       setSelection([id]);
       setLeft('layers');
-      setInlineId(null);
       setRight('props');
     },
+    tplPin: tn.pin ? { pin: tn.pin, label: tn.where, whole: !tpl.scope.page } : null,
+    tplPage: tn.page,
+    layoutOps: tn.layoutOps,
     flat,
     pageIndex,
     setPageIndex,
@@ -508,77 +525,33 @@ export function StudioPage() {
     [flat, tpl],
   );
   pinTo.current = img.pageKey;
-  const clip = useStudioClipboard({ latest, screen, selection, pageKey: img.pageKey, tpl, change, set: history.set, select: setSelection });
-  // ── 快捷键（照 Figma 的习惯） ──
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (dialog || isEditable(document.activeElement)) return;
-      const mod = e.metaKey || e.ctrlKey;
-      const k = e.key.toLowerCase();
-      if (mod && k === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) history.redo();
-        else history.undo();
-      } else if (mod && k === 'y') {
-        e.preventDefault();
-        history.redo();
-      } else if (mod && k === 's') {
-        e.preventDefault();
-        void save();
-      } else if (tplMode) {
-        // 改卡片模板时：方向键挪选中的一块，Esc 取消选中，Delete 删掉（藏起来）选中的全部（2026-12-12，与右边「删除」一样）；
-        // Ctrl / ⌘ + C、V 复制粘贴选中的块与元素（2026-12-15，clipboard.ts）；别的快捷键（插入、再制）不管
-        if (mod && (k === 'c' || k === 'v') && !e.shiftKey && !e.altKey) {
-          if (k === 'c') clip.copy(true);
-          else if (clip.paste(true)) e.preventDefault();
-        } else if ((e.key === 'Delete' || e.key === 'Backspace') && tpl.slot && !tpl.state) {
-          e.preventDefault();
-          deleteTemplatePicks(latest.current, tpl, change);
-        } else if (e.key.startsWith('Arrow') && tpl.slot) {
-          e.preventDefault();
-          const step = e.shiftKey ? 10 : 1;
-          tpl.nudge(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
-        } else if (e.key === 'Escape') {
-          // Esc：选中了元素先回到整块，再按一次取消选中
-          if (tpl.part) tpl.setPart(null);
-          else tpl.select(null);
-        }
-      } else if (mod && e.altKey && e.code === 'KeyK') {
-        // 存成组件（照 Figma）
-        e.preventDefault();
-        if (selection.length === 1) componentOps.make(selection[0]!);
-      } else if (mod && k === 'd') {
-        e.preventDefault();
-        duplicateSelection();
-      } else if (mod && k === 'c') {
-        clip.copy(false);
-      } else if (mod && k === 'v') {
-        if (clip.paste(false)) e.preventDefault();
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selection.length) {
-          e.preventDefault();
-          deleteSelection();
-        }
-      } else if (e.key.startsWith('Arrow')) {
-        if (!selection.length) return;
-        e.preventDefault();
-        const step = e.shiftKey ? 10 : 1;
-        nudge(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
-      } else if (e.key === 'Escape') {
-        setSelection([]);
-      } else if (!mod && !e.altKey) {
-        const cx = def.size.w / 2;
-        const cy = def.size.h / 2;
-        const t = def.tokens;
-        if (k === 't') insert(makeText(cx - 160, cy - 20, undefined, t, phone ? 16 : 24));
-        else if (k === 'r') insert(makeRect(cx - 100, cy - 60, t));
-        else if (k === 'o') insert(makeEllipse(cx - 60, cy - 60, t));
-        else if (k === 'f') insert(makeFrame(cx - 160, cy - 100, t, phone ? 'column' : undefined));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, history, save, selection, screen, def, phone, deleteSelection, nudge, insert, tplMode, tpl, componentOps, change, clip]);
+  /** 画布上直接改字：字长了框跟着长（只长不缩），不折到下一行、不被裁掉 */
+  const inlineText = (id: string, text: { zh: string; en: string }) =>
+    change((d) => {
+      const f = findNode(d, screen, id);
+      return f ? updateNodes(d, screen, { [id]: patchTextNode(f.node, { text }, def.size.w, !!f.flow) }) : d;
+    }, `${id}.inline`);
+  const clip = useStudioClipboard({ latest, screen, selection, pageKey: img.pageKey, pin: tn.pin, tpl, change, set: history.set, select: setSelection });
+  // 快捷键（照 Figma 的习惯）：shortcuts.ts
+  useStudioShortcuts({
+    blocked: !!dialog,
+    history,
+    save,
+    tplMode,
+    tpl,
+    latest,
+    change,
+    clip,
+    selection,
+    setSelection,
+    def,
+    phone,
+    insert,
+    makeComponent: componentOps.make,
+    duplicateSelection,
+    deleteSelection,
+    nudge,
+  });
 
   // 选中的不在这一屏了（撤销、删掉、换屏）：去掉
   useEffect(() => {
@@ -782,7 +755,7 @@ export function StudioPage() {
         )}
         <PresenceChip others={others} />
         {(stateQ.data?.scheduled ?? []).slice(0, 1).map((v) => {
-          const at = new Date(v.effectiveAt!).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          const at = formatDateTime(v.effectiveAt!);
           return (
             <button
               key={v.id}
@@ -919,6 +892,7 @@ export function StudioPage() {
                 }}
                 onChange={change}
                 scope={tpl.scope}
+                added={{ where: tn.where, selection, onSelect: tn.select, onAddText: tn.addText, onAddImage: () => img.open(), onEditCopy: tn.editCopy }}
               />
             )}
           </div>
@@ -927,7 +901,7 @@ export function StudioPage() {
         {/* 画布 */}
         <main
           ref={area}
-          className={cn('flex min-w-0 flex-1 justify-center-safe overflow-auto p-6', phone ? 'items-start' : 'items-center-safe')}
+          className={cn('relative flex min-w-0 flex-1 justify-center-safe overflow-auto p-6', phone ? 'items-start' : 'items-center-safe')}
           onPointerDown={(e) => {
             if (e.target !== e.currentTarget) return;
             setSelection([]);
@@ -952,11 +926,22 @@ export function StudioPage() {
               extra={tpl.extra}
               onSelect={(k, opts) => {
                 tpl.select(k, opts);
+                // 选版式里的块（或点了空白）：新增的图、字放掉
+                if (!opts?.add) setSelection([]);
                 if (k) {
                   tpl.setState(null);
                   setRight('props');
                 }
               }}
+              nodeSel={selection}
+              onNodeSelect={tn.select}
+              inlineId={inlineId}
+              onEditInline={(id) => {
+                tn.select([id]);
+                setInlineId(id);
+              }}
+              onInlineText={inlineText}
+              onInlineDone={() => setInlineId(null)}
               previewState={tpl.state}
               langOn={menuQ.data?.rules.langSwitch !== false}
               onBoxes={tpl.setBoxes}
@@ -1000,14 +985,9 @@ export function StudioPage() {
                 setInlineId(id);
               }}
               inlineId={inlineId}
-              onInlineText={(id, text) =>
-                change((d) => {
-                  // 字长了框跟着长（只长不缩），不折到下一行、不被裁掉
-                  const f = findNode(d, screen, id);
-                  return f ? updateNodes(d, screen, { [id]: patchTextNode(f.node, { text }, def.size.w, !!f.flow) }) : d;
-                }, `${id}.inline`)
-              }
+              onInlineText={inlineText}
               onInlineDone={() => setInlineId(null)}
+              layoutPin={screen === 'menu' ? tn.shownPin : null}
               onOpenBlock={
                 isEmenu
                   ? (block, at) => {
@@ -1072,9 +1052,9 @@ export function StudioPage() {
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {right === 'props' && (
               <EditActions
-                tpl={tplMode && !tpl.state ? tpl : null}
+                tpl={tplMode && !tpl.state && !selection.length ? tpl : null}
                 doc={doc}
-                selection={tplMode ? [] : selection}
+                selection={selection}
                 canUndo={history.canUndo}
                 onUndo={history.undo}
                 onDeleteNodes={deleteSelection}
@@ -1082,7 +1062,7 @@ export function StudioPage() {
               />
             )}
             {right === 'props' ? (
-              tplMode ? (
+              tplMode && !selection.length ? (
                 tpl.state ? (
                   <DishStatePanel doc={doc} state={tpl.state} onChange={change} />
                 ) : (
@@ -1100,7 +1080,7 @@ export function StudioPage() {
                   onLayer={(dir) => selection[0] && change((d) => moveLayer(d, screen, selection[0]!, dir))}
                   textRef={textRef}
                   onOpenTemplates={isEmenu ? (l) => (l ? openTemplates(l) : openPageInTemplates(pageIndex)) : undefined}
-                  components={componentOps}
+                  components={tplMode ? undefined : componentOps}
                   image={img.ops}
                   cover={coverOps}
                 />
@@ -1171,9 +1151,7 @@ export function StudioPage() {
             const later = v.effectiveAt && new Date(v.effectiveAt).getTime() > Date.now();
             toast({
               tone: 'success',
-              title: later
-                ? `第 ${v.version} 版定在 ${new Date(v.effectiveAt!).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 生效`
-                : `已发布第 ${v.version} 版`,
+              title: later ? `第 ${v.version} 版定在 ${formatDateTime(v.effectiveAt!)} 生效` : `已发布第 ${v.version} 版`,
               body: later ? '到点以前在「版本」里可以撤销定时；到点以后照常' + SHOWN_ON[surface].when + '。' : `${SHOWN_ON[surface].when}；改坏了在「版本」里回到上一版。`,
             });
           }}
@@ -1303,7 +1281,7 @@ function PublishDialog({
       title="发布"
       description={
         published
-          ? `${SHOWN_ON[surface].where}现在用的是第 ${published.version} 版（${published.publishedBy} ${new Date(published.publishedAt).toLocaleString('zh-CN')}）`
+          ? `${SHOWN_ON[surface].where}现在用的是第 ${published.version} 版（${published.publishedBy} ${formatFullDateTime(published.publishedAt)}）`
           : `${SHOWN_ON[surface].where}现在用的是内置的默认版面（还没发布过）`
       }
       onClose={onClose}
@@ -1448,17 +1426,17 @@ function VersionsDialog({
                 {v.current && <span className="rounded bg-pine-tint px-1.5 text-[12px] text-pine">现在用的</span>}
                 {v.effectiveAt && !v.cancelledAt && new Date(v.effectiveAt).getTime() > Date.now() && (
                   <span className="rounded bg-yuzu-soft px-1.5 text-[12px] text-yuzu-deep" data-testid={`studio-version-pending-${v.version}`}>
-                    定在 {new Date(v.effectiveAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 生效
+                    定在 {formatDateTime(v.effectiveAt)} 生效
                   </span>
                 )}
                 {v.cancelledAt && (
                   <span className="rounded bg-paper-2 px-1.5 text-[12px] text-ink-3">
-                    {v.cancelledBy} 撤销了（{new Date(v.cancelledAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）
+                    {v.cancelledBy} 撤销了（{formatDateTime(v.cancelledAt)}）
                   </span>
                 )}
                 {v.kind === 'rollback' && <span className="rounded bg-paper-2 px-1.5 text-[12px] text-ink-3">回到第 {v.rollbackOf} 版</span>}
                 <span className="ml-auto text-[12px] text-ink-3">
-                  {v.publishedBy} · {new Date(v.publishedAt).toLocaleString('zh-CN')}
+                  {v.publishedBy} · {formatFullDateTime(v.publishedAt)}
                 </span>
               </div>
               <div className="mt-0.5 text-[12.5px] text-ink-2">{v.note}</div>

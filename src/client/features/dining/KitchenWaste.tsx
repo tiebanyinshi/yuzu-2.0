@@ -9,7 +9,7 @@ import { formatQty } from '@shared/quantity';
 import { MAX_WASTE_PORTIONS, WASTE_REASON_LABELS, WASTE_REASONS, WASTE_SUBJECT_LABELS, type WasteDay, type WasteOptions, type WasteReason, type WasteRecord } from '@shared/kitchen-waste';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { KitchenOpsPanel, useKitchenOp } from './kitchenOps';
-import { cn, uuid } from '../../lib/utils';
+import { cn, formatTime, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -127,7 +127,7 @@ export function WasteSummary({ day, onChange }: { day: WasteDay; onChange: (d: W
                     {r.name} <span className="num text-ink-3">{qtyText(r)}</span>
                   </span>
                   <span className="block truncate text-[12px] text-ink-3">
-                    {WASTE_REASON_LABELS[r.reason]} · {r.staffName} · {new Date(r.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+                    {WASTE_REASON_LABELS[r.reason]} · {r.staffName} · {formatTime(r.createdAt)}
                     {r.voided ? ` · 已撤销：${r.voided.reason}` : r.deducted ? ' · 扣了库存' : ''}
                   </span>
                 </span>

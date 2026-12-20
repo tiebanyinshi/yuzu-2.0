@@ -337,9 +337,9 @@ async function exportName(db: Db, r: RoomRecordsResult): Promise<string> {
   return `${what}-${sp?.room ?? r.space}-${r.from}至${r.to}.csv`;
 }
 
-/** 路由：看得到房态中心客人的岗位（前台、钟房、客房）查与导出 */
+/** 路由：看得到房态中心客人的岗位（前台、钟房、客房、康美部）查与导出 */
 export function registerRoomRecordRoutes(app: FastifyInstance, deps: Deps) {
-  const read = guardAny('technician.dispatch', 'room.operate', 'room.housekeep', 'frontdesk.read');
+  const read = guardAny('technician.dispatch', 'room.operate', 'room.housekeep', 'frontdesk.read', 'room.dispatch', 'room.session', 'room.arrange');
   app.get('/api/room-center/records/list', { preHandler: read }, async (req) => roomRecords(deps.sql, deps, req.query));
   app.get('/api/room-center/records/export.csv', { preHandler: read }, async (req, reply) => {
     const r = await roomRecords(deps.sql, deps, req.query);

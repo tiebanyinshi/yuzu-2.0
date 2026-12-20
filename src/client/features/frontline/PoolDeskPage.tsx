@@ -867,7 +867,7 @@ export function PoolDeskPage() {
               })}
             </div>
           </header>
-          <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-4 lg:p-6" data-testid="pool-menu-main">
+          <main className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-4 lg:p-6" data-testid="pool-menu-main">
             <div className="mx-auto flex max-w-[1400px] flex-col gap-3 sm:gap-4">
               {recent && <RecentBox recent={recent} onGo={goRecent} />}
               {order?.guest && (

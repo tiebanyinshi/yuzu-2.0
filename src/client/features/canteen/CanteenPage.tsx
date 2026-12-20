@@ -21,7 +21,7 @@ import { TerminalsTab } from './TerminalsTab';
 
 type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'terminals' | 'settings';
 
-export const useOverview = () => useQuery({ queryKey: ['canteen', 'overview'], queryFn: () => api.get<CanteenOverview>('/api/erp/canteen/overview'), refetchInterval: 60_000 });
+export const useOverview = (enabled = true) => useQuery({ queryKey: ['canteen', 'overview'], queryFn: () => api.get<CanteenOverview>('/api/erp/canteen/overview'), refetchInterval: 60_000, enabled });
 
 export function CanteenPage() {
   return (
@@ -38,42 +38,52 @@ export function CanteenPage() {
 }
 
 function CanteenBody() {
-  // 只有柚子信箱权限的（8.2.44，人事）：只看柚子信箱
   const can = useCan();
-  if (!can('canteen.manage')) return <FeedbackTab />;
-  return <CanteenTabs />;
+  const canManage = can('canteen.manage');
+  const canMenu = can('canteen.menu');
+  const canMailbox = can('canteen.mailbox');
+  if (canManage) return <CanteenTabs showAll />;
+  // 只有柚子信箱权限的（8.2.44，人事）：只看柚子信箱
+  if (!canMenu && canMailbox) return <FeedbackTab />;
+  // 只有改菜单权限的（出品部负责人）：只看菜单与开饭时间（如同时有信箱权限也一并显示）
+  return <CanteenTabs showAll={false} showMenu={canMenu} showMailbox={canMailbox} />;
 }
 
-function CanteenTabs() {
+function CanteenTabs({ showAll, showMenu = true, showMailbox = true }: { showAll: boolean; showMenu?: boolean; showMailbox?: boolean }) {
   // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings；也认 ?tab=terminals 等别的页签
   const [search] = useSearchParams();
   const asked = search.get('tab');
-  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
-  const overview = useOverview();
+  const overview = useOverview(showAll);
   const unread = overview.data?.feedbackUnread ?? 0;
+  const options: { value: Tab; label: string }[] = showAll
+    ? [
+        { value: 'today', label: '今天' },
+        { value: 'roster', label: '饭卡名单' },
+        { value: 'menus', label: '菜单' },
+        { value: 'records', label: '用餐记录' },
+        { value: 'mailbox', label: unread ? `柚子信箱 · ${unread}` : '柚子信箱' },
+        { value: 'terminals', label: '门口终端' },
+        { value: 'settings', label: '设置' },
+      ]
+    : [
+        ...(showMenu ? [{ value: 'menus' as const, label: '菜单' }] : []),
+        ...(showMenu ? [{ value: 'settings' as const, label: '开饭时间' }] : []),
+        ...(showMailbox ? [{ value: 'mailbox' as const, label: '柚子信箱' }] : []),
+      ];
+  const allowed = options.map((o) => o.value);
+  const initialTab: Tab = asked && allowed.includes(asked as Tab) ? (asked as Tab) : (allowed[0] ?? 'menus');
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const activeTab = allowed.includes(tab) ? tab : initialTab;
   return (
     <div className="space-y-5" data-testid="canteen-page">
-      <Segmented<Tab>
-        value={tab}
-        onChange={setTab}
-        ariaLabel="柚子饭堂"
-        options={[
-          { value: 'today', label: '今天' },
-          { value: 'roster', label: '饭卡名单' },
-          { value: 'menus', label: '菜单' },
-          { value: 'records', label: '用餐记录' },
-          { value: 'mailbox', label: unread ? `柚子信箱 · ${unread}` : '柚子信箱' },
-          { value: 'terminals', label: '门口终端' },
-          { value: 'settings', label: '设置' },
-        ]}
-      />
-      {tab === 'today' && <TodayTab go={setTab} />}
-      {tab === 'roster' && <RosterTab />}
-      {tab === 'menus' && <MenusTab />}
-      {tab === 'records' && <RecordsTab />}
-      {tab === 'mailbox' && <FeedbackTab />}
-      {tab === 'terminals' && <TerminalsTab />}
-      {tab === 'settings' && <SettingsTab />}
+      <Segmented<Tab> value={activeTab} onChange={setTab} ariaLabel="柚子饭堂" options={options} />
+      {activeTab === 'today' && showAll && <TodayTab go={setTab} />}
+      {activeTab === 'roster' && showAll && <RosterTab />}
+      {activeTab === 'menus' && (showAll || showMenu) && <MenusTab />}
+      {activeTab === 'records' && showAll && <RecordsTab />}
+      {activeTab === 'mailbox' && (showAll || showMailbox) && <FeedbackTab />}
+      {activeTab === 'terminals' && showAll && <TerminalsTab />}
+      {activeTab === 'settings' && (showAll || showMenu) && <SettingsTab mealsOnly={!showAll} />}
     </div>
   );
 }

@@ -430,7 +430,7 @@ function FaceQualityLine({ row }: { row: FaceEnrollment }) {
     <p className="mt-2 text-[12px] text-ink-3" data-testid={`face-quality-${row.staffId}`}>
       {row.quality ? (
         <>
-          三张两两相似度最低 <span className="num">{sim === null || sim === undefined ? '—' : sim.toFixed(2)}</span>（同一个人一般在 0.6 以上）
+          三张两两相似度最低 <span className="num">{sim === null || sim === undefined ? '—' : sim.toFixed(2)}</span>（同一个人一般在 0.5 以上）
         </>
       ) : (
         '录入时人脸核对服务不可用：没量质量，请看照片核对'
@@ -470,9 +470,7 @@ function FaceRulesForm({ rules }: { rules: FaceRules }) {
   return (
     <div className="mb-4 rounded-lg border border-line p-4" data-testid="face-rules">
       <p className="text-[13px] font-semibold text-ink">刷脸规则</p>
-      <p className="mt-1 text-[12px] text-ink-3">
-        先「试运行」两周：对不上、没看到转头动作的照常打卡，打卡记录里标出来；用真实打卡看准门槛以后再改成「拦」。门槛越高越严（会多拦本人），SFace 推荐 0.363。
-      </p>
+      <p className="mt-1 text-[12px] text-ink-3">先「试运行」两周：对不上、没看清脸的照常打卡，打卡记录里标出来；用真实打卡看准门槛以后再改成「拦」。门槛越高越严（会多拦本人），SFace 推荐 0.363。</p>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <Segmented<'trial' | 'enforce'>
           value={enforce ? 'enforce' : 'trial'}

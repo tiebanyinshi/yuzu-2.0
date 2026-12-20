@@ -47,10 +47,38 @@ test('柚子饭堂的职责按 WCP 岗位（8.2.44）', async ({ step }) => {
     await account('13800000102', '出品主管', 'kitchen.lead');
     await account('13800000103', '人事员工', 'hr.staff');
     await account('13800000104', '前厅员工', 'front.staff');
-    expect(canteenDutiesOf(await permissionsOf('13800000101'))).toEqual({ menu: true, checkin: true, mailbox: false });
+    expect(canteenDutiesOf(await permissionsOf('13800000101'))).toEqual({ menu: false, checkin: true, mailbox: false });
     expect(canteenDutiesOf(await permissionsOf('13800000102'))).toEqual({ menu: true, checkin: true, mailbox: false });
     expect(canteenDutiesOf(await permissionsOf('13800000103'))).toEqual({ menu: false, checkin: false, mailbox: true });
     expect(canteenDutiesOf(await permissionsOf('13800000104'))).toEqual({ menu: false, checkin: false, mailbox: false });
+  });
+  await step('出品部负责人可在后台看菜单、改开饭时间，但碰不了名单/记录/设置/终端/信箱；出品部普通员工都不行', async () => {
+    const staffToken = await login(ctx.app, '13800000101');
+    const leadToken = await login(ctx.app, '13800000102');
+
+    // 出品部负责人：菜单与开饭时间放行
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/menus?from=2026-12-14&to=2026-12-20')).status).toBe(200);
+    const mealsRes = await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/meals');
+    expect(mealsRes.status, JSON.stringify(mealsRes.body)).toBe(200);
+    const savedMeals = await api(ctx.app, leadToken, 'PUT', '/api/erp/canteen/meals', { meals: mealsRes.body });
+    expect(savedMeals.status, JSON.stringify(savedMeals.body)).toBe(200);
+
+    // 出品部负责人：其他管理接口一律 403
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/overview')).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/settings')).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'PUT', '/api/erp/canteen/settings', {})).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'POST', '/api/erp/canteen/department', { name: '测试部门' })).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/employees')).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/checkins')).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/terminals')).status).toBe(403);
+    expect((await api(ctx.app, leadToken, 'GET', '/api/erp/canteen/feedback')).status).toBe(403);
+
+    // 出品部普通员工：菜单与开饭时间一律 403
+    expect((await api(ctx.app, staffToken, 'GET', '/api/erp/canteen/menus?from=2026-12-14&to=2026-12-20')).status).toBe(403);
+    expect((await api(ctx.app, staffToken, 'POST', '/api/erp/canteen/menus/import/preview', {})).status).toBe(403);
+    expect((await api(ctx.app, staffToken, 'POST', '/api/erp/canteen/menus/import', {})).status).toBe(403);
+    expect((await api(ctx.app, staffToken, 'GET', '/api/erp/canteen/meals')).status).toBe(403);
+    expect((await api(ctx.app, staffToken, 'PUT', '/api/erp/canteen/meals', { meals: mealsRes.body })).status).toBe(403);
   });
   await step('人事只有柚子信箱：后台信箱能看、能回，饭堂别的接口不行；员工发留言，人事收到 WCP 通知（总裁不发）', async () => {
     const hr = await login(ctx.app, '13800000103');

@@ -1,5 +1,5 @@
 // 店主 2026-12-15 需求 4：房型能做哪几类康美项目（docs/CRM_ROOM_FLOW.md 第 54 节），接上数据库走一遍：
-//   · 后台给房型设能做的项目分类（只有能改经营规则的岗位；派对房这类不安排技师的不能设），房态看板的房间带上；房态中心规则那张卡保存不会把它冲掉；
+//   · 后台给房型设能做的项目分类（只有能改经营规则的岗位；客房这类不能设，派对房店主 2026-12-18 RF136 起能设），房态看板的房间带上；房态中心规则那张卡保存不会把它冲掉；
 //   · 设了的房型：登记、加项目、排队的钟、补单、钟房派钟、钟单补选房间、换项目、换房，做不了的项目都拒绝（ROOM_NOT_FOR_ITEM），
 //     续钟只能加正在做的项目（店主 2026-12-15 做法二，另选项目一律 EXTEND_SAME_ITEM_ONLY），原来做着的照旧能续；
 //     能做的照常；项目自己配了可用房间的照项目的；没设的房型不限（升级前一样）。
@@ -20,6 +20,7 @@ let tagNo = 0;
 let footRoom = 0;
 let hallRoom = 0;
 let partyRoom = 0;
+let hotelRoom = 0;
 
 const SPACES_CSV = [
   '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注',
@@ -95,18 +96,23 @@ beforeAll(async () => {
   footRoom = cats.find((c) => c.name === '足浴房')!.id;
   hallRoom = cats.find((c) => c.name === '休息大厅')!.id;
   partyRoom = cats.find((c) => c.name === '派对房')!.id;
+  hotelRoom = cats.find((c) => c.source === 'hotel')!.id;
 });
 afterAll(async () => ctx?.close());
 
 describe('后台：房型能做的项目分类', () => {
-  it('没设的不限；能勾的是在用、要技师的项目的分类；只有能改经营规则的岗位能设，派对房这类不能设', async () => {
+  it('没设的不限；能勾的是在用、要技师的项目的分类；只有能改经营规则的岗位能设，客房这类不能设（派对房 RF136 起能设）', async () => {
     const before = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
     expect(before.itemCategories).toEqual({});
     expect(before.itemCategoryOptions).toEqual(expect.arrayContaining(['大堂按摩', '足部疗愈', 'SPA身体']));
     expect((await setCategories(footRoom, ['大堂按摩'], ctx.clerk)).status).toBe(403);
+    // 店主 2026-12-18（RF136）：开单即占用的派对房、轰趴房也能设；改回没设
     const party = await setCategories(partyRoom, ['大堂按摩']);
-    expect(party.status).toBe(422);
-    expect((party.body as unknown as { error: { code: string } }).error.code).toBe('ROOM_CATEGORY_NO_ITEMS');
+    expect(party.status, JSON.stringify(party.body)).toBe(200);
+    expect((await setCategories(partyRoom, null)).body.itemCategories[String(partyRoom)]).toBeUndefined();
+    const hotel = await setCategories(hotelRoom, ['大堂按摩']);
+    expect(hotel.status).toBe(422);
+    expect((hotel.body as unknown as { error: { code: string } }).error.code).toBe('ROOM_CATEGORY_NO_ITEMS');
     const saved = await setCategories(footRoom, ['大堂按摩', '足部疗愈', '足部疗愈']);
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     expect(saved.body.itemCategories).toEqual({ [String(footRoom)]: ['大堂按摩', '足部疗愈'] });

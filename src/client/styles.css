@@ -77,6 +77,34 @@
   /* 柚黄、橙色这类亮色块上的字：两套主题里都用深色 */
   --color-on-bright: #1c231f;
 
+  /* 对客按摩双 APK（包房按摩 / 休息按摩）深咖黑金主题（照汤崎 Figma 原型） */
+  --color-gm-deep: #16120f;
+  --color-gm-bg: #1b1713;
+  --color-gm-ink-dark: #1e1711;
+  --color-gm-card-lo: #201a16;
+  --color-gm-card: #241e1a;
+  --color-gm-card-hi: #2b231d;
+  --color-gm-warm: #35281f;
+  --color-gm-locked: #3a3633;
+  --color-gm-ink: #f5ede2;
+  --color-gm-ink-2: #dfd3c3;
+  --color-gm-ink-3: #c4b6a4;
+  --color-gm-muted: #9e8f7d;
+  --color-gm-locked-ink: #8e8780;
+  --color-gm-gold-pale: #f6e6c6;
+  --color-gm-gold-hi: #ecd3a2;
+  --color-gm-gold: #e5c993;
+  --color-gm-gold-mid: #d6b47b;
+  --color-gm-gold-lo: #cfa86b;
+  --color-gm-ok-bg: #11241a;
+  --color-gm-ok: #4ec991;
+  --color-gm-ok-ink: #a4e8c6;
+  --color-gm-warn: #e5a94c;
+  --color-gm-amber: #b97a4b;
+  --color-gm-slate: #6f8ca3;
+  --color-gm-danger: #c95c4c;
+  --color-gm-danger-ink: #f5c6be;
+
   --font-sans: 'Plus Jakarta Sans Variable', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif;
   --font-display: 'Instrument Serif', 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;
 
@@ -182,9 +210,19 @@
   --animate-fade: fade 0.2s ease-out both;
   --animate-slide-in: slide-in 0.34s var(--ease-out-soft) both;
   --animate-pop: pop 0.42s var(--ease-out-soft) both;
+  /* 收银台收齐了核对（CX41、SY1）：结清按钮先灰 0.6 秒，按钮底下一条从左到右走满，走满了回车才算 */
+  --animate-settle-fill: settle-fill 0.6s linear both;
   /* 房态图搜索定位时那一间闪几下（v0.7.16） */
   --animate-flash: flash 0.6s ease-in-out 4 both;
 
+  @keyframes settle-fill {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
   @keyframes rise {
     from {
       opacity: 0;

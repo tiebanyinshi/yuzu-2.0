@@ -14,7 +14,7 @@ import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, 
 
 /** 锁住的来访（frontdesk 的 lockVisits 给的那一行） */
 export type LockedVisit = Awaited<ReturnType<typeof lockVisits>> extends Map<number, infer V> ? V : never;
-import { attachSessions, checkTechnicianForLine, clockroomBoard, lockQueue, lockSession, logEvent, syncSessionAfterVoid } from './clockroom';
+import { assertSessionRoom, attachSessions, checkTechnicianForLine, clockroomBoard, lockQueue, lockSession, logEvent, syncSessionAfterVoid } from './clockroom';
 import { mixedSessionMinutes } from './clockroom-change';
 import { locateSession } from './locations';
 
@@ -58,7 +58,7 @@ export const TransferInput = z.object({
  * 带操作编号（新明细的挂账编号），超时重提返回原结果；同一张钟单只能转出一次（部分唯一索引兜底）。
  * 锁：来访 → 账单 → 原明细（id 升序）→ 技师队列 → 原钟单 → 房间（共享锁）→ 技师状态 → 技师预约咨询锁。
  */
-export async function transferSession(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext) {
+export async function transferSession(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext, roomSwap?: { spaceId: number; minutes: number }) {
   const input = parse(TransferInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ sessionId, ...payload });
@@ -80,7 +80,7 @@ export async function transferSession(deps: Deps, sessionId: number, raw: unknow
     if (lines.length === 0) throw conflict('SESSION_NO_LINES', `钟单 ${cur!.sessionNo} 没有有效的挂账，不能转钟（请刷新）`);
     const t = await checkTechnicianForLine(tx, { itemId: Number(lines[0]!.itemId), tier: lines[0]!.tier, name: lines[0]!.name }, input.technicianId);
     for (const l of lines.slice(1)) await checkTechnicianForLine(tx, { itemId: Number(l.itemId), tier: l.tier, name: l.name }, input.technicianId);
-    await transferLockedTx(tx, deps, { visit, sessionId, lines, t, callType: input.callType, reason: input.reason, skipReason: input.skipReason, key, actor: ctx.actor, ip: ctx.ip, at });
+    await transferLockedTx(tx, deps, { visit, sessionId, lines, t, callType: input.callType, reason: input.reason, skipReason: input.skipReason, roomSwap, key, actor: ctx.actor, ip: ctx.ip, at });
     await saveKey(tx, key, 'bill_post', requestHash, visit.id, ctx.actor.id);
     return visit.id;
   });
@@ -107,6 +107,7 @@ export async function transferLockedTx(
     ip?: string;
     at: Date;
     auto?: string;
+    roomSwap?: { spaceId: number; minutes: number };
   },
 ): Promise<number> {
   const { visit, sessionId, lines, t, at } = a;
@@ -120,6 +121,12 @@ export async function transferLockedTx(
   // 原钟单收尾（技师队列锁在这里拿）：明细都作废了，按退钟（在钟上）/ 取消派钟（还没上钟）的规则让原技师回到原位
   await lockQueue(tx);
   const old = (await lockSession(tx, sessionId))!;
+  if (a.roomSwap) {
+    assertSessionRoom(old, a.roomSwap.spaceId);
+    if (a.roomSwap.minutes <= 0) throw unprocessable('SWAP_OFF', '门店已关闭换技师');
+    if (old.status === 'serving' && old.startedAt && at.getTime() - new Date(old.startedAt).getTime() > a.roomSwap.minutes * 60000)
+      throw unprocessable('SWAP_TOO_LATE', `已超过换技师时限（${a.roomSwap.minutes} 分钟），不能更换`);
+  }
   // 钟单不锁来访、账单（上钟、下钟只锁技师队列与钟单）：锁住以后再核对一次还没结束，结束了整笔回滚
   if (old.status !== 'waiting' && old.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${old.sessionNo} 刚刚已经结束，不能再转钟`);
   await syncSessionAfterVoid(tx, deps, sessionId, text, a.actor, at);

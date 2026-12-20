@@ -29,6 +29,11 @@ export function consentView(c: FaceConsentState): ConsentView {
   return { mode, paragraphs: c.text.split('\n').filter((l) => l.trim()), version: c.version, stale };
 }
 
+/** 仅当本次采集未被中止（如撤回同意、切后台）且当前仍处于已同意状态时，才允许自动提交人脸录入 */
+export function canAutoSubmitFace(consent: ConsentView | null, alive: boolean): boolean {
+  return alive && !!consent && consent.mode === 'agreed';
+}
+
 export interface FaceSummary {
   /** 现在：已通过 / 待审核 / 被退回 / 还没录 */
   statusText: string;
@@ -48,6 +53,6 @@ export function faceSummary(f: MyFace): FaceSummary {
   if (f.status === 'rejected' && latest && latest.reviewNote) note = `退回原因：${latest.reviewNote}`;
   else if (f.status === 'approved' && waiting) note = '新交的一份在等审核；通过以前打卡照旧用已经通过的那一份。';
   const statusText = f.status === 'none' ? '还没录' : (FACE_STATUS_LABELS[f.status] ?? f.status);
-  const intro = `光线充足、不戴帽子口罩，按语音和字幕提示正对镜头、慢慢向左、向右转头，大约 8 秒。${f.status === 'approved' ? '再录一份新的，通过以后替换现在的。' : ''}`;
+  const intro = `光线充足、不戴帽子口罩，按语音和画面提示正对镜头、慢慢向左、向右转头，核对通过后会自动提交人事审核。${f.status === 'approved' ? '再录一份新的，通过以后替换现在的。' : ''}`;
   return { statusText, status: f.status, note, canSubmit: !waiting, intro };
 }

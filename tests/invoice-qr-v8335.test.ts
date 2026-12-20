@@ -76,7 +76,7 @@ test('结账单开票码', async ({ step }) => {
     expect(decodePrintedQrCodes(slip(await printOf(done.id)))).toEqual([]);
     expect((await setBase(BASE)).status).toBe(200);
     const d = await printOf(done.id);
-    expect(d.invoiceQr).toEqual({ url: `${BASE}/p/invoice/${token}`, invoiceableCents: 49_900 });
+    expect(d.invoiceQr).toEqual({ url: `${BASE}/p/invoice/${token}`, invoiceableCents: 49_900, provider: 'yuzu' });
     const bytes = slip(d);
     expect(decodePrintedQrCodes(bytes)).toEqual([`${BASE}/p/invoice/${token}`]);
     const text = decodePrintedText(bytes);

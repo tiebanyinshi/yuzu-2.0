@@ -25,6 +25,7 @@ import { closeOrderTable, prepareOrderTable } from './dining-table';
 import { ensureDish } from './dish-fixture';
 import { fillOpen, handTable, mockDesk, tapWelcome, unlockDesk } from './emenu-tablet';
 import { afterPasswordChange, passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 const PAD = { username: 'e2epad', password: 'e2e-pad-2026' };
@@ -595,7 +596,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
       expect(checks.filter((c) => !c.ok)).toEqual([]);
     } finally {
       // 收尾：退掉没上的菜、撤销来访；关掉平板点餐与餐饮；停用平板账号（分类、平板上的卡、点单密码留着）
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await loginStaff(page, 'linlan');
       // 平板开的台撤掉（先于撤销来访）
       if (tableUsed) await closeOrderTable(page.request, tableUsed);

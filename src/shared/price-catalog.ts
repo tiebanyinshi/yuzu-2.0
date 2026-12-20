@@ -2,25 +2,31 @@
 // 《汤崎宝安全品类价目表 1119》六张表录成一份价目表数据集。价格以分存整数；三种价格形态——双价（专业价 / 资深价）、
 // 单价、无价格（待定价或免费，空值不存 0、页面不显示「0 元」）；服务费按比例存。时长一律分钟。
 
+import { massageScopeLabel, scopeProblem } from './massage-rooms';
 import type { LeisureSyncResult } from './leisure';
+import type { PriceImportRoomSyncPreview, PriceRoomSyncResult } from './price-room-sync';
 
 /**
  * 价目表管的几张表（储值政策本次不录入，只记下那一句）。
  * 菜品 SKU 表第 3 批 3c（店主 2026-12-14，docs/DISH_SKU_MATRIX.md 第 5 节）：零点菜品不在价目表里管了，菜只在「餐饮 → 菜品管理」
- * 用《菜品SKU》表上传；以前导进来的零点菜品（sheet = 'dish'）读条目时略过（数据留着不删、不改），不算条数、不对接、不进导出
+ * 用《菜品SKU》表上传；以前导进来的零点菜品（sheet = 'dish'）读条目时略过（数据留着不删、不改），不算条数、不对接、不进导出。
+ * 店主 2026-12-19：房间价格整合到「CRM 设置 → 房间 → 价格表」，全品类价目表不再管「房间价格」（sheet = 'room'），
+ * 以前导进来的条目留着不删、读时略过（旧计费回退在 room-price.ts 单独查）。
  */
-export const PRICE_SHEETS = ['store', 'entertainment', 'room', 'massage'] as const;
+export const PRICE_SHEETS = ['store', 'entertainment', 'massage'] as const;
 export type PriceSheet = (typeof PRICE_SHEETS)[number];
 /** 工作表名（导入、导出、报错都用表格里的原名） */
 export const PRICE_SHEET_NAMES: Record<PriceSheet, string> = {
   store: '门店价格',
   entertainment: '娱乐价格',
-  room: '房间价格',
   massage: '按摩及助浴价格',
 };
 /** 以前的零点菜品那张表的原名：导入时认出来、整张跳过并提示 */
 export const PRICE_DISH_SHEET_NAME = '零点菜品价格';
 export const PRICE_DISH_MOVED_HINT = '零点菜品不在价目表里管了：菜在「餐饮 → 菜品管理」导出、上传《菜品SKU》表';
+/** 以前的房间价格那张表的原名：导入时认出来、整张跳过并提示 */
+export const PRICE_ROOM_SHEET_NAME = '房间价格';
+export const PRICE_ROOM_MOVED_HINT = '房间价格已整合到「CRM 设置 → 房间 → 价格表」：请到那里导出、导入或修改房价与房间列表';
 export const STORED_VALUE_SHEET_NAME = '储值政策';
 
 /**
@@ -38,13 +44,16 @@ export const PRICE_MOVED_CATEGORY_CODES: readonly string[] = ['store.ticket', 's
  * 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则）。
  * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）。
  * 零点菜品 2026-12-09 起按品牌部《厨房零点总表（中英对照）1208》核对 106 项；2026-12-15 起不在价目表里管（SKU 表第 3 批 3c，合计 193 → 87）
- * 房间价格 2026-12-11 起按店主的新模版《各房间类型及价格》核对：一行一个房型，12 项（原来一行一类 9 项；docs/CRM_ROOM_FLOW.md 第 29 节）
+ * 房间价格 2026-12-19 起整合到「CRM 设置 → 房间 → 价格表」，不再在价目表核对（合计 87 → 75）
  */
-export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 12, massage: 67 };
-export const PRICE_EXPECTED_TOTAL = 87;
+export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, massage: 67 };
+export const PRICE_EXPECTED_TOTAL = 75;
 
-/** 按摩及助浴的 9 个板块与项数（原始编号 1–76，编号 43 空缺，护理自 74 起） */
+/** 按摩及助浴的原有 9 个板块与项数（保持 massage.01–09 与商品库 AM-01–09 编码稳定） */
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;
+/** 按摩及助浴全部可用板块（兼容旧表 9 板块与新版细分的康养、康美、头疗、足疗、采耳、小项） */
+export const MASSAGE_ALL_SECTIONS = ['康养', '康美', '康疗', 'SPA', '中医', '面护', '头疗', '头疗房', '足疗', '采耳', '大堂按摩', '小项', '加项', '助浴', '护理'] as const;
+export const isMassageSection = (section: string): boolean => (MASSAGE_ALL_SECTIONS as readonly string[]).includes(section);
 export const MASSAGE_SECTION_COUNTS: Record<(typeof MASSAGE_SECTIONS)[number], number> = {
   康疗: 4,
   SPA: 5,
@@ -119,6 +128,8 @@ export interface PriceCatalogEntry {
   windowEnd: number | null;
   includesMeal: boolean | null;
   venues: PriceVenue[];
+  /** 逐项支持的技师房业态，未填时使用板块默认规则。 */
+  massageRoomTypes?: string[] | null;
   gender: PriceGender | null;
   audience: string;
   content: string;
@@ -175,6 +186,8 @@ export interface PriceImportPreview {
   sheet?: PriceSheet;
   /** 「只追加」导入（店主 2026-12-11）：对着哪一份追加、新加几项、原来已有（不动）的是哪几项；「以新表为准」时没有 */
   append?: { base: string | null; added: number; existing: string[] };
+  /** 按摩及助浴导入时的「按摩项目分类」匹配与「房间 → 项目与房间」同步预览 */
+  roomSync?: PriceImportRoomSyncPreview;
 }
 
 /**
@@ -227,6 +240,7 @@ export interface PriceCatalogOverview {
  */
 export interface PriceActivateResult extends PriceCatalogOverview {
   leisure: LeisureSyncResult | null;
+  roomSync?: PriceRoomSyncResult | null;
 }
 
 /** 条数对照（导入预览、数据集都用）：停用的不算 */
@@ -284,6 +298,7 @@ export function entryFacts(e: PriceCatalogEntry, yuan: (cents: number) => string
   if (e.unitsCount !== null) facts.push(e.sheet === 'entertainment' ? `${e.unitsCount} 台` : `${e.unitsCount} 间`);
   if (e.roomNumbers.length) facts.push(e.roomNumbers.length > 4 ? `${e.roomNumbers[0]}–${e.roomNumbers[e.roomNumbers.length - 1]}（${e.roomNumbers.length} 个）` : e.roomNumbers.join('、'));
   if (e.venues.length) facts.push(e.venues.map((v) => PRICE_VENUE_LABELS[v]).join(' / '));
+  if (e.sheet === 'massage' && !['助浴', '护理'].includes(e.section)) facts.push(`${e.massageRoomTypes ? '支持房型' : '按板块'} · ${massageScopeLabel(e.section, e.massageRoomTypes)}`);
   if (e.gender) facts.push(`适用 ${PRICE_GENDER_LABELS[e.gender]}`);
   return facts;
 }
@@ -336,7 +351,6 @@ export function diffPriceCatalogs(draft: PriceCatalogEntry[], active: PriceCatal
 export const PRICE_SHEET_KINDS: Record<PriceSheet, PriceKind[]> = {
   store: [],
   entertainment: ['entertainment', 'play_pass'],
-  room: ['room_type', 'party_room', 'dining_room'],
   massage: ['massage'],
 };
 /** 能单条新增的表（页面「新增一项」的工作表下拉） */
@@ -346,16 +360,16 @@ export const PRICE_ADDABLE_SHEETS: readonly PriceSheet[] = PRICE_SHEETS.filter((
  * 以及不在价目表里管的门票、夜间票、餐票（1206-03）
  */
 export const PRICE_NOT_ITEM_KINDS: ReadonlySet<PriceKind> = new Set<PriceKind>(['service_fee', 'room_type', 'party_room', 'dining_room', ...PRICE_MOVED_KINDS]);
-const KIND_SHEET: Record<PriceKind, PriceSheet> = {
+const KIND_SHEET: Record<PriceKind, PriceSheet | null> = {
   ticket: 'store',
   night_ticket: 'store',
   meal_ticket: 'store',
   service_fee: 'store',
   play_pass: 'entertainment',
   entertainment: 'entertainment',
-  room_type: 'room',
-  party_room: 'room',
-  dining_room: 'room',
+  room_type: null,
+  party_room: null,
+  dining_room: null,
   massage: 'massage',
 };
 
@@ -444,7 +458,10 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.highlight, 400, '项目亮点');
   if (KIND_SHEET[e.kind] !== e.sheet) out.push(`「${PRICE_KIND_LABELS[e.kind]}」不属于${PRICE_SHEET_NAMES[e.sheet]}`);
   if (priceKindMoved(e.kind)) out.push(PRICE_MOVED_HINT);
-  if (e.sheet === 'massage' && !(MASSAGE_SECTIONS as readonly string[]).includes(e.section)) out.push(`板块不存在：要是 ${MASSAGE_SECTIONS.join('、')} 之一`);
+  const roomProblem = scopeProblem(e.section, e.massageRoomTypes);
+  if (e.massageRoomTypes && e.sheet !== 'massage') out.push('仅按摩及助浴可以指定支持房型');
+  if (roomProblem) out.push(roomProblem);
+  if (e.sheet === 'massage' && !isMassageSection(e.section)) out.push(`板块不存在：要是 ${MASSAGE_ALL_SECTIONS.join('、')} 之一`);
   if ((e.kind === 'service_fee') !== (e.priceMode === 'rate')) out.push(e.kind === 'service_fee' ? '服务费按比例填' : '只有服务费按比例填');
   if (e.priceMode === 'rate' && (e.rateBp === null || !Number.isInteger(e.rateBp) || e.rateBp < 1 || e.rateBp > 10000)) out.push('比例要在 0.01% 到 100% 之间');
   if (e.priceMode === 'dual' && (e.priceCents === null || e.price2Cents === null)) out.push('双价要填专业价和资深价');
@@ -485,7 +502,7 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
  * 编码一旦发出去就不变，前缀要在第一次上线前定好；库里只按板块记顺序号（price_item_code_counters）。
  * 菜品的 CP 由商品库发（@shared/product-library 的 PRODUCT_ROOTS，计数行仍是 dish），价目表不再发
  */
-export const PRICE_ITEM_CODE_PREFIX: Record<PriceSheet, string> = { store: 'MD', entertainment: 'YL', room: 'FX', massage: 'AM' };
+export const PRICE_ITEM_CODE_PREFIX: Record<PriceSheet, string> = { store: 'MD', entertainment: 'YL', massage: 'AM' };
 /** 第 n 号 → 编码：前缀 + 至少 4 位顺序号（YL0001；过了 9999 照样往上数） */
 export const priceItemCode = (sheet: PriceSheet, n: number): string => `${PRICE_ITEM_CODE_PREFIX[sheet]}${String(n).padStart(4, '0')}`;
 
@@ -554,6 +571,7 @@ export function priceChangeLines(before: PriceCatalogEntry | null, after: PriceC
     时段: windowText(e.windowStart, e.windowEnd),
     [e.sheet === 'entertainment' ? '台位' : '间数']: e.unitsCount === null ? '' : String(e.unitsCount),
     房号: e.roomNumbers.join(' '),
+    支持房型: e.sheet === 'massage' ? massageScopeLabel(e.section, e.massageRoomTypes) : '',
     适用房型: e.venues.map((v) => PRICE_VENUE_LABELS[v]).join(' / '),
     适用性别: e.gender ? PRICE_GENDER_LABELS[e.gender] : '',
     能否下单: e.orderable ? '可下单' : '不可下单',
@@ -593,20 +611,10 @@ const STORE_CATEGORY: Partial<Record<PriceKind, [string, string, number]>> = {
   service_fee: ['store.fee', '服务费', 4],
 };
 
-/** 文字 → 6 位十六进制（FNV-1a）：房型、菜品分类没有固定清单，用名称算出稳定的编码 */
-export function shortHash(s: string): string {
-  let h = 0x811c9dc5;
-  for (const ch of s) {
-    h ^= ch.codePointAt(0)!;
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, '0').slice(0, 6);
-}
-
 /**
- * 一项属于哪个分类。sortHint：同一张表里这个分类第一次出现的先后（房型没有固定清单，按表格里出现的先后排）
+ * 一项属于哪个分类。
  */
-export function priceCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'section' | 'category' | 'name'>, sortHint = 0): PriceCategory {
+export function priceCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'section' | 'category' | 'name'>): PriceCategory {
   const sheetSort = (PRICE_SHEETS.indexOf(e.sheet) + 1) * 1000;
   switch (e.sheet) {
     case 'store': {
@@ -617,12 +625,20 @@ export function priceCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 's
       return e.kind === 'play_pass'
         ? { code: 'ent.pass', name: '畅玩卷', group: PRICE_SHEET_NAMES.entertainment, sort: sheetSort + 1 }
         : { code: 'ent.play', name: '娱乐设施', group: PRICE_SHEET_NAMES.entertainment, sort: sheetSort + 2 };
-    case 'room':
-      return { code: `room.${shortHash(e.name)}`, name: e.name, group: PRICE_SHEET_NAMES.room, sort: sheetSort + 1 + sortHint };
     case 'massage': {
       const i = MASSAGE_SECTIONS.indexOf(e.section as (typeof MASSAGE_SECTIONS)[number]);
-      const n = i < 0 ? 99 : i + 1;
-      return { code: `massage.${String(n).padStart(2, '0')}`, name: e.section || '其他', group: PRICE_SHEET_NAMES.massage, sort: sheetSort + n };
+      if (i >= 0) return { code: `massage.${String(i + 1).padStart(2, '0')}`, name: e.section, group: PRICE_SHEET_NAMES.massage, sort: sheetSort + i + 1 };
+      const extra: Partial<Record<string, [string, number]>> = {
+        康养: ['massage.11', 1],
+        头疗: ['massage.12', 5],
+        足疗: ['massage.13', 6],
+        采耳: ['massage.14', 7],
+        小项: ['massage.15', 8],
+        康美: ['massage.16', 1],
+      };
+      const hit = extra[e.section];
+      if (hit) return { code: hit[0], name: e.section, group: PRICE_SHEET_NAMES.massage, sort: sheetSort + hit[1] };
+      return { code: 'massage.99', name: e.section || '其他', group: PRICE_SHEET_NAMES.massage, sort: sheetSort + 99 };
     }
   }
 }
@@ -630,14 +646,10 @@ export function priceCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 's
 /** 整份价目表的分类（按表格先后，去重）：点单页的分类切换、对照页都用这一份 */
 export function priceCategoriesOf(entries: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'section' | 'category' | 'name' | 'sortOrder'>[]): { categories: PriceCategory[]; byEntry: PriceCategory[] } {
   const ordered = entries.map((e, i) => ({ e, i })).sort((a, b) => PRICE_SHEETS.indexOf(a.e.sheet) - PRICE_SHEETS.indexOf(b.e.sheet) || a.e.sortOrder - b.e.sortOrder || a.i - b.i);
-  const hints = new Map<string, number>();
   const seen = new Map<string, PriceCategory>();
   const byEntry: PriceCategory[] = Array.from({ length: entries.length });
   for (const { e, i } of ordered) {
-    const raw = priceCategoryOf(e);
-    // 没有固定清单的（房型）按表格里第一次出现的先后排
-    if (e.sheet === 'room' && !hints.has(raw.code)) hints.set(raw.code, [...hints.keys()].filter((k) => k.startsWith('room.')).length);
-    const c = e.sheet === 'room' ? priceCategoryOf(e, hints.get(raw.code)!) : raw;
+    const c = priceCategoryOf(e);
     if (!seen.has(c.code)) seen.set(c.code, c);
     byEntry[i] = seen.get(c.code)!;
   }

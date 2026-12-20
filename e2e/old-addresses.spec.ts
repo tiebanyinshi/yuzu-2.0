@@ -165,12 +165,14 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
       await expect(page.getByTestId('dining-tab-tables')).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByTestId('dining-new-tables')).toBeVisible();
       await expect(page.getByTestId('dining-tab-bar')).toBeVisible();
-      await page.getByTestId('dining-tab-pickup').click();
-      await expect(page).toHaveURL(/\/crm\/dining\/pickup$/);
-      await expect(page.getByTestId('bar-desk')).toHaveCount(0);
-      // 取餐叫号、台账没有过旧版：-old 照样去掉 -old（一条规则，不按页登记）
+      // 水吧功能变更需求第 1 条：「取餐叫号」页签删了，原地址跳到吧台的待取餐页（叫号屏在那一页顶上）
+      await expect(page.getByTestId('dining-tab-pickup')).toHaveCount(0);
+      await page.goto('/crm/dining/pickup');
+      await expect(page).toHaveURL(/\/crm\/dining\/bar\?view=ready$/);
+      await expect(page.getByTestId('bar-col-ready')).toBeVisible();
+      // -old 照样去掉 -old（一条规则，不按页登记），再跳到待取餐页
       await page.goto('/crm/dining/pickup-old');
-      await expect(page).toHaveURL(/\/crm\/dining\/pickup$/);
+      await expect(page).toHaveURL(/\/crm\/dining\/bar\?view=ready$/);
     } finally {
       if (!before) await setDining(false);
     }

@@ -888,7 +888,9 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
   if (!v) throw conflict('TAG_NOT_IN_STORE', `手牌 ${p.tagCode} 没有在店客人：请先接待开手牌，再点到店`);
   let ref: string | null = null;
   if (b.kind === 'space') {
-    const usageId = await openUsageTx(tx, deps, { spaceId: b.spaceId!, tagCode: p.tagCode, guests: b.guests, note: `预约 ${b.bookingNo}` }, key, ctx);
+    // 5e-3a：按价格表收的轰趴房照预约的时长取盖得住的最短一档（待确认的默认做法）
+    const bookedMinutes = Math.max(1, Math.round((new Date(b.endsAt).getTime() - new Date(b.startsAt).getTime()) / 60_000));
+    const usageId = await openUsageTx(tx, deps, { spaceId: b.spaceId!, tagCode: p.tagCode, guests: b.guests, note: `预约 ${b.bookingNo}` }, key, ctx, { bookedMinutes });
     const [u] = await tx<{ usageNo: string }[]>`SELECT usage_no FROM space_usages WHERE id = ${usageId}`;
     ref = u!.usageNo;
   }

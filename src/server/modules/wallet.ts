@@ -657,7 +657,9 @@ export async function recharge(deps: Deps, raw: RechargeInputData, ctx: OpContex
         : null;
 
     // 扫码收款（8.0.21）：在会员之后锁交易一行，核对到账、没被用过、方式与金额一致；参考号记支付方单号
-    if (input.payTxId && input.paymentMethod !== 'wechat' && input.paymentMethod !== 'alipay') throw badRequest('只有微信、支付宝能用扫码收款');
+    // POS 推单刷的卡（银行卡，docs/ALLINPAY.md 第 7 节）也能带交易编号
+    if (input.payTxId && input.paymentMethod !== 'wechat' && input.paymentMethod !== 'alipay' && input.paymentMethod !== 'bank_card')
+      throw badRequest('只有微信、支付宝的扫码收款与 POS 推单刷的卡能这样登记');
     // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开，通道故障时自动放开）；补录的充值不管
     if (!input.payTxId && !options.history) await assertManualScanPayAllowed(tx, deps, [input.paymentMethod]);
     const paymentRef = input.payTxId ? await lockPayTxForUse(tx, input.payTxId, { provider: input.paymentMethod, amountCents: input.paidAmount, kind: 'recharge' }) : input.paymentRef;

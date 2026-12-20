@@ -5,6 +5,7 @@ import { test } from './steps';
 import { checkoutLineView, prebillLineView, prebillTicketView } from '../src/shared/print';
 import type { TicketDiscountMode, TicketDiscountView } from '../src/shared/ticket-discount';
 import { buildKitchenTicket, type KitchenTicketDoc } from '../src/server/devices/kitchen-slip';
+import { buildKitchenSlipV2Model } from '../src/server/devices/kitchen-slip-raster';
 import { decodePrintedText } from '../src/server/devices/escpos';
 
 test('结账单一行的写法（小票与浏览器结账单共用）', async ({ step }) => {
@@ -77,12 +78,17 @@ describe('水吧出品单的赠饮行', () => {
   const meta = { instanceLabel: '演示库', production: false, timeZone: 'Asia/Shanghai' };
 
   it('通用版与品牌制作单：赠饮那一行菜名前标【赠】，下面写原价与实收；没赠的不写', () => {
-    for (const t of [decodePrintedText(buildKitchenTicket(doc('水吧'), meta)), decodePrintedText(buildKitchenTicket(doc('水吧'), { ...meta, touchill: true, paperWidth: 80 }))]) {
+    for (const t of [decodePrintedText(buildKitchenTicket(doc('水吧'), meta)), decodePrintedText(buildKitchenTicket(doc('水吧'), { ...meta, touchill: true, paperWidth: 80, plainText: true }))]) {
       expect(t).toContain('【赠】柠檬茶');
       // 小票机的字库里 ¥ 打成全角的 ￥
       expect(t).toMatch(/原价 [¥￥]76\.00 · 实收 [¥￥]38\.00/);
       expect(t).not.toContain('【赠】奶茶');
       expect(t.match(/原价/g)).toHaveLength(1);
     }
+    const v2Bytes = buildKitchenTicket(doc('水吧'), { ...meta, touchill: true, paperWidth: 80 });
+    expect(v2Bytes.includes(Buffer.from([0x1d, 0x76, 0x30]))).toBe(true);
+    const v2Model = buildKitchenSlipV2Model(doc('水吧'), { ...meta, touchill: true, paperWidth: 80 });
+    expect(v2Model.lines[0]).toMatchObject({ name: '柠檬茶', chips: ['赠'], giftLine: '原价 ¥76.00 · 实收 ¥38.00' });
+    expect(v2Model.lines[1]).toMatchObject({ name: '奶茶', chips: [], giftLine: null });
   });
 });

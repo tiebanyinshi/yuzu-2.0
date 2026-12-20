@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  MASSAGE_SECTIONS,
+  MASSAGE_ALL_SECTIONS,
   PRICE_CHANGE_LABELS,
   PRICE_GENDER_LABELS,
   PRICE_KIND_LABELS,
@@ -33,6 +33,7 @@ import { useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
+import { massageScopeLabel, massageTypeLabel, parseMassageTypes } from '@shared/massage-rooms';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 
 /** 表单里的值都是输入框的字符串：金额按元、时长按分钟、时段按「7:30」 */
@@ -57,6 +58,7 @@ interface Form {
   windowStart: string;
   windowEnd: string;
   venues: PriceVenue[];
+  supportedRooms: string;
   gender: PriceGender | '';
   variants: { label: string; price: string }[];
   orderable: boolean;
@@ -90,6 +92,7 @@ function formOf(e: PriceCatalogEntry): Form {
     windowStart: hm(e.windowStart),
     windowEnd: hm(e.windowEnd),
     venues: e.venues,
+    supportedRooms: e.massageRoomTypes?.map(massageTypeLabel).join('、') ?? '',
     gender: e.gender ?? '',
     variants: e.variants.map((v) => ({ label: v.label, price: money(v.priceCents) })),
     orderable: e.orderable,
@@ -103,7 +106,7 @@ function blankEntry(sheet: PriceSheet): PriceCatalogEntry {
   return {
     sheet,
     kind,
-    section: sheet === 'massage' ? MASSAGE_SECTIONS[0] : '',
+    section: sheet === 'massage' ? MASSAGE_ALL_SECTIONS[0] : '',
     category: '',
     code: '',
     name: '',
@@ -161,6 +164,8 @@ function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; 
   const isRate = f.priceMode === 'rate';
   const ratePct = isRate && f.ratePercent.trim() ? Number(f.ratePercent.trim().replace(/%$/, '')) : null;
   if (ratePct !== null && !Number.isFinite(ratePct)) problems.push('比例看不懂：照「10」填，表示 10%');
+  const scope = parseMassageTypes(f.section, f.supportedRooms);
+  if (f.sheet === 'massage' && scope.problem) problems.push(scope.problem);
   const entry: PriceCatalogEntry = {
     ...base,
     sheet: f.sheet,
@@ -183,6 +188,7 @@ function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; 
     windowStart: time(f.windowStart, '开始时刻'),
     windowEnd: time(f.windowEnd, '结束时刻'),
     venues: f.venues,
+    ...(f.sheet === 'massage' && (scope.types || base.massageRoomTypes) ? { massageRoomTypes: scope.types } : {}),
     gender: f.gender || null,
     variants: base.variants.map((v, i) => ({ ...v, priceCents: cents(f.variants[i]?.price ?? '', `分档「${v.label}」`) })),
     orderable: f.orderable,
@@ -255,7 +261,7 @@ export function PriceEntryDialog({
     setBase(b);
     setForm({ ...formOf(b), name: form.name, reason: form.reason });
   };
-  const sections: readonly string[] = form.sheet === 'massage' ? MASSAGE_SECTIONS : [];
+  const sections: readonly string[] = form.sheet === 'massage' ? MASSAGE_ALL_SECTIONS : [];
   const extraLabel = form.sheet === 'entertainment' ? '加钟价' : '超时价';
   return (
     <Dialog
@@ -278,7 +284,7 @@ export function PriceEntryDialog({
       <div className="grid gap-4 sm:grid-cols-2" data-testid="price-entry-form">
         {creating && (
           <>
-            <Field label="工作表" htmlFor="pe-sheet" hint="零点菜品不在这里加：在「餐饮 → 菜品管理」新增或上传《菜品SKU》表">
+            <Field label="工作表" htmlFor="pe-sheet" hint="房间价格在「房间 → 价格表」维护；零点菜品在「餐饮 → 菜品管理」维护">
               <Select id="pe-sheet" value={form.sheet} onChange={(e) => changeSheet(e.target.value as PriceSheet)} data-testid="price-entry-sheet">
                 {PRICE_ADDABLE_SHEETS.map((s) => (
                   <option key={s} value={s}>
@@ -398,7 +404,7 @@ export function PriceEntryDialog({
             <Input id="pe-duration" inputMode="numeric" value={form.duration} onChange={(e) => set('duration', e.target.value)} />
           </Field>
         )}
-        {(form.sheet === 'entertainment' || form.sheet === 'room') && (
+        {form.sheet === 'entertainment' && (
           <>
             <Field label={extraLabel} htmlFor="pe-extra">
               <div className="grid grid-cols-2 gap-2">
@@ -406,18 +412,8 @@ export function PriceEntryDialog({
                 <Input aria-label="每次多少分钟" placeholder="每次分钟（60）" inputMode="numeric" value={form.extraMinutes} onChange={(e) => set('extraMinutes', e.target.value)} />
               </div>
             </Field>
-            <Field label={form.sheet === 'entertainment' ? '台位数' : '总间数'} htmlFor="pe-units">
+            <Field label="台位数" htmlFor="pe-units">
               <Input id="pe-units" inputMode="numeric" value={form.units} onChange={(e) => set('units', e.target.value)} />
-            </Field>
-          </>
-        )}
-        {form.sheet === 'room' && (
-          <>
-            <Field label="封顶价" htmlFor="pe-cap">
-              <MoneyInput id="pe-cap" value={form.cap} onChange={(e) => set('cap', e.target.value)} />
-            </Field>
-            <Field label="房号" htmlFor="pe-rooms" hint="空格隔开：S301 S302 S303">
-              <Input id="pe-rooms" value={form.rooms} onChange={(e) => set('rooms', e.target.value)} />
             </Field>
           </>
         )}
@@ -442,6 +438,9 @@ export function PriceEntryDialog({
                 ))}
               </div>
             </div>
+            <Field label="支持房型" htmlFor="pe-supported-rooms" hint={`留空按板块匹配 · ${massageScopeLabel(form.section)}（填「大堂」表示所有非客房房间都支持）`}>
+              <Input id="pe-supported-rooms" placeholder="如 SPA、按摩、头疗房 或 大堂/足浴房" value={form.supportedRooms} onChange={(e) => set('supportedRooms', e.target.value)} />
+            </Field>
             <Field label="适用性别" htmlFor="pe-gender">
               <Select id="pe-gender" value={form.gender} onChange={(e) => set('gender', e.target.value as PriceGender | '')}>
                 <option value="">不限</option>

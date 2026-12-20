@@ -32,7 +32,7 @@ import { assertTechnicianNotBooked, bookedTechnicianIds, upcomingTechnicianBooki
 import { locateSession, locateSessionEnd, locateSignIn, locateSignOut } from './locations';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
-import { assertSpaceNotInMaintenance } from './room-state';
+import { assertSpaceNotBlocked } from './room-state';
 import { applyItemChange, assertCanVoidSession, mixedSessionMinutes, voidAnchor } from './clockroom-change';
 import { awayInfo } from './clockroom-away';
 import { boardExtras } from './clockroom-board-extra';
@@ -43,7 +43,9 @@ import { endPauseLocked, pausedSql } from './clockroom-pause';
 import type { SessionLine, SessionPostOptions } from './clockroom-types';
 import { crossedIntoNext, shiftEndMark } from './clockroom-shift-end';
 import { armMobileDispatchTx } from './clockroom-mobile-timeout';
+import { groupDispatchOf, groupDispatchSql } from './room-dispatch';
 import { notifyClockEventTx } from './tech-mobile';
+import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -151,6 +153,7 @@ export async function logEvent(
     VALUES (${e.technicianId}, ${e.sessionId ?? null}, ${e.kind}, ${tx.json((e.detail ?? {}) as never)}, ${e.businessDate}, ${e.staffId}, ${e.at})
     RETURNING id`;
   await notifyClockEventTx(tx, e);
+  wakeGuestMassageCatalogWatchers();
   return Number(row!.id);
 }
 
@@ -221,13 +224,16 @@ export async function lockServiceSpace(tx: Tx, spaceId: number): Promise<Service
   if (!sp) throw notFound('房间不存在，请刷新后重新选择');
   const name = spaceLabel(sp.code, sp.displayName);
   if (!sp.active) throw conflict('SPACE_INACTIVE', `房间 ${name} 已停用，请换一间`);
-  // 休息大厅的床位也能派钟（福田店 FT-16：大厅开单选床位），开着的轰趴房也能；与空间台账改业态、每日自检同一条（takesSessions，#680）
-  if (!takesSessions(sp.businessType, isPartyHostType(sp.businessType) && (await partyOpen(tx, sp.id)))) {
-    throw unprocessable('SPACE_NOT_SERVICE', `${name} 是「${sp.businessType}」，不是技师服务的房间（${TECHNICIAN_BUSINESS_TYPES.join('、')}），请换一间`);
+  // 休息大厅的床位也能派钟（福田店 FT-16：大厅开单选床位），开着的轰趴房也能，价格表组头选了「派」技师的房也能（JG57）；
+  // 与空间台账改业态、每日自检同一条（takesSessions，#680）。组头在锁住这一间以后另起一句读（room-dispatch.ts 的锁）
+  const allowed = takesSessions(sp.businessType, isPartyHostType(sp.businessType) && (await partyOpen(tx, sp.id))) || (await groupDispatchOf(tx, sp.id));
+  if (!allowed) {
+    throw unprocessable('SPACE_NOT_SERVICE', `${name} 是「${sp.businessType}」，不是技师服务的房间（${TECHNICIAN_BUSINESS_TYPES.join('、')}，或价格表里房间类型选了「派」技师的），请换一间`);
   }
   if (!sp.sellable) throw conflict('SPACE_NOT_SELLABLE', `房间 ${name} 在空间台账里不可售，请换一间`);
-  // 房态中心（8.1.15）：维修中的房间不能派钟、不能换进来（设维修时锁空间一行，与这里的共享锁排队）
-  await assertSpaceNotInMaintenance(tx, sp.id, `房间 ${name}`);
+  // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：占用的房间不能派钟、不能换进来（设占用时锁空间一行，与这里的共享锁排队）；
+  // 维修的房间只是不参与自动派房，钟房手动选它照常派
+  await assertSpaceNotBlocked(tx, sp.id, `房间 ${name}`);
   return { id: sp.id, code: sp.code, displayName: sp.displayName };
 }
 
@@ -349,20 +355,23 @@ export async function attachSessions(
     const minutes = options.dispatch?.minutes ?? perClock(l.itemId) * l.quantity;
     const item = durations.get(l.itemId)!;
 
-    if (options.backfill) {
-      // 补录的纸质单：服务早已做完，直接记为已下钟，不动排位
+    if (options.backfill || options.supplement) {
+      // 补录的纸质单：服务早已做完，直接记为已下钟，不动排位（按纸质单上的时刻上钟）；
+      // 收银台补单（店主 2026-12-16）：客人做完了才补挂，同样记为已下钟、不动排位，上钟时刻按挂账这一刻倒推计划时长
       const sessionNo = await nextDocNo(tx, 'technician_session', 'ZD', date);
+      const startedAt = options.backfill ? at : new Date(at.getTime() - minutes * 60_000);
+      const endedAt = options.backfill ? new Date(Math.min(at.getTime() + minutes * 60_000, Date.now())) : at;
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO technician_sessions (session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, business_date,
                                          created_by, created_at, started_by, started_at, ended_by, ended_at)
         VALUES (${sessionNo}, ${t.id}, ${args.visitId}, ${l.itemId}, ${l.callType}, ${l.quantity}, ${minutes}, 'done', ${date},
-                ${actor.id}, ${at}, ${actor.id}, ${at}, ${actor.id}, ${new Date(Math.min(at.getTime() + minutes * 60_000, Date.now()))})
+                ${actor.id}, ${at}, ${actor.id}, ${startedAt}, ${actor.id}, ${endedAt})
         RETURNING id`;
       await logEvent(tx, {
         technicianId: t.id,
         sessionId: row!.id,
         kind: 'dispatch',
-        detail: { item: item.name, clocks: l.quantity, callType: l.callType, tag: args.tagCode, backfill: true },
+        detail: { item: item.name, clocks: l.quantity, callType: l.callType, tag: args.tagCode, ...(options.backfill ? { backfill: true } : { supplement: true }) },
         staffId: actor.id,
         businessDate: today,
         at: new Date(),
@@ -561,6 +570,11 @@ interface SessionRow {
   tagCheckedAt?: string | null;
 }
 
+// 房间发起的动作需要在钟单锁内再次核对，不能把动作带到客人刚换去的另一间房。
+export function assertSessionRoom(s: { spaceId: number | null }, expectedSpaceId?: number) {
+  if (expectedSpaceId !== undefined && Number(s.spaceId) !== expectedSpaceId) throw conflict('SESSION_NOT_IN_ROOM', '这张钟单不在所选房间，可能已经换房，请刷新后再操作');
+}
+
 export const lockSession = async (tx: Tx, id: number) =>
   (
     await tx<SessionRow[]>`
@@ -631,13 +645,14 @@ export async function closeStale(tx: Tx, deps: Deps, technicianId: number, actor
   }
 }
 
-export async function startSession(deps: Deps, id: number, ctx: OpContext) {
+export async function startSession(deps: Deps, id: number, ctx: OpContext, expectedSpaceId?: number) {
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
+    assertSessionRoom(s, expectedSpaceId);
     await startLocked(tx, deps, s, ctx.actor, at);
   });
   return clockroomBoard(deps.sql, deps);
@@ -704,13 +719,14 @@ export async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Act
   return gone;
 }
 
-export async function finishSession(deps: Deps, id: number, ctx: OpContext) {
+export async function finishSession(deps: Deps, id: number, ctx: OpContext, expectedSpaceId?: number) {
   const visitId = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
+    assertSessionRoom(s, expectedSpaceId);
     if (s.status !== 'serving') throw conflict('SESSION_NOT_SERVING', `钟单 ${s.sessionNo} 不在上钟中，请刷新`);
     await finishLocked(tx, deps, s, ctx.actor, at);
     return s.visitId;
@@ -765,8 +781,8 @@ export const VoidSessionInput = z.object({
   reason: optionalReason(180),
 });
 
-/** 退钟（上了钟、客人不满意换人）/ 取消派钟（还没上钟）：作废这张钟单的全部明细，技师按规则回到原位 */
-export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
+/** 退钟（上了钟、客人不满意换人）/ 取消派钟（还没上钟）：作废这张钟单的全部明细，技师按规则回到原位；传 expectedSpaceId 时须属于该房间 */
+export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpContext, expectedSpaceId?: number) {
   const { reason: written } = parse(VoidSessionInput, raw);
   const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM technician_sessions WHERE id = ${id}`;
   if (!peek) throw notFound('钟单不存在');
@@ -779,7 +795,8 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
     // 8.3.27 结账锁单：退钟要作废明细，锁着的先解锁
     assertBillUnlocked(visit);
     await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
-    const [cur] = await tx<{ status: string; sessionNo: string }[]>`SELECT status, session_no FROM technician_sessions WHERE id = ${id}`;
+    const [cur] = await tx<{ status: string; sessionNo: string; spaceId: number | null }[]>`SELECT status, session_no, space_id FROM technician_sessions WHERE id = ${id}`;
+    assertSessionRoom(cur!, expectedSpaceId);
     if (cur!.status !== 'waiting' && cur!.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${cur!.sessionNo} 已结束，不能再退钟`);
     if (cur!.status === 'serving' && !written) throw unprocessable('REASON_REQUIRED', '已经上钟的退钟请写原因（至少 2 个字）');
     const reason = written || NO_REASON;
@@ -1014,7 +1031,7 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
   return clockroomBoard(deps.sql, deps);
 }
 
-/** 派钟、换房间时可选的技师房：在用、可售的技师服务类空间，带现在的占用（客人在店、还没结束的钟单） */
+/** 派钟、换房间时可选的技师房：在用、可售的技师服务类空间与价格表组头选了「派」技师的房（JG57），带现在的占用（客人在店、还没结束的钟单） */
 export async function clockSpaces(db: Db): Promise<ClockSpace[]> {
   return db<ClockSpace[]>`
     SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, f.code AS floor_code, z.name AS zone_name, sp.business_type, sp.capacity,
@@ -1023,7 +1040,7 @@ export async function clockSpaces(db: Db): Promise<ClockSpace[]> {
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id LEFT JOIN zones z ON z.id = sp.zone_id
     LEFT JOIN technician_sessions s ON s.space_id = sp.id AND s.status IN ('waiting', 'serving')
       AND EXISTS (SELECT 1 FROM visits v WHERE v.id = s.visit_id AND v.status = 'open')
-    WHERE sp.active AND sp.sellable AND sp.business_type IN ${db([...TECHNICIAN_BUSINESS_TYPES])} AND sp.store_id = ${currentStoreId()}
+    WHERE sp.active AND sp.sellable AND (sp.business_type IN ${db([...TECHNICIAN_BUSINESS_TYPES])} OR ${groupDispatchSql(db)}) AND sp.store_id = ${currentStoreId()}
     GROUP BY sp.id, f.code, f.sort_order, z.name
     ORDER BY f.sort_order, f.code, sp.code`;
 }

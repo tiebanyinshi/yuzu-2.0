@@ -56,6 +56,7 @@ import { nextDocNo } from '../lib/tx';
 import { loadSettings } from './settings';
 import { systemStaffId } from './system-staff';
 import { ctxOf } from '../lib/context';
+import { roomFeeDepartments } from './room-fee-plans';
 
 // ───────────────────────── 模板 ─────────────────────────
 
@@ -1228,7 +1229,8 @@ export async function couponMeta(db: Db): Promise<CouponMeta> {
   const ticketTypes = await db<CouponMeta['ticketTypes']>`SELECT id, name, active FROM ticket_types ORDER BY active DESC, sort_order, id`;
   const plans = await db<CouponMeta['plans']>`SELECT id, name, pay_amount, bonus_amount, active FROM recharge_plans ORDER BY active DESC, sort_order, id`;
   const rules = await loadMembershipRules(db);
-  const categories = ['门票', '客房', ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类', '其他（手动金额、赔偿等）'];
+  // 5e-1（JG21）：按价格表收的房费记成各房间类型的部门，新券能选
+  const categories = ['门票', '客房', ...(await roomFeeDepartments(db)), ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类', '其他（手动金额、赔偿等）'];
   return {
     categories: [...new Set(categories)],
     items,

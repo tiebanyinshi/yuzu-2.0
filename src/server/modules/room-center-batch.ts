@@ -25,7 +25,8 @@ import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { businessDate, derivedKey, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { lockBookingsForRoomTx } from './room-center-bookings';
-import { finishRegister, openRooms, prepareRegister, RegisterInput, registerAwaiting, type RegisterPlan } from './room-center-ops';
+import { openRefusalFor } from './room-center-cards';
+import { finishRegister, openRooms, prepareRegister, RegisterInput, registerAwaiting, roomOf, type RegisterPlan } from './room-center-ops';
 
 const BatchRow = z.object({
   tagCode: z.string('请填写手牌号'),
@@ -45,6 +46,10 @@ const BatchRow = z.object({
   join: z.boolean().optional(),
   /** 店主 2026-12-12：房间是页面上「自动排房」排的，记进排房记录（与单间登记的 autoRoom 一样）；不带时与以前的请求一样（摘要不变） */
   autoRoom: z.boolean().optional(),
+  /** 特殊情况：康美部员工手动二次确认后硬性安排到不支持房型（客房除外，自动排房禁用）。不带时与以前的请求一样（摘要不变） */
+  overrideRoomFit: z.boolean().optional(),
+  /** 康美养生 VIP 优先服务（迁移 1027）：候排加入 VIP 队列。不带时与以前的请求一样（摘要不变） */
+  vip: z.boolean().optional(),
   /** 店主 2026-12-14：这一位自己的开单员工号，空着照这一批最下面的那一个（batch.sellerNo）；不带时与以前的请求一样（摘要不变） */
   sellerNo: z.string('开单员的工号不正确').trim().max(MAX_SELLER_NO, `工号最多 ${MAX_SELLER_NO} 位`).optional(),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
@@ -60,11 +65,15 @@ export const BatchRegisterInput = z.object({
   rows: z.array(z.unknown()).min(1, '至少填一行').max(ROOM_BATCH_MAX, `一次最多安排 ${ROOM_BATCH_MAX} 位，多的分两批出单`),
 });
 
-/** 这一行出错：错误前面写上第几位（页面上一列一位，第二份文档 P03），details.row 给页面定位（业务错误照原来的码与状态） */
-async function atRow<T>(i: number, fn: () => T | Promise<T>): Promise<T> {
+/**
+ * 这一行出错：错误前面写上第几位（页面上一列一位，第二份文档 P03），details.row 给页面定位（业务错误照原来的码与状态）。
+ * refine：先改说法（康美部的账户被拦时不写预约与房里客人，RF116），再写第几位
+ */
+async function atRow<T>(i: number, fn: () => T | Promise<T>, refine: (e: unknown) => unknown = (e) => e): Promise<T> {
   try {
     return await fn();
-  } catch (e) {
+  } catch (raw) {
+    const e = refine(raw);
     if (e instanceof AppError) throw new AppError(e.status, e.code, `第 ${i + 1} 位：${e.message}`, { ...e.details, row: i + 1 });
     throw e;
   }
@@ -158,7 +167,9 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
     const plans: RegisterPlan[] = [];
     for (const [i, r] of rows.entries()) {
       const batchBefore = plans.filter((p) => p.spaceId === r.spaceId).map((p) => p.visitId);
-      plans.push(await atRow(i, () => prepareRegister(tx, deps, { spaceId: r.spaceId, input: r.input, opened, at, ctx, batchBefore })));
+      // 房间的说法要房号：openRooms 已经读到这一批的房（没有这间的 prepareRegister 自己报「房间不存在」）
+      const label = opened.facts.has(r.spaceId) ? roomOf(opened, r.spaceId).label : '';
+      plans.push(await atRow(i, () => prepareRegister(tx, deps, { spaceId: r.spaceId, input: r.input, opened, at, ctx, batchBefore }), openRefusalFor(ctx.actor, label)));
     }
     // 来访、账单按 id 升序先锁好：逐行挂账时（技师队列锁已在手里）不再按行的先后去等它们
     const visits = await lockVisits(
@@ -171,10 +182,26 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
     for (const i of order) {
       const r = rows[i]!;
       const p = plans[i]!;
-      await atRow(i, () =>
-        r.input.awaitTech
-          ? registerAwaiting(tx, { input: p.input, key: r.key, requestHash: r.requestHash, x: p.x, spaceId: p.spaceId, visitId: p.visitId, seller: p.seller, at, today, ctx, rules: p.rules })
-          : finishRegister(tx, deps, p, { key: r.key, requestHash: r.requestHash, at, today, ctx, lockedBookings }),
+      await atRow(
+        i,
+        () =>
+          r.input.awaitTech
+            ? registerAwaiting(tx, {
+                input: p.input,
+                key: r.key,
+                requestHash: r.requestHash,
+                x: p.x,
+                spaceId: p.spaceId,
+                visitId: p.visitId,
+                seller: p.seller,
+                at,
+                today,
+                ctx,
+                rules: p.rules,
+                roomFitOverride: p.roomFitOverride,
+              })
+            : finishRegister(tx, deps, p, { key: r.key, requestHash: r.requestHash, at, today, ctx, lockedBookings }),
+        openRefusalFor(ctx.actor, p.x.label),
       );
     }
     await saveKey(tx, key, 'bill_post', requestHash, plans[0]!.visitId, ctx.actor.id);
@@ -190,6 +217,7 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
         seller: sellerText(p),
         itemId: p.input.itemId,
         ...(p.input.awaitTech ? { awaitTech: true } : { technicianId: p.input.technicianId }),
+        ...(p.roomFitOverride ? { roomFitOverride: p.roomFitOverride } : {}),
         callType: p.input.callType,
       })),
     };

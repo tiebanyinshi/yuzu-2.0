@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.yuzu.roomterminal"
-    android:versionCode="900200"
-    android:versionName="2.0.0">
+    android:versionCode="900210"
+    android:versionName="2.1.0">
+
+    <!-- 同发布密钥签名保护权限：仅允许独立小包 com.yuzu.roomcall（「一键呼叫服务」）唤起后台透明呼叫浮层 -->
+    <permission
+        android:name="com.yuzu.roomterminal.permission.QUICK_CALL"
+        android:protectionLevel="signature" />
 
     <uses-sdk
         android:minSdkVersion="24"
@@ -59,6 +64,25 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- 方案 B2 后台透明呼叫承载浮层：无桌面图标，仅允许同签名独立包 com.yuzu.roomcall 唤起，不进包房终端页、仅底部轻提示 -->
+        <activity
+            android:name=".QuickCallOverlayActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="一键呼叫服务"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:permission="com.yuzu.roomterminal.permission.QUICK_CALL"
+            android:taskAffinity="com.yuzu.roomterminal.call"
+            android:theme="@style/Theme.YuzuCallOverlay">
+
+            <intent-filter>
+                <action android:name="com.yuzu.roomterminal.action.QUICK_CALL" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

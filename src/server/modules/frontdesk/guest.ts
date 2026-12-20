@@ -283,8 +283,8 @@ export async function supplementIssuers(db: Db): Promise<SupplementIssuer[]> {
 
 // ───────────────────────── 路由 ─────────────────────────
 
-/** 全店刷手牌的地方：发卡台、收银台、点单、钟房派钟、房态中心 */
-const ANY_DESK = ['frontdesk.read', 'dining.order', 'technician.dispatch', 'room.housekeep', 'room.operate'] as const;
+/** 全店刷手牌的地方：发卡台、收银台、点单、钟房派钟、房态中心与康美项目安排 */
+const ANY_DESK = ['frontdesk.read', 'dining.order', 'technician.dispatch', 'room.housekeep', 'room.operate', 'room.arrange', 'room.dispatch', 'room.session'] as const;
 
 const NotesQuery = z.object({ visitIds: z.string().regex(/^\d+(,\d+){0,49}$/, '来访编号不正确') });
 

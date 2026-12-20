@@ -2,6 +2,7 @@
  * CRM 房态流程优化 P01（店主 2026-12-08《CRM房态流程优化需求开发文档》，docs/CRM_ROOM_FLOW.md）房态新版用的小工具，不带界面：
  * 需求 3 房里几位 / 核定几位、需求 5 自动排房怎么挑「最合适的一间」、需求 7 这一单的「上一步」走到哪一步。
  */
+import { oneSeat, shuffledRooms } from './roomRandom';
 import type { BoardTechnician } from '@shared/clockroom';
 import { isLobbyBusinessType, type RoomCard as Room, type RoomSessionView } from '@shared/room-center';
 
@@ -99,16 +100,15 @@ export const fitsParty = (r: Pick<Room, 'guests' | 'capacity'>, party: number, c
 
 /**
  * 自动排房（需求 5）：在能用的空房里挑最合适的一间排第一，其余按合适的先后。
- * 先后：留给这位客人的（排队等房等到的）→ 选中的那间 → 核定人数够、又最接近这几位的（不占大房）→ 没填核定人数的 → 房号。
+ * 一位优先单人间，再看留房、选中、首选和容量。同等条件按本次抽签排序。
  * 放不下这几位的（按核定人数拦开着时）不列。
  */
-export function rankRooms(list: readonly Room[], party: number, o: { check: boolean; held?: (r: Room) => boolean; prefer?: string | null }): Room[] {
-  const cap = (r: Room) => (r.capacity && r.capacity > 0 ? r.capacity : Number.POSITIVE_INFINITY);
+export function rankRooms(list: readonly Room[], party: number, o: { check: boolean; held?: (r: Room) => boolean; prefer?: string | null; preferred?: (r: Room) => boolean; seed?: number }): Room[] {
+  const cap = (r: Room) => (oneSeat(r) ? 1 : r.capacity && r.capacity > 0 ? r.capacity : Number.MAX_SAFE_INTEGER);
   const score = (r: Room) => (o.held?.(r) ? 0 : o.prefer && r.key === o.prefer ? 1 : 2);
-  return list
+  return shuffledRooms(list, o.seed ?? Math.random())
     .filter((r) => fitsParty(r, party, o.check))
-    .slice()
-    .sort((a, b) => score(a) - score(b) || cap(a) - cap(b) || a.code.localeCompare(b.code, 'zh-Hans-CN', { numeric: true }));
+    .sort((a, b) => Number(party === 1 && !oneSeat(a)) - Number(party === 1 && !oneSeat(b)) || score(a) - score(b) || Number(!!o.preferred?.(b)) - Number(!!o.preferred?.(a)) || cap(a) - cap(b));
 }
 
 /** 自动排房推荐的那一间为什么排第一（右下就地问的小字） */

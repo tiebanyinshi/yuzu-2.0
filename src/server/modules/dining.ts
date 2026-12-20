@@ -22,6 +22,7 @@ import {
   DINING_OUTLET_KEYS,
   DINING_OUTLET_LABELS,
   isDiningOutlet,
+  servedTrackedFor,
   stationOutletByName,
   type DiningAdmin,
   type DiningGuest,
@@ -504,6 +505,7 @@ const ITEM_COLUMNS = (db: Db) => db`
   k.quantity, k.note, k.deliver_to, k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
   k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
+  (SELECT count(*)::int FROM pickup_calls pc WHERE pc.pickup_ticket_id = pt.id) AS pickup_calls,
   si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station`;
 const ITEM_FROM = (db: Db) => db`
   kitchen_items k JOIN kitchen_stations s ON s.id = k.station_id
@@ -719,11 +721,16 @@ export async function kitchenAction(
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
-    const [k] = await tx<{ status: KitchenStatus; startedAt: string | null; orderNo: string; hold: boolean; quantity: number; servedQty: number }[]>`
-      SELECT status, started_at, order_no, hold, quantity, served_qty FROM kitchen_items WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    const [k] = await tx<({ status: KitchenStatus; startedAt: string | null; orderNo: string; hold: boolean; quantity: number; servedQty: number; itemId: number | null } & ItemOutletRaw)[]>`
+      SELECT k.status, k.started_at, k.order_no, k.hold, k.quantity, k.served_qty, k.item_id,
+             si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station
+      FROM kitchen_items k LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
+      WHERE k.id = ${id} AND k.store_id = ${currentStoreId()} FOR UPDATE OF k`;
     if (!k) throw notFound('出品单不存在');
     if (k.status === 'cancelled') throw conflict('DISH_CANCELLED', '这道菜已经退了，请刷新');
     const rules = await loadDiningRules(tx);
+    // 水吧、果吧做好了进「待取餐」，客人取走再记已取，不跟「出餐即算上菜」（水吧功能变更需求第 2 条）
+    const trackServed = servedTrackedFor(resolveItemOutlet(k, diningOutletsOf(rules)), rules.trackServed);
     const stale = () => conflict('DISH_CHANGED', '这道菜的状态刚刚变了，请刷新');
     if (opts.from && opts.from !== k.status) throw stale();
     // 撤回已出餐的（Codex 审查 1d6d77e）：同样按看到的已上份数核对——两台终端都拿着「已上 1 份」点撤回，第一下撤回上的份数，
@@ -741,8 +748,8 @@ export async function kitchenAction(
     } else if (action === 'done') {
       if (k.status !== 'queued' && k.status !== 'cooking') throw stale();
       await tx`UPDATE kitchen_items SET status = 'done', done_at = ${at}, done_by = ${ctx.actor.id} WHERE id = ${id}`;
-      // 规则「出餐即算上菜」：不用服务员再点上菜（包房套餐里单独等叫着的随之起菜，2026-12-12 RS4）
-      if (!rules.trackServed) {
+      // 规则「出餐即算上菜」：不用服务员再点上菜（包房套餐里单独等叫着的随之起菜，2026-12-12 RS4）；水吧、果吧不算（见上）
+      if (!trackServed) {
         await tx`UPDATE kitchen_items SET status = 'served', served_at = ${at}, served_by = ${ctx.actor.id} WHERE id = ${id}`;
         await releaseHeldParts(tx, id, at, ctx.actor.id);
       }

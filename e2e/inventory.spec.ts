@@ -6,6 +6,7 @@ import { expect, request, test, type Page } from '@playwright/test';
 import { navItem } from './nav';
 import { passPortal } from './portal';
 import { addReceiptPhoto, receiptPhotoIds } from './receipt-photo';
+import { logoutByApi as logout } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -112,10 +113,6 @@ async function storePagesOff(baseURL: string): Promise<() => Promise<void>> {
       await api.dispose();
     }
   };
-}
-
-async function logout(page: Page) {
-  await page.request.post('/api/auth/logout');
 }
 
 test.describe('库存与采购流程', () => {

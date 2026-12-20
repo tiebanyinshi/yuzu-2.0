@@ -31,6 +31,7 @@ import { recordStorePriceChange } from '../dish-prices';
 import { erpOpAbandoned } from '../erp-ops';
 import { materializeCatalog } from './materialize';
 import { entriesOf } from './read';
+import { wakeGuestMassageCatalogWatchers } from '../guest-massage-live';
 
 /**
  * 这家门店价目表的整份操作（导入草稿、切换生效、回滚、放弃草稿）先取门店级的咨询锁：不会随草稿被删掉而失效，
@@ -194,6 +195,7 @@ export async function syncLinkedPrices(tx: Tx, ctx: OpContext, opts: { keys?: st
   }
   const changed = out.filter((r) => r.changed);
   if (changed.length) {
+    wakeGuestMassageCatalogWatchers();
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'price_catalog',
@@ -223,7 +225,7 @@ async function clearCatalogCategory(tx: Tx, itemId: number) {
   // 收银项目上的分类是本店（编号 1）价目表写的：第二家店取消对接不动它（同 materializeCatalog）
   if (currentStoreId() !== DEFAULT_STORE_ID) return;
   await tx`
-    UPDATE service_items SET catalog_key = NULL, catalog_category_code = NULL, catalog_category_name = NULL, catalog_group = NULL, catalog_sort = NULL, catalog_code = NULL, updated_at = clock_timestamp()
+    UPDATE service_items SET catalog_key = NULL, massage_room_types=NULL, catalog_category_code = NULL, catalog_category_name = NULL, catalog_group = NULL, catalog_sort = NULL, catalog_code = NULL, updated_at = clock_timestamp()
     WHERE id = ${itemId} AND NOT catalog_managed`;
 }
 

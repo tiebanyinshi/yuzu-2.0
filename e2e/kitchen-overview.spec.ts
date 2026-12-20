@@ -16,7 +16,7 @@ async function login(page: Page, username: string) {
 }
 
 test.describe('后厨总览', () => {
-  test('页签在取餐叫号后面；后厨、水吧果吧、自助餐都画出来，数字与横条有读屏的整句；标题点进厨房出品', async ({ page }) => {
+  test('页签在吧台后面；后厨、水吧果吧、自助餐都画出来，数字与横条有读屏的整句；标题点进厨房出品', async ({ page }) => {
     await login(page, 'linlan');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { dining?: boolean };
     test.skip(!me.dining, '这个库没开餐饮');

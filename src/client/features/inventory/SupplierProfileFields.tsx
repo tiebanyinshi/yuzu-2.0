@@ -81,7 +81,16 @@ export function SupplierProfileFields({ value, onChange }: { value: ProfileForm;
             ))}
           </Select>
         </Field>
-        <Field label="适用门店" htmlFor="sp-stores" hint="多个用顿号分隔，如 宝安店">
+        {/* 例子整段一行：窄的一格里折行时不剩一个「店」字（#555） */}
+        <Field
+          label="适用门店"
+          htmlFor="sp-stores"
+          hint={
+            <>
+              多个用顿号分隔，<span className="whitespace-nowrap">如 宝安店</span>
+            </>
+          }
+        >
           <Input id="sp-stores" value={value.stores} maxLength={L.stores} onChange={(e) => set('stores', e.target.value)} />
         </Field>
         <Field label="主供商品或服务" htmlFor="sp-goods" className="sm:col-span-2">

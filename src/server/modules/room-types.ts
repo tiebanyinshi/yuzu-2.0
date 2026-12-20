@@ -320,7 +320,10 @@ function replaceTargets(p: Plan, confirmed: (name: string) => boolean) {
   return { removeTypes, removeRooms };
 }
 
-/** 这几个空间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟）：停用、删除之前核对（调用方已锁住这几个空间） */
+/**
+ * 这几个空间里有人用着的（登记单、钟单、使用单、虫洞休息、排着的钟、挂着的客房房间有人住）：停用、删除之前核对（调用方已锁住这几个空间）。
+ * 客房住着人看的是入住单（挂在客房房间上，不在房态的登记单里）：价格表 2026-12-18 起列出客房，停用、换行前一样要挡
+ */
 export async function busySpaceIds(db: Db, deps: Deps, ids: number[]): Promise<Set<number>> {
   if (ids.length === 0) return new Set();
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -328,7 +331,8 @@ export async function busySpaceIds(db: Db, deps: Deps, ids: number[]): Promise<S
   const busy = new Set([...facts.values()].filter((f) => statusOfFacts(f).inUse).map((f) => Number(f.space.id)));
   for (const r of await db<{ spaceId: number }[]>`
     SELECT space_id FROM wormhole_stays WHERE status = 'open' AND space_id IN ${db(ids)}
-    UNION SELECT space_id FROM queued_clocks WHERE status = 'queued' AND space_id IN ${db(ids)}`)
+    UNION SELECT space_id FROM queued_clocks WHERE status = 'queued' AND space_id IN ${db(ids)}
+    UNION SELECT r.space_id FROM rooms r JOIN room_stays st ON st.room_id = r.id WHERE st.status = 'open' AND r.space_id IN ${db(ids)}`)
     busy.add(Number(r.spaceId));
   return busy;
 }

@@ -2,12 +2,12 @@
 //   追加第 1 条：技师刚下钟也能马上转待清（走退房，不等自动转待清）；
 //   追加第 2、3 条：退房按导入的房间价格（足浴房）结房费，超时提示，不看过金额不许退，记进客人消费、收银台不再另收；
 //     同房加人先登记的那位先在收银台结了房费的，退房按整段算、只补差；
-//   需求 2 客人提醒（到点推送、完成、未处理的「待处理」）；需求 3 提成人 / 扩钟人（填、改要原因、留痕、补单带上）；
+//   需求 2 客人提醒（到点推送、完成、未处理的「待处理」）；需求 3 提成人 / 扩钟人已于 2026-12-19 按店主决定下线；
 //   需求 5 拆项；需求 6 VIP 队列；需求 7 待清房指派与一键均分（店主 2026-12-14 起派给当天的查房员；同一天第二次改成待清派清房员、待查派查房员，细的在 room-inspectors.test.ts、room-inspect.test.ts）；需求 9 记录查询与导出；需求 10 不加入自动排房的房间（规则）。
 // 全部是合成数据；时间用改库里的时刻模拟。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { test } from './steps';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
@@ -326,7 +326,86 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
     expect((await act('F512', 'cleaned')).status).toBe(200);
     await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
   });
+
+  // #435：收银台结账不锁房态行。先登记的那位在收银台结账（拿着他的来访、还没提交），前台同时给这间房退房：退房锁了房态行、读到的房间里他还在，
+  // 等他的来访；收银台提交以后退房再往下走。原来按锁之前读的房间定付款人（已经走了的那位），房费记成 0，留下的那位这一段的补差没记。
+  // 现实里两边只差几百毫秒，只有恰好跨过计费的整点才差一段；这里把退房的钟拨快 1 小时（只拨 Date），让「退房那一刻」比收银台结账晚一段超时价
+  await step('同房加人：先登记的那位正在收银台结账、前台同时退房：锁住以后按还开着的登记单算，补差记给留下的那位（#435）', async () => {
+    const [set] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表四', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
+    await ctx.sql`
+      INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+    const roomLines = async (visitId: number) => (await visit(visitId)).lines.filter((l) => l.status === 'active' && l.name.includes('房费'));
+    await ctx.sql.begin(async (tx) => {
+      await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
+      await tx`
+        UPDATE room_registrations SET opened_at = opened_at - interval '3 days', closed_at = closed_at - interval '3 days'
+        WHERE space_id = ${spaceId.F512!} AND status = 'closed'`;
+      await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
+    });
+    const [a, b] = await enter(2);
+    expect((await register('F512', { tagCode: a!.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    expect((await register('F512', { tagCode: b!.tagCode, technicianId: tech['03'], join: true })).status).toBe(200);
+    await finishAll('F512');
+    await ctx.sql.begin(async (tx) => {
+      await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
+      await tx`UPDATE room_registrations SET opened_at = opened_at - interval '185 minutes' WHERE space_id = ${spaceId.F512!} AND status = 'open'`;
+      await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
+    });
+    const p = await preview('F512');
+    expect(p.roomFee).toMatchObject({ mode: 'catalog', amount: 59800, tagCode: a!.tagCode });
+    const version = (await room('F512')).version;
+    const bBill = p.guests.find((g) => g.visitId === b!.visitId)!.billAmount;
+    // ① A 在收银台结账：卡在锁 A 的账单那一步（已经锁着 A 的来访）
+    const cp = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${a!.visitId}`)).body;
+    const [aVisit] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${a!.visitId}`;
+    const conn = await ctx.sql.reserve();
+    await conn.unsafe('BEGIN');
+    await conn.unsafe('SELECT id FROM bills WHERE id = $1 FOR UPDATE', [aVisit!.billId]);
+    let paying: ReturnType<typeof api> | undefined;
+    let leaving: ReturnType<typeof api> | undefined;
+    try {
+      paying = api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+        clientKey: randomUUID(),
+        visitIds: [a!.visitId],
+        expectedTotal: cp.totalAmount,
+        payments: [{ method: 'cash', amount: cp.totalAmount }],
+      });
+      await waitForLockWaiters(1);
+      // ② 前台退房（钟拨快 1 小时）：锁了房态行、读到 A 还在，等 A 的来访。B 那一段要补 ¥797 − ¥598 = ¥199，经办人看到的就是它
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60_000 });
+      leaving = api(ctx.app, ctx.clerk, 'POST', on('F512', 'checkout'), { clientKey: randomUUID(), expectedVersion: version, seenUnpaid: bBill, inHouse: true, seenRoomFee: 19900 });
+      await waitForLockWaiters(2);
+    } finally {
+      vi.useRealTimers();
+      // ③ 放开：收银台先提交（A 收 ¥598、登记单结束），退房接着锁来访、账单、登记单
+      await conn.unsafe('ROLLBACK');
+      conn.release();
+    }
+    const [paid, left] = await Promise.all([paying!, leaving!]);
+    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    expect((await roomLines(a!.visitId)).map((l) => l.amount)).toEqual([59800]);
+    const bLines = await roomLines(b!.visitId);
+    expect(bLines.map((l) => l.amount)).toEqual([19900]);
+    expect(bLines[0]!.name).toContain('补差');
+    expect((await room('F512')).status).toBe('dirty');
+    expect((await act('F512', 'cleaned')).status).toBe(200);
+    await ctx.sql`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${set!.id}`;
+  });
 });
+
+/** 等到有 n 个会话在等锁（同 tests/cashier-leave-by-ticks.test.ts） */
+async function waitForLockWaiters(n: number) {
+  for (let i = 0; i < 100; i++) {
+    const [row] = await ctx.sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    if (row!.n >= n) return;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error(`等待 ${n} 个锁等待者超时`);
+}
 
 describe('需求 2 客人提醒', () => {
   it('设提醒（时间、内容、房间、手牌）；过去的拒绝；到点推送给钟房与服务员、记待处理；完成以后不能再处理；记录里查得到', async () => {
@@ -371,28 +450,13 @@ describe('需求 2 客人提醒', () => {
   });
 });
 
-test('需求 3 提成人 / 扩钟人、需求 5 拆项', async ({ step }) => {
-  await step('填提成人；改要写原因、旧的留痕；清掉；补单时带上；拆项把数量拆成两行、原行作废留痕', async () => {
+test('需求 3 下线校验与需求 5 拆项', async ({ step }) => {
+  await step('提成人 / 扩钟人接口已下线；拆项把数量拆成两行、原行作废留痕', async () => {
     const [g] = await enter();
     expect((await register('S503', { tagCode: g!.tagCode, technicianId: tech['03'] })).status).toBe(200);
     const guest = (await room('S503')).guests[0]!;
-    const sessionId = guest.sessions[0]!.id;
-    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'commission', sessionId: null, personNo: 'clerk', note: '' })).status).toBe(200);
-    expect((await room('S503')).guests[0]!.credits).toEqual([expect.objectContaining({ kind: 'commission', personNo: 'clerk', changes: 0 })]);
-    // 改：不写原因拒绝
-    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'commission', sessionId: null, personNo: '01', note: '' })).body.error.code).toBe('CREDIT_NOTE_REQUIRED');
-    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'commission', sessionId: null, personNo: '01', note: '填错了人' })).status).toBe(200);
-    // 扩钟人记在钟上
-    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'extend', sessionId, personNo: '02', note: '' })).status).toBe(200);
-    const credits = (await room('S503')).guests[0]!.credits!;
-    expect(credits.find((c) => c.kind === 'commission')).toMatchObject({ personNo: '01', changes: 1 });
-    expect(credits.find((c) => c.kind === 'extend')).toMatchObject({ personNo: '02', sessionId });
-    const hist = (await api(ctx.app, ctx.clerk, 'GET', on('S503', `registrations/${guest.registrationId}/credits`))).body as { personNo: string; note: string }[];
-    expect(hist.map((x) => x.personNo)).toEqual(expect.arrayContaining(['clerk', '01', '02']));
-    // 一样的不重复记
-    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'extend', sessionId, personNo: '02', note: '' })).body.error.code).toBe('CREDIT_SAME');
-    // 下单记录里查得到
-    expect((await records('order', { tag: g!.tagCode })).rows.some((x) => x.action.includes('提成人'))).toBe(true);
+    expect((await post('S503', 'credits', { registrationId: guest.registrationId, kind: 'commission', sessionId: null, personNo: 'clerk', note: '' })).status).toBe(404);
+    expect((await api(ctx.app, ctx.clerk, 'GET', on('S503', `registrations/${guest.registrationId}/credits`))).status).toBe(404);
 
     // 拆项：3 条毛巾拆出 1 条
     const added = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${g!.visitId}/charges`, {
@@ -434,10 +498,9 @@ test('需求 3 提成人 / 扩钟人、需求 5 拆项', async ({ step }) => {
     expect(ops[1]!.text).toContain('3 份拆成 2 + 1');
     await tidy('S503');
   });
-  await step('补单时填的提成人、扩钟人跟着单子存', async () => {
+  await step('补单不再接收提成人 / 扩钟人，正常补单不写 room_credit_marks', async () => {
     const [g] = await enter();
-    const r = await api(ctx.app, ctx.owner, 'POST', on('S501', 'backfill'), {
-      clientKey: randomUUID(),
+    const base = {
       tagCode: g!.tagCode,
       itemId: foot,
       tier: 'standard',
@@ -449,16 +512,22 @@ test('需求 3 提成人 / 扩钟人、需求 5 拆项', async ({ step }) => {
       startedAt: new Date().toISOString(),
       note: '',
       expectedTotal: 19800,
+    };
+    const rejected = await api(ctx.app, ctx.owner, 'POST', on('S501', 'backfill'), {
+      clientKey: randomUUID(),
+      ...base,
       commissionNo: 'clerk',
       extendNo: '02',
     });
+    expect(rejected.status).toBe(400);
+    const r = await api(ctx.app, ctx.owner, 'POST', on('S501', 'backfill'), {
+      clientKey: randomUUID(),
+      ...base,
+    });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    const marks = await ctx.sql<{ kind: string; personNo: string; sessionId: number | null }[]>`
-      SELECT m.kind, m.person_no, m.session_id FROM room_credit_marks m JOIN room_registrations g ON g.id = m.registration_id WHERE g.visit_id = ${g!.visitId} ORDER BY m.kind`;
-    expect(marks.map((m) => [m.kind, m.personNo, m.sessionId !== null])).toEqual([
-      ['commission', 'clerk', false],
-      ['extend', '02', true],
-    ]);
+    const marks = await ctx.sql<{ id: number }[]>`
+      SELECT m.id FROM room_credit_marks m JOIN room_registrations g ON g.id = m.registration_id WHERE g.visit_id = ${g!.visitId}`;
+    expect(marks).toEqual([]);
   });
 });
 

@@ -101,8 +101,9 @@ export function DraftBox({ open, onClose, currentKey }: { open: boolean; onClose
                 const left = daysLeft(d.expiresAt);
                 return (
                   <li key={d.key} className="rounded-lg border border-line bg-card shadow-card" data-testid={`draft-${d.key}`}>
+                    {/* 说明一栏至少留 14rem：放不下时按钮组换到下一行，不再把说明挤成一字一行；「还有几天过期」整句换行、不从中间断开（#555） */}
                     <div className="flex flex-wrap items-start gap-x-3 gap-y-2 p-4">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 grow basis-56">
                         <p className="flex flex-wrap items-center gap-2 text-[14px] font-bold">
                           {d.request ? <Badge tone="lake">修改 {d.request.docNo}</Badge> : <Badge tone="yuzu">新需求</Badge>}
                           <span className="truncate">{d.title || '还没填产品名'}</span>
@@ -110,7 +111,7 @@ export function DraftBox({ open, onClose, currentKey }: { open: boolean; onClose
                         </p>
                         <p className="mt-1 text-[12.5px] text-ink-3">
                           {d.departmentName ?? '还没选部门'} · {d.lineCount} 行 · 保存于 {formatDateTime(d.updatedAt)} ·{' '}
-                          <span className={cn(left <= 3 && 'font-semibold text-clay')}>{left > 0 ? `还有 ${left} 天过期` : '今天过期'}</span>
+                          <span className={cn('whitespace-nowrap', left <= 3 && 'font-semibold text-clay')}>{left > 0 ? `还有 ${left} 天过期` : '今天过期'}</span>
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">

@@ -12,6 +12,7 @@ import { formatQty } from '@shared/quantity';
 import { WASTE_REASON_LABELS, WASTE_SUBJECT_LABELS, type PrepItem, type WasteOptions, type WasteReason } from '@shared/kitchen-waste';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { formatTime } from '../../lib/utils';
 import type { KitchenBoard } from '@shared/dining';
 import type { KitchenTicketAlert } from '@shared/kitchen-print';
 import { CLOSE_URL, DISMISS_URL, kitchenOpLabel, MAKE_URL, REPRINT_URL } from './kitchenOpsFormat';
@@ -114,7 +115,7 @@ function useOpDetails(enabled: boolean, withTickets: boolean) {
       const id = Number(close[1]);
       const item = prep.find((p) => p.open.some((x) => x.id === id));
       const batch = item?.open.find((x) => x.id === id);
-      const what = item && batch ? `「${item.name}」${new Date(batch.madeAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 做的那一批` : `第 ${id} 批（已经记过了）`;
+      const what = item && batch ? `「${item.name}」${formatTime(batch.madeAt)} 做的那一批` : `第 ${id} 批（已经记过了）`;
       return `备菜${what}${b.kind === 'used' ? '用完了' : '倒掉了'}`;
     }
     return null;

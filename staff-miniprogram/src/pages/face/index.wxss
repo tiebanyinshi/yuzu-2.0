@@ -61,16 +61,72 @@
 .consent-text {
   flex: 1;
 }
-.progress {
-  margin-top: 16rpx;
+.anchor {
+  height: 2rpx;
 }
-.submit {
-  margin-top: 32rpx;
+.result-card {
+  padding: 28rpx 32rpx;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+}
+.result-card.success {
+  background-color: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success);
+}
+.result-card.fail {
+  background-color: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.result-title {
+  font-size: var(--fs-title-s);
+  font-weight: 600;
+}
+.result-detail {
+  margin-top: 12rpx;
+  color: var(--ink);
+}
+.capture-stage {
+  margin-top: 24rpx;
+}
+.stage-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+.progress-track {
+  height: 10rpx;
+  border-radius: 999rpx;
+  background-color: var(--surface-2);
+  overflow: hidden;
+  margin-bottom: 24rpx;
+}
+.progress-fill {
+  height: 100%;
+  background-color: var(--wood);
+  transition: width 200ms var(--ease);
+}
+.guide-banner {
+  text-align: center;
+  margin-bottom: 20rpx;
+}
+.guide-title {
+  font-size: var(--fs-title);
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--ink);
+}
+.guide-hint {
+  margin-top: 8rpx;
+  color: var(--wood-text);
+  font-weight: 600;
 }
 .camera-box {
   position: relative;
-  width: 480rpx;
-  height: 640rpx;
+  width: 520rpx;
+  height: 680rpx;
   margin-left: auto;
   margin-right: auto;
   border-radius: var(--radius-card);
@@ -81,22 +137,53 @@
   width: 100%;
   height: 100%;
 }
-.prompt {
+.camera-overlay {
   position: absolute;
   left: 0;
   right: 0;
+  top: 0;
   bottom: 0;
-  padding: 20rpx 16rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.face-oval {
+  width: 340rpx;
+  height: 440rpx;
+  border-radius: 50%;
+  border: 6rpx dashed var(--on-ink);
+  opacity: 0.88;
+}
+.face-oval.aligned {
+  border-style: solid;
+  border-color: var(--success);
+  opacity: 1;
+}
+.dir-pill {
+  position: absolute;
+  bottom: 28rpx;
+  padding: 12rpx 28rpx;
+  border-radius: 999rpx;
   background-color: var(--ink);
-  opacity: 0.85;
   color: var(--on-ink);
-  font-size: var(--fs-title-s);
+  font-size: var(--fs-body-l);
   font-weight: 600;
-  text-align: center;
+  opacity: 0.9;
+}
+.tips-card {
+  background-color: var(--surface);
+}
+.tip-item {
+  margin-top: 10rpx;
+}
+.submit {
+  margin-top: 32rpx;
 }
 .decline,
 .revoke {
-  margin-top: 32rpx;
+  margin-top: 24rpx;
   text-align: center;
   color: var(--ink-2);
 }

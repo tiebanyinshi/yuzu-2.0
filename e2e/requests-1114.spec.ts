@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BookingBoard } from '../src/shared/bookings';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 /** 预约那一条自己建的派对房（演示库没有派对房；做完停用，再跑时启用接着用） */
@@ -187,7 +188,7 @@ test.describe('店主 2026-11-14 的需求：登记消费与预约', () => {
       await page.goto('/crm/ledger');
       await expect(page.getByLabel('选择营业日')).toHaveAttribute('max', me.today);
       await expect(page.getByRole('button', { name: '后一天' })).toBeDisabled();
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
 
       // 前台「预约」（派对房、客房）用值班经理
       await login(page, 'zhangjl');
@@ -288,7 +289,7 @@ test.describe('店主 2026-11-14 的需求：登记消费与预约', () => {
       await send(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: crypto.randomUUID(), action: 'cancel', reason: 'E2E：需求用例收尾' });
     } finally {
       // 这间派对房停用（不删），别的用例看到的房间照旧
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       const sp = (await ledger()).spaces.find((x) => x.code === PARTY_CODE);
       if (sp?.active) await putSpace(sp, false);

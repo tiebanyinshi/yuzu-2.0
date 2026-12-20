@@ -9,14 +9,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { defaultStudioDoc, type StudioDoc, type StudioSurface, type StudioVersionView } from '@shared/studio';
 import { api, errorMessage } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
-import { uuid } from '../../lib/utils';
+import { formatDateTime, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Notice, Skeleton } from '../../components/ui';
 import { SHOWN_ON } from './shownOn';
 
-const when = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const when = (iso: string) => formatDateTime(iso);
 
 /** 现在用的那一版之前、真的用过的最近一版（列表是从新到旧）；没有给 null（第 1 版之前是默认版面） */
 export function previousVersion(list: readonly StudioVersionView[], now = Date.now()): { current: StudioVersionView; previous: StudioVersionView | null } | null {

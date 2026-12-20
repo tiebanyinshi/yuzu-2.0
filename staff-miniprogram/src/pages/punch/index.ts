@@ -17,7 +17,7 @@
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import type { OaPunch, PunchResult, PunchToday } from '../../../../src/shared/oa';
 import type { FaceChallenge, FaceChallengeResult } from '../../../../src/shared/oa-face';
-import { captureScript, FACE_RETAKE_CODES, runScript } from '../../utils/face-capture';
+import { captureScript, FACE_FRAMES_TIMEOUT_MS, FACE_RETAKE_CODES, runScript } from '../../utils/face-capture';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';
@@ -347,7 +347,7 @@ Page({
       const frames = await runScript(wx.createCameraContext(), captureScript('punch', challenge.actions), (text) => this.setData({ facePrompt: text }), alive);
       if (!alive()) return;
       this.setData({ facePhase: 'checking', facePrompt: '' });
-      const result = await call<FaceChallengeResult>('POST', `/oa/face/challenge/${challenge.id}/frames`, { frames });
+      const result = await call<FaceChallengeResult>('POST', `/oa/face/challenge/${challenge.id}/frames`, { frames }, undefined, FACE_FRAMES_TIMEOUT_MS);
       if (!alive()) return;
       if (result.blocked) this.setData({ actionError: result.message || '没认出来，请正对镜头再刷一次' });
       else this.setData({ faceId: challenge.id, faceNote: result.faceResult === 'pass' ? '刷好了，可以打卡' : '刷好了，可以打卡（这次由人事核对）' });

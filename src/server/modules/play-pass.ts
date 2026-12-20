@@ -194,12 +194,16 @@ export async function recordParkTicket(deps: Deps, raw: unknown, ctx: OpContext)
       SELECT t.code, v.ticket_type_id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${visit.id}`;
     if (normalizeTagCode(now?.code ?? '') !== tagCode) throw conflict('VISIT_CHANGED', `手牌 ${tagCode} 现在是另一位客人了，请重新刷牌`);
     if (now!.ticketTypeId === null) throw unprocessable('TICKET_REQUIRED', `手牌 ${now!.code} 还没选票种：新生乐园门票随门票结，先在前台选票种`);
-    // 一张手牌同时只一个项目（WQ10）：还有开着的休闲娱乐设备的先结束那一台
-    const [open] = cfg.leisureTypes.length
-      ? await tx<{ code: string }[]>`
-          SELECT sp.code FROM space_usages u JOIN spaces sp ON sp.id = u.space_id
-          WHERE u.visit_id = ${visit.id} AND u.status = 'open' AND sp.business_type IN ${tx(cfg.leisureTypes)} LIMIT 1`
-      : [];
+    // 一张手牌同时只一个项目（WQ10）：还有开着的休闲娱乐台位或按人按小时房型的先结束 / 移出那一台
+    const [open] = await tx<{ code: string }[]>`
+      SELECT sp.code FROM space_usages u JOIN spaces sp ON sp.id = u.space_id
+      WHERE u.status = 'open'
+        AND (${cfg.leisureTypes.length ? tx`sp.business_type IN ${tx(cfg.leisureTypes)} OR` : tx``} (u.price->'plan'->>'mode') = 'person')
+        AND (
+          EXISTS (SELECT 1 FROM space_usage_guests g WHERE g.usage_id = u.id AND g.visit_id = ${visit.id} AND g.left_at IS NULL)
+          OR (u.visit_id = ${visit.id} AND NOT EXISTS (SELECT 1 FROM space_usage_guests g WHERE g.usage_id = u.id))
+        )
+      LIMIT 1`;
     if (open) throw conflict('TAG_USAGE_OPEN', `手牌 ${now!.code} 还在用 ${open.code}，一张手牌同时只能一个项目：先结束那一台，再录新生乐园门票`);
     const { postChargesTx, PostInput } = await loadBills();
     await postChargesTx(

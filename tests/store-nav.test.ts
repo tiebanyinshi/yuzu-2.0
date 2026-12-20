@@ -273,26 +273,31 @@ test('技师预约挪到钟房（店主 2026-12-14《技师预约功能需求》
 test('康美部用「项目安排」（店主 2026-12-15，docs/CRM_ROOM_FLOW.md 第 55 节，RF85、RF89）', async ({ step }) => {
   const items = (perms: Permission[], over: Parameters<typeof session>[0] = {}) => visibleStoreNav(canOf(perms), session({ permissions: perms, ...over })).flatMap((d) => d.items.map((i) => i.to));
 
-  await step('康美部负责人、员工默认有「项目安排」与「看平面图」，侧栏有项目安排，没有钟房；地址按自己的权限准入', () => {
+  await step('康美部负责人、员工默认有「项目安排」与「看平面图」，无前台与挂账权限，侧栏有项目安排、无发卡台和钟房；地址按自己的权限准入', () => {
     for (const key of ['kangmei.lead', 'kangmei.staff'] as const) {
       const perms = positionDefaults(key, ALL_PERMISSIONS);
-      expect(perms, key).toEqual(expect.arrayContaining(['room.arrange', 'room.map', 'frontdesk.operate']));
+      expect(perms, key).toEqual(expect.arrayContaining(['room.arrange', 'room.map', 'room.dispatch', 'room.session']));
       expect(perms, key).not.toContain('technician.dispatch');
+      expect(perms, key).not.toContain('frontdesk.read');
+      expect(perms, key).not.toContain('frontdesk.operate');
+      expect(perms, key).not.toContain('frontdesk.correct');
       expect(items(perms), key).toContain('/crm/room-arrange');
       expect(items(perms), key).not.toContain('/crm/clockroom');
+      expect(items(perms), key).not.toContain('/crm/frontdesk');
       expect(storePageDenied('/crm/room-arrange', canOf(perms)), key).toBe(false);
       expect(storePageDenied('/crm/clockroom', canOf(perms)), key).toBe(true);
+      expect(storePageDenied('/crm/frontdesk', canOf(perms)), key).toBe(true);
     }
   });
-  await step('后台去掉「项目安排」、或没有「前台操作」、或技师功能没开的，都没有入口；有钟房派钟 + 前台操作的照旧有', () => {
+  await step('后台去掉「项目安排」或技师功能没开的，都没有入口；有「项目安排」不依赖前台操作；有钟房派钟的仍需配合前台操作', () => {
     const kangmei = positionDefaults('kangmei.staff', ALL_PERMISSIONS);
     const noArrange = kangmei.filter((p) => p !== 'room.arrange');
     expect(items(noArrange)).not.toContain('/crm/room-arrange');
     expect(storePageDenied('/crm/room-arrange', canOf(noArrange))).toBe(true);
-    expect(items(kangmei.filter((p) => p !== 'frontdesk.operate'))).not.toContain('/crm/room-arrange');
     expect(items(kangmei, { technicians: false })).not.toContain('/crm/room-arrange');
     const clock: Permission[] = ['technician.dispatch', 'frontdesk.operate'];
     expect(items(clock)).toContain('/crm/room-arrange');
+    expect(items(['technician.dispatch'])).not.toContain('/crm/room-arrange');
     // 前厅部员工本来就能用（钟房派钟 + 前台操作），不靠新的一项
     const front = positionDefaults('front.staff', ALL_PERMISSIONS);
     expect(front).not.toContain('room.arrange');

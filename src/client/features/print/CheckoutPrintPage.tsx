@@ -223,12 +223,14 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
     <div data-testid="print-checkout">
       {design && rectangles(design.layout, design.values).height < 12000 ? <PaperCanvas layout={design.layout} values={design.values} fallback={native} /> : native}
       <SignLine label="客人签字" />
-      {/* 开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址才有；预打单不出 */}
+      {/* 开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址（或接了通联开票并开着印码，TL28）才有；预打单不出 */}
       {d.invoiceQr && (
         <div className="mt-2 flex flex-col items-center text-center" data-testid="print-invoice-qr">
-          <p className="font-bold">扫码开具电子发票</p>
+          <p className="font-bold">{d.invoiceQr.provider === 'allinpay' ? '微信扫码开具电子发票' : '扫码开具电子发票'}</p>
           <QrCode text={d.invoiceQr.url} className="my-1 size-32" />
           <p className="text-[11px]">可开票 {yuan(d.invoiceQr.invoiceableCents)}（现金、微信、支付宝、银行卡的实收；储值在充值时开）</p>
+          {/* 通联的码（TL28）：客人在微信里填抬头，开好的发票进微信卡包 */}
+          {d.invoiceQr.provider === 'allinpay' && <p className="text-[11px]">填好抬头提交，发票进微信「卡包」；31 天内有效</p>}
         </div>
       )}
       <PrintedAt />

@@ -3,7 +3,7 @@
 // 换一张图、右边与图层里用到的「这一页是哪一页」。
 
 import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { insertIndexFor, pageKeyOf, type StudioAssetView, type StudioDoc, type StudioEmenuCatalog, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
+import { insertIndexFor, pageKeyOf, pinNode, type NodePin, type StudioAssetView, type StudioDoc, type StudioEmenuCatalog, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
 import { ImageImportDialog, type ImageImportResult } from './ImageImportDialog';
 import type { ImageOps } from './imagePanels';
 import { catalogPageNames } from './menuSync';
@@ -38,6 +38,15 @@ export interface ImageImportHost {
   blocked: boolean;
   /** 给某一份菜单选好了氛围大图（2026-12-16，docs/EMENU_STUDIO_1216.md 第 3 节） */
   onCover?: (menuId: number, asset: StudioAssetView) => void;
+  /**
+   * 在「版式」里（2026-12-19，docs/EMENU_STUDIO_1219.md 第 5 节）：新加的图钉在正在改的这一页 / 这一种版式（whole），
+   * label 是那一页 / 那一种版式的名字
+   */
+  tplPin?: { pin: NodePin; label: string; whole: boolean } | null;
+  /** 在「版式」里：画布上画着的那一页（示例菜时为空）；右边「放在哪 → 只在这一页」按它，不按普通画布看着的那一页 */
+  tplPage?: { key: string; label: string } | null;
+  /** 右边「放在哪」里的「这种版式」（画布上这一页用的那一种）与版式的名字 */
+  layoutOps?: Pick<ImageOps, 'layout' | 'layoutLabel'>;
 }
 
 export function useImageImport(h: ImageImportHost): {
@@ -50,7 +59,7 @@ export function useImageImport(h: ImageImportHost): {
   dialog: ReactNode;
   drop: { onDragOver: (e: DragEvent) => void; onDrop: (e: DragEvent) => void };
 } {
-  const { def, isEmenu, screen, latest, change, insert, onPlaced, flat, pageIndex, setPageIndex, pageNames, catalog } = h;
+  const { def, isEmenu, screen, latest, change, insert, onPlaced, flat, pageIndex, setPageIndex, pageNames, catalog, tplPin, tplPage, layoutOps } = h;
   /** 换哪一张（空 = 新加）、拖到画布上的文件；cover：给哪份菜单选氛围大图 */
   const [job, setJob] = useState<{ replace: string | null; file: File | null; cover?: number } | null>(null);
   const open = useCallback((replace: string | null = null, file: File | null = null) => setJob({ replace, file }), []);
@@ -63,15 +72,16 @@ export function useImageImport(h: ImageImportHost): {
   const ops = useMemo<ImageOps>(
     () => ({
       replace: (id) => open(id),
-      page: pageKey ? { key: pageKey, label: pageNames[pageKey] ?? '这一页' } : null,
+      page: tplPage !== undefined ? tplPage : pageKey ? { key: pageKey, label: pageNames[pageKey] ?? '这一页' } : null,
       pageLabel: (key) => (catalogNames ? (catalogNames.get(key) ?? null) : (pageNames[key] ?? '另一页')),
       goPage: (key) => {
         const i = flat.findIndex((f) => pageKeyOf(f.category.id, f.pageNo) === key);
         if (i >= 0) setPageIndex(i);
         else hidden.current();
       },
+      ...layoutOps,
     }),
-    [open, pageKey, pageNames, catalogNames, flat, setPageIndex],
+    [open, pageKey, pageNames, catalogNames, flat, setPageIndex, layoutOps, tplPage],
   );
 
   /** 放上画布：原图比例放中间，或铺满 / 完整显示 / 拉伸成整个版面 */
@@ -82,7 +92,8 @@ export function useImageImport(h: ImageImportHost): {
     const natural = makeImage(0, 0, a.id, a.width, a.height);
     let node: StudioNode = r.size === 'natural' ? { ...natural, x: round1((W - natural.w) / 2), y: round1((H - natural.h) / 2) } : ({ ...natural, x: 0, y: 0, w: W, h: H, fit: r.size } as StudioNode);
     if (!isEmenu || screen !== 'menu') return insert(node);
-    if (r.place === 'page' && pageKey) node = { ...node, page: pageKey } as StudioNode;
+    // 「版式」里钉在正在改的这一页 / 这一种版式；普通画布钉在看着的这一页
+    if (r.place === 'page') node = tplPin ? pinNode(node, tplPin.pin) : pageKey ? pinNode(node, { page: pageKey }) : node;
     const idx = insertIndexFor(screenOf(latest.current, 'menu').nodes, r.layer === 'under');
     change((d) => insertNode(d, 'menu', node, idx));
     onPlaced(node.id);
@@ -103,7 +114,17 @@ export function useImageImport(h: ImageImportHost): {
   const dialog = job && (
     <ImageImportDialog
       stage={def.size}
-      page={menu && pageKey ? { label: pageNames[pageKey] ?? '这一页' } : null}
+      page={
+        !menu
+          ? null
+          : tplPin
+            ? tplPin.whole
+              ? { label: tplPin.label, option: '这种版式的每一页', hint: `用「${tplPin.label}」这种版式的每一页都有，在同一个位置，跟着那一页左右滑。` }
+              : { label: tplPin.label }
+            : pageKey
+              ? { label: pageNames[pageKey] ?? '这一页' }
+              : null
+      }
       menuLayers={menu}
       replacing={!!job.replace || job.cover !== undefined}
       cover={job.cover !== undefined}

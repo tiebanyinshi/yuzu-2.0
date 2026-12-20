@@ -11,6 +11,11 @@
  *   4 A 撤饮品按状态：排队中直接撤，制作中选责任方，做好的、已取的经理当场授权（没超过小额上限的柚子不发授权，照柚子直接撤；提交审批暂未开放）；
  *   5 A 等多久标红照柚子一个数（后台「下单多少分钟还没出餐标红」，默认 15）；
  *   6 A 取餐号照柚子 A012；7 B 这一页 Tab 换水吧 / 果吧（果吧不发取餐号、不打杯贴）。
+ * 水吧功能变更需求（2026-12-17，预览）：
+ *   一 顶层「取餐叫号」页签删了，叫号屏和 F2 叫号收进「待取餐」页（念一声「请 A004 号取餐」，不弹窗、不自动重复；
+ *      叫了几次存在服务端 POST /api/dining/pickups/:orderNo/call，带操作编号，见 pickupCallOps.ts）；
+ *   二 水吧、果吧做好了进「待取餐」，按空格（已取餐）才进「已取」，不跟后台「出餐即算上菜」（服务端 kitchenAction 同改）；
+ *   三 制作中、待取餐拆成两页，点页签或 ← → 切换；四 「已取」一单一行横条显示（barDeskViews ServedRow）。
  * 点饮（刷手牌 / 输桌号开始）照新版点单页，见 barDeskOrder.ts；撤饮品见 barDeskVoid.ts。
  * 换到原地址前照旧版补的（餐饮第 1 步，docs/FRONTLINE_MERGE.md 第 3 节、docs/FRONTLINE_BAR.md 第 7 节）：F4 撤回一步（含撤回已取）、
  * F5 待制作直接做好、F3 换档口（按档口看）、新单高亮、全店今日、套餐在水吧果吧做的子项单、套餐卡写「含」和别的档口做到哪、送到哪张桌；
@@ -26,9 +31,9 @@
  * 照后厨出品新版，断网、超时时马上重新取一次，写清现在是什么样。下单走「结果待确认」（useFrontdeskOp）。
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Navigate } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import type { CupLabelAlert, CupLabelStatus } from '@shared/cup-label-print';
-import type { DiningReceipt, KitchenItem, MenuDish } from '@shared/dining';
+import { servedTrackedFor, type DiningReceipt, type KitchenItem, type MenuDish } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
@@ -88,11 +93,13 @@ import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
 import { useBarOrder, whoOf, type BarTarget, type Flag, type Placed } from './barDeskOrder';
 import { usePickupBoard } from './barDeskQueries';
 import { CupLabelCard, cupOpFor, sendCupOp, useCupPrintStatus, usePendingCupTickets } from './barCupLabels';
-import { GuestDrinks, HintCard, PartDetail, PickupPreview, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
+import { GuestDrinks, HintCard, PartDetail, PickupCallBoard, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
 import { RecentCard } from './kitchenDeskSide';
 import { lineOfCup, useBarVoid, type VoidReq, type VoidWho } from './barDeskVoid';
-import { CartPanel, MenuGrid, PartCard, PickPanel, SheetView, sheetRows, StationChips, TicketCard, TicketGrid, type BarAct } from './barDeskViews';
+import { CartPanel, MenuGrid, PartCard, PickPanel, ServedList, ServedRow, SheetView, sheetRows, StationChips, TicketCard, TicketGrid, type BarAct } from './barDeskViews';
 import { autoFocusOn } from '../../lib/keysMode';
+import { useSpeech } from '../../lib/speech';
+import { sendPickupCall } from './pickupCallOps';
 
 const SOON = '暂未开放';
 
@@ -178,7 +185,14 @@ function BarDesk() {
   const [outlet, setOutletState] = useState<BarOutlet>(loadOutlet);
   const [stationPref, setStationPref] = useState<StationPref>(loadStations);
   const [mode, setMode] = useState<'idle' | 'order'>('idle');
-  const [tab, setTab] = useState<BarTab>('make');
+  // 旧地址 /crm/dining/pickup（门口大屏的书签）跳到 ?view=ready：一打开就是待取餐（水吧功能变更需求第 1 条）
+  const [search] = useSearchParams();
+  const [tab, setTab] = useState<BarTab>(() => {
+    const v = search.get('view');
+    return v && (BAR_TABS as readonly string[]).includes(v) ? (v as BarTab) : 'make';
+  });
+  /** 取餐叫号：这台电脑念一声「请 A004 号取餐」，每单叫了几次存在服务端（pickup_calls，店主 2026-12-17） */
+  const speech = useSpeech();
   const [selKey, setSelKey] = useState<string | null>(null);
   const [text, setTextState] = useState('');
   const [recent, setRecent] = useState<BarRecent[]>([]);
@@ -242,7 +256,8 @@ function BarDesk() {
   const query = mode === 'idle' ? text.trim() : '';
   const shownOf = (tb: BarTab) => tabCards(tickets, parts, tb).filter((t) => (t.kind === 'part' ? partMatches(t, query) : ticketMatches(t, query, noOf(t))));
   const lists: Record<BarTab, BarCard[]> = { make: shownOf('make'), ready: shownOf('ready'), served: shownOf('served'), gone: shownOf('gone') };
-  const cols: BarTab[] = tab === 'make' || tab === 'ready' ? ['make', 'ready'] : [tab];
+  // 制作中、待取餐、已取、已撤各是一页（水吧功能变更需求第 3 条：制作中、待取餐不再并排）
+  const cols: BarTab[] = [tab];
   const visible = cols.flatMap((c) => lists[c]);
   const sel = visible.find((t) => t.key === selKey) ?? lists[tab][0] ?? visible[0] ?? null;
   const selTab: BarTab = sel ? TAB_OF[sel.state] : tab;
@@ -380,7 +395,7 @@ function BarDesk() {
         ? `${where}；做好了再按空格`
         : action === 'done'
           ? t.outlet === 'water'
-            ? `叫号屏显示「请 ${label} 取餐」；客人取走按空格（已取餐）。再叫一次号${SOON}`
+            ? `进了「待取餐」，叫号屏显示「请 ${label} 取餐」；在待取餐页按 F2 叫号，客人取走按空格（已取餐）`
             : `果吧不发取餐号：送到${t.deliver ? t.deliver.replace(/^送到?\s*/, '') : t.where}，送到了按空格`
           : `${where}；进「已取」`;
     say({ tone: 'ok', title: `${label} ${what}${action === 'done' && t.outlet === 'water' ? '，请取餐' : ''}`, sub });
@@ -596,6 +611,44 @@ function BarDesk() {
     return true;
   };
 
+  // ───────────── F2 取餐叫号（水吧功能变更需求第 1 条：叫号收进待取餐；店主 2026-12-17：叫号次数存下来） ─────────────
+  /** A004 念成「A 零零四」：数字一个一个念，不念成「四」 */
+  const spoken = (label: string) => label.replace(/\d/g, (d) => '零一二三四五六七八九'[Number(d)]!);
+  /** 这张取餐号叫过几次（服务端 pickup_calls 的行数，随看板来） */
+  const callsOf = (c: BarCard) => (c.kind === 'ticket' ? Math.max(0, ...c.items.map((k) => k.pickupCalls ?? 0)) : 0);
+  /** 正在记的那几单：同一单上一次还没回来不再发（服务端按操作编号兜底，这里只是不连发） */
+  const calling = useRef(new Set<string>());
+  /**
+   * 叫号：这台电脑马上念一声，同时记一次（带操作编号，结果待确认照催菜：没收到结果原样重提一次，还不确定留在本机，下次叫这一单原样重提）。
+   * 不弹窗、不自动重复（做好了不自动叫，免得和叫号屏重复提醒）
+   */
+  const callNo = async (c: BarCard | null) => {
+    if (c?.kind === 'part') return info('套餐里的一样不叫号', '随套餐上');
+    if (c?.outlet === 'fruit') return info('果吧的单不发取餐号，不用叫号', '做好了送到客人那里，送到了按空格');
+    if (!c || c.state !== 'done') return info('做好了（待取餐）才能叫号', '在「待取餐」页选中一单再按 F2');
+    if (!noOf(c)) return info(`${labelOf(c)} 没有取餐号，不用叫号`, '桌台的单做好了直接送过去');
+    const label = labelOf(c);
+    if (speech.supported) speech.speak(`请 ${spoken(label)} 号取餐`, 1);
+    setSelKey(c.key);
+    const voice = speech.supported ? `念了一声「请 ${label} 号取餐」${speech.blocked ? '（没出声的先点一下页面再按）' : ''}` : '这台浏览器不能朗读，请直接喊一声';
+    if (calling.current.has(c.key)) return say({ tone: 'wait', title: `叫号 ${label}`, sub: `${voice}；上一次叫号还在记，这一次不另记` });
+    calling.current.add(c.key);
+    try {
+      const r = await sendPickupCall(c.orderNo, session.staff.id);
+      say({ tone: 'ok', title: `叫号 ${label}（第 ${r.calls} 次）`, sub: `${voice}；客人取走按空格（已取餐）` });
+    } catch (e) {
+      const uncertain = e instanceof UncertainError;
+      say({
+        tone: uncertain ? 'wait' : 'err',
+        title: `叫号 ${label}：${uncertain ? '次数没确认记上' : '次数没记上'}`,
+        sub: `${voice}；${uncertain ? '下次再叫这一单会原样重提这一次，不会多记' : errorMessage(e)}`,
+      });
+    } finally {
+      calling.current.delete(c.key);
+      void boardQ.refetch();
+    }
+  };
+
   /** F7：选中的这一单在右栏「没打出来」里的，补打到标签机（同右栏「补打」）；别的重打这一单（现成的打印页，同右栏「打这一单杯贴」） */
   const printLabels = (t: BarCard | null) => {
     if (!t) return info('先选中水吧的一单再按 F7', '↑↓ 选单，或点一下');
@@ -672,7 +725,7 @@ function BarDesk() {
 
   const idleKeys: Key[] = [
     { key: '空格', name: '下一步' },
-    { key: 'F2', name: '再叫号', soon: true },
+    { key: 'F2', name: '叫号' },
     { key: 'F3', name: '换档口' },
     { key: 'F4', name: '撤回一步' },
     { key: 'F5', name: '直接做好' },
@@ -711,12 +764,7 @@ function BarDesk() {
     if (k === 'F3') return turnStation();
     if (k === 'F4') return void steps.undo(sel);
     if (k === 'F5') return void advance(sel, 'done');
-    if (k === 'F2') {
-      if (sel?.kind === 'part') return info('套餐里的一样不叫号', '随套餐上');
-      if (sel?.outlet === 'fruit') return info('果吧的单不发取餐号，不用叫号');
-      if (!sel || sel.state !== 'done') return info('做好了（待取餐）才能叫号', '叫号屏上已经写着「请取餐」');
-      return info(`再叫一次号${SOON}`, `叫号屏上一直写着「请 ${labelOf(sel)} 取餐」；要喊一声请直接喊；记叫了几次${SOON}`);
-    }
+    if (k === 'F2') return void callNo(sel);
     if (k === 'F7') return printLabels(sel);
     if (k === 'F6') return info(`临时项目${SOON}`, '先感应手牌开始点饮');
     info(`${k} 在这一页没有用`, keyHelp());
@@ -991,10 +1039,11 @@ function BarDesk() {
     const t = c;
     const plan = advancePlan(t);
     const acts: BarAct[] = [];
-    if (t.state === 'done' && t.outlet === 'water') acts.push({ key: 'F2', name: '再叫号', soon: true, run: () => fkey('F2') });
+    if (t.state === 'done' && t.outlet === 'water') acts.push({ key: 'F2', name: callsOf(t) ? `再叫号（叫过 ${callsOf(t)} 次）` : '叫号', run: () => void callNo(t) });
     if (t.state !== 'gone') acts.push({ key: 'Del', name: '撤单', run: () => void voidTicket(t), off: voidBlockedText(t.outlet, voidOutletsOf(can)) ?? false });
-    // F4 撤回一步：在做、做好了的要「厨房出品」；已取的（后台要划菜时）谁都能撤回
-    if (t.state === 'cooking' || t.state === 'done' || (t.state === 'served' && trackServed)) acts.push(undoAct(t, t.state !== 'served' && !canCook ? '撤回开始做、做好了要「厨房出品」权限' : false));
+    // F4 撤回一步：在做、做好了的要「厨房出品」；已取的（后台要划菜时，水吧果吧一直算）谁都能撤回
+    if (t.state === 'cooking' || t.state === 'done' || (t.state === 'served' && servedTrackedFor(t.outlet, trackServed)))
+      acts.push(undoAct(t, t.state !== 'served' && !canCook ? '撤回开始做、做好了要「厨房出品」权限' : false));
     if (t.state === 'queued' && 'action' in plan && plan.action === 'start') acts.push(finishAct(t, canCook ? false : NEED_KITCHEN));
     if ('action' in plan || t.held.length)
       acts.push({
@@ -1116,7 +1165,7 @@ function BarDesk() {
             <span className="ml-auto hidden text-[12px] text-ink-3 sm:inline">
               {mode === 'idle' ? (
                 <>
-                  <Kbd>←</Kbd> <Kbd>→</Kbd> 换栏 · <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选单 · <Kbd>空格</Kbd> 下一步 · <Kbd>F5</Kbd> 跳过开始做直接做好
+                  <Kbd>←</Kbd> <Kbd>→</Kbd> 换页 · <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选单 · <Kbd>空格</Kbd> 下一步 · <Kbd>F5</Kbd> 跳过开始做直接做好
                   {stations.length > 1 && (
                     <>
                       {' '}
@@ -1166,35 +1215,60 @@ function BarDesk() {
               {!board ? (
                 <p className="px-4 py-10 text-center text-[13px] text-ink-3">正在取…</p>
               ) : (
-                <div className={cn('grid gap-3', cols.length === 2 && 'md:grid-cols-2')}>
+                <div className="grid gap-3">
+                  {/* 待取餐页顶上是取餐叫号（原来顶层的「取餐叫号」页签收到这里，水吧功能变更需求第 1 条） */}
+                  {tab === 'ready' && outlet === 'water' && <PickupCallBoard board={pickups ?? undefined} speech={speech} />}
+                  {tab === 'ready' && outlet === 'fruit' && <SideNote>果吧不发取餐号、不叫号：做好了送到客人那里，送到了按空格记已取</SideNote>}
                   {cols.map((c) => (
                     <section key={c} className={cn('min-w-0 rounded-[12px] border p-2.5', selTab === c ? 'border-line-strong bg-paper-2' : 'border-line')} data-testid={`bar-col-${c}`}>
                       <h3 className="mb-2 flex items-baseline gap-2 px-1 text-[13.5px] font-bold whitespace-nowrap">
                         {TAB_LABELS[c]}
                         <span className="num text-ink-3">{lists[c].length}</span>
-                        {c === 'make' && <span className="hidden text-[12px] font-normal text-ink-3 sm:inline">待制作 + 制作中 · 加急在前 · 新单套黄圈 · {warn} 分钟标红</span>}
+                        {c === 'make' && <span className="hidden text-[12px] font-normal text-ink-3 sm:inline">待制作 + 制作中 · 加急在前 · 新单套黄圈 · {warn} 分钟标红 · 做好了进「待取餐」</span>}
+                        {c === 'ready' && <span className="hidden text-[12px] font-normal text-ink-3 sm:inline">F2 叫号 · 客人取走按空格（已取餐）进「已取」</span>}
+                        {c === 'served' && <span className="hidden text-[12px] font-normal text-ink-3 sm:inline">最近取走的在前 · 一单一行</span>}
                       </h3>
-                      <TicketGrid empty={emptyText(c)} testId={`bar-list-${c}`}>
-                        {lists[c].map((t) =>
-                          t.kind === 'part' ? (
-                            <PartCard key={t.key} x={t} sel={sel?.key === t.key} late={late(t)} fresh={ticketFresh(t, now)} now={now} onPick={() => setSelKey(t.key)} acts={cardActs(t)} />
-                          ) : (
-                            <TicketCard
-                              key={t.key}
-                              t={t}
-                              label={labelOf(t)}
-                              sel={sel?.key === t.key}
-                              late={late(t)}
-                              fresh={ticketFresh(t, now)}
-                              station={station === 'all' && stations.length > 1}
-                              now={now}
-                              warnMinutes={warn}
-                              onPick={() => setSelKey(t.key)}
-                              acts={cardActs(t)}
-                            />
-                          ),
-                        )}
-                      </TicketGrid>
+                      {c === 'served' ? (
+                        <ServedList empty={emptyText(c)} testId={`bar-list-${c}`}>
+                          {lists[c].flatMap((t) =>
+                            t.kind === 'part'
+                              ? []
+                              : [
+                                  <ServedRow
+                                    key={t.key}
+                                    t={t}
+                                    label={labelOf(t)}
+                                    sel={sel?.key === t.key}
+                                    station={station === 'all' && stations.length > 1}
+                                    onPick={() => setSelKey(t.key)}
+                                    acts={cardActs(t)}
+                                  />,
+                                ],
+                          )}
+                        </ServedList>
+                      ) : (
+                        <TicketGrid empty={emptyText(c)} testId={`bar-list-${c}`}>
+                          {lists[c].map((t) =>
+                            t.kind === 'part' ? (
+                              <PartCard key={t.key} x={t} sel={sel?.key === t.key} late={late(t)} fresh={ticketFresh(t, now)} now={now} onPick={() => setSelKey(t.key)} acts={cardActs(t)} />
+                            ) : (
+                              <TicketCard
+                                key={t.key}
+                                t={t}
+                                label={labelOf(t)}
+                                sel={sel?.key === t.key}
+                                late={late(t)}
+                                fresh={ticketFresh(t, now)}
+                                station={station === 'all' && stations.length > 1}
+                                now={now}
+                                warnMinutes={warn}
+                                onPick={() => setSelKey(t.key)}
+                                acts={cardActs(t)}
+                              />
+                            ),
+                          )}
+                        </TicketGrid>
+                      )}
                     </section>
                   ))}
                 </div>
@@ -1215,7 +1289,6 @@ function BarDesk() {
               <TicketDetail t={sel} label={labelOf(sel)} now={now} warnMinutes={warn} late={late(sel)} station={station === 'all' && stations.length > 1} acts={sideActs(sel)} />
             ))}
           {mode === 'order' && ord.target && <GuestDrinks who={whoOf(ord.target)} list={guestList} labelOf={labelOf} />}
-          {outlet === 'water' && <PickupPreview board={pickups ?? undefined} />}
           {outlet === 'water' && !missedCups && cupCard}
           {outlet === 'fruit' && <SideNote>果吧不发取餐号、不打杯贴、不赠饮（柚子只给水吧）；做好了送到客人那里，送到了按空格记已取</SideNote>}
           {busy && <SideNote>正在提交…</SideNote>}

@@ -4,14 +4,13 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, FileUp } from 'lucide-react';
-import { DISH_TAG_EMOJI, DISH_TAG_LABELS, MEAL_EMOJI, MEAL_LABELS, type CanteenMenu, type MenuImportResult } from '@shared/canteen';
+import { DISH_TAG_EMOJI, DISH_TAG_LABELS, MEAL_EMOJI, MEAL_LABELS, type CanteenMenu, type MealWindow, type MenuImportResult } from '@shared/canteen';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
 import { Badge, Button } from '../../components/ui';
-import { useOverview } from './CanteenPage';
 import { MenuImportDialog } from './MenuImportDialog';
 
 const add = (date: string, n: number) => {
@@ -42,9 +41,9 @@ export function MenusTab() {
         : { tone: 'success', title: `导入好了：新建 ${r.counts.create} 份、换成表里的 ${r.counts.update} 份`, body: r.counts.skip ? `${r.counts.skip} 份超出能改的日子，没有导入` : undefined },
     );
   };
-  const overview = useOverview();
+  const mealsQuery = useQuery({ queryKey: ['canteen', 'meals'], queryFn: () => api.get<MealWindow[]>('/api/erp/canteen/meals') });
   const q = useQuery({ queryKey: ['canteen', 'menus', from], queryFn: () => api.get<CanteenMenu[]>(`/api/erp/canteen/menus?from=${from}&to=${to}`) });
-  const meals = (overview.data?.settings.meals ?? []).filter((m) => m.enabled).map((m) => m.meal);
+  const meals = (mealsQuery.data ?? []).filter((m) => m.enabled).map((m) => m.meal);
   const days = Array.from({ length: 7 }, (_, i) => add(from, i));
   return (
     <div className="space-y-4" data-testid="canteen-menus">
@@ -58,7 +57,9 @@ export function MenusTab() {
         <Button variant="secondary" size="sm" icon={<ChevronRight className="size-4" />} onClick={() => setFrom(add(from, 7))}>
           下一周
         </Button>
-        <p className="ml-auto text-[12.5px] text-ink-3">菜单由管菜单的同事（岗位有「柚子饭堂：改菜单」，默认出品部）在员工小程序里编辑和发布；厨房发的一周菜单表可以在这里导入。</p>
+        <p className="ml-auto text-[12.5px] text-ink-3">
+          菜单由管菜单的同事（岗位有「柚子饭堂：改菜单、导入一周菜单与调整开饭时间」，默认出品部负责人）在员工小程序里编辑和发布，也可在这里导入一周菜单表。
+        </p>
         <Button variant="primary" size="sm" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)} data-testid="canteen-menu-import">
           导入一周菜单
         </Button>

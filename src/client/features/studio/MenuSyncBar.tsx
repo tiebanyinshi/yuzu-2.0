@@ -9,10 +9,10 @@ import type { EmenuMenu } from '@shared/emenu';
 import type { StudioDoc, StudioEmenuCatalog } from '@shared/studio';
 import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
-import { cn } from '../../lib/utils';
+import { cn, formatClock } from '../../lib/utils';
 import { catalogTotals, dishGaps, stalePageImageIds, stalePages, viewTotals } from './menuSync';
 
-const time = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const time = (iso: string) => formatClock(iso);
 
 export function MenuSyncBar({
   catalog,

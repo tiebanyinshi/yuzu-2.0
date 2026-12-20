@@ -12,7 +12,7 @@ import type { ServiceItem } from '@shared/types';
 import { api, ApiError } from '../../lib/api';
 import type { useAsk } from './deskKit';
 import { sideOfKind } from './poolDeskModel';
-import { askTag, canHost, fitsItem, roomName, sessionText, sessionsOf } from './roomDeskModel';
+import { askTag, canHostByHand, fitsItem, roomName, sessionText, sessionsOf } from './roomDeskModel';
 
 type Kit = ReturnType<typeof useAsk>;
 
@@ -31,13 +31,13 @@ export const looseLabel = (s: BoardSession) => `手牌 ${s.tagCode} · ${s.techN
 const looseState = (s: BoardSession, now: number) => sessionText(s, now, s.createdAt);
 
 /**
- * 能把这张钟单排进去的房间：空着的技师房、大厅床位（同「这一单」选房间），再加这位客人已经在、没经房态登记的那间
+ * 能把这张钟单排进去的房间：空着的技师房、大厅床位（同「这一单」选房间；维修的手动选照常，店主 2026-12-18），再加这位客人已经在、没经房态登记的那间
  * （钟房直接派进来的；经房态登记的客人钟单跟着登记走，那间房看不到登记以前的钟，不列）
  */
 export const roomsForLoose = (rooms: readonly Room[], s: BoardSession, item: ItemFit | null = null) => {
   const own = rooms.filter((r) => r.spaceId !== null && r.guests.some((g) => g.visitId === s.visitId && g.registrationId === null));
   // 店主 2026-12-15 需求 4：做不了这张钟单的项目的空房不列（客人已经在的那间照旧列，服务端再核对）
-  return [...own, ...rooms.filter((r) => canHost(r) && !own.includes(r) && fitsItem(item, r))];
+  return [...own, ...rooms.filter((r) => canHostByHand(r) && !own.includes(r) && fitsItem(item, r))];
 };
 
 export function useLooseClocks(c: {

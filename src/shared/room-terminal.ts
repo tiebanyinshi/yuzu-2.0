@@ -45,11 +45,10 @@ export type ServiceCallTarget = (typeof SERVICE_CALL_TARGETS)[number];
 export const SERVICE_CALL_TARGET_LABELS: Record<ServiceCallTarget, string> = { front: '前台', bar: '水吧', cleaning: '保洁', service: '服务顾问' };
 /** 现在唯一能呼叫的一类 */
 export const UNIFIED_CALL_TARGET = 'service' satisfies ServiceCallTarget;
-export const CALL_BUTTON_LABEL = '呼叫服务顾问';
-/** 呼叫时点一下就填进说明的几条（选填，也可以自己写） */
-export const UNIFIED_CALL_NOTES: readonly string[] = ['续一壶茶', '送热水', '换毛巾', '客人要拖鞋', '空调调一下', '客人有事找前台'];
+/** 统一呼叫按钮与弹窗名称（店主 2026-12-18 定由「呼叫服务顾问」更名为「一键呼叫服务」） */
+export const CALL_BUTTON_LABEL = '一键呼叫服务';
 
-/** 康美养生页右上角的呼叫提示：「208房呼叫服务顾问」（房号本来就以「房」结尾的不再加） */
+/** 康美养生页右上角的呼叫提示：「208房一键呼叫服务」（房号本来就以「房」结尾的不再加） */
 export const callAlertText = (roomCode: string) => `${roomCode}${roomCode.endsWith('房') ? '' : '房'}${CALL_BUTTON_LABEL}`;
 export const SERVICE_CALL_STATUSES = ['pending', 'acked', 'done', 'cancelled'] as const;
 export type ServiceCallStatus = (typeof SERVICE_CALL_STATUSES)[number];

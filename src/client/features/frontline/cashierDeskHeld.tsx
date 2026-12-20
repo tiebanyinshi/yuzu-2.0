@@ -11,7 +11,7 @@
  * 团购券、券每次开始收款按此刻的账单重新带（useSeedPresets），不留旧的。扫码到账的本来就不能丢下这一单（deskLeavePay）。
  * 只记在这一页的内存里：刷新页面、换电脑不带。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { CheckoutMethod } from '@shared/checkout';
 import { formatYuan, parseYuan } from '@shared/money';
 import type { useToast } from '../../components/Toast';
@@ -46,12 +46,24 @@ function patchOf(r: PayRow): Partial<PayRow> {
   return patch;
 }
 
+/** 按组留着的几笔（放在页面上：整单免掉要先扣掉留着的，useStagedDue 在 usePayHeld 之前就要用，Codex #811） */
+export type HeldStore = [Record<string, HeldPay>, Dispatch<SetStateAction<Record<string, HeldPay>>>];
+export const useHeldStore = (): HeldStore => useState<Record<string, HeldPay>>({});
+
+/**
+ * 亲手登记、要跟着这次收款的钱：还留着没带回来的，加上收款中已经在收款区里的。整单免掉免的是扣掉它们以后剩下的（Codex #811 P1：
+ * 原来登记了 ¥20 再按 F4 免单，收款时带一笔全额的免单、再带回 ¥20，多出 ¥20 结不了）
+ */
+export function keptCents(store: HeldStore, teamKey: string, paying: boolean, rows: readonly PayRow[]): number {
+  return heldTotal(store[0][teamKey]?.rows ?? []) + (paying ? heldTotal(heldRowsOf(rows)) : 0);
+}
+
 /**
  * 登记过的收款按组留着。ready：这次收款自动带的几笔（押金抵扣……）已经带上、或这次不带（团员结账、外出收预付），
  * 留着的排在它们后面加回来；调用要放在 useSeedPresets 后面（同一轮里它先加）。
  */
-export function usePayHeld(o: { teamKey: string; paying: boolean; ready: boolean; pay: Pick<ReturnType<typeof usePayRows>, 'addPreset'>; toast: Toast }) {
-  const [drafts, setDrafts] = useState<Record<string, HeldPay>>({});
+export function usePayHeld(o: { teamKey: string; paying: boolean; ready: boolean; pay: Pick<ReturnType<typeof usePayRows>, 'addPreset'>; toast: Toast; store: HeldStore }) {
+  const [drafts, setDrafts] = o.store;
   const restored = useRef(false);
   const without = (key: string) => setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key)));
   useEffect(() => {
@@ -130,6 +142,9 @@ export function payEscOf(o: {
         title: uncertain ? '这一笔结果还不确定' : '正在等支付结果',
         body: uncertain ? '先点「查回」，查不到点「撤销这次扫码」，再换方式' : '出结果以后再退；客人不付了点「撤销这次扫码」',
       });
+    // 推单到 POS 还没结果（cashierDeskPos.tsx）：scanWaiting 里含着推单的
+    if (o.payStep?.kind === 'pos' && o.scanWaiting)
+      return o.toast({ tone: 'info', title: 'POS 推单还没结果', body: '等 POS 回结果；没结果的先「查回」，查不到在 POS 上核实以后「确认没收」，再换方式' });
     o.autoSubmit.current = false;
     o.setPayText('');
     if (o.payStep) return o.setPayStep(null);

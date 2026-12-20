@@ -215,10 +215,12 @@ Page({
     const now = punch ? punch.now + Math.max(0, Math.floor((Date.now() - s.punchAt) / 60000)) : 0;
     const c = storeClock(new Date(Date.now() + s.offsetMs));
     const food = mealOfNow(s.meals, `${pad2(c.hour)}:${pad2(c.minute)}`, today, s.dishesDate === today ? s.dishes : {}, s.mealChecked);
+    const faceAction =
+      punch && punch.group && punch.group.faceRequired && !punch.faceOptedOut && (punch.face === 'rejected' || punch.face === 'none') ? punch.face : null;
     this.setData({
       stale,
       card: todayCard({ punch, now, patrol: punch ? s.patrol : null, meal: food.meal }),
-      todos: todoRows({ ...s.todo, missedPunch: punch ? s.todo.missedPunch : false }),
+      todos: todoRows({ ...s.todo, missedPunch: punch ? s.todo.missedPunch : false, faceAction }),
       shift: shiftLine(punch),
       menuLine: food.menuLine,
       unread: s.unread,

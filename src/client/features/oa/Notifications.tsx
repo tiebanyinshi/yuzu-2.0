@@ -10,7 +10,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Bell, CheckCheck } from 'lucide-react';
 import { NOTIFICATION_KIND_LABELS, type NotificationPage, type OaNotification } from '@shared/oa';
 import { api, errorMessage } from '../../lib/api';
-import { cn } from '../../lib/utils';
+import { cn, formatFullDateTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -145,7 +145,7 @@ function NotificationPanel({ onClose }: { onClose: () => void }) {
               <span className="min-w-0 flex-1">
                 <span className={cn('block truncate text-[13.5px] text-ink', !n.readAt && 'font-semibold')}>{n.title}</span>
                 <span className="mt-0.5 block text-[12px] text-ink-3">
-                  {NOTIFICATION_KIND_LABELS[n.kind]} · {new Date(n.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                  {NOTIFICATION_KIND_LABELS[n.kind]} · {formatFullDateTime(n.createdAt)}
                 </span>
               </span>
             </button>
@@ -243,7 +243,7 @@ export function NotificationsPage() {
                     <span className={cn('break-words text-[14px] text-ink', !n.readAt && 'font-semibold')}>{n.title}</span>
                   </span>
                   {n.body && <span className="mt-0.5 block break-words text-[13px] text-ink-2">{n.body}</span>}
-                  <span className="mt-0.5 block text-[12px] text-ink-3">{new Date(n.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+                  <span className="mt-0.5 block text-[12px] text-ink-3">{formatFullDateTime(n.createdAt)}</span>
                 </span>
               </button>
             ))}

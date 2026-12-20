@@ -89,7 +89,7 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
     });
   }
 
-  // 押金 / 预付退款：一键退押金、撤销来访时退的（结账时抵扣的不算退款）
+  // 押金 / 预付退款：一键退押金、撤销来访时退的（结账时抵扣的不算退款；结账时多出、原路退回的在下面另列）
   const deposits = await db<
     { at: string; depositNo: string; kind: string; method: PaymentMethod; amount: number; refundKind: string; refundRef: string; tagCode: string | null; staffId: number; staffName: string }[]
   >`
@@ -107,6 +107,46 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       staffId: Number(d.staffId),
       staffName: d.staffName,
       description: `${d.kind === 'deposit' ? '退押金' : '退预付'}${d.tagCode ? `（手牌 ${d.tagCode}）` : ''} · ${PAYMENT_METHOD_LABELS[d.method]} ${formatYuan(Number(d.amount))}${d.refundRef ? `（原路退回，退款参考号 ${d.refundRef}）` : ''}${d.refundKind === 'cancel' ? ' · 撤销来访时退' : ''} · ${d.staffName}`,
+    });
+  }
+  // 结账时多出、手工登记的微信 / 支付宝 / 银行卡原路退回的（DL3，#739）：押金上记着参考号，退了多少按押金编号记在那次结账的审计里（depositReturned）。
+  // 结账单后来反结账了照样列：钱已经在 POS 机或商户后台退回去了（反结账不把押金改回押着）
+  const originReturns = await db<
+    {
+      at: string;
+      depositNo: string;
+      kind: string;
+      method: PaymentMethod;
+      amount: number | null;
+      refundRef: string;
+      tagCode: string | null;
+      checkoutNo: string;
+      checkoutStatus: string;
+      staffId: number;
+      staffName: string;
+    }[]
+  >`
+    SELECT d.refunded_at AS at, d.deposit_no, d.kind, d.method, d.refund_ref, t.code AS tag_code, c.checkout_no, c.status AS checkout_status,
+           s.id AS staff_id, s.display_name AS staff_name,
+           (SELECT (i->>'amount')::int FROM audit_logs a CROSS JOIN LATERAL jsonb_array_elements(a.detail->'depositReturned'->'items') i
+             WHERE a.business_date = d.refund_business_date AND a.action = 'frontdesk_checkout' AND a.target_type = 'checkout' AND a.target_id = c.id::text
+               AND i->>'depositNo' = d.deposit_no AND i->>'to' = 'origin'
+             LIMIT 1) AS amount
+    FROM tag_deposits d JOIN checkouts c ON c.id = d.checkout_id JOIN staff s ON s.id = d.refunded_by
+    LEFT JOIN visits v ON v.id = d.visit_id LEFT JOIN hand_tags t ON t.id = v.tag_id
+    WHERE d.refund_business_date = ${date} AND d.refund_kind = 'checkout' AND d.refund_ref <> '' AND d.store_id = ${sid()}
+    ORDER BY d.refunded_at, d.id`;
+  for (const r of originReturns) {
+    const amount = r.amount === null ? null : Number(r.amount);
+    out.push({
+      kind: 'deposit_refund',
+      at: r.at,
+      docNo: r.depositNo,
+      memberName: null,
+      amount,
+      staffId: Number(r.staffId),
+      staffName: r.staffName,
+      description: `结账时多出的${r.kind === 'deposit' ? '押金' : '预付'}${r.tagCode ? `（手牌 ${r.tagCode}）` : ''} · ${PAYMENT_METHOD_LABELS[r.method]} ${amount === null ? '金额见结账单' : formatYuan(amount)}（原路退回，退款参考号 ${r.refundRef}；结账单 ${r.checkoutNo}${r.checkoutStatus === 'voided' ? '，已反结账' : ''}） · ${r.staffName}`,
     });
   }
 

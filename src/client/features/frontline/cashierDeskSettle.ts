@@ -4,7 +4,9 @@
  * 汇总出来后停一下（SETTLE_PAUSE_MS）才认回车：原来回车从进收款一路连到结清，连按几下就结了账。
  */
 import { useEffect, useState, type RefObject } from 'react';
-import type { useToast } from '../../components/Toast';
+import { useQueryClient } from '@tanstack/react-query';
+import type { CheckoutDetail } from '@shared/checkout';
+import { payKeys } from '../pay/ScanPay';
 
 export const SETTLE_PAUSE_MS = 600;
 
@@ -30,8 +32,8 @@ export function useSettleReview(collected: boolean) {
   };
 }
 
-/** 这一笔收完正好收齐（autoSubmit）：不再直接结清，先出结清汇总（原来在 CashierDeskPage，和 demo 一样直接结清） */
-export function useSettleAuto(settle: ReturnType<typeof useSettleReview>, o: { autoSubmit: RefObject<boolean>; paying: boolean; remaining: number | null; ready: boolean }) {
+/** 这一笔收完正好收齐（autoSubmit）：不再直接结清，先出结清汇总（原来在 CashierDeskPage，和 demo 一样直接结清）；open 先问完多出的押金怎么退再出（SY 第二批） */
+export function useSettleAuto(open: () => void, o: { autoSubmit: RefObject<boolean>; paying: boolean; remaining: number | null; ready: boolean }) {
   useEffect(() => {
     if (!o.autoSubmit.current || !o.paying) return;
     if ((o.remaining ?? 0) > 0) {
@@ -40,7 +42,7 @@ export function useSettleAuto(settle: ReturnType<typeof useSettleReview>, o: { a
     }
     if (o.ready) {
       o.autoSubmit.current = false;
-      settle.open();
+      open();
     }
   });
 }
@@ -49,17 +51,33 @@ type AskFor = (a: { title: string; prompt: string; options?: { label: string; su
 
 /**
  * 人工登记的电子支付（微信、支付宝收款码，POS 机）记下之前多问一句（CX48 / A10）：选错方式或根本没到账的事出过。
- * 默认（直接回车）是「还没到账」，看到了到账要按 2 或 ↓ 再回车。
+ * 默认（直接回车）是「还没到账」，看到了到账要按 2 或 ↓ 再回车。问的时候写上敲好的交易号（SY 第二批：问在等待卡里，框里这时是回答）；
+ * 没记的那一句由 say 写（收银台写在等待卡里，不弹到屏幕顶上）
  */
-export async function confirmArrived(askFor: AskFor, toast: ReturnType<typeof useToast>, label: string, amountText: string, add: () => void): Promise<void> {
+export async function confirmArrived(askFor: AskFor, say: (t: { title: string; body?: string }) => void, label: string, amountText: string, add: () => void, ref = ''): Promise<void> {
   const r = await askFor({
     title: `${label} 到账 ${amountText}`,
-    prompt: `在${label}上看到到账 ${amountText} 了吗？没看到先别记`,
+    prompt: `在${label}上看到到账 ${amountText} 了吗？没看到先别记${ref ? `（交易号 ${ref}）` : ''}`,
     options: [
       { label: '还没到账', sub: '这一笔先不记', value: 'no' },
       { label: `已看到到账 ${amountText}`, sub: '记下这一笔', value: 'yes' },
     ],
   });
   if (r === 'yes') add();
-  else toast({ tone: 'info', title: `${label} 这一笔没记`, body: '看到到账再按回车登记' });
+  else say({ title: `${label} 这一笔没记`, body: '看到到账再按回车登记' });
+}
+
+/** 结清以后再刷新手牌（等小票那次核对停下来再刷，不去核对已经离店的手牌）；从 CashierDeskPage 搬来（那个文件不超过 1500 行） */
+export function useSettledRefresh(result: CheckoutDetail | null, refresh: (ids: number[]) => void) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (result) {
+      refresh(result.bills.flatMap((b) => (b.visitId === null ? [] : [b.visitId])));
+      // 扫码收的钱这时已经入账，顶上「收了钱没入账」的提醒马上重取
+      void qc.invalidateQueries({ queryKey: payKeys.open });
+      // 「历史账单」与速查里的「今天结过几单」马上重取（不等 15 秒一次的定时刷新）
+      void qc.invalidateQueries({ queryKey: ['frontdesk', 'checkouts'] });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result]);
 }

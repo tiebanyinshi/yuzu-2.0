@@ -59,6 +59,7 @@ import { idParam, parse } from '../lib/validate';
 import { loadClockroomRules, lockQueue, syncLeaveToday } from './clockroom';
 import { businessDate } from './frontdesk/common';
 import { approvedLeavesOn, groupNames, scheduleOn } from './technician-day';
+import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 import { ApplyInput, loadRotas, rotaPlanCells, saveRotas } from './technician-rota';
 import { loadSkillOptions, loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
 import { technicianPhotoUrl } from '@shared/technician-ranking';
@@ -667,10 +668,12 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
 
   app.post('/api/technician-admin/shifts', manage, async (req) => {
     await saveShift(deps, null, req.body, ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return view(req);
   });
   app.put('/api/technician-admin/shifts/:id', manage, async (req) => {
     await saveShift(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return view(req);
   });
 
@@ -683,6 +686,7 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
   app.put('/api/technician-admin/schedule', manage, async (req) => {
     const q = parse(ScheduleQuery, req.query ?? {});
     await planSchedule(deps, req.body, ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return scheduleView(sql, deps, q.from, q.days);
   });
   // 轮班周期（8.1.41，docs/V8141_ROTA.md）：清单整份保存；按轮班生成排班走上面排班的同一条路（同样的核对、留痕与审计）
@@ -693,11 +697,13 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
     const a = parse(ApplyInput, req.body);
     const { rota, cells } = await rotaPlanCells(sql, parse(idParam, req.params).id, a);
     const changed = await writePlan(deps, cells, ctxOf(req), { rotaId: rota.id, rotaName: rota.name });
+    wakeGuestMassageCatalogWatchers();
     return { ...(await scheduleView(sql, deps, q.from, q.days)), changed };
   });
   app.post('/api/technician-admin/schedule/adjust', manage, async (req) => {
     const q = parse(ScheduleQuery, req.query ?? {});
     await adjustSchedule(deps, req.body, ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return scheduleView(sql, deps, q.from, q.days);
   });
 

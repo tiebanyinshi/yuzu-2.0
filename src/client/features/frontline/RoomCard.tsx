@@ -60,6 +60,34 @@ function StayLines({ stay: s, now }: { stay: StaySummary; now: number }) {
 function FeeLine({ room, now }: { room: Room; now: number }) {
   const fee = room.fee;
   if (!fee) return null;
+  // 5e-2a（JG3、JG18）：按摩类房下钟后免费到点、前台还没点「还在」或「已走」——变红，右栏「待确认」里一键处理
+  if (fee.pending) {
+    return (
+      <p
+        className="truncate text-[12.5px] font-semibold text-clay"
+        data-testid="rc-fee"
+        data-fee="pending"
+        title={`待确认：下钟后免费到点，客人还在点「还在」、走了点「已走」${fee.status === 'running' ? `；到现在 ${formatYuan(fee.amount)}` : ''}`}
+      >
+        待确认
+        {fee.freeUntil && (
+          <span className="num">
+            {' '}
+            · 免费到 {formatTime(fee.freeUntil)}，过了 <b>{elapsedText(fee.freeUntil, now)}</b>
+          </span>
+        )}
+        {fee.status === 'running' && <span className="num"> · {formatYuan(fee.amount)}</span>}
+      </p>
+    );
+  }
+  if (fee.freeUntil && new Date(fee.freeUntil).getTime() > now) {
+    return (
+      <p className="truncate text-[12.5px] font-semibold text-ink-3" data-testid="rc-fee" data-fee="free">
+        下钟后免费 · 到 <span className="num">{formatTime(fee.freeUntil)}</span>
+        {fee.status === 'running' && <span className="num"> · {formatYuan(fee.amount)}</span>}
+      </p>
+    );
+  }
   if (fee.status === 'off') {
     // 3c（第 4.4 节）：钟都下了还没开始计费的，写下钟多久了，提醒前台客人还在用房（FJ5、FJ37）
     const ended = room.phase === 'done' ? lastEndedAt(room) : null;
@@ -110,6 +138,24 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
             {late ? `已过预计时间（${formatDateTime(m.expectedAt)}）` : `预计 ${formatDateTime(m.expectedAt)} 完成`}
           </p>
         )}
+        {/* 店主 2026-12-18（第 70 节）：维修期间手动派进来的客人走了，还没清洁、查房 */}
+        {m?.pending && (
+          <p className="text-[12.5px] font-semibold text-room-dirty-ink" data-testid="rc-maint-pending">
+            {m.pending === 'dirty' ? '客人走了，还没清洁' : '清洁好了，还没查房'}
+          </p>
+        )}
+      </>
+    );
+  }
+  // 店主 2026-12-18（第 70 节）：占用——写原因与谁占的；取消占用以后才能用
+  if (room.status === 'blocked') {
+    const b = room.blocked;
+    return (
+      <>
+        <p className="line-clamp-2 text-[13px] font-semibold text-ink-2" data-testid="rc-blocked">
+          {b?.reason || '占用中'}
+        </p>
+        <p className="truncate text-[12.5px] text-ink-3">{b ? `${b.byName ? `${b.byName} ` : ''}${formatDateTime(b.at)} 占用` : '取消占用以后才能用'}</p>
       </>
     );
   }
@@ -132,6 +178,12 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
           {room.guests.some((g) => g.vip) && (
             <span className="shrink-0 rounded bg-ember-soft px-1.5 text-[12px] font-bold text-ember" data-testid="rc-vip">
               VIP
+            </span>
+          )}
+          {/* 店主 2026-12-18（第 70 节）：维修的房间手动派进了客人，照在用显示、标一下还在维修 */}
+          {room.maintenance && (
+            <span className="shrink-0 rounded bg-room-maintenance-soft px-1.5 text-[12px] font-semibold text-room-maintenance-ink" data-testid="rc-in-maint" title={room.maintenance.reason}>
+              维修中
             </span>
           )}
           {/* 括单（福田店 FT-07）：技师自己带来的客人 */}
@@ -274,7 +326,17 @@ function CardFoot({ room, now, hint }: { room: Room; now: number; hint: string |
     const used = room.since ? Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)) : null;
     // 价目表「轰趴房」写了这间房号的按那几档估（2026-12-11），在业态计费之前；与结束时记账同一个算法
     const catalog = room.usage?.catalog;
-    const estimate = used === null ? null : catalog ? (partyRoomFee(catalog.tiers, used, catalog.graceMinutes)?.amount ?? null) : room.usage?.pricing ? usageEstimate(used, room.usage.pricing) : null;
+    // 5e-3a：按价格表开的轰趴房照服务端按快照算的（看板刷新时的应收）
+    const estimate =
+      used === null
+        ? null
+        : room.usage?.price
+          ? room.usage.price.amount
+          : catalog
+            ? (partyRoomFee(catalog.tiers, used, catalog.graceMinutes)?.amount ?? null)
+            : room.usage?.pricing
+              ? usageEstimate(used, room.usage.pricing)
+              : null;
     if (room.amount === null && estimate === null) return null;
     return (
       <span className="flex items-baseline gap-1 text-[12px] whitespace-nowrap text-ink-3" data-testid="rc-amount">
@@ -337,10 +399,13 @@ export function RoomCard({
         STATUS_META[room.status].bar,
         // 维修：同一个维修色的斜纹底（不加新颜色）
         room.status === 'maintenance' && 'bg-[repeating-linear-gradient(135deg,transparent_0_10px,color-mix(in_srgb,var(--color-room-maintenance)_10%,transparent)_10px_20px)]',
+        // 5e-2a：下钟后免费到点、待前台确认的房，卡片变红（JG3）
+        room.fee?.pending && 'border-clay ring-2 ring-clay/60',
         highlight && 'ring-2 ring-pine ring-offset-1',
         selected && 'ring-2 ring-ink-2 ring-offset-1',
       )}
       data-testid={`rc-room-${room.code}`}
+      data-pending={room.fee?.pending ? 'true' : undefined}
       onContextMenu={
         onMenu
           ? (e) => {

@@ -7,12 +7,15 @@ import './styles.css';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ApiError, UncertainError } from './lib/api';
+import { startAutoRefresh } from './lib/autoRefresh';
 import { noteProblem, reportClientError } from './lib/clientLog';
 import { startConnectionWatch } from './lib/connection';
 import { applyKeysMode } from './lib/keysMode';
 
 // 看连接（8.1.3，docs/RESILIENCE_V813.md 第 3.2 节）：问服务器而不只看网卡，接管 React Query 的在线判断
 startConnectionWatch();
+// 系统更新以后页面空闲时自己刷新（店主 2026-12-20，lib/autoRefresh.ts）：不用员工点「刷新」，正在用、有没提交的内容时不刷
+startAutoRefresh();
 // iPad 不用快捷键（店主 2026-12-15，lib/keysMode.ts）：先在 <html> 上记好，页面第一次画出来就不带键帽
 applyKeysMode();
 

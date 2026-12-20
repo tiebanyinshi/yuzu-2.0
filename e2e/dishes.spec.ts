@@ -13,6 +13,7 @@ import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes'
 import { closeOrderTable, ensureOrderTable, orderAtTable, prepareOrderTable } from './dining-table';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 const HOT = 'E2E 菜品 热菜';
@@ -35,7 +36,7 @@ async function login(page: Page, username: string) {
 }
 
 async function relogin(page: Page, username: string) {
-  await page.request.post('/api/auth/logout');
+  await logoutByApi(page);
   await login(page, username);
 }
 

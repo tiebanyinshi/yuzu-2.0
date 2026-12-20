@@ -9,8 +9,11 @@ import { rectangles, paint } from '@shared/print-painter';
 const load = createRequire(import.meta.url);
 // 朱雀网页字体每 256 个码位一个文件。同名字体在 Canvas 中不会按 unicode-range
 // 自动拼成一套，量得出字宽也可能画不出字。每片用独立别名，按行选取并复用。
-type FontRegistry = typeof import('@napi-rs/canvas').GlobalFonts;
-function fontResolver(fonts: FontRegistry) {
+type CanvasModule = typeof import('@napi-rs/canvas');
+type FontRegistry = CanvasModule['GlobalFonts'];
+export type FontResolver = ((text: string) => string) | null;
+
+function fontResolver(fonts: FontRegistry): FontResolver {
   if (fonts.has('Heiti TC') || fonts.has('Noto Sans CJK SC')) return null;
   const dir = join(dirname(load.resolve('@free-fonts/zhuque-fangsong/package.json')), 'fonts');
   const aliases = new Map<number, string>();
@@ -22,7 +25,7 @@ function fontResolver(fonts: FontRegistry) {
       if (!alias) {
         const suffix = page.toString(16).padStart(6, '0');
         alias = 'Zhuque' + suffix;
-        // 缺片时让 printRaster 回到原生指令，避免把缺字位图当成成功。
+        // 缺片时让光栅引擎回到原生指令，避免把缺字位图当成成功。
         if (!fonts.registerFromPath(join(dir, 'ZhuqueFangsong-400-' + suffix + '.woff2'), alias)) throw new Error('缺少打印字体分片 ' + suffix);
         aliases.set(page, alias);
       }
@@ -31,38 +34,29 @@ function fontResolver(fonts: FontRegistry) {
     return [...names].join(', ');
   };
 }
-let resolveFont: ReturnType<typeof fontResolver> | undefined;
+let resolveFont: FontResolver | undefined;
 
-export function printRaster(layout: PrintLayout, values: PaperData) {
-  const { width, height } = rectangles(layout, values);
-  const trim = layout.type === 'portrait' ? 8 : 0;
-  const printable = width - 2 * trim;
-  if (height > 4096) return null;
-  try {
-    const { createCanvas, GlobalFonts, Path2D } = load('@napi-rs/canvas') as typeof import('@napi-rs/canvas');
-    if (resolveFont === undefined) resolveFont = fontResolver(GlobalFonts);
-    const ctx = createCanvas(width, height).getContext('2d');
-    const issue = paint(ctx as unknown as CanvasRenderingContext2D, layout, values, Path2D as unknown as typeof globalThis.Path2D, resolveFont);
-    if (issue) return null;
-    const rgba = ctx.getImageData(trim, 0, printable, height).data;
-    const bytes = new Uint8Array((printable * height) / 8);
-    for (let j = 0; j < bytes.length; j++) {
-      let val = 0;
-      for (let k = 0; k < 8; k++) if (rgba[j * 32 + k * 4]! < 150) val |= 128 >> k;
-      bytes[j] = val;
-    }
-    return { width: printable, height, bytes };
-  } catch {
-    return null;
+export function loadCanvasEngine(): { canvas: CanvasModule; resolveFont: FontResolver } {
+  const canvas = load('@napi-rs/canvas') as CanvasModule;
+  if (resolveFont === undefined) resolveFont = fontResolver(canvas.GlobalFonts);
+  return { canvas, resolveFont };
+}
+
+export function rgbaToMono(rgba: Uint8ClampedArray, width: number, height: number, threshold = 150): { width: number; height: number; bytes: Uint8Array } {
+  const bytes = new Uint8Array((width * height) / 8);
+  for (let j = 0; j < bytes.length; j++) {
+    let val = 0;
+    for (let k = 0; k < 8; k++) if (rgba[j * 32 + k * 4]! < threshold) val |= 128 >> k;
+    bytes[j] = val;
   }
+  return { width, height, bytes };
 }
 
 // 空白行转走纸，带内容的行按条带送出，不截断超过任务上限的票据。
-export function renderReceipt(layout: PrintLayout, values: PaperData) {
-  const img = printRaster(layout, values);
-  if (!img) return null;
+export function encodeRasterEscPos(img: { width: number; height: number; bytes: Uint8Array }, opts: { topFeedDots?: number } = {}): EscPos | null {
   const { bytes, width, height } = img;
   const p = new EscPos().init();
+  if (opts.topFeedDots && opts.topFeedDots > 0) p.feedDots(opts.topFeedDots);
   const stride = width / 8;
   const blank = (row: number) => !bytes.subarray(row * stride, (row + 1) * stride).some(Boolean);
   for (let start = 0; start < height; ) {
@@ -74,4 +68,29 @@ export function renderReceipt(layout: PrintLayout, values: PaperData) {
     start = end;
   }
   return p.bytes().length <= PRINT_PAYLOAD_MAX_BYTES - 2048 ? p : null;
+}
+
+export function printRaster(layout: PrintLayout, values: PaperData) {
+  const { width, height } = rectangles(layout, values);
+  const trim = layout.type === 'portrait' ? 8 : 0;
+  const printable = width - 2 * trim;
+  if (height > 4096) return null;
+  try {
+    const {
+      canvas: { createCanvas, Path2D },
+      resolveFont: fontFn,
+    } = loadCanvasEngine();
+    const ctx = createCanvas(width, height).getContext('2d');
+    const issue = paint(ctx as unknown as CanvasRenderingContext2D, layout, values, Path2D as unknown as typeof globalThis.Path2D, fontFn);
+    if (issue) return null;
+    const rgba = ctx.getImageData(trim, 0, printable, height).data;
+    return rgbaToMono(rgba, printable, height);
+  } catch {
+    return null;
+  }
+}
+
+export function renderReceipt(layout: PrintLayout, values: PaperData) {
+  const img = printRaster(layout, values);
+  return img ? encodeRasterEscPos(img) : null;
 }

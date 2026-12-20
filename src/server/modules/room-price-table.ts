@@ -10,13 +10,15 @@ import { z } from 'zod';
 import { feePlanText, OPEN_ASKS, type RoomFeePlan } from '@shared/room-fees';
 import { ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { DEPARTMENT_NAMES, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY, type RoomDepartment } from '@shared/room-center-rules';
-import type { RoomSource } from '@shared/room-center';
+import type { RoomCategoriesAdmin, RoomSource } from '@shared/room-center';
+import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import { fullPricePlan, MAX_PLAN_HOURS, ROOM_PRICE_MODES, roomPricePlanProblem, samePricePlan, type RoomPricePlan, type RoomPricePlanFull } from '@shared/room-price-plan';
 import {
   boardTabOf,
   priceRowOfSpace,
   DEFAULT_PRICE_MORE,
   defaultProductCategory,
+  groupBusinessTypeProblem,
   MAX_BATCH_ROWS,
   MAX_BOARD_TAB,
   MAX_REVENUE_ITEM,
@@ -54,6 +56,8 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
 import { lockLedger } from './spaces';
+import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
+import { loadUsageRules } from './usages';
 
 // ───────────────────────── 读 ─────────────────────────
 
@@ -131,6 +135,46 @@ const selectPlanCols = (db: Db) => db`
   category_id, mode, price_mode, free_minutes, start_price, start_hours, plan_hour_price, cap_price, cap_hours, overnight_price, tiers,
   plan_grace_minutes, revenue_item, open_ask, free_for_service, corkage, capacity_block, version`;
 
+/** 价格表上的一间房归哪一行；客房另带挂着的客房房间（没有为 null：前台还不能入住） */
+export interface PriceTableSpace {
+  spaceId: number;
+  code: string;
+  name: string;
+  orderOutlets: OrderSwitch[] | null;
+  categoryId: number;
+  /** 「客房」业态的（照客房的归法归行） */
+  hotel: boolean;
+  /** 挂着的在用客房房间：有人住（inUse）的不能停、不能移 */
+  hotelRoom: { roomId: number; inUse: boolean } | null;
+}
+
+/**
+ * 价格表上每间房归哪一行（读，不加锁）。别的业态照房态页的归法（roomCategoriesAdmin：按房号直接指定的在先，其次按业态；台位只认直接指定的，priceRowOfSpace）；
+ * 「客房」业态照客房的归法（loadHotelLink 的 hotelCategoryOf：按房号直接指定的在先，其次客房房型连着的那一行，再其次管「客房」业态的）。
+ * 原来只看 admin.spaces（那里不列「客房」），客房那几行一直「待补充」，改房号写进去了也看不见、再改说「从别的行移过来」（店主 2026-12-18 截图）
+ */
+export async function priceTableSpaces(db: Db, admin: RoomCategoriesAdmin): Promise<PriceTableSpace[]> {
+  const out: PriceTableSpace[] = [];
+  for (const s of admin.spaces) {
+    const categoryId = priceRowOfSpace(s);
+    if (categoryId !== null) out.push({ spaceId: s.spaceId, code: s.code, name: s.name, orderOutlets: s.orderOutlets, categoryId, hotel: false, hotelRoom: null });
+  }
+  const homes = new Map<number, { categoryId: number; hotelRoom: PriceTableSpace['hotelRoom'] }>();
+  for (const r of admin.hotel.rooms) if (r.spaceId !== null && r.categoryId !== null) homes.set(r.spaceId, { categoryId: r.categoryId, hotelRoom: { roomId: r.roomId, inUse: r.inUse } });
+  for (const b of admin.hotel.bare) if (b.categoryId !== null && !homes.has(b.spaceId)) homes.set(b.spaceId, { categoryId: b.categoryId, hotelRoom: null });
+  if (!homes.size) return out;
+  // 客房房间挂的空间也可能停用了、改了业态：只列在用的「客房」空间（与 admin.spaces 不重）
+  const rows = await db<{ id: number; code: string; displayName: string; orderOutlets: OrderSwitch[] | null }[]>`
+    SELECT id, coalesce(bed_no, code) AS code, display_name, order_outlets FROM spaces
+    WHERE id IN ${db([...homes.keys()])} AND store_id = ${currentStoreId()} AND active AND deleted_at IS NULL AND business_type = ${ROOM_BUSINESS_TYPE}
+    ORDER BY coalesce(bed_no, code)`;
+  for (const s of rows) {
+    const h = homes.get(Number(s.id))!;
+    out.push({ spaceId: Number(s.id), code: s.code, name: s.displayName, orderOutlets: s.orderOutlets, categoryId: h.categoryId, hotel: true, hotelRoom: h.hotelRoom });
+  }
+  return out;
+}
+
 async function loadGroups(db: Db): Promise<GroupRow[]> {
   return db<GroupRow[]>`
     SELECT id, name, department, dispatch_technician, business_type, board_tab, product_category_code, sort_order, version
@@ -139,7 +183,7 @@ async function loadGroups(db: Db): Promise<GroupRow[]> {
 
 /**
  * 价格表：一组一个房间类型、一行一个房型、每行的房号。只读、不加锁。
- * 房间归哪个房型照房态页的归法（按房号直接指定的在先，其次按业态，roomCategoriesAdmin）；有人在用的标出来（不能移、不能停）。
+ * 房间归哪个房型照房态页的归法（按房号直接指定的在先，其次按业态；客房照客房的归法，priceTableSpaces）；有人在用的标出来（不能移、不能停）。
  */
 export async function loadRoomPriceTable(deps: Deps, db: Db = deps.sql): Promise<RoomPriceTableView> {
   const groups = await loadGroups(db);
@@ -150,7 +194,7 @@ export async function loadRoomPriceTable(deps: Deps, db: Db = deps.sql): Promise
   const plans = new Map((await db<PlanCols[]>`SELECT ${selectPlanCols(db)} FROM room_category_fee_plans WHERE store_id = ${currentStoreId()}`).map((p) => [Number(p.categoryId), p]));
   const admin = await roomCategoriesAdmin(db);
   const legacy = new Map(admin.feePlans.map((p) => [p.categoryId, p]));
-  const spaces = admin.spaces.map((s) => ({ ...s, categoryId: priceRowOfSpace(s) })).filter((s) => s.categoryId !== null);
+  const spaces = await priceTableSpaces(db, admin);
   const ids = spaces.map((s) => s.spaceId);
   const busy = await busySpaceIds(db, deps, ids);
   const detail = new Map(
@@ -160,7 +204,10 @@ export async function loadRoomPriceTable(deps: Deps, db: Db = deps.sql): Promise
       : []
     ).map((d) => [Number(d.id), d]),
   );
-  const excluded = new Set((await loadRoomCenterRules(db)).autoExcluded);
+  const centerRules = await loadRoomCenterRules(db);
+  const excluded = new Set(centerRules.autoExcluded);
+  // 第 69 节：组头的业态让这一组开不了房时，价格表上提示怎么改（与房态同一套认法）
+  const usageTypes = (await loadUsageRules(db)).businessTypes;
   const roomsOf = new Map<number, RoomPriceRowView['rooms']>();
   for (const s of spaces) {
     const list = roomsOf.get(s.categoryId!) ?? [];
@@ -176,6 +223,7 @@ export async function loadRoomPriceTable(deps: Deps, db: Db = deps.sql): Promise
       zoneId: d?.zoneId == null ? null : Number(d.zoneId),
       version: Number(d?.version ?? 1),
       autoExcluded: excluded.has(s.spaceId),
+      noHotelRoom: s.hotel && s.hotelRoom === null,
     });
     roomsOf.set(s.categoryId!, list);
   }
@@ -216,6 +264,7 @@ export async function loadRoomPriceTable(deps: Deps, db: Db = deps.sql): Promise
           g.name,
           members.flatMap((r) => (r.plan ? [r.plan.mode] : [])),
         ),
+        businessTypeProblem: groupBusinessTypeProblem(g.businessType, usageTypes, centerRules.wormhole.businessTypes),
         sortOrder: Number(g.sortOrder),
         version: Number(g.version),
         rows: members,
@@ -478,6 +527,8 @@ export async function saveRoomGroup(deps: Deps, id: number | null, raw: unknown,
       if (version !== Number(cur.version)) throw conflict('ROOM_GROUP_STALE', `房间类型「${cur.name}」刚被别人改过，请刷新后再改`);
       const d = diffValues(groupValues(headOf(cur)), groupValues(head));
       if (!d.fields.length && (sortOrder === undefined || sortOrder === Number(cur.sortOrder))) return id;
+      // 改成「不派」技师、改业态以后房归到别的组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝（room-dispatch.ts）
+      const dispatching = await groupDispatchIds(tx);
       await tx`
         UPDATE room_groups SET name = ${head.name}, department = ${head.department ?? ''}, dispatch_technician = ${head.dispatchTechnician},
                business_type = ${head.businessType}, board_tab = ${head.boardTab}, product_category_code = ${head.productCategoryCode},
@@ -485,6 +536,7 @@ export async function saveRoomGroup(deps: Deps, id: number | null, raw: unknown,
         WHERE id = ${id}`;
       await syncMembers(tx, id, head, ctx);
       if (head.businessType !== cur.businessType) await syncGroupBusinessType(tx, deps, id, head.businessType);
+      await assertSessionsKept(tx, dispatching);
       if (d.fields.length) {
         await recordRoomPriceChange(tx, { groupId: id, categoryId: null, action: 'edit', ...d }, ctx);
         await writeAudit(tx, {
@@ -643,7 +695,10 @@ export async function saveRoomPriceRow(deps: Deps, categoryId: number, raw: unkn
         throw conflict('ROOM_PRICE_ROW_STALE', `「${c.name}」刚被别人改过，请刷新后再改`);
       }
       const plan = input.plan ? checkPlan(input.plan, input.name) : null;
+      // 从派技师的组换到不派的组、不归组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝
+      const dispatching = await groupDispatchIds(tx);
       const fields = await applyRow(tx, c, p, { name: input.name, capacity: input.capacity, remark: input.remark, plan, more: input.more, groupId: input.groupId }, groups, 'edit', ctx);
+      await assertSessionsKept(tx, dispatching);
       if (fields.length)
         await writeAudit(tx, {
           staffId: ctx.actor.id,

@@ -5,11 +5,13 @@
 import { useRef, useState } from 'react';
 import { ImagePlus } from 'lucide-react';
 import {
+  isLayoutNode,
   isUnderDishes,
   MENU_PAGES_BLOCK,
   PAGE_NODE_LABELS,
+  pinNode,
   placeAroundPages,
-  unpinNode,
+  type NodePin,
   type PinnableNode,
   type StudioAssetView,
   type StudioDoc,
@@ -34,6 +36,10 @@ export interface ImageOps {
   pageLabel: (key: string) => string | null;
   /** 跳到那一页看 */
   goPage: (key: string) => void;
+  /** 画布上这一页用的那一种版式（2026-12-19，「版式」里是正在改的那一种）：图、字能改成跟着它 */
+  layout?: { key: string; label: string } | null;
+  /** 版式的编号 → 名字（已经删掉的给空） */
+  layoutLabel?: (pin: string) => string | null;
 }
 
 const segBtn = (on: boolean) => cn('tap relative h-7 flex-1 rounded-md border px-1.5 text-[12px]', on ? 'border-pine bg-pine-tint font-medium text-pine' : 'border-line text-ink-2 hover:border-ink-3');
@@ -72,12 +78,22 @@ export function PagePlacement({
       const sc = screenOf(d, screen);
       return { ...d, screens: { ...d.screens, [screen]: { ...sc, nodes: [...fn(sc.nodes)] } } };
     }, `${node.id}.${key}`);
-  const pin = (key: string | null) => setNodes((list) => list.map((x) => (x.id !== node.id ? x : key ? ({ ...x, page: key } as StudioNode) : unpinNode(x))), 'page');
+  const pinTo = (to: NodePin) => setNodes((list) => list.map((x) => (x.id !== node.id ? x : pinNode(x, to))), 'page');
+  const pin = (key: string | null) => pinTo({ page: key });
   const pinnedLabel = node.page ? ops.pageLabel(node.page) : null;
+  // 跟着一种版式的（2026-12-19，docs/EMENU_STUDIO_1219.md 第 5 节）
+  const onLayout = isLayoutNode(node) ? node.onLayout : null;
+  const layoutLabel = onLayout ? (ops.layoutLabel?.(onLayout) ?? null) : null;
   return (
     <>
-      <div className="rounded-md bg-paper-2 px-2 py-1.5 text-[12px] leading-snug text-ink-2" data-testid={`${testId}-page`} data-page={node.page ?? ''}>
-        {node.page ? (
+      <div className="rounded-md bg-paper-2 px-2 py-1.5 text-[12px] leading-snug text-ink-2" data-testid={`${testId}-page`} data-page={node.page ?? ''} data-layout={onLayout ?? ''}>
+        {onLayout ? (
+          layoutLabel ? (
+            <>用「{layoutLabel}」这种版式的每一页都有，在同一个位置，跟着那一页翻。</>
+          ) : (
+            <span className="text-clay">这个{what}跟着的那种版式已经删掉了，平板上哪一页都不显示：改成每一页都有，或者删掉。</span>
+          )
+        ) : node.page ? (
           pinnedLabel ? (
             <>
               只在「{pinnedLabel}」这一页，跟着这一页翻。
@@ -105,7 +121,18 @@ export function PagePlacement({
         >
           只在这一页
         </button>
-        <button type="button" className={segBtn(!node.page)} onClick={() => pin(null)} data-testid={`${testId}-unpin`}>
+        {ops.layout && (
+          <button
+            type="button"
+            className={segBtn(onLayout === ops.layout.key)}
+            title={`用「${ops.layout.label}」这种版式的每一页都有`}
+            onClick={() => pinTo({ onLayout: ops.layout!.key })}
+            data-testid={`${testId}-pin-layout`}
+          >
+            这种版式
+          </button>
+        )}
+        <button type="button" className={segBtn(!node.page && !onLayout)} onClick={() => pin(null)} data-testid={`${testId}-unpin`}>
           每一页都有
         </button>
       </div>

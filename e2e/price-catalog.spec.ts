@@ -68,19 +68,20 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await root.getByTestId('price-catalog-preview').click();
     const result = root.getByTestId('price-catalog-preview-result');
     // 1206-03：门票两行跳过并提示（门票只在「门票」页配），不挡导入
-    await expect(result).toContainText('没有问题：4 项（表格应有 87 项）');
+    await expect(result).toContainText('没有问题：3 项（表格应有 75 项）');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「门票」这一行没有导入');
     // 3c：旧文件里的零点菜品整张跳过，提示去「餐饮 → 菜品管理」
     await expect(result.getByTestId('price-catalog-issues')).toContainText('零点菜品不在价目表里管了');
     await expect(result.getByTestId('price-catalog-issues')).not.toContainText('蚝皇扣鲍鱼');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
+    await confirmRoomSync(root);
     await root.getByTestId('price-catalog-apply').click();
     await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');
 
     // 条数对照与列表
     await expect(root.getByTestId('price-catalog-meta')).toContainText('草稿不参与开单');
-    await expect(root.getByTestId('price-count-total')).toContainText('4');
-    await expect(root.getByTestId('price-catalog-shown')).toContainText('共 5 项');
+    await expect(root.getByTestId('price-count-total')).toContainText('3');
+    await expect(root.getByTestId('price-catalog-shown')).toContainText('共 4 项');
     await expect(root.getByTestId('price-entry').filter({ hasText: '生滚牛肉粥' })).toHaveCount(0);
     await expect(root.getByTestId('price-catalog-moved')).toContainText('「价目与套餐 → 门票」');
     // 门票、夜间票与餐价只看（店主 2026-12-11，PL1）：列在服务费上面，每一行带「去改」
@@ -91,11 +92,11 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await root.getByTestId('price-catalog-section').selectOption('康疗');
     await expect(root.getByTestId('price-entry')).toHaveCount(1);
     await expect(root.getByTestId('price-entry').first()).toContainText('专业 ¥499.00 / 资深 ¥599.00');
-    // 搜房号
+    // 搜项目名（房间价格已下线，改为搜娱乐项目）
     await root.getByRole('radio', { name: '全部', exact: true }).click();
-    await root.getByTestId('price-catalog-search').fill('S302');
+    await root.getByTestId('price-catalog-search').fill('台球');
     await expect(root.getByTestId('price-entry')).toHaveCount(1);
-    await expect(root.getByTestId('price-entry').first()).toContainText('spa房');
+    await expect(root.getByTestId('price-entry').first()).toContainText('台球');
   });
 });
 
@@ -108,10 +109,24 @@ async function login(page: Page) {
   await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
+/**
+ * 库里已经有相近的按摩项目分类时（CI 同一通道里先跑的用例留下的，例如 massage-room-override 生效后建的「康养」），
+ * 预览会把表里的板块「康疗」判成存疑、确认了才能导入（2026-12-19 修复线 #867 加的步骤，docs/ITEM_ROOM_GROUPS.md 第 8 节）。
+ * 照页面确认；干净的库里没有这一步。预览结果要先出来再看
+ */
+async function confirmRoomSync(root: Locator) {
+  if (await root.getByTestId('price-room-sync-warning').isVisible()) {
+    await root.getByTestId('price-room-sync-confirm-all').click();
+    await expect(root.getByTestId('price-room-sync-confirmed')).toBeVisible();
+  }
+}
+
 /** 导入合成的那份成草稿（页面随即看草稿） */
 async function importDraft(root: Locator) {
   await root.getByTestId('price-catalog-file').setInputFiles({ name: '演练价目表.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: book() });
   await root.getByTestId('price-catalog-preview').click();
+  await expect(root.getByTestId('price-catalog-preview-result')).toContainText('没有问题');
+  await confirmRoomSync(root);
   await expect(root.getByTestId('price-catalog-apply')).toBeEnabled();
   await root.getByTestId('price-catalog-apply').click();
   await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');
@@ -288,46 +303,47 @@ test.describe('价目表录入 第四批：对接收银项目', () => {
 test.describe('价目表模板替换（店主 2026-11-24）：各模块单独导入一张表、模板、按模板导出', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会导入草稿，只在门店电脑尺寸执行一次');
 
-  test('从房态中心房型配置进来 → 只导「房间价格」（用这一份导出的文件改价再导回）→ 草稿里只换了房间，别的表照原样', async ({ page }) => {
+  test('只导「娱乐价格」（用这一份导出的文件改价再导回）→ 草稿里只换了娱乐，别的表照原样；房间价格入口已下线', async ({ page }) => {
     await login(page);
     // 先有一份草稿（整份）
     await page.goto('/admin/catalog/full');
     const root = page.getByTestId('price-catalog');
     await importDraft(root);
-    // 房态中心房型配置上的「价目表」入口：到全品类价目表，直接是「房间价格」
+    // 2026-12-19：「房间价格」已下线，房间页面不再有指向全品类价目表 room 的链接
     await page.goto('/admin/rooms');
-    await page.getByTestId('price-sheet-link-room').click();
-    await expect(page).toHaveURL(/\/admin\/catalog\/full\?sheet=room/);
-    await expect(root.getByTestId('price-catalog-target')).toHaveValue('room');
-    await expect(root.getByTestId('price-catalog-template')).toHaveAttribute('href', '/api/admin/price-catalog/template?sheet=room');
-    // 按模板格式导出这一张，把 spa房 改成 429 再导回
+    await expect(page.getByTestId('price-sheet-link-room')).toHaveCount(0);
+    await page.goto('/admin/catalog/full?sheet=entertainment');
+    await expect(root.getByTestId('price-catalog-target')).toHaveValue('entertainment');
+    await expect(root.getByTestId('price-catalog-template')).toHaveAttribute('href', '/api/admin/price-catalog/template?sheet=entertainment');
+    // 按模板格式导出这一张，把台球 39/2h 改成 49/2h 再导回
     const ov = await (await page.request.get('/api/admin/price-catalog')).json();
-    const exported = await page.request.get(`/api/admin/price-catalog/sets/${ov.draft.id}/export-sheets?sheet=room`);
+    const exported = await page.request.get(`/api/admin/price-catalog/sets/${ov.draft.id}/export-sheets?sheet=entertainment`);
     expect(exported.ok()).toBe(true);
     const { readXlsx } = await import('../src/server/lib/xlsx-read');
-    // 照列号放回原位（只取有值的单元格会把空着的区域、CRM模块那几列挤掉，房号就错到区域里了）
     const rows = [...readXlsx(Buffer.from(await exported.body())).sheets[0]!.rows.values()].map((r) => Array.from({ length: Math.max(...r.keys()) + 1 }, (_, i) => r.get(i)?.value ?? null));
-    expect(rows.flat()).toContain('399/2H起开');
+    expect(rows.flat()).toContain('39/2h');
     const edited = buildWorkbook([
       {
-        name: '房间价格',
+        name: '娱乐价格',
         widths: [10],
-        rows: rows.map((cells) => ({ cells: cells.map((v) => (v === '399/2H起开' ? '429/2H起开' : v)) })),
+        rows: rows.map((cells) => ({ cells: cells.map((v) => (v === '39/2h' ? '49/2h' : v)) })),
       },
     ]);
-    await root.getByTestId('price-catalog-file').setInputFiles({ name: '房间价格.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: edited });
+    await root.getByTestId('price-catalog-file').setInputFiles({ name: '娱乐价格.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: edited });
     await root.getByTestId('price-catalog-preview').click();
     await expect(root.getByTestId('price-catalog-preview-result')).toContainText('没有问题：1 项');
     await root.getByTestId('price-catalog-apply').click();
-    await expect(root.getByTestId('price-catalog-done')).toContainText('房间价格已导入草稿');
+    await expect(root.getByTestId('price-catalog-done')).toContainText('娱乐价格已导入草稿');
     const after = await (await page.request.get(`/api/admin/price-catalog/sets/${(await (await page.request.get('/api/admin/price-catalog')).json()).draft.id}`)).json();
-    expect(after.entries.find((e: { name: string }) => e.name === 'spa房').priceCents).toBe(42900);
-    // 别的表照原样：门店（服务费）、娱乐、按摩都还在；零点菜品不在草稿里（3c）
-    for (const name of ['服务费', '台球', '古法中式']) expect(after.entries.some((e: { name: string }) => e.name === name)).toBe(true);
+    expect(after.entries.find((e: { name: string }) => e.name === '台球').priceCents).toBe(4900);
+    // 别的表照原样：门店（服务费）、按摩都还在；零点菜品和房间价格不在草稿里
+    for (const name of ['服务费', '古法中式']) expect(after.entries.some((e: { name: string }) => e.name === name)).toBe(true);
     expect(after.entries.some((e: { name: string }) => e.name === '生滚牛肉粥')).toBe(false);
-    // 按模板格式导出的几个入口：四张表各一个，没有零点菜品
+    expect(after.entries.some((e: { name: string }) => e.name === 'spa房')).toBe(false);
+    // 按模板格式导出的几个入口：三张表各一个，没有零点菜品与房间价格
     await expect(root.getByTestId('price-catalog-export-sheets')).toBeVisible();
     await expect(root.getByTestId('price-export-massage')).toHaveAttribute('href', /export-sheets\?sheet=massage/);
+    await expect(root.getByTestId('price-export-room')).toHaveCount(0);
     await expect(root.getByTestId('price-export-dish')).toHaveCount(0);
   });
 });

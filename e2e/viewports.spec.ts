@@ -94,6 +94,17 @@ test.describe('视口冒烟', () => {
     await expectFits(page);
   });
 
+  test('看板：康美出单统计主看板与规则配置自适应视口', async ({ page }) => {
+    await login(page, 'linlan');
+    await page.goto('/admin/dashboard/kangmei-sales');
+    await expect(page.getByTestId('kangmei-sales-board')).toBeVisible();
+    await expect(page.getByTestId('kangmei-kpi-grid')).toBeVisible();
+    await expectFits(page);
+    await page.getByTestId('kangmei-open-rules').click();
+    await expect(page.getByTestId('kangmei-rules-view')).toBeVisible();
+    await expectFits(page);
+  });
+
   test('管理后台：后台首页与规则总表（v0.6.0，手机上分区横排）', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/admin');

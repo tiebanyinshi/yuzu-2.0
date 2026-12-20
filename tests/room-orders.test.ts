@@ -362,6 +362,11 @@ describe('房态点单（P07）', () => {
           ...extra,
         });
       const current = async () => ((await api(ctx.app, km, 'GET', url)).body as RoomOrderHistory).current;
+      // 2026-12-19 迁移 1033：休息大厅默认关闭点单，需显式在单间打开后才测试床位客人切换归属
+      const closed = await order();
+      expect(closed.status).toBe(409);
+      expect(closed.body.error.code).toBe('ROOM_ORDER_CLOSED');
+      expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${space['H371']}/order-outlets`, { outlets: ['water'] })).status).toBe(200);
       // 还在做钟：点单挂他，这次的单数算他
       const a0 = await billLines(a.visitId);
       const first = await order();

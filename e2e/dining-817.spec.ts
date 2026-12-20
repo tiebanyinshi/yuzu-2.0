@@ -11,6 +11,7 @@ import type { DiningAdmin, DiningMenu, DiningReceipt, KitchenBoard, TableSession
 import { ensureDish } from './dish-fixture';
 import { useKitchenScreen } from './kitchen-screen';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 const DISHES = [
@@ -35,7 +36,7 @@ async function login(page: Page, username: string) {
 }
 
 async function relogin(page: Page, username: string) {
-  await page.request.post('/api/auth/logout');
+  await logoutByApi(page);
   await login(page, username);
 }
 

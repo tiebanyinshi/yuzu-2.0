@@ -59,6 +59,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { discountOff } from '@shared/benefits';
 import { MAX_GRADE } from '@shared/membership';
 import type { RoomQuote } from '@shared/rooms';
+import { clockStayDues, hotelPriceOf, hotelStayOffers, hotelStayTerms, type HotelPriceSnapshot } from './room-stay-price';
 import { bestRoomDiscountRate } from './member-discounts';
 import { benefitState } from './member-trials';
 import { projectedGrade } from './membership';
@@ -543,6 +544,8 @@ interface LockedStay {
   businessDate: string;
   checkedInAt: string;
   checkedInBy: number;
+  /** 5e-3c：按价格表入住的快照（迁移 1011）；没有的照客房房型 */
+  price: HotelPriceSnapshot | null;
 }
 
 /**
@@ -563,7 +566,7 @@ async function lockStays(tx: Tx, ids: number[], lockedRooms?: Map<number, number
     roomOf = new Map(peek.map((p) => [p.id, p.roomId]));
   }
   const rows = await tx<LockedStay[]>`
-    SELECT id, stay_no, room_id, kind, rate, block_minutes, bill_id, visit_id, guests, status, business_date, checked_in_at, checked_in_by
+    SELECT id, stay_no, room_id, kind, rate, block_minutes, bill_id, visit_id, guests, status, business_date, checked_in_at, checked_in_by, price
     FROM room_stays WHERE id IN ${tx(unique)} ORDER BY id FOR UPDATE`;
   for (const r of rows) {
     if (r.roomId !== roomOf.get(r.id)) throw conflict('ROOM_CHANGED', `入住单 ${r.stayNo} 刚刚换过房，请刷新后重试`);
@@ -591,6 +594,19 @@ async function chargedOf(db: Db, stayId: number) {
 
 /** 此刻退房要补挂的房费 */
 async function duesNow(db: Db, deps: Deps, stay: LockedStay, at: Date): Promise<RoomDue[]> {
+  // 5e-3c：按价格表的钟点入住照快照补差额（过夜照全天房，与原来一样）
+  if (stay.price?.stay === 'clock') {
+    const [rules, clock] = [await loadRoomRules(db), await roomClock(db, deps)];
+    // 次日 12:00 以后照全天房（过夜价）：入住那一晚已经在钟点转过夜里算了，只补以后的半天与每晚
+    const afterNoon = (overnight: number) =>
+      roomDues({ ...stay, kind: 'daily', rate: overnight, blockMinutes: null }, { nights: new Set([stay.businessDate]), halfDays: new Set(), blocks: new Set() }, at, rules, clock).reduce(
+        (n, d) => n + d.amount,
+        0,
+      );
+    const dues = await clockStayDues(db, { id: stay.id, checkedInAt: stay.checkedInAt, price: stay.price }, at, afterNoon);
+    if (typeof dues === 'string') throw conflict('ROOM_PRICE_PLAN', `入住单 ${stay.stayNo}：${dues}`);
+    return dues;
+  }
   return roomDues(stay, await chargedOf(db, stay.id), at, await loadRoomRules(db), await roomClock(db, deps));
 }
 
@@ -667,6 +683,8 @@ export const CheckinInput = z.object({
   expectedCheckoutDate: isoDate.nullish().transform((v) => v ?? null),
   /** 员工确认时看到的房价；房型刚改了价就拒绝 */
   expectedRate: positiveCents('房价'),
+  /** 5e-3c：按价格表收的客房入住时选钟点（clock）或过夜（night）；别的房不用带 */
+  stay: z.enum(['clock', 'night'], '请选钟点或过夜').optional(),
   deposit: DepositInput.nullish().transform((v) => v ?? null),
   /** 8.1.37：今天这个房型剩下的房都被预订了、确认仍要现场入住（记进审计）；不带时与升级前的请求相同 */
   useReserved: z.boolean().optional(),
@@ -760,8 +778,22 @@ export async function checkinRoom(deps: Deps, raw: unknown, ctx: OpContext): Pro
     await assertVisitWritable(tx, visit.id, input.tagCode);
     const billId = visit.billId;
     const visitId = visit.id;
+    // 5e-3c：开关打开以后、价格表按客房收的房：入住选钟点或过夜，房价只看价格表、不打会员价（JG7、JG40）
+    const table = await hotelPriceOf(tx, room.id, at);
+    let price: HotelPriceSnapshot | null = null;
+    if (table) {
+      const offers = hotelStayOffers(table.plan);
+      if (!input.stay || !offers.some((o) => o.stay === input.stay)) {
+        throw unprocessable(
+          'STAY_CHOICE',
+          `房间「${room.roomNo}」按价格表收：入住先选${offers.map((o) => (o.stay === 'clock' ? `钟点（${o.hours} 小时 ${formatYuan(o.rate)}）` : `过夜（${formatYuan(o.rate)}）`)).join('或')}`,
+        );
+      }
+      price = { ...table, stay: input.stay };
+    }
+    const terms = price ? hotelStayTerms(price) : { kind: type!.kind, rate: type!.price, blockMinutes: type!.blockMinutes };
     // 这位客人的房价（8.0.20 会员联动房价）：手牌绑了会员、房型设了会员价的按会员价；读会员的档阶不加锁（与浴票延迟一样）
-    const quote = await roomQuote(tx, room.roomTypeId, type!.price, visit.memberId, date);
+    const quote: RoomQuote = price ? { listRate: terms.rate, rate: terms.rate, memberGrade: null, reason: null } : await roomQuote(tx, room.roomTypeId, type!.price, visit.memberId, date);
     if (quote.rate !== input.expectedRate) {
       throw conflict(
         'PRICE_CHANGED',
@@ -787,14 +819,14 @@ export async function checkinRoom(deps: Deps, raw: unknown, ctx: OpContext): Pro
     const stayNo = await nextDocNo(tx, 'room_stay', 'RZ', date);
     const [stay] = await tx<{ id: number }[]>`
       INSERT INTO room_stays (stay_no, room_id, room_type_id, kind, rate, block_minutes, bill_id, visit_id, guest_label, guests,
-                              expected_checkout_date, business_date, checked_in_at, checked_in_by, open_key, booking_id, list_rate, member_grade)
-      VALUES (${stayNo}, ${room.id}, ${room.roomTypeId}, ${type!.kind}, ${quote.rate}, ${type!.blockMinutes}, ${billId}, ${visitId},
+                              expected_checkout_date, business_date, checked_in_at, checked_in_by, open_key, booking_id, list_rate, member_grade, price)
+      VALUES (${stayNo}, ${room.id}, ${room.roomTypeId}, ${terms.kind}, ${quote.rate}, ${terms.blockMinutes}, ${billId}, ${visitId},
               ${input.guestLabel}, ${input.guests}, ${input.expectedCheckoutDate}, ${date}, ${at}, ${ctx.actor.id}, ${key}, ${bookingId},
-              ${type!.price}, ${quote.memberGrade})
+              ${quote.listRate}, ${quote.memberGrade}, ${price ? tx.json(price as never) : null})
       RETURNING id`;
     const stayId = stay!.id;
     // 第一晚 / 第一段随入住挂上
-    const first: RoomDue = type!.kind === 'daily' ? { kind: 'night', nightDate: date, blockNo: null, amount: quote.rate } : { kind: 'block', nightDate: null, blockNo: 1, amount: quote.rate };
+    const first: RoomDue = terms.kind === 'daily' ? { kind: 'night', nightDate: date, blockNo: null, amount: quote.rate } : { kind: 'block', nightDate: null, blockNo: 1, amount: quote.rate };
     await postRoomCharges(tx, { id: stayId, billId, roomNo: room.roomNo }, [first], { source: 'checkin', postKey: key, actorId: ctx.actor.id, at, date });
     if (input.deposit) {
       await tx`
@@ -849,6 +881,8 @@ export async function extendStay(deps: Deps, id: number, raw: unknown, ctx: OpCo
     const date = await businessDate(tx, deps, at);
     const [room] = await tx<{ roomNo: string }[]>`SELECT room_no FROM rooms WHERE id = ${s.roomId}`;
     let detail: Record<string, unknown>;
+    // 5e-3c：按价格表的钟点入住超时自动按小时加收（退房时补），不用加一段
+    if (s.price?.stay === 'clock') throw unprocessable('STAY_AUTO_OVERTIME', `入住单 ${s.stayNo} 按价格表收钟点：超时按小时自动加收、加到过夜价改按过夜，退房时一起结，不用续`);
     if (s.kind === 'hourly') {
       if (!input.addBlock) throw badRequest('钟点房续住是加一段，请点「加一段」');
       const charged = await chargedOf(tx, s.id);
@@ -1074,7 +1108,7 @@ export async function refundDeposit(deps: Deps, id: number, raw: unknown, ctx: O
 export async function previewStayCheckout(deps: Deps, id: number, at = new Date()): Promise<StayCheckoutPreview> {
   return deps.sql.begin('isolation level repeatable read read only', async (tx) => {
     const [s] = await tx<LockedStay[]>`
-      SELECT id, stay_no, room_id, kind, rate, block_minutes, bill_id, visit_id, guests, status, business_date, checked_in_at, checked_in_by
+      SELECT id, stay_no, room_id, kind, rate, block_minutes, bill_id, visit_id, guests, status, business_date, checked_in_at, checked_in_by, price
       FROM room_stays WHERE id = ${id} AND store_id = ${currentStoreId()}`;
     if (!s) throw notFound('入住单不存在');
     assertStayOpen(s);
@@ -1158,6 +1192,122 @@ export async function closeStay(deps: Deps, id: number, raw: unknown, ctx: OpCon
     return id;
   });
   return getStay(deps.sql, id);
+}
+
+// ───────────────────────── 收银台「退房并结账」（5e-4a，JG45） ─────────────────────────
+// 门店打开「新房费计价」以后，收银台对还住着客房的手牌一步「退房并结账」：要补的房费与前台退房同一个算法（duesNow，5e-3c 的钟点补差、过夜），
+// 预览与结账都按结账这一刻算，算进这位客人的应收（与收银台算的房态房费一样不打会员折扣、不进券的抵扣）；入账在结账事务里挂上、退房、房间待打扫。
+// 有押金的照旧先到前台退房（押金原路退要按收款方式核对）。开关关着照旧「请先退房」。
+
+/** 收银台结账核对：这几位客人还在住的客房此刻要补的房费（只读，不加锁） */
+export interface CashierStayDue {
+  stayId: number;
+  stayNo: string;
+  roomNo: string;
+  visitId: number;
+  dueAmount: number;
+  /** 押金余额：有押金的不能在收银台一步退房 */
+  depositBalance: number;
+}
+
+export async function cashierStayDues(db: Db, deps: Deps, visitIds: number[], at: Date): Promise<CashierStayDue[]> {
+  if (visitIds.length === 0) return [];
+  const stays = await db<(LockedStay & { roomNo: string })[]>`
+    SELECT s.id, s.stay_no, s.room_id, s.kind, s.rate, s.block_minutes, s.bill_id, s.visit_id, s.guests, s.status, s.business_date, s.checked_in_at,
+           s.checked_in_by, s.price, r.room_no
+    FROM room_stays s JOIN rooms r ON r.id = s.room_id
+    WHERE s.visit_id IN ${db(visitIds)} AND s.status = 'open' AND s.store_id = ${currentStoreId()} ORDER BY s.id`;
+  if (stays.length === 0) return [];
+  const balances = await depositBalances(
+    db,
+    stays.map((s) => s.id),
+  );
+  const out: CashierStayDue[] = [];
+  for (const s of stays) {
+    const dues = await duesNow(db, deps, s, at);
+    const held = [...(balances.get(s.id)?.values() ?? [])].reduce((n, b) => n + b, 0);
+    out.push({ stayId: s.id, stayNo: s.stayNo, roomNo: s.roomNo, visitId: Number(s.visitId), dueAmount: dues.reduce((n, d) => n + d.amount, 0), depositBalance: held });
+  }
+  return out;
+}
+
+/** 收银员确认「退房并结账」的入住单与当时看到的要补房费 */
+export interface StayCheckoutRequest {
+  stayId: number;
+  expectedDue: number;
+}
+
+/** 锁好的、要在结账里退房的入住单与此刻要补的房费 */
+export interface StayCheckoutPlan {
+  stay: LockedStay;
+  roomNo: string;
+  visitId: number;
+  dues: RoomDue[];
+  dueAmount: number;
+}
+
+/**
+ * 结账事务里、锁来访之前：锁这几张入住单（房间 → 入住单，与前台退房同一个顺序；结账接着锁来访 → 账单）。
+ * 门店开关关着的照旧拒（先到前台退房）
+ */
+export async function lockStaysForCheckoutTx(tx: Tx, requests: readonly StayCheckoutRequest[], newRoomFee: boolean): Promise<Map<number, LockedStay>> {
+  if (requests.length === 0) return new Map();
+  if (!newRoomFee) throw unprocessable('ROOM_CHECKOUT_OFF', '收银台「退房并结账」要门店打开「新房费计价」以后才能用；请先到前台退房，再结账');
+  return lockStays(
+    tx,
+    requests.map((r) => r.stayId),
+  );
+}
+
+/**
+ * 结账事务里、来访锁好以后：这几位客人还在住的客房必须都在「退房并结账」里，且就是收银员确认的那几张；
+ * 按此刻重算要补的房费（duesNow），与收银员看到的不一样拒绝；有押金的拒绝（先到前台退房退押金）
+ */
+export async function planStayCheckoutsTx(
+  tx: Tx,
+  deps: Deps,
+  a: { visitIds: number[]; open: { stayId: number; tagCode: string; roomNo: string }[]; requests: readonly StayCheckoutRequest[]; locked: Map<number, LockedStay>; at: Date },
+): Promise<StayCheckoutPlan[]> {
+  const asked = new Map(a.requests.map((r) => [r.stayId, r.expectedDue]));
+  const left = a.open.find((o) => !asked.has(Number(o.stayId)));
+  if (left) throw conflict('ROOM_OPEN', `手牌 ${left.tagCode} 还住着客房 ${left.roomNo}，请先退房（补齐房费、退押金），再结账`);
+  const plans: StayCheckoutPlan[] = [];
+  for (const [stayId, expectedDue] of asked) {
+    const s = a.locked.get(stayId)!;
+    if (s.status !== 'open' || !a.visitIds.includes(Number(s.visitId))) throw conflict('ROOM_CHANGED', `入住单 ${s.stayNo} 刚刚退过房或不在这次结账里，请刷新后重新核对`);
+    const dues = await duesNow(tx, deps, s, a.at);
+    const dueAmount = dues.reduce((n, d) => n + d.amount, 0);
+    if (dueAmount !== expectedDue) {
+      throw conflict('ROOM_DUE_CHANGED', `入住单 ${s.stayNo} 要补的房费刚刚变为 ${formatYuan(dueAmount)}（可能刚过了退房时间），请核对后重新确认`, { stayId, dueAmount });
+    }
+    const balances = (await depositBalances(tx, [stayId])).get(stayId);
+    if ([...(balances?.values() ?? [])].some((b) => b > 0)) {
+      throw unprocessable('ROOM_DEPOSIT_HELD', `入住单 ${s.stayNo} 还有押金：请先到前台退房（押金原路退回），再结账`);
+    }
+    const [room] = await tx<{ roomNo: string }[]>`SELECT room_no FROM rooms WHERE id = ${s.roomId}`;
+    plans.push({ stay: s, roomNo: room!.roomNo, visitId: Number(s.visitId), dues, dueAmount });
+  }
+  return plans;
+}
+
+/** 结账事务里退房（账单已锁）：挂要补的房费、入住单退房、房间待打扫、客人离开那间房；审计照前台退房记，标明在收银台结账时退的 */
+export async function closeStaysAtCheckoutTx(tx: Tx, plans: readonly StayCheckoutPlan[], o: { key: string; actorId: number; at: Date; date: string; ip?: string }): Promise<void> {
+  for (const p of plans) {
+    const s = p.stay;
+    await postRoomCharges(tx, { id: s.id, billId: s.billId, roomNo: p.roomNo }, p.dues, { source: 'checkout', postKey: o.key, actorId: o.actorId, at: o.at, date: o.date });
+    await tx`UPDATE room_stays SET status = 'checked_out', closed_at = ${o.at}, closed_by = ${o.actorId} WHERE id = ${s.id}`;
+    await markRoomDirty(tx, s.roomId, { ref: s.stayNo, note: '收银台退房并结账', staffId: o.actorId, at: o.at });
+    await leaveRoomStay(tx, s.visitId, s.roomId, s.id, { at: o.at, staffId: o.actorId });
+    await writeAudit(tx, {
+      staffId: o.actorId,
+      action: 'room_close',
+      targetType: 'room_stay',
+      targetId: s.id,
+      detail: { stayNo: s.stayNo, room: p.roomNo, dueAmount: p.dueAmount, atCheckout: true },
+      ip: o.ip,
+      businessDate: o.date,
+    });
+  }
 }
 
 // ───────────────────────── 打扫、维修 ─────────────────────────
@@ -1313,6 +1463,12 @@ export function registerRoomRoutes(app: FastifyInstance, deps: Deps) {
           { memberId: number | null }[]
         >`SELECT v.member_id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${tag} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`
       : [];
+    // 5e-3c：按价格表收的客房给能选的钟点 / 过夜（不打会员价）；页面按选的那一个带 expectedRate 与 stay
+    const table = await hotelPriceOf(deps.sql, q.roomId, new Date());
+    if (table) {
+      const offers = hotelStayOffers(table.plan);
+      return { listRate: offers[0]?.rate ?? room.price, rate: offers[0]?.rate ?? room.price, memberGrade: null, reason: null, stays: offers } satisfies RoomQuote;
+    }
     return roomQuote(deps.sql, room.roomTypeId, room.price, visit?.memberId ?? null, await businessDate(deps.sql, deps, new Date()));
   });
   app.post('/api/rooms/checkin', { preHandler: opGuard }, async (req) => checkinRoom(deps, req.body, ctxOf(req)));

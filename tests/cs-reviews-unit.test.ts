@@ -6,6 +6,8 @@
 //   · 应用总开关默认值与归一化（normalizeCsReviewSettings）；
 //   · 「结果待确认」csOpLabel 兼容多部门 deptKeys 与旧单部门 deptKey。
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect } from 'vitest';
 import { test } from './steps';
 import { ADMIN_GROUPS, ADMIN_SECTIONS, ADMIN_STANDALONE_SECTIONS, adminSectionOfPath, boardOfSection, visibleAdminSections } from '../src/shared/admin';
@@ -96,5 +98,17 @@ test('差评公示应用开关与常量（KF20、KF21、KF23）', async ({ step 
         body: { clientKey: key, occurredOn: '2026-12-15', deptKeys: [], content: '没选部门' },
       }),
     ).toBeNull();
+  });
+});
+
+test('CsImageUploader 图片删除入口不被 IconButton 的 relative 覆盖裁切', async ({ step }) => {
+  const partsSource = readFileSync(resolve(import.meta.dirname, '../src/client/features/cs-reviews/csParts.tsx'), 'utf8');
+  await step('CsImageUploader 提供删除图片模式、清空全部、完成与单张角标删除按钮，且不再把 absolute 传给内置 relative 的 IconButton', () => {
+    expect(partsSource).not.toMatch(/<IconButton\b[^>]*\babsolute\b/);
+    expect(partsSource).toContain('-delete-mode');
+    expect(partsSource).toContain('-clear-all');
+    expect(partsSource).toContain('-delete-done');
+    expect(partsSource).toContain('-delete-item-');
+    expect(partsSource).toContain('-remove-');
   });
 });

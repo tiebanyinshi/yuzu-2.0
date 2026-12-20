@@ -7,10 +7,12 @@
  * 规则、权限都以服务端为准；拆项带操作编号（与转单同一类「结果待确认」）。
  */
 import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Printer, Scissors } from 'lucide-react';
-import type { BillLine, VisitDetail } from '@shared/frontdesk';
+import type { BillLine, FrontdeskBoard, VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
-import { useSession } from '../../lib/session';
+import { api } from '../../lib/api';
+import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
@@ -19,7 +21,7 @@ import { Button, Field, Input, Notice } from '../../components/ui';
 import { openPrebill } from '../frontdesk/hotkeys';
 import { MoveLinesDialog, moveBlock } from '../frontdesk/MoveLinesDialog';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { useBoard, useVisit } from '../frontdesk/queries';
+import { fk } from '../frontdesk/queries';
 import { LineOpStrip } from './CashierLineOps';
 
 /** 这一行能不能拆：与服务端 splitLine 一致的几条（服务端照样核对） */
@@ -32,11 +34,22 @@ export function splitBlock(l: BillLine): string | null {
   return null;
 }
 
-export function RoomBillDialog({ visitId, title, onClose, onChanged }: { visitId: number; title: string; onClose: () => void; onChanged: () => void }) {
+export function RoomBillDialog({ visitId, roomKey, title, onClose, onChanged }: { visitId: number; roomKey?: string; title: string; onClose: () => void; onChanged: () => void }) {
   const session = useSession();
+  const can = useCan();
   const toast = useToast();
-  const q = useVisit(visitId);
-  const board = useBoard();
+  const hasFrontdeskRead = can('frontdesk.read');
+  const canEditLines = can('frontdesk.operate') || can('frontdesk.checkout') || can('frontdesk.correct');
+  const q = useQuery({
+    queryKey: hasFrontdeskRead ? fk.visit(visitId) : ['room-center', 'guest-bill', roomKey, visitId],
+    queryFn: () => api.get<VisitDetail>(hasFrontdeskRead ? `/api/frontdesk/visits/${visitId}` : `/api/room-center/rooms/${encodeURIComponent(roomKey!)}/guests/${visitId}/bill`),
+    enabled: hasFrontdeskRead || !!roomKey,
+  });
+  const board = useQuery({
+    queryKey: fk.board,
+    queryFn: () => api.get<FrontdeskBoard>('/api/frontdesk/board'),
+    enabled: hasFrontdeskRead,
+  });
   const [act, setAct] = useState<{ id: number; kind: 'op' | 'split' } | null>(null);
   const [moving, setMoving] = useState(false);
   const [qty, setQty] = useState('1');
@@ -99,39 +112,43 @@ export function RoomBillDialog({ visitId, title, onClose, onChanged }: { visitId
     { key: 'tech', header: '技师', cell: (l) => (l.technician ? `${l.technician.techNo} 号 ${l.technician.name}` : '—') },
     { key: 'at', header: '时间', cell: (l) => formatTime(l.postedAt) },
     { key: 'by', header: '经办', cell: (l) => l.postedByName },
-    {
-      key: 'ops',
-      header: '',
-      align: 'right',
-      sticky: 'right',
-      cell: (l) =>
-        l.status === 'active' ? (
-          <span className="flex justify-end gap-1">
-            <Button size="sm" variant="secondary" onClick={() => setAct({ id: l.id, kind: 'op' })} data-testid={`bill-line-op-${l.id}`}>
-              调整
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<Scissors className="size-3.5" />}
-              disabled={!!splitBlock(l)}
-              title={splitBlock(l) ?? undefined}
-              onClick={() => {
-                setQty('1');
-                setReason('');
-                split.clearError();
-                setAct({ id: l.id, kind: 'split' });
-              }}
-              data-testid={`bill-line-split-${l.id}`}
-            >
-              拆
-            </Button>
-            <Button size="sm" variant="ghost" disabled={!!moveBlock(l)} title={moveBlock(l) ?? undefined} onClick={() => setMoving(true)} data-testid={`bill-line-move-${l.id}`}>
-              转
-            </Button>
-          </span>
-        ) : null,
-    },
+    ...(canEditLines
+      ? [
+          {
+            key: 'ops',
+            header: '',
+            align: 'right' as const,
+            sticky: 'right' as const,
+            cell: (l: BillLine) =>
+              l.status === 'active' ? (
+                <span className="flex justify-end gap-1">
+                  <Button size="sm" variant="secondary" onClick={() => setAct({ id: l.id, kind: 'op' })} data-testid={`bill-line-op-${l.id}`}>
+                    调整
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Scissors className="size-3.5" />}
+                    disabled={!!splitBlock(l)}
+                    title={splitBlock(l) ?? undefined}
+                    onClick={() => {
+                      setQty('1');
+                      setReason('');
+                      split.clearError();
+                      setAct({ id: l.id, kind: 'split' });
+                    }}
+                    data-testid={`bill-line-split-${l.id}`}
+                  >
+                    拆
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={!!moveBlock(l)} title={moveBlock(l) ?? undefined} onClick={() => setMoving(true)} data-testid={`bill-line-move-${l.id}`}>
+                    转
+                  </Button>
+                </span>
+              ) : null,
+          },
+        ]
+      : []),
   ];
   const active = v?.lines.filter((l) => l.status === 'active') ?? [];
   const total = active.reduce((s, l) => s + (l.discount?.finalAmount ?? l.amount), 0);
@@ -152,7 +169,13 @@ export function RoomBillDialog({ visitId, title, onClose, onChanged }: { visitId
               variant="secondary"
               icon={<Printer className="size-4" />}
               disabled={!v}
-              onClick={() => v && !openPrebill(v, [v.id]) && toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '允许这个网站弹出窗口后再按一次' })}
+              onClick={() => {
+                if (!v) return;
+                const ok = hasFrontdeskRead
+                  ? openPrebill(v, [v.id])
+                  : !!window.open(`/print/prebill/${v.id}?auto=1${roomKey ? `&room=${encodeURIComponent(roomKey)}` : ''}`, '_blank', 'popup,width=420,height=760');
+                if (!ok) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '允许这个网站弹出窗口后再按一次' });
+              }}
               data-testid="room-bill-print"
             >
               打消费单

@@ -146,7 +146,7 @@ test('挂账选技师', async ({ step }) => {
     const missing = await post(v, [{ itemId: foot, quantity: 1 }], 19800);
     expect(missing.status).toBe(422);
     expect(missing.body.error.code).toBe('TECHNICIAN_REQUIRED');
-    // 1205-08：补单台（收银台 / 发卡台补单接口）带 techLater 可以先不选技师，交给钟房派钟；别的入口带了拒绝
+    // 1205-08 的 techLater：升级前在途的照收，店主 2026-12-16 起按 techNone 记成只记账、不派钟（tests/supplement-no-dispatch-1206.test.ts）；别的入口带了拒绝
     const later = await enter();
     const skipped = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${later}/charges`, {
       clientKey: randomUUID(),

@@ -6,13 +6,14 @@
 // （按 x / y 算不准），不能拖着挪（按先后排：方向键、图层里的上下），改大小可以（改了的那一边变成「固定」）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { colorValue, devicePx, isFlow, isPageNode, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
+import { colorValue, devicePx, isFlow, isInPageNode, showsOnPage, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
 import { EmbeddedStage } from '../emenu/stage';
 import { LangProvider, type Lang } from '../emenu/i18n';
 import { StudioNodes, StudioPhoneScreen } from '../../studio-render/StudioNodes';
 import { SAFE_BOX } from './snapping';
 import { InlineTextEditor } from './inlineText';
-import { absBox, findNode, frameBatcher, geometryRules, hitTest, round1, screenOf, snapBox, updateNodes, type Box, type Guide } from './model';
+import { releaseFocus } from './focus';
+import { absBox, findNode, frameBatcher, geometryRules, hitTest, resizeBox, round1, screenOf, snapBox, updateNodes, type Box, type Guide } from './model';
 import { autoSizeAfterResize, autoTextNodes, textFitPatch } from './textFit';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -56,6 +57,7 @@ export function StudioCanvas({
   onInlineDone,
   onOpenBlock,
   pageKey = null,
+  layoutPin = null,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -94,6 +96,8 @@ export function StudioCanvas({
    * 嵌在别的页里的看不到、点不到、不当对齐的参照
    */
   pageKey?: string | null;
+  /** 画布上这一页用的那一种版式（店主 2026-12-19）：跟着它的图与字也画在这一页里，跟着别的版式的看不到、点不到 */
+  layoutPin?: string | null;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -154,7 +158,7 @@ export function StudioCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey, measured]);
   // 嵌在别的页里的图（8.4.x 图片导入）：这一页上没有它
-  const offPage = useMemo(() => new Set(s.nodes.filter((n) => isPageNode(n) && n.page !== pageKey).map((n) => n.id)), [s.nodes, pageKey]);
+  const offPage = useMemo(() => new Set(s.nodes.filter((n) => isInPageNode(n) && !showsOnPage(n, pageKey, layoutPin)).map((n) => n.id)), [s.nodes, pageKey, layoutPin]);
   /** 一块在画布上的位置：自由摆放的按 x / y 算（与 8.1.1 一样，旋转的也按没转的框），自动排列里的用量出来的 */
   const boxOf = (id: string, d: StudioDoc = doc): Box | null => (offPage.has(id) ? null : (absBox(d, screen, id) ?? measured.boxes.get(id) ?? null));
 
@@ -179,6 +183,8 @@ export function StudioCanvas({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    // 点画布：还留在输入框里的焦点放掉（下面拖动时 preventDefault 会让焦点留在原处，快捷键就不灵了；2026-12-19 第 6 条）
+    releaseFocus();
     const handle = (e.target as HTMLElement).dataset.handle as Handle | undefined;
     if (handle && selection.length === 1) {
       e.preventDefault();
@@ -258,33 +264,8 @@ export function StudioCanvas({
       const rules = geometryRules(f.node, surface, f.flow);
       if (rules.resize === 'none') return;
       const h = d.handle!;
-      let x = b.x;
-      let y = b.y;
-      let w = b.w;
-      let hh = b.h;
-      if (h.includes('e')) w = b.w + dx;
-      if (h.includes('w')) {
-        w = b.w - dx;
-        x = b.x + dx;
-      }
-      if (h.includes('s')) hh = b.h + dy;
-      if (h.includes('n')) {
-        hh = b.h - dy;
-        y = b.y + dy;
-      }
       const keep = rules.resize === 'scale' || e.shiftKey;
-      if (keep && b.w > 0 && b.h > 0) {
-        const ratio = b.h / b.w;
-        // 以拉得多的那一边为准
-        if (h === 'n' || h === 's') w = hh / ratio;
-        else hh = w * ratio;
-        if (h.includes('w')) x = b.x + b.w - w;
-        if (h.includes('n')) y = b.y + b.h - hh;
-        if (h === 'n' || h === 's') x = b.x + (b.w - w) / 2;
-        if (h === 'e' || h === 'w') y = b.y + (b.h - hh) / 2;
-      }
-      w = Math.max(4, w);
-      hh = Math.max(4, hh);
+      const { x, y, w, h: hh } = resizeBox(b, h, dx, dy, keep);
       if (f.flow) {
         // 自动排列里：位置按先后排，只改大小；拉过的那一边变成「固定」
         const sizing = { ...(f.node.sizing ?? { w: 'fixed', h: 'fixed' }) };
@@ -338,7 +319,7 @@ export function StudioCanvas({
   const singleBox = single ? boxOf(single.node.id) : null;
   const background = colorValue(s.background, surface.cssVar);
   // 嵌在某一页里的图画在「菜单页」那一块里面（emenuBlocks），这一层不画
-  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks, editor: true, components: doc.components, skip: isPageNode };
+  const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks, editor: true, components: doc.components, skip: isInPageNode };
 
   return (
     <div

@@ -4,20 +4,22 @@
 // 条件写在链接上，改了二维码与链接马上跟着变，不用重新生成码。
 
 import { useCallback, useEffect, useState } from 'react';
-import { previewMenuOf } from '@shared/emenu-menus';
 import {
   parseStudioClock,
   STUDIO_SURFACE_DEFS,
   studioClockText,
+  studioPreviewAutoMenu,
   studioPreviewPath,
   type StudioDoc,
   type StudioMenuList,
   type StudioPreviewCode,
+  type StudioPreviewTime,
   type StudioPreviewView,
   type StudioSurface,
 } from '@shared/studio';
 import { api, errorMessage } from '../../lib/api';
 import { storeMinuteOfDay } from '../../lib/storeTime';
+import { formatTime } from '../../lib/utils';
 import { QrCode } from '../../components/QrCode';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -81,7 +83,7 @@ export function PreviewDialog({ surface, doc, emenu, onClose }: { surface: Studi
                 <span className="font-mono text-[15px] font-bold tracking-wider text-ink" data-testid="studio-preview-code">
                   {code.code}
                 </span>
-                ，{new Date(code.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 前有效（30 分钟）。
+                ，{formatTime(code.expiresAt)} 前有效（30 分钟）。
               </p>
               {phone ? (
                 <p>
@@ -112,24 +114,16 @@ export function PreviewDialog({ surface, doc, emenu, onClose }: { surface: Studi
   );
 }
 
-type TimeMode = 'now' | 'custom' | `meal:${string}`;
-
 /** 预览条件：哪份菜单、门店的几点、菜怎么显示、语言与字号 */
 function PreviewConditions({ list, view, onChange }: { list: StudioMenuList | null; view: StudioPreviewView; onChange: (v: StudioPreviewView) => void }) {
   const meals = list?.meals ?? [];
-  const [mode, setMode] = useState<TimeMode>('now');
+  const [mode, setMode] = useState<StudioPreviewTime>('now');
   const set = (patch: Partial<StudioPreviewView>) => onChange({ ...view, ...patch });
   const now = storeMinuteOfDay();
   const minute = view.at ?? now;
-  // 「按时间自动」这个时间会用哪份：与选桌页同一个口径（两餐之间算下一餐）；列表按「启用的在前、排序」来，序号就是排序
-  const auto = list?.menus.every((m) => m.periods)
-    ? previewMenuOf(
-        list.menus.map((m, i) => ({ id: m.id, name: m.name, active: m.active, periods: m.periods!, sortOrder: i })),
-        meals,
-        minute,
-      )
-    : null;
-  const pickTime = (value: TimeMode) => {
+  // 「按时间自动」这个时间会用哪份：与选桌页同一个口径（两餐之间算下一餐）
+  const auto = studioPreviewAutoMenu(list, minute);
+  const pickTime = (value: StudioPreviewTime) => {
     setMode(value);
     if (value === 'now') return set({ at: null });
     if (value === 'custom') return set({ at: minute });
@@ -156,7 +150,13 @@ function PreviewConditions({ list, view, onChange }: { list: StudioMenuList | nu
       </Select>
       <span>时间</span>
       <div className="flex gap-2">
-        <Select className="h-9 min-w-0 flex-1 text-[12.5px]" value={mode} onChange={(e) => pickTime(e.target.value as TimeMode)} title="门店的几点（门店时区）" data-testid="studio-preview-time">
+        <Select
+          className="h-9 min-w-0 flex-1 text-[12.5px]"
+          value={mode}
+          onChange={(e) => pickTime(e.target.value as StudioPreviewTime)}
+          title="门店的几点（门店时区）"
+          data-testid="studio-preview-time"
+        >
           <option value="now">现在（{studioClockText(now)}）</option>
           {meals.map((p) => (
             <option key={p.key} value={`meal:${p.key}`}>

@@ -1,8 +1,8 @@
-// 房态中心六种状态的样子：颜色 + 文字 + 图标，卡片与状态章共用这一张表。
+// 房态中心七种状态的样子：颜色 + 文字 + 图标，卡片与状态章共用这一张表。
 // 回测整改 P01（回测 3-2）：空闲 绿、在用 蓝、待清 黄、维修 红 四色固定，走样式表里只给房态用的 --color-room-*（值见 @shared/room-colors）；
-// 卡片底色、左侧色条、状态点三处同源；已预订用中性灰、待查用湖蓝，不占这四色。
+// 卡片底色、左侧色条、状态点三处同源；已预订用中性灰、待查用湖蓝、占用（店主 2026-12-18）用提醒的橙色（字用 ember-deep），不占这四色。
 
-import { CalendarClock, CircleCheck, ClipboardCheck, Sparkles, Timer, Wrench } from 'lucide-react';
+import { CalendarClock, CircleCheck, ClipboardCheck, Lock, Sparkles, Timer, Wrench } from 'lucide-react';
 import { ROOM_STATUS_LABELS, type RoomStatus } from '@shared/room-center';
 import { cn } from '../../lib/utils';
 
@@ -19,6 +19,8 @@ export const STATUS_META: Record<RoomStatus, { icon: typeof Timer; card: string;
     text: 'text-room-maintenance-ink',
     dot: 'bg-room-maintenance',
   },
+  // 占用（店主 2026-12-18）：取消占用以前不能用；橙色只做色块、圆点，字用 ember-deep（docs/DESIGN.md）
+  blocked: { icon: Lock, card: 'border-ember/50 bg-ember-soft', bar: 'border-l-ember', text: 'text-ember-deep', dot: 'bg-ember' },
   booked: { icon: CalendarClock, card: 'border-line-strong bg-paper-2', bar: 'border-l-ink-4', text: 'text-ink-2', dot: 'bg-ink-3' },
 };
 

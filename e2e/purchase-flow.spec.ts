@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -201,7 +202,7 @@ test.describe('8.0.17 ERP 采购流程图', () => {
       expect(r.deptConfirm.state).toBe('pending');
 
       // ③ 主管（zhouyi，同时是采购）登录：需求单页顶上「等你确认」，点进去是「待主管确认」，流程停在「部门确认」，「通过」点不了
-      await api.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'zhouyi');
       await page.goto('/erp/requests');
       await expect(page.getByTestId('requests-head-notice')).toContainText('等你（部门主管）确认');
@@ -229,7 +230,7 @@ test.describe('8.0.17 ERP 采购流程图', () => {
       await expect(panel).toHaveAttribute('data-stage', 'order');
     } finally {
       await asRequester.dispose();
-      await api.post('/api/auth/logout');
+      await logoutByApi(page);
       const owner = await playwright.request.newContext({ baseURL });
       await owner.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } });
       await owner.put('/api/inventory/purchase-rules', { data: { deptConfirm: rules.deptConfirm } });

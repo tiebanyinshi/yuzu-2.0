@@ -1,11 +1,13 @@
 // 手牌结账的服务费与自动抹零（门店需求 1205-00「服务费 10%：全场消费加 10%」、1205-18「后台加抹零配置，开启后所有账单自动抹零」）：
 // 存在前台规则里（frontdesk_rules.serviceFeeBp / roundOff），只改这两项（服务端在规则锁里合并）。默认不收、不抹，待店主确认。
+// 下面接着列「不收服务费的项目」（2026-12-18，FJ56，ServiceFeeExemptPanel）：菜和别的项目都能加，另存、不跟这里的保存按钮。
 import { useEffect, useState } from 'react';
 import type { FrontdeskRules } from '@shared/frontdesk';
 import { ROUND_OFF_LABELS, ROUND_OFF_MODES, type RoundOffMode } from '@shared/frontdesk-billing';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { api, errorMessage } from '../../lib/api';
 import { Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Select } from '../../components/ui';
+import { ServiceFeeExemptPanel } from './ServiceFeeExemptPanel';
 
 /** 「10」「12.5」→ 万分之几；空着 = 0（不收）；不是 0–30 之间、最多两位小数的数为 null */
 function parsePercent(text: string): number | null {
@@ -51,7 +53,7 @@ export function BillingRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        服务费：每位客人结账时按这次的消费（项目、门票、房费，扣掉单项打折；丢牌赔偿不算）加一行「服务费」，小票、预结单、结账单上都看得到；会员折扣、券、次卡不打在服务费上。桌台结账照旧用桌台自己的服务费。
+        服务费：每位客人结账时按这次的消费（项目、门票、房费，扣掉单项打折；丢牌赔偿和下面「不收服务费的项目」不算）加一行「服务费」，小票、预结单、结账单上都看得到；会员折扣、券、次卡不打在服务费上。桌台结账照旧用桌台自己的比例，「不收服务费的项目」一样不算。
       </p>
       <p className="mt-1 text-[12.5px] text-ink-3">
         自动抹零：扣掉会员折扣、券、团购券、优惠以后，要收的钱按选的档去掉零头，自动记成一笔优惠（自动抹零），不用授权，日结、报表算在优惠里；不到一档的小额账单不抹。
@@ -77,6 +79,7 @@ export function BillingRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         {problem && <span className="text-[13px] text-clay">{problem}</span>}
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
+      <ServiceFeeExemptPanel />
     </Card>
   );
 }

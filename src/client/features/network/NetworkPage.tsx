@@ -18,9 +18,9 @@ import { usePendingOps } from '../../lib/pendingOps';
 import { useSessionQuery } from '../../lib/queries';
 import { useFrontdeskPending } from '../frontdesk/pending';
 import { Badge, Button, Card, Notice } from '../../components/ui';
-import { cn } from '../../lib/utils';
+import { cn, formatClock, formatFullDateTime } from '../../lib/utils';
 
-const time = (at: number | null) => (at ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—');
+const time = (at: number | null) => (at ? formatClock(at) : '—');
 
 const KIND_TEXT: Record<ProblemKind, string> = { offline: '断开', online: '恢复', retry: '自动重发', error: '页面报错', update: '系统更新' };
 const KIND_TONE: Record<ProblemKind, string> = { offline: 'text-clay', online: 'text-pine', retry: 'text-yuzu-deep', error: 'text-clay', update: 'text-lake' };
@@ -165,7 +165,7 @@ export function NetworkPage() {
                 </Button>
               }
             >
-              系统已经更新，这一页还是更新前打开的；方便时刷新（没提交的内容先提交）。
+              系统已经更新，这一页还是更新前打开的；页面空闲时会自动换成新版（有人在用、有没提交的内容时不刷），也可以现在刷新。
             </Notice>
           )}
         </Card>
@@ -240,8 +240,8 @@ export function NetworkPage() {
           <Card className="space-y-3 p-5" data-testid="network-runtime">
             <h2 className="text-[15px] font-bold">服务器的后台任务</h2>
             <p className="text-[12.5px] text-ink-3">
-              版本 {runtime.data.version}，{new Date(runtime.data.startedAt).toLocaleString('zh-CN', { hour12: false })} 起在跑；内存 {runtime.data.memoryMb.rss} MB；在处理的请求{' '}
-              {runtime.data.protection.inFlight} 个、事件循环延迟 {runtime.data.protection.lagMs} 毫秒。下面是每分钟的任务最近一次的情况（重启清零）。
+              版本 {runtime.data.version}，{formatFullDateTime(runtime.data.startedAt)} 起在跑；内存 {runtime.data.memoryMb.rss} MB；在处理的请求 {runtime.data.protection.inFlight} 个、事件循环延迟{' '}
+              {runtime.data.protection.lagMs} 毫秒。下面是每分钟的任务最近一次的情况（重启清零）。
             </p>
             <ul className="divide-y divide-line text-[13px]">
               {[...runtime.data.jobs]
@@ -270,7 +270,7 @@ export function NetworkPage() {
                 {storeErrors.data.slice(0, 50).map((e) => (
                   <li key={e.id} className="py-2">
                     <div className="flex flex-wrap gap-x-3 text-ink-3">
-                      <span className="tabular-nums">{new Date(e.at).toLocaleString('zh-CN', { hour12: false })}</span>
+                      <span className="tabular-nums">{formatFullDateTime(e.at)}</span>
                       <span>{e.path}</span>
                       <span>{e.staff?.name ?? '没登录'}</span>
                       <span>{e.ip}</span>

@@ -4,9 +4,10 @@
 //   · 导出再导回差异为空；表里拿掉的行、房停用并标删除。
 // 全部是合成数据（店主的《房间价格_优化版1》不进仓库）。
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomPriceImportPreview, RoomPriceTableView } from '../src/shared/room-groups';
+import { hashRequest } from '../src/server/lib/idempotency';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -97,6 +98,47 @@ describe('价格表导入（以表为准）', () => {
     expect([back.newGroups, back.newRows, back.changedCells, back.newRooms, back.movedRooms, back.disabledRooms, back.disabledRows]).toEqual([[], [], [], [], [], [], []]);
   });
 
+  it('补人数（店主 2026-12-18，RF37）：台账里几人间空着的房照这一行补上，已经设了的不改；预览以后有人设了人数的拒绝', async () => {
+    await ctx.sql`UPDATE spaces SET capacity = NULL WHERE code IN ('M303', 'F301')`;
+    await ctx.sql`UPDATE spaces SET capacity = 3 WHERE code = 'F302'`;
+    const csv = csvOf(ROWS);
+    const p = (await preview(csv, { codes })).body;
+    expect(p.ok, JSON.stringify(p.blocked)).toBe(true);
+    expect(p.filledCapacity).toEqual([
+      { code: 'M303', group: '按摩房', name: '双人按摩房', capacity: 2 },
+      { code: 'F301', group: '足浴包房', name: '四人足浴包房', capacity: 4 },
+    ]);
+    expect([p.changedCells, p.newRooms, p.movedRooms, p.disabledRooms]).toEqual([[], [], [], []]);
+    // 预览以后有人在后台把 F301 设成了 2 人间：锁里重算对不上，整份不写，F301 照后台设的
+    await ctx.sql`UPDATE spaces SET capacity = 2 WHERE code = 'F301'`;
+    const stale = await apply(csv, p, { codes });
+    expect([stale.status, code(stale)]).toEqual([409, 'IMPORT_CHANGED']);
+    const [m303] = await ctx.sql<{ capacity: number | null }[]>`SELECT capacity FROM spaces WHERE code = 'M303'`;
+    expect(m303!.capacity).toBeNull();
+
+    await ctx.sql`UPDATE spaces SET capacity = NULL WHERE code = 'F301'`;
+    const p2 = (await preview(csv, { codes })).body;
+    const before = await ctx.sql<{ code: string; version: number }[]>`SELECT code, version FROM spaces WHERE code IN ('M303', 'F301', 'F302') ORDER BY code`;
+    const r = await apply(csv, p2, { codes });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const after = await ctx.sql<{ code: string; capacity: number | null; version: number }[]>`
+      SELECT code, capacity, version FROM spaces WHERE code IN ('M303', 'F301', 'F302') ORDER BY code`;
+    expect(after.map((x) => [x.code, x.capacity === null ? null : Number(x.capacity)])).toEqual([
+      ['F301', 4],
+      ['F302', 3],
+      ['M303', 2],
+    ]);
+    // 补上的升版本（页面上拿着旧版本号的改人数照旧被拦），没动的不升
+    const ver = Object.fromEntries(before.map((x) => [x.code, Number(x.version)]));
+    expect(after.map((x) => Number(x.version) - ver[x.code]!)).toEqual([1, 0, 1]);
+    const [audit] = await ctx.sql<{ detail: { summary: string; filledCapacity?: Record<string, number> } }[]>`
+      SELECT detail FROM audit_logs WHERE action = 'room_price_table' AND target_type = 'room_type_import' ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail.summary).toMatch(/补人数 2 间/);
+    expect(audit!.detail.filledCapacity).toEqual({ M303: 2, F301: 4 });
+    // 补过以后再导：没有要补的
+    expect((await preview(csv, { codes })).body.filledCapacity).toEqual([]);
+  });
+
   it('以表为准：表里拿掉的行与房停用并标删除；有人在用的房要停用，整份不写并列出房号', async () => {
     // M303 有人在用
     await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 2, width: 3, zone: 'female' });
@@ -144,8 +186,9 @@ describe('房型进商品库（第 6.3 节，JG27）', () => {
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, item_code, sort_order)
       VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, 'FX0907', 1)`;
     await syncProductLibrary(ctx.sql);
-    const [entry] = await ctx.sql<{ sku: string }[]>`SELECT sku_code AS sku FROM product_skus WHERE source_kind = 'price_entry' AND source_key = 'FX0907'`;
-    expect(entry?.sku).toBe('FX0907');
+    // 2026-12-19：全品类价目表的「房间价格」表已下线，不再作为独立的 price_entry 进商品库；
+    // 轰趴房等房型在「房间 → 价格表」导入时仍会沿用旧价目表里的编码 FX0907。
+    expect(await ctx.sql`SELECT 1 FROM product_skus WHERE source_kind = 'price_entry' AND source_key = 'FX0907'`).toHaveLength(0);
 
     const rows = [...ROWS, ['轰趴房', '轰趴房', '20', '1', '999/6小时', '1599/12小时', '', '', 'P201'], ['休息大厅', '休息大厅', '1', '', '免费', '', '', '', '待补充']];
     const codes = { 台球01: 'TQ01', 台球02: 'TQ02' };
@@ -174,5 +217,91 @@ describe('房型进商品库（第 6.3 节，JG27）', () => {
     ).body;
     expect(back.skus.find((s) => s.name === '轰趴房')).toMatchObject({ how: 'keep', code: 'FX0907' });
     expect([back.newRows, back.changedCells, back.disabledRows]).toEqual([[], [], []]);
+  });
+});
+
+describe('导入框里改格子（店主 2026-12-18：上传有问题在流程里解决，不跳出流程）', () => {
+  // 接着上面：系统里已经是 ROWS + 轰趴房 + 休息大厅；双人按摩房（第 4 行）房号、起开价漏填
+  const codes = { 台球01: 'TQ01', 台球02: 'TQ02' };
+  const full = [...ROWS, ['轰趴房', '轰趴房', '20', '1', '999/6小时', '1599/12小时', '', '', 'P201'], ['休息大厅', '休息大厅', '1', '', '免费', '', '', '', '待补充']];
+  const broken = full.map((r) => (r[1] === '双人按摩房' ? ['', '双人按摩房', '2', '1', '', '128', '699', '', ''] : r));
+  const fixes = { '4': { 起开价: MASSAGE, '超时每小时/其他时段': '138', 房号: 'M303' } };
+
+  it('预览带回有问题的行与能改的列；框里改好重新预览就能导；改到表里没有的行整份拒绝', async () => {
+    const bad = (await preview(csvOf(broken), { codes })).body;
+    expect(bad.ok).toBe(false);
+    expect(bad.fixColumns).toEqual(['房间类型', '房间名称', '可入住人数', '房间数量', '起开价', '超时每小时/其他时段', '过夜/封顶', '备注', '房号']);
+    expect(bad.fixRows).toEqual([{ row: 4, cells: expect.objectContaining({ 房间名称: '双人按摩房', 起开价: '', 房号: '', '超时每小时/其他时段': '128' }), fixed: [] }]);
+
+    const good = (await preview(csvOf(broken), { codes, fixes })).body;
+    expect(good.ok, JSON.stringify([good.blocked, good.issues.filter((i) => i.level === 'error')])).toBe(true);
+    // 改好了也留在框里，看得见改了哪几格
+    expect(good.fixRows).toEqual([{ row: 4, cells: expect.objectContaining({ 起开价: MASSAGE, 房号: 'M303', '超时每小时/其他时段': '138' }), fixed: ['起开价', '超时每小时/其他时段', '房号'] }]);
+    expect(good.changedCells.map((c) => [c.name, c.field, c.before, c.after])).toEqual([['双人按摩房', '超时每小时/其他时段', '128', '138']]);
+
+    const stray = await preview(csvOf(broken), { codes, fixes: { '99': { 房号: 'M999' } } });
+    expect([stray.status, code(stray)]).toEqual([422, 'IMPORT_FIX_ROW']);
+    const header = await preview(csvOf(broken), { codes, fixes: { '2': { 房号: 'M999' } } });
+    expect([header.status, code(header)]).toEqual([422, 'IMPORT_FIX_ROW']);
+    const sku = await preview(csvOf(broken), { codes, fixes: { '4': { SKU编码: 'FX0001' } } });
+    // SKU 编码只读（JG27）：框里不给改，硬塞进来的输入校验就拒绝
+    expect(sku.status).toBe(400);
+  });
+
+  // Codex 审查 #826 的 P1：部署前提交、没收到结果的导入（请求里没有 fixes），部署后按原内容重新提交要拿回原来那一次。
+  // 没改格子时摘要、请求散列钉死成加「框里改」以前的算法（照 d0bb0644 以前的 room-price-import.ts 写在这里）
+  it('部署前没收到结果的导入：不带改动的请求，摘要与请求散列跟加这一项以前一样，原样重提拿回原结果', async () => {
+    const csv = csvOf(full);
+    const p = (await preview(csv, { codes })).body;
+    expect(p.ok, JSON.stringify(p.blocked)).toBe(true);
+    // 以前的预览没有框里改的这几项（fixRows、fixColumns，JG55 的 settingsFixRows）：去掉以后照以前的算法算
+    const { digest, fixRows, fixColumns, settingsFixRows, ...old } = p;
+    expect([fixRows, fixColumns.length, settingsFixRows]).toEqual([[], 9, []]);
+    const legacyDigest = createHash('sha256')
+      .update(JSON.stringify({ ...old, fileName: undefined, codes, floorId: null }))
+      .digest('hex');
+    expect(digest).toBe(legacyDigest);
+    // 新页面不改格子时带 fixes: {}、单间设置的 settingsFixes: {}、settingsSkip: []（JG55）：同一个摘要
+    expect((await preview(csv, { codes, fixes: {}, floorId: null })).body.digest).toBe(legacyDigest);
+    expect((await preview(csv, { codes, fixes: {}, floorId: null, settingsFixes: {}, settingsSkip: [] })).body.digest).toBe(legacyDigest);
+
+    // 旧页面存在本机的原请求：没有 fixes
+    const key = randomUUID();
+    const first = await apply(csv, p, { codes }, key);
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    const [op] = await ctx.sql<{ requestHash: string }[]>`SELECT request_hash FROM idempotency_keys WHERE key = ${key}`;
+    expect(op!.requestHash).toBe(hashRequest({ fileName: '房间价格.csv', csv, codes, floorId: null, digest }));
+    const again = await apply(csv, p, { codes }, key);
+    expect([again.status, again.body.replayed]).toEqual([200, true]);
+    // 同一笔由新页面带着空的 fixes 重提也认
+    const newer = await apply(csv, p, { codes, fixes: {} }, key);
+    expect([newer.status, newer.body.replayed]).toEqual([200, true]);
+    const newest = await apply(csv, p, { codes, fixes: {}, settingsFixes: {}, settingsSkip: [] }, key);
+    expect([newest.status, newest.body.replayed]).toEqual([200, true]);
+  });
+
+  it('导入：带同一份改动才认（摘要含改动）；改动记录与审计记下框里改的；同一编号换了改动明确拒绝', async () => {
+    const csv = csvOf(broken);
+    const noFix = (await preview(csv, { codes })).body;
+    const p = (await preview(csv, { codes, fixes })).body;
+    // 预览没带改动、导入带了：摘要对不上
+    const mixed = await apply(csv, { ...noFix, digest: noFix.digest }, { codes, fixes });
+    expect([mixed.status, code(mixed)]).toEqual([409, 'IMPORT_CHANGED']);
+
+    const key = randomUUID();
+    const r = await apply(csv, p, { codes, fixes }, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const row = r.body.table.groups.flatMap((g) => g.rows).find((x) => x.name === '双人按摩房')!;
+    expect(row.rooms.map((m) => m.code)).toEqual(['M303']);
+    expect(row.plan).toMatchObject({ mode: 'massage', hourPrice: 13800 });
+    const [log] = await ctx.sql<{ note: string }[]>`SELECT note FROM room_price_changes WHERE action = 'import' ORDER BY id DESC LIMIT 1`;
+    expect(log!.note).toBe('导入《房间价格.csv》（导入框里改了 3 格）');
+    const [audit] = await ctx.sql<{ detail: { fixes?: unknown } }[]>`SELECT detail FROM audit_logs WHERE target_type = 'room_type_import' ORDER BY id DESC LIMIT 1`;
+    expect(audit!.detail.fixes).toEqual(fixes);
+
+    const again = await apply(csv, p, { codes, fixes }, key);
+    expect([again.status, again.body.replayed]).toEqual([200, true]);
+    const other = await apply(csv, p, { codes, fixes: { '4': { ...fixes['4'], '超时每小时/其他时段': '148' } } }, key);
+    expect([other.status, code(other)]).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
   });
 });

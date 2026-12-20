@@ -523,6 +523,63 @@ export function parseRoomPriceTableGrid(grid: readonly { row: number; cells: rea
   return parseRoomPriceTable(head.cells, grid.slice(at + 1), head.row);
 }
 
+// ───────────────────────────── 在导入框里改格子 ─────────────────────────────
+
+/**
+ * 导入框里能改的列（店主 2026-12-18：「上传如果有问题要流程里解决，而不是跳出流程」）：店里这张表的九列一定给；
+ * 「板块」「怎么收」文件里有这一列才给。「SKU 编码」只读（JG27），不给改。
+ */
+export const ROOM_PRICE_TABLE_FIX_BASE: readonly RoomPriceTableColumn[] = ['房间类型', '房间名称', '可入住人数', '房间数量', '起开价', '超时每小时/其他时段', '过夜/封顶', '备注', '房号'];
+export const ROOM_PRICE_TABLE_FIXABLE: readonly RoomPriceTableColumn[] = ROOM_PRICE_TABLE_COLUMNS.filter((c) => c !== 'SKU编码');
+/** 一格最多几个字（与备注上限同一个量级，防一格塞进整张表） */
+export const MAX_ROOM_PRICE_FIX_CELL = 500;
+/** 框里改的格子：文件行号 → 列 → 改成的值（空字符串 = 清空这一格） */
+export type RoomPriceTableFixes = Record<string, Partial<Record<RoomPriceTableColumn, string>>>;
+
+/**
+ * 把框里改的格子套到读出来的表上（文件不动）：文件里没有的列补在表头最后，只有改过的行有值，别的行空着——与没有这一列读法一样。
+ * 行号不在表里的（表头以上、表尾以下）返回 badRows，调用方整份拒绝，不悄悄丢掉。
+ */
+export function applyRoomPriceTableFixes(
+  header: readonly string[],
+  rows: readonly { row: number; cells: readonly string[] }[],
+  fixes: RoomPriceTableFixes,
+): { header: string[]; rows: { row: number; cells: string[] }[]; badRows: number[] } {
+  const out = { header: [...header], rows: rows.map((r) => ({ row: r.row, cells: [...r.cells] })), badRows: [] as number[] };
+  const entries = Object.entries(fixes).filter(([, cols]) => Object.keys(cols).length > 0);
+  if (entries.length === 0) return out;
+  const colAt = (c: RoomPriceTableColumn) => {
+    const i = out.header.map(roomPriceTableHeaderKey).indexOf(c);
+    if (i >= 0) return i;
+    out.header.push(c);
+    return out.header.length - 1;
+  };
+  const byRow = new Map(out.rows.map((r) => [r.row, r]));
+  for (const [rowText, cols] of entries) {
+    const r = byRow.get(Number(rowText));
+    if (!r) {
+      out.badRows.push(Number(rowText));
+      continue;
+    }
+    for (const [c, v] of Object.entries(cols) as [RoomPriceTableColumn, string][]) {
+      const i = colAt(c);
+      while (r.cells.length <= i) r.cells.push('');
+      r.cells[i] = v;
+    }
+  }
+  return out;
+}
+
+/** 一行按列读出来（给导入框里改格子用）：表头认不出的列不给 */
+export function roomPriceTableRowCells(header: readonly string[], cells: readonly string[]): Partial<Record<RoomPriceTableColumn, string>> {
+  const out: Partial<Record<RoomPriceTableColumn, string>> = {};
+  header.forEach((h, i) => {
+    const c = roomPriceTableHeaderKey(h) as RoomPriceTableColumn;
+    if ((ROOM_PRICE_TABLE_FIXABLE as readonly string[]).includes(c) && out[c] === undefined) out[c] = cells[i] ?? '';
+  });
+  return out;
+}
+
 /** 读出的表头 + 每行（合并格只有左上角有值）→ 组、行、问题；只看文件本身 */
 export function parseRoomPriceTable(header: readonly string[], rows: readonly { row: number; cells: readonly string[] }[], headerRow = 1): RoomPriceTableParse {
   const norm = header.map(roomPriceTableHeaderKey);

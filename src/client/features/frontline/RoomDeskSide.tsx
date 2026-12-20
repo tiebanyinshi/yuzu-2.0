@@ -13,7 +13,8 @@ import type { BoardTechnician } from '@shared/clockroom';
 import type { ImageRef } from '@shared/requests';
 import { ROOM_STATUS_LABELS, asksOvernight, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomGuestView, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
-import { CLEAN_MODE_LABELS, CREDIT_KIND_LABELS, creditText, vipText } from '@shared/room-center-1211';
+import { CLEAN_MODE_LABELS, vipText } from '@shared/room-center-1211';
+import { canJoinPriorityProtection, PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { keyed } from '../../lib/keysMode';
 import { Money } from '../../components/Money';
@@ -27,7 +28,7 @@ import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
 import { bookingFits, type ResumeAt } from './roomDeskMerge';
 import { capacityText } from './roomDeskCrm';
-import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
+import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, orderVoidTitle, overdueOf, partyLeadActs, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
 import { kindOf, kindPositionOf, queueKindsOf } from './clockDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -185,12 +186,11 @@ export function OrderBox({
 }
 
 /** 选中这间房的详情：房名、状态、一句说明、房里每一个钟、一排动作按钮（写着键，用不了的是灰的） */
-/** 一单下面的小按钮（换房、换技师、换项目）：用不了的照样列出来、置灰，鼠标移上去写原因 */
-function OrderAct({ label, title, off = false, onClick, testId }: { label: string; title: string; off?: boolean; onClick: () => void; testId: string }) {
+/** 按钟单操作，时限和状态在点击后解释，触屏也能看到原因。 */
+function OrderAct({ label, title, onClick, testId }: { label: string; title: string; onClick: () => void; testId: string }) {
   return (
     <button
       type="button"
-      disabled={off}
       title={title}
       onClick={onClick}
       className="tap relative h-7 rounded-md border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:border-pine hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
@@ -211,6 +211,8 @@ export function RoomDetailBox({
   onOvernight,
   overnightBusy = false,
   onNightSlip,
+  onProtectAwait,
+  protectBusy = false,
   orderActs,
   primary,
   children,
@@ -223,12 +225,24 @@ export function RoomDetailBox({
   overnightBusy?: boolean;
   /** 店主 2026-12-11：过夜的客人补传留夜确认单（传好的那张挂到这位客人的登记单上）；没有权限的不给，只看 */
   onNightSlip?: (g: RoomGuestView, photo: ImageRef) => Promise<void>;
+  /** 安排项目候排满 20 分钟后，由员工手动点「加入优先保护」（店主 2026-12-19 V1.0） */
+  onProtectAwait?: (g: RoomGuestView) => void;
+  protectBusy?: boolean;
   /**
-   * 第二份文档需求 6（店主 2026-12-09）：每一单（还没做完的钟）下面直接有「换房、换技师、换项目」，不用先记 F7、F4、回车菜单；
-   * 走的还是原来那三个动作（换房查重房与预约、换技师有时限、换项目重算价格与时长，都留操作记录）。没有派钟权限的不给
+   * 第二份文档需求 6（店主 2026-12-09）：每一单（还没做完的钟）下面直接有「换房、加钟、换技师、换项目」，不用先记 F7、F4、回车菜单；
+   * 房内项目操作按 RF125 单独授权，换房仍要房间调度或钟房派钟。
+   * 店主 2026-12-18（`docs/CRM_ROOM_FLOW.md` 第 67 节，RF126）：派了没上钟的退房被拦、回车菜单里的「退项目」找不到，每一单下面再加「退项目」，
+   * 走回车菜单里同一个退项目（没上钟的取消派钟、原因可以不写；上了钟的写原因）。退项目照旧要「钟房派钟」和「前台挂账」（RF125 保留原权限），
+   * 少了的照样列出来，点了说明要哪两项；别人挂的、超过更正时限的由服务端拦（说法见 orderVoidTitle）
    */
-  orderActs?: { move: (x: GuestSession) => void; swap: (x: GuestSession) => void; change: (x: GuestSession) => void; swapLeft: (x: GuestSession) => number };
-  acts: { key: string; name: string; on: boolean; why?: string; run?: () => void }[];
+  orderActs?: {
+    move: (x: GuestSession) => void;
+    swap: (x: GuestSession) => void;
+    change: (x: GuestSession) => void;
+    extend: (x: GuestSession) => void;
+    voidItem: (x: GuestSession) => void;
+  };
+  acts: { key: string; name: string; on: boolean; why?: string; run?: () => void; noKbd?: boolean }[];
   /**
    * 进化线 S2 第 2 条（待确认的默认做法，`docs/PENDING_DECISIONS.md`「进化线 S2」）：空闲客房的主操作做成一个大按钮，
    * D3 Pro 用手点的人不用先知道「选中后按回车」。点它和回车走同一个函数（mainAct），不另写入住
@@ -240,6 +254,8 @@ export function RoomDetailBox({
   children?: ReactNode;
 }) {
   const overdue = overdueOf(room, now);
+  // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 71 节）：开着的轰趴房「能选技师项目，同时也能下单餐饮」——这两项能做的提到「操作」上面做成两个大按钮
+  const { lead, rest } = partyLeadActs(room, acts);
   const dirtyMin = room.dirtySince ? minutesSince(room.dirtySince, now) : 0;
   const mLate = room.maintenance ? minutesSince(room.maintenance.expectedAt, now) : 0;
   const mOver = !!room.maintenance && new Date(room.maintenance.expectedAt).getTime() < now;
@@ -278,6 +294,13 @@ export function RoomDetailBox({
         {room.maintenance && (
           <li className={cn(mOver && 'font-semibold text-clay')}>
             维修：{room.maintenance.reason} · 预计 {formatTime(room.maintenance.expectedAt)} 修好{mOver ? `（已经过了 ${mLate} 分钟）` : ''} · {room.maintenance.byName} 报的
+            {/* 店主 2026-12-18（第 70 节）：维修只拦自动派房 */}
+            <span className="font-normal text-ink-3"> · 不参与自动派房，手动派照常</span>
+          </li>
+        )}
+        {room.blocked && (
+          <li className="font-semibold text-ember-deep" data-testid="room-detail-blocked">
+            占用：{room.blocked.reason} · {room.blocked.byName} {formatTime(room.blocked.at)} 占的 · 不参与自动派房，不能安排项目、开房、计费；回车取消占用以后才能用
           </li>
         )}
         {room.booking && (
@@ -323,29 +346,49 @@ export function RoomDetailBox({
                 </span>
               )}
             </span>
-            {/* 房态优化需求 3：提成人、扩钟人（输 tc 填、改，改的留痕） */}
-            {!!g.credits?.length && (
-              <span className="mt-0.5 block text-[12.5px]" data-testid={`room-detail-credits-${g.tagCode}`}>
-                {g.credits.map((c) => `${CREDIT_KIND_LABELS[c.kind]} ${creditText(c)}${c.changes ? `（改过 ${c.changes} 次）` : ''}`).join(' · ')}
-              </span>
-            )}
             <GuestNoteStrip visitId={g.visitId} className="mt-1" />
             {g.overnight && g.registrationId !== null && (
               <NightSlipLine photos={g.overnightPhotos} onAdd={onNightSlip ? (photo) => onNightSlip(g, photo) : undefined} testId={`room-detail-slip-${g.tagCode}`} />
             )}
           </li>
         ))}
-        {awaitingOf(room).map((g) => (
-          <li key={`await-${g.visitId}`} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid="room-detail-await">
-            <span className="font-semibold text-ink">
-              手牌 {g.tagCode} · {g.pending!.itemName}
-              {g.pending!.quantity > 1 ? ` × ${g.pending!.quantity}` : ''}
-            </span>
-            <span className={cn('block', minutesSince(g.since, now) >= 30 && 'font-semibold text-clay')}>
-              候排：已等 {minutesSince(g.since, now)} 分钟，{keyed('有空闲技师按 F9 或回车排技师', '有空闲技师点「排技师」')}
-            </span>
-          </li>
-        ))}
+        {awaitingOf(room).map((g) => {
+          const waited = waitedMinutesAt(g.since, now);
+          const canProtect = !!onProtectAwait && canJoinPriorityProtection({ vip: g.vip, priorityProtected: g.priorityProtected, since: g.since }, now);
+          const needMore = Math.max(0, PRIORITY_PROTECT_MINUTES - waited);
+          return (
+            <li key={`await-${g.visitId}`} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid="room-detail-await">
+              <span className="flex flex-wrap items-center gap-1.5 font-semibold text-ink">
+                <span>
+                  手牌 {g.tagCode} · {g.pending!.itemName}
+                  {g.pending!.quantity > 1 ? ` × ${g.pending!.quantity}` : ''}
+                </span>
+                {g.vip && <Badge tone="ember">VIP</Badge>}
+                {g.priorityProtected && (
+                  <Badge tone="yuzu" data-testid={`room-detail-protected-${g.tagCode}`}>
+                    优先保护
+                  </Badge>
+                )}
+              </span>
+              <span className={cn('block', waited >= 30 && 'font-semibold text-clay')}>
+                候排：已等 {waited} 分钟，{keyed('有空闲技师按 F9 或回车排技师', '有空闲技师点「排技师」')}
+              </span>
+              {!g.vip && !g.priorityProtected && onProtectAwait && (
+                <span className="mt-1 flex items-center gap-2">
+                  {canProtect ? (
+                    <Button size="sm" variant="secondary" disabled={protectBusy} onClick={() => onProtectAwait(g)} data-testid={`room-detail-await-protect-${g.tagCode}`}>
+                      加入优先保护
+                    </Button>
+                  ) : (
+                    <span className="num text-[12px] text-ink-3" data-testid={`room-detail-await-protect-locked-${g.tagCode}`}>
+                      优先保护：未满 {PRIORITY_PROTECT_MINUTES} 分钟（还差 {needMore} 分）
+                    </span>
+                  )}
+                </span>
+              )}
+            </li>
+          );
+        })}
         {sessionsOf(room).map(({ g, s }) => {
           const st = sessionText(s, now, dispatchedAt(s.id));
           return (
@@ -370,18 +413,14 @@ export function RoomDetailBox({
                 <span className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label={`手牌 ${g.tagCode} ${s.itemName}的操作`}>
                   <OrderAct
                     label="换房"
-                    title={room.guests.length > 1 ? '只换这一位，钟和计时不变' : '整间一起换，钟和计时不变'}
+                    title={room.guests.length > 1 ? '只换这一位，钟和计时不变' : '换到空房或有位置的房间，钟和计时不变'}
                     onClick={() => orderActs.move({ g, s })}
                     testId={`room-detail-move-${s.id}`}
                   />
-                  <OrderAct
-                    label="换技师"
-                    title={orderActs.swapLeft({ g, s }) > 0 ? '轮钟或点一位；金额不变，回到「已派」' : '超过换技师的时限了：先退这个项目再重新安排'}
-                    off={orderActs.swapLeft({ g, s }) <= 0}
-                    onClick={() => orderActs.swap({ g, s })}
-                    testId={`room-detail-swap-${s.id}`}
-                  />
+                  {s.status === 'serving' && <OrderAct label="加钟" title="给这位客人的原项目加钟" onClick={() => orderActs.extend({ g, s })} testId={`room-detail-extend-${s.id}`} />}
+                  <OrderAct label="换技师" title="查看能否换技师，换后回到已派" onClick={() => orderActs.swap({ g, s })} testId={`room-detail-swap-${s.id}`} />
                   <OrderAct label="换项目" title="换成别的项目，按新项目重算价格与时长" onClick={() => orderActs.change({ g, s })} testId={`room-detail-change-${s.id}`} />
+                  <OrderAct label="退项目" title={orderVoidTitle(s.status)} onClick={() => orderActs.voidItem({ g, s })} testId={`room-detail-void-${s.id}`} />
                 </span>
               )}
             </li>
@@ -433,7 +472,25 @@ export function RoomDetailBox({
           <Kbd className="shrink-0">Enter</Kbd>
         </Button>
       )}
-      <RoomActs acts={acts} roomKey={room.key} />
+      {lead.length > 0 && (
+        // 两个一行；右栏窄（手机）放不下整个字时一个一行，不截字
+        <div className="mt-2.5 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-1.5" data-testid="room-lead">
+          {lead.map((a, i) => (
+            <Button
+              key={a.key}
+              variant={i === 0 && !primary ? 'primary' : 'secondary'}
+              size="lg"
+              className="h-12 w-full min-w-0 gap-2 px-3"
+              onClick={() => runAct(a)}
+              data-testid={`room-lead-${a.key}`}
+            >
+              <span className="min-w-0 truncate">{a.name}</span>
+              {!a.noKbd && <Kbd className="shrink-0">{a.key}</Kbd>}
+            </Button>
+          ))}
+        </div>
+      )}
+      <RoomActs acts={rest} roomKey={room.key} />
       {children}
     </div>
   );
@@ -443,13 +500,15 @@ export function RoomDetailBox({
 export const actButton =
   'tap relative flex h-11 min-w-0 touch-manipulation items-center justify-between gap-1.5 rounded-lg border border-line bg-paper-2 px-2.5 text-left text-[13px] leading-tight font-semibold select-none [-webkit-touch-callout:none] nokeys:justify-center nokeys:text-center';
 export const actGrid = 'grid grid-cols-2 gap-1.5 nokeys:grid-cols-3';
+/** 点一个操作：有自己的动作的做它，没有的等于按它的键（RoomDeskPage 的键盘处理接着做） */
+const runAct = (a: { key: string; run?: () => void }) => (a.run ? a.run() : window.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true })));
 
 /**
  * 店主 2026-12-15「这些盒子都挤到了」：原来 20 多个药丸按钮（32 高、能用的和用不了的混在一起）挤成一团。
  * 现在只列「现在能做的」，一样大的格子；用不了的收进「现在不能做的 N 项」，点开再看，点一个在下面写为什么
  * （iPad 没有悬停，原来写在悬停提示里的原因看不到）
  */
-function RoomActs({ acts, roomKey }: { acts: { key: string; name: string; on: boolean; why?: string; run?: () => void }[]; roomKey: string }) {
+function RoomActs({ acts, roomKey }: { acts: { key: string; name: string; on: boolean; why?: string; run?: () => void; noKbd?: boolean }[]; roomKey: string }) {
   const [offOpen, setOffOpen] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
   // 换了一间房：收起「不能做的」、清掉原因
@@ -459,16 +518,15 @@ function RoomActs({ acts, roomKey }: { acts: { key: string; name: string; on: bo
   }, [roomKey]);
   const ready = acts.filter((a) => a.on);
   const off = acts.filter((a) => !a.on);
-  const run = (a: (typeof acts)[number]) => (a.run ? a.run() : window.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true })));
   return (
     <div className="mt-3 border-t border-line pt-2.5" data-testid="room-acts">
       <p className="mb-1.5 text-[12px] font-semibold text-ink-3">操作</p>
       {ready.length > 0 ? (
         <div className={actGrid}>
           {ready.map((a) => (
-            <button key={a.key} type="button" onClick={() => run(a)} className={cn(actButton, 'text-ink-2 hover:border-line-strong')} data-testid={`room-act-${a.key}`}>
+            <button key={a.key} type="button" onClick={() => runAct(a)} className={cn(actButton, 'text-ink-2 hover:border-line-strong')} data-testid={`room-act-${a.key}`}>
               <span className="min-w-0">{a.name}</span>
-              <Kbd className="shrink-0">{a.key}</Kbd>
+              {!a.noKbd && <Kbd className="shrink-0">{a.key}</Kbd>}
             </button>
           ))}
         </div>
@@ -502,7 +560,7 @@ function RoomActs({ acts, roomKey }: { acts: { key: string; name: string; on: bo
                   data-testid={`room-act-${a.key}`}
                 >
                   <span className="min-w-0">{a.name}</span>
-                  <Kbd className="shrink-0">{a.key}</Kbd>
+                  {!a.noKbd && <Kbd className="shrink-0">{a.key}</Kbd>}
                 </button>
               ))}
             </div>

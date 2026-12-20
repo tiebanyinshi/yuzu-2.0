@@ -73,12 +73,23 @@ test('买单不离场按手牌（CX12）', async ({ step }) => {
     const stale = await checkout([a], due, [{ method: 'cash', amount: due + stay - 1, ref: '' }], { stays: [{ visitId: b, amount: stay - 1 }] });
     expect(stale.status).toBe(409);
     expect(stale.body.error).toMatchObject({ code: 'STAY_AMOUNT_CHANGED', details: { amount: stay } });
+    // 报错照页面的说法写「买单不离场」，不再出现「留下」「先付」这些旧说法（#482）
+    expect(stale.body.error.message).toMatch(/^手牌 S\d{3} 买单不离场现在要付 /);
     // 「其他」不能替别人先付
     const other = await checkout([a], due, [{ method: 'other', amount: due + stay, ref: '朋友转账' }], { stays: [{ visitId: b, amount: stay }] });
     expect(other.status).toBe(422);
     expect(other.body.error.code).toBe('STAY_NOT_COVERED');
-    // 离场的不能同时留下
-    expect((await checkout([a], due, [{ method: 'cash', amount: due, ref: '' }], { stays: [{ visitId: a, amount: due }] })).status).toBe(400);
+    expect(other.body.error.message).toMatch(/^买单不离场的手牌还差 .+ 没收到：买单不离场只能用现金、银行卡、微信、支付宝付/);
+    // 离场的不能同时买单不离场；同一张不能写两次
+    const both = await checkout([a], due, [{ method: 'cash', amount: due, ref: '' }], { stays: [{ visitId: a, amount: due }] });
+    expect([both.status, both.body.error.message]).toEqual([400, '结账离场的手牌不能同时「买单不离场」']);
+    const twice = await checkout([a], due, [{ method: 'cash', amount: due + 2 * stay, ref: '' }], {
+      stays: [
+        { visitId: b, amount: stay },
+        { visitId: b, amount: stay },
+      ],
+    });
+    expect([twice.status, twice.body.error.message]).toEqual([400, '同一张手牌只能买单不离场一次']);
 
     const done = await checkout([a], due, [{ method: 'cash', amount: due + stay, ref: '' }], { stays: [{ visitId: b, amount: stay }] });
     expect(done.status, JSON.stringify(done.body)).toBe(200);
@@ -105,6 +116,7 @@ test('买单不离场按手牌（CX12）', async ({ step }) => {
     const voided = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${done.body.id}/void`, { reason: '收错了' });
     expect(voided.status).toBe(409);
     expect(voided.body.error.code).toBe('STAY_PREPAY_LINKED');
+    expect(voided.body.error.message).toMatch(/^这张结账单的扫码钱替买单不离场的手牌付了预付 .+，不能反结账/);
 
     // CX09：收银员退预付要值班经理授权
     const noGrant = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${d!.id}/refund`, { clientKey: randomUUID() });

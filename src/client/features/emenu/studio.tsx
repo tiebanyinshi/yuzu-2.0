@@ -13,10 +13,9 @@ import {
   defaultStudioDoc,
   DocSchema,
   EMENU_SURFACE,
-  isPageNode,
+  isInPageNode,
   pageNodesOf,
   readStudioPreviewView,
-  studioClockText,
   themeVars,
   upgradeStudioDoc,
   type StudioBlockNode,
@@ -264,51 +263,10 @@ export function StudioVersionMark({ version, tone }: { version: number | null; t
   );
 }
 
-/** 预览码打开的草稿：顶上一条提示（不能下单） */
-export function StudioPreviewBand({ preview, error, view }: { preview: EmenuLayout['preview']; error: string | null; view?: StudioPreviewView | null }): ReactNode {
-  const en = useLang() === 'en';
-  if (!preview && !error) return null;
-  const until = preview ? new Date(preview.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
-  // 预览条件（设计师 2026-12-17）：选了门店的几点、菜怎么显示，写在这一条里
-  const at = view && view.at !== null ? studioClockText(view.at) : null;
-  const how = !view
-    ? ''
-    : en
-      ? ` · ${at ? `store time ${at} · ` : ''}${view.dishes === 'all' ? 'every dish orderable' : 'dishes as at this time'}`
-      : ` · ${at ? `门店 ${at} · ` : ''}${view.dishes === 'all' ? '全部能点' : '照这个时间灰显'}`;
-  // 切到英文时这一条也是英文（8.4.x EE4：预览里看到的就是平板上的样子，不留中文）
-  const text = error
-    ? en
-      ? 'This preview code is wrong or has expired (valid for 30 minutes) — make a new one in the studio'
-      : error
-    : en
-      ? `Studio preview (code ${preview!.code}) · draft, ordering is off${how} · valid until ${until}`
-      : `工作台预览（码 ${preview!.code}）· 这是草稿，不能下单${how} · ${until} 前有效`;
-  return (
-    <div
-      style={{
-        ...box(0, 0, 1024, 22),
-        zIndex: 50,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 10,
-        background: error ? 'var(--em-error)' : 'var(--em-tan)',
-        color: 'var(--em-light)',
-        fontSize: 11,
-        pointerEvents: 'none',
-      }}
-      data-testid="emenu-studio-preview"
-    >
-      {text}
-    </div>
-  );
-}
-
 // ───────────────────────── 嵌在某一页里的图与字（8.4.x 图片导入，docs/STUDIO_IMAGES.md；文字、矩形、圆形 2026-12-16，docs/EMENU_STUDIO_1216.md 第 2 节） ─────────────────────────
 
-/** 菜单页这一屏的装饰层里不画嵌在某一页里的图与字：它们画在那一页里面（PageWithImages） */
-export const skipPageNodes = (n: StudioNode) => isPageNode(n);
+/** 菜单页这一屏的装饰层里不画嵌在某一页里的、跟着一种版式的图与字：它们画在那一页里面（PageWithImages） */
+export const skipPageNodes = (n: StudioNode) => isInPageNode(n);
 
 /** 这一页上的一层图与字（只在设计稿那一块里，翻页时两边不露出相邻的页）；不接点按，点下去落到菜上 */
 function PageImageLayer({ nodes, lang, editor }: { nodes: readonly StudioNode[]; lang: 'zh' | 'en'; editor?: boolean }) {
@@ -327,20 +285,23 @@ function PageImageLayer({ nodes, lang, editor }: { nodes: readonly StudioNode[];
 export function PageWithImages({
   screenNodes,
   pageKey,
+  layoutPin,
   lang,
   editor,
   children,
 }: {
   screenNodes: readonly StudioNode[];
   pageKey: string | null | undefined;
+  /** 这一页用的那一种版式（layoutPinOf，店主 2026-12-19）：跟着它的图与字也画在这一页里 */
+  layoutPin?: string | null;
   lang: 'zh' | 'en';
   editor?: boolean;
   children: ReactNode;
 }) {
-  const { under, over } = pageNodesOf(screenNodes, pageKey);
+  const { under, over } = pageNodesOf(screenNodes, pageKey, layoutPin);
   if (under.length === 0 && over.length === 0) return <>{children}</>;
   return (
-    <div style={{ position: 'relative', width: STAGE_W, height: STAGE_H }} data-page-images={pageKey ?? undefined}>
+    <div style={{ position: 'relative', width: STAGE_W, height: STAGE_H }} data-page-images={pageKey ?? layoutPin ?? undefined}>
       <PageImageLayer nodes={under} lang={lang} editor={editor} />
       {children}
       <PageImageLayer nodes={over} lang={lang} editor={editor} />

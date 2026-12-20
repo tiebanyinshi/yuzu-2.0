@@ -158,6 +158,21 @@ WXPAY_PUBLIC_KEY_BASE64=<base64 < pub_key.pem | tr -d '\n' 的结果>
 
 一样都不配就不开线上充值；配了一部分、证书读不出来，线上充值也不开，门店系统照常启动，日志与后台「线上充值」写原因。配好了日志里是「线上充值的微信支付已配好（商户号 …）」。网关这边不用加配置，更新到含 `/v1/pay/notify` 的版本就行（Caddy 原样转给网关）。
 
+**改走通联统一支付时**（TL19，`MP_RECHARGE.md` 第 10 节）：小程序用自己那一套 `MP_ALLINPAY_*`，不读门店收银的 `ALLINPAY_*`（TL20）。在这台的 `.env` 里加下面这些（密钥文件放在这台机器上、只读挂进容器，路径写容器里的）：
+
+```bash
+MP_PAY_CHANNEL=allinpay
+MP_ALLINPAY_ENV=test
+MP_ALLINPAY_CUSID=<小程序用的通联商户号>
+MP_ALLINPAY_APPID=<通联应用 ID>
+MP_ALLINPAY_PRIVATE_KEY_PATH=<商户 RSA 私钥文件的路径>
+MP_ALLINPAY_PUBLIC_KEY_PATH=<通联公钥文件的路径>
+MP_ALLINPAY_SUB_APPID=<小程序的 AppID>
+MP_ALLINPAY_NOTIFY_URL=https://sys.yuzusystem.xyz/trial/v1/pay/allinpay-notify
+```
+
+配好了日志里是「线上充值走通联统一支付（商户号 …）」。网关同样不加配置、不放通联的任何密钥：更新到含 `/v1/pay/allinpay-notify` 的版本就行。网关把通联的表单原样转给门店系统，门店系统收下了才回通联 `success`。
+
 ## 3. Tailscale：网关只连得到 8081
 
 网关服务器安装 Tailscale、用店主的账号登录（同 `DEPLOY_TEST_SERVER.md` 第 4 节）：
@@ -285,6 +300,6 @@ src/gateway/deploy/upload-miniprogram.sh              # 上传为「ci 机器人
 - 网关服务器只放网关：不放 yuzu 的后端、数据库与备份，不跑 seed 等任何命令；网关不存会员、余额、券、订单。
 - 测试网关只连演示库，不连门店试用库、演练库、正式服；正式网关不开模拟微信（正式、演练的 yuzu 也会拒绝模拟绑定）。
 - 密钥（`MP_GATEWAY_KEY`、`MP_SESSION_SECRET`、`WX_APPSECRET`、代码上传密钥）只放服务器上的 `.env`、`gateway-*.env` 与 `secrets` 目录，权限 600，不进 GitHub，不发给云端会话。
-- 微信支付的凭据（`WXPAY_*`：商户私钥、APIv3 密钥、微信支付公钥）只放门店 yuzu 那台的 `.env`（第 2.1 节），**网关服务器上一样都不放**；模拟微信支付（`MP_PAY_MOCK`）只开在演示库。
+- 微信支付的凭据（`WXPAY_*`：商户私钥、APIv3 密钥、微信支付公钥）与小程序的通联参数（`MP_ALLINPAY_*`）只放门店 yuzu 那台的 `.env`（第 2.1 节），**网关服务器上一样都不放**；模拟微信支付（`MP_PAY_MOCK`）只开在演示库。
 - 只部署、只上传 `main` 上的版本标签或完整 SHA；网关服务器上不改代码。
 - 网关服务器公网不开端口（HTTPS 在正式服那台的 Caddy 上）；SSH 只走 Tailscale。

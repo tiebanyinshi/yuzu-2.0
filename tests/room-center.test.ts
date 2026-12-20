@@ -1,6 +1,6 @@
 // 8.1.15 · 房态中心（《浴族系统需求汇总》房态中心 1–4，docs/ROOM_CENTER_V8115.md）：
 // 房型与各状态的数量（没归类的只在「全部」里，店主 2026-12-10 起不出「其他」页签）、五种状态的口径与先后、卡片式登记（挂账 + 派钟 + 占房一步做完，缺一样都不生效）、
-// 续钟、换房（钟单与计时不变）、退房 → 待清 → 清洁完成、客人结账离店自动腾房、维修（原因 + 预计完成时间，钟房与使用单也拦）、
+// 续钟、换房（钟单与计时不变）、退房 → 待清 → 清洁完成、客人结账离店自动腾房、维修（原因 + 预计完成时间；第 70 节起只拦自动派房与使用单）、
 // 并房、派对房从房态中心开单、客房沿用房态看板、房间历史、权限、操作编号重提、给餐饮的 currentGuestOfSpace 与「只填房号」找客人；
 // 8.1.16：换房、退房、并房、维修、改房态带操作编号（迁移 193）——原样重提只做一次、查回、确认作废以后原请求再到被拒、没有原业务权限的不能作废。
 // 全部是合成数据。
@@ -154,7 +154,7 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 test('房型与数量', async ({ step }) => {
-  await step('状态的先后（纯函数）：维修 > 在用 > 待清 > 已预订 > 空闲；空间按业态算哪一类；房型的来源与业态要对得上', () => {
+  await step('状态的先后（纯函数）：在用 > 维修 > 占用 > 待清 > 待查 > 已预订 > 空闲；空间按业态算哪一类；房型的来源与业态要对得上', () => {
     const f = { maintenance: false, inUse: false, dirty: false, booked: false };
     expect(roomStatusOf(f)).toBe('free');
     expect(roomStatusOf({ ...f, booked: true })).toBe('booked');
@@ -163,7 +163,11 @@ test('房型与数量', async ({ step }) => {
     // 店主 2026-12-14：待查在待清之后、已预订之前（清洁完成了、查房员还没看）
     expect(roomStatusOf({ ...f, booked: true, inspect: true })).toBe('inspect');
     expect(roomStatusOf({ ...f, dirty: true, inspect: true })).toBe('dirty');
-    expect(roomStatusOf({ maintenance: true, inUse: true, dirty: true, booked: true })).toBe('maintenance');
+    // 店主 2026-12-18（第 70 节）：维修的房间能手动派进客人，有客人时照在用显示（以前维修排第一）；占用在维修之后、待清之前
+    expect(roomStatusOf({ maintenance: true, inUse: true, dirty: true, booked: true })).toBe('in_use');
+    expect(roomStatusOf({ maintenance: true, inUse: false, dirty: true, booked: true })).toBe('maintenance');
+    expect(roomStatusOf({ ...f, blocked: true, dirty: true, booked: true })).toBe('blocked');
+    expect(roomStatusOf({ ...f, blocked: true, booked: true })).toBe('blocked');
     expect([roomKindOf('SPA', ['派对房']), roomKindOf('派对房', ['派对房']), roomKindOf('客房', ['派对房']), roomKindOf('茶室', ['派对房'])]).toEqual(['service', 'party', 'hotel', 'hall']);
     expect(categoryProblem('service', ['SPA', '足浴'])).toBeNull();
     expect(categoryProblem('service', ['SPA', '茶室'])).toContain('茶室');
@@ -177,7 +181,7 @@ test('房型与数量', async ({ step }) => {
     const b = await board();
     expect(b.categories.map((c) => c.name)).toEqual(['按摩房', '足浴房', 'SPA 房', '休息大厅', '宠物轰趴房', '派对房', '客房']);
     const of = (name: string) => b.categories.find((c) => c.name === name)!;
-    expect(of('SPA 房').counts).toEqual({ total: 6, free: 6, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, booked: 0 });
+    expect(of('SPA 房').counts).toEqual({ total: 6, free: 6, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, blocked: 0, booked: 0 });
     expect([of('按摩房').counts.total, of('足浴房').counts.total, of('休息大厅').counts.total, of('宠物轰趴房').counts.total, of('派对房').counts.total]).toEqual([2, 1, 1, 0, 2]);
     // 客房功能关着：客房页签在，一间都没有，写明原因；「客房」业态的空间不另出卡片
     expect(of('客房').counts.total).toBe(0);
@@ -186,7 +190,7 @@ test('房型与数量', async ({ step }) => {
     // 店主 2026-12-10：不出「其他」页签；没归到房型的 Z201 在看板的房间里（「全部」），各页签加起来比总数少它一间
     expect(b.rooms.find((r) => r.code === 'Z201')).toMatchObject({ categoryKey: 'other', kind: 'hall', status: 'free' });
     expect(b.categories.reduce((n, c) => n + c.counts.total, 0)).toBe(b.total.total - 1);
-    expect(b.total).toEqual({ total: 13, free: 13, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, booked: 0 });
+    expect(b.total).toEqual({ total: 13, free: 13, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, blocked: 0, booked: 0 });
     expect(b.rooms.find((r) => r.code === 'S301')).toMatchObject({ kind: 'service', status: 'free', version: 0, guests: [], guestText: null, amount: null });
     expect(b.rooms.find((r) => r.code === 'P201')).toMatchObject({ kind: 'party', status: 'free' });
   });
@@ -546,7 +550,7 @@ test('退房 → 待清 → 清洁完成', async ({ step }) => {
 });
 
 test('维修、标待清', async ({ step }) => {
-  await step('维修要原因与预计完成时间；有人用着的不能设；维修中的房间不能登记、钟房也派不进来；可以改预计完成时间；恢复以后回空闲', async () => {
+  await step('维修要原因与预计完成时间；有人用着的不能设；维修中的房间不参与自动派房（手动派照常，见 tests/room-block.test.ts）；可以改预计完成时间；恢复以后回空闲', async () => {
     const soon = new Date(Date.now() + 3 * 3600_000).toISOString();
     expect((await act('S306', 'maintenance', { expectedAt: soon })).status).toBe(400);
     expect((await act('S306', 'maintenance', { reason: '漏', expectedAt: soon })).status).toBe(400);
@@ -562,20 +566,10 @@ test('维修、标待清', async ({ step }) => {
     expect((await category('SPA 房')).counts.maintenance).toBe(1);
     const g = await enter();
     const n = await counts();
-    expect((await register('S306', { tagCode: g.tagCode, technicianId: tech['06'] })).body.error.code).toBe('ROOM_MAINTENANCE');
-    const direct = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
-      clientKey: randomUUID(),
-      visitId: g.visitId,
-      itemId: foot,
-      tier: 'standard',
-      quantity: 1,
-      technicianId: tech['06'],
-      callType: 'designated',
-      startNow: true,
-      spaceId: spaceId.S306,
-      expectedTotal: 19800,
-    });
-    expect(direct.body.error.code).toBe('SPACE_MAINTENANCE');
+    // 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：自动排房排进维修的房间被拦；手动登记、钟房直接派钟照常（以前一律拦）
+    const auto = await register('S306', { tagCode: g.tagCode, technicianId: tech['06'], autoRoom: true });
+    expect([auto.status, auto.body.error.code]).toEqual([409, 'ROOM_MAINTENANCE']);
+    expect(auto.body.error.message).toContain('不参与自动派房');
     expect(await counts()).toEqual(n);
     expect((await act('S305', 'move', { toSpaceId: spaceId.S306 })).body.error.code).toBe('ROOM_NOT_IN_USE');
     // 改预计完成时间：再提交一次

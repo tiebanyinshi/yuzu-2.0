@@ -9,7 +9,7 @@ import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
 import { blankRow, filterRoomPicks, itemByText, itemGroups, NO_ROOM_FILTER, planArrange, roomByText, roomFacets, roomPicks, type ArrangeEnv } from '../src/client/features/frontline/roomArrangeModel';
 import { capacityText, doneTechNos, lastEndedAt, occupancyText, showsHeadcount, techStatusOf } from '../src/client/features/frontline/roomDeskCrm';
-import { hotelBlocks } from '../src/client/features/frontline/roomDeskModel';
+import { hotelBlocks, orderVoidTitle, ROOM_COMMANDS, TECH_ONLY_KEYS } from '../src/client/features/frontline/roomDeskModel';
 import { ALL_TABS, filtersFromUrl, groupTabs, resolveTab, tabElsewhere, tabKeys } from '../src/client/features/frontline/roomDeskMerge';
 import { categoryDepartmentOf, DEFAULT_ROOM_CENTER_RULES, departmentOfModule, roomDepartmentOf } from '../src/shared/room-center-rules';
 
@@ -74,8 +74,11 @@ describe('客房暂时不安排项目（店主 2026-12-12）', () => {
     const hotel = { kind: 'hotel' } as Room;
     const spa = { kind: 'service' } as Room;
     for (const key of ['F6', 'F10', 'F11', 'ft', 'ch', 'xf', 'dy', 'dd', 'dj', 'cd', 'zx', 'ls', 'cx']) expect(hotelBlocks(hotel, key), key).toBe(false);
-    for (const key of ['F2', 'F3', 'F4', 'hx', 'F5', 'F7', 'F8', 'F9', 'tx', 'tc', 'qs', 'bd', 'cf', 'dt']) expect(hotelBlocks(hotel, key), key).toBe(true);
+    for (const key of ['F2', 'F3', 'F4', 'hx', 'F5', 'F7', 'F8', 'F9', 'tx', 'qs', 'bd', 'cf', 'dt']) expect(hotelBlocks(hotel, key), key).toBe(true);
     for (const key of ['F2', 'F3', 'F8', 'bd']) expect(hotelBlocks(spa, key)).toBe(false);
+    // 提成人 / 扩钟人已于 2026-12-19 下线，不再注册命令或技师键
+    for (const cmd of ['tc', '提成', '提成人', '扩钟人']) expect(ROOM_COMMANDS[cmd]).toBeUndefined();
+    expect(TECH_ONLY_KEYS.has('tc')).toBe(false);
   });
 });
 
@@ -138,19 +141,33 @@ describe('需求 1、5「项目安排」选房、选项目', () => {
   const env = { rooms, now: T0, capacityCheck: true, defaultMinutes: 60 };
 
   test('房型可用性、分类和项目价格', async ({ step }) => {
-    await step('用不了的列出来、写原因：有人用的写手牌，维修、待清、预约撞上时段的各写一句', () => {
+    await step('用不了的列出来、写原因：有人用的写手牌，待清、预约撞上时段的各写一句；维修的手动照常能选（店主 2026-12-18，第 70 节）', () => {
       const picks = roomPicks(env, foot, []);
       const why = Object.fromEntries(picks.map((p) => [p.room.code, p.why]));
       expect(why).toMatchObject({
         S401: null,
         S402: '该房间已被手牌 F088、F089 占用',
-        S403: '维修中：空调坏了',
+        S403: null,
         S501: expect.stringContaining('已预订') as string,
         S502: '待清：打扫完成后才能用',
       });
       expect(why.S501).toContain('YY-7');
       // 预约在这一单做完以后才开始：不算撞上
       expect(roomPicks({ ...env, now: T0 - 120 * MIN }, foot, []).find((p) => p.room.code === 'S501')!.ok).toBe(true);
+    });
+    await step('店主 2026-12-18（第 70 节）：占用的不能选（写占用原因）；维修期间客人走了还没清洁、查房的先收拾', () => {
+      const fixing = { reason: '空调坏了', expectedAt: '', at: '', byName: '' };
+      const more = [
+        room('S404', { status: 'blocked', blocked: { reason: '留给老板的朋友', at: '', byName: '' } } as Partial<Room>),
+        room('S405', { status: 'maintenance', maintenance: { ...fixing, pending: 'dirty' } } as Partial<Room>),
+        room('S406', { status: 'maintenance', maintenance: { ...fixing, pending: 'inspect' } } as Partial<Room>),
+      ];
+      const why = Object.fromEntries(roomPicks({ ...env, rooms: [...rooms, ...more] }, foot, []).map((p) => [p.room.code, p.why]));
+      expect(why.S404).toContain('占用中');
+      expect(why.S404).toContain('留给老板的朋友');
+      expect(why.S405).toContain('还没清洁');
+      expect(why.S406).toContain('还没查房');
+      expect(why.S403).toBeNull();
     });
     await step('敲房号：完全一样的回车直接选，用不了的说原因；包含就列出来（房号一样的排前）；敲了字不看分类', () => {
       const picks = roomPicks(env, foot, []);
@@ -167,11 +184,11 @@ describe('需求 1、5「项目安排」选房、选项目', () => {
         { key: 'vip', name: '贵宾房' },
       ]);
       expect(f.types).toEqual([
-        { key: 'spa', name: 'SPA', ok: 1, total: 3 },
+        { key: 'spa', name: 'SPA', ok: 2, total: 3 },
         { key: 'foot', name: '足浴房', ok: 0, total: 2 },
       ]);
       expect(f.floors.map((x) => [x.key, x.ok, x.total])).toEqual([
-        ['4 楼', 1, 3],
+        ['4 楼', 2, 3],
         ['5 楼', 0, 2],
       ]);
       expect(filterRoomPicks(picks, '', { type: 'foot', floor: null }).map((p) => p.room.code)).toEqual(['S501', 'S502']);
@@ -338,5 +355,20 @@ describe('店主 2026-12-10 后台改细分房型', () => {
     // 店主 2026-12-14：停用的不要求选业态（没有房间的房型直接停用）
     expect(categoryProblem('service', [], false, true)).toBeNull();
     expect(categoryProblem('service', ['茶室'], false, true)).toContain('茶室');
+  });
+});
+
+describe('店主 2026-12-18 每一单下面的「退项目」（第 67 节，RF126）', () => {
+  it('没上钟的写原因可以不写，上了钟的写要写原因；两种都写要哪两项权限、别人挂的要值班经理', () => {
+    expect(orderVoidTitle('waiting')).toContain('还没上钟');
+    expect(orderVoidTitle('waiting')).toContain('原因可以不写');
+    expect(orderVoidTitle('waiting')).toContain('别人挂的账要值班经理及以上退');
+    expect(orderVoidTitle('serving')).toContain('写原因');
+    expect(orderVoidTitle('serving')).not.toContain('原因可以不写');
+    expect(orderVoidTitle('serving')).toContain('上钟超过更正时限');
+    for (const st of ['waiting', 'serving'] as const) {
+      expect(orderVoidTitle(st)).toContain('房内项目操作');
+      expect(orderVoidTitle(st)).toContain('「钟房派钟」和「前台挂账」');
+    }
   });
 });

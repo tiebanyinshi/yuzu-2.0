@@ -1,5 +1,5 @@
 // 店主 2026-12-15（FJ24、FJ35，docs/ROOM_BILLING_1215.md 第 5 节）：「房间 → 项目与房间」接上数据库走一遍：
-//   · 那张表一次存几个房型（能做的分类、首选的分类），只改送来的房型；首选的一定要能做；派对房这类不设；只有能改经营规则的岗位能存；
+//   · 那张表一次存几个房型（能做的分类、首选的分类），只改送来的房型；首选的一定要能做；客房这类不设（店主 2026-12-18 RF136 起开单即占用的轰趴房、派对房能设）；只有能改经营规则的岗位能存；
 //     房态看板的房间带上首选；房态规则卡、旧的单个房型接口保存不冲掉首选（旧接口把能做里去掉的首选一起去掉）。
 //   · 单个项目的例外（项目的可用房型、房间）：只改这两列，名称、价格不动；不要技师的项目不设；停用的房间拒绝；只有能管消费项目的岗位能改。
 // 全部是合成数据。
@@ -18,6 +18,7 @@ const item: Record<'foot' | 'spa' | 'water', number> = { foot: 0, spa: 0, water:
 let footRoom = 0;
 let spaRoom = 0;
 let partyRoom = 0;
+let hotelRoom = 0;
 
 const SPACES_CSV = [
   '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注',
@@ -50,14 +51,22 @@ beforeAll(async () => {
   footRoom = cats.find((c) => c.name === '足浴房')!.id;
   spaRoom = cats.find((c) => c.name === 'SPA房')?.id ?? cats.find((c) => c.businessTypes.includes('SPA'))!.id;
   partyRoom = cats.find((c) => c.name === '派对房')!.id;
+  hotelRoom = cats.find((c) => c.source === 'hotel')!.id;
 });
 afterAll(async () => ctx?.close());
 
 describe('项目与房间那张表', () => {
-  it('一次存几个房型；只改送来的；首选的一定要能做；派对房不设；只有能改经营规则的岗位能存；看板的房间带上首选', async () => {
+  it('一次存几个房型；只改送来的；首选的一定要能做；客房不设、派对房能设（RF136）；只有能改经营规则的岗位能存；看板的房间带上首选', async () => {
     expect((await matrix([{ categoryId: footRoom, categories: ['足部疗愈'], preferred: ['足部疗愈'] }], ctx.clerk)).status).toBe(403);
+    // 店主 2026-12-18（RF136）：开单即占用的轰趴房、派对房也能设（设过的照表）；改回没设（照价目表）
     const party = await matrix([{ categoryId: partyRoom, categories: ['足部疗愈'], preferred: [] }]);
-    expect([party.status, code(party)]).toEqual([422, 'ROOM_CATEGORY_NO_ITEMS']);
+    expect(party.status, JSON.stringify(party.body)).toBe(200);
+    expect(party.body.itemCategories[String(partyRoom)]).toEqual(['足部疗愈']);
+    const back = await matrix([{ categoryId: partyRoom, categories: null, preferred: [] }]);
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body.itemCategories[String(partyRoom)]).toBeUndefined();
+    const hotel = await matrix([{ categoryId: hotelRoom, categories: ['足部疗愈'], preferred: [] }]);
+    expect([hotel.status, code(hotel)]).toEqual([422, 'ROOM_CATEGORY_NO_ITEMS']);
     const off = await matrix([{ categoryId: footRoom, categories: ['足部疗愈'], preferred: ['SPA身体'] }]);
     expect([off.status, code(off)]).toEqual([422, 'PREFERRED_NOT_ALLOWED']);
     expect((await matrix([{ categoryId: 999999, categories: null, preferred: [] }])).status).toBe(404);

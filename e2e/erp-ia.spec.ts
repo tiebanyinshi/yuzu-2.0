@@ -354,6 +354,35 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(box.getByText('没有符合条件的物品')).toBeVisible();
   });
 
+  test('供应商档案只列在用的（店主 2026-12-13，LS13，#549）：停用的默认不列、搜不到，状态筛选「已停用」里单独看，切回「全部在用」又不列', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建一家停用的供应商，只在门店电脑这一组执行一次');
+    await login(page, 'linlan');
+    const run = Date.now().toString(36).slice(-5).toUpperCase();
+    const [code, name] = [`E2EOFF${run}`, `E2E 停用供应商 ${run}`];
+    expect((await page.request.post('/api/inventory/suppliers', { data: { code, name } })).status()).toBe(201);
+    const sup = ((await (await page.request.get('/api/inventory/suppliers?all=1')).json()) as { id: number; code: string; active: boolean }[]).find((x) => x.code === code)!;
+    expect((await page.request.put(`/api/inventory/suppliers/${sup.id}`, { data: { code, name, active: false } })).ok()).toBe(true);
+    const all = (await (await page.request.get('/api/inventory/suppliers?all=1')).json()) as { active: boolean }[];
+    const [inUse, off] = [all.filter((x) => x.active).length, all.filter((x) => !x.active).length];
+    await page.goto('/erp/info/suppliers');
+    const box = page.getByTestId('info-suppliers');
+    const status = box.getByRole('combobox', { name: '按准入状态筛选' });
+    // 默认「全部在用」：件数只算在用的；搜它的名称搜不到
+    await expect(status).toHaveValue('all', { timeout: 20_000 });
+    await expect(status.locator('option[value="all"]')).toHaveText(`全部在用（${inUse}）`);
+    await expect(status.locator('option[value="inactive"]')).toHaveText(`已停用（${off}）`);
+    await box.getByTestId('supplier-search').fill(name);
+    await expect(box.getByText('没有符合条件的供应商')).toBeVisible();
+    // 「已停用」里单独看：搜得到，卡片标着已停用
+    await status.selectOption('inactive');
+    const card = box.getByTestId('supplier-list').getByRole('button', { name: new RegExp(code) });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('已停用');
+    // 切回「全部在用」又不列
+    await status.selectOption('all');
+    await expect(box.getByText('没有符合条件的供应商')).toBeVisible();
+  });
+
   test('供应商档案只留一个视图（店主 2026-12-11，ES33）：搜索、按状态筛，卡片写商城报价，打开一家看得到它的报价与历史采购', async ({ page }) => {
     await login(page, 'linlan');
     // 演示数据不带报价（别的用例会建）：有带报价的挑它，没有就挑一家在用的，看「还没有」

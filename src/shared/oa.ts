@@ -980,7 +980,7 @@ export interface FaceReviewSaved {
 /** 人脸审核一次最多批量处理几份（店主 2026-12-08：批量通过、批量退回） */
 export const FACE_BATCH_MAX = 200;
 /** 两两相似度低于这个、或者有一张质量不合格、旧流程录的、录入时没量质量的：批量时要先看照片，不进「全选」 */
-export const FACE_SIMILARITY_HINT = 0.6;
+export const FACE_SIMILARITY_HINT = 0.5;
 /** 批量审核的结果：done 是这次改了状态的几份；skipped 是没动的（已经被处理过、不在这家门店），原样重提时为空 */
 export interface FaceReviewBatchSaved {
   done: number;

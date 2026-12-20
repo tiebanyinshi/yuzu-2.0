@@ -11,7 +11,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { CircleOff, Plus, Trash2, X } from 'lucide-react';
-import { DINING_OUTLET_LABELS, MAX_DINING_GROUP_NAME, outletDef, type DiningOutlet } from '@shared/dining';
+import { DINING_OUTLET_LABELS, groupsInUse, MAX_DINING_GROUP_NAME, outletDef, type DiningOutlet } from '@shared/dining';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
 import {
   MAX_COMBO_ITEMS,
@@ -195,7 +195,8 @@ export function DishEditor({
   const stations = board.stations.filter((s) => s.active || s.id === dish?.stationId);
   // 出品口跟着档口1 所属的那一处（SM1）；档口1 没换的照这道菜原来的（SM13：原来就挂在别处档口上的菜不挪）
   const outlet: DiningOutlet | null = f.stationId === null ? null : dish && f.stationId === dish.stationId ? dish.outlet : (board.stations.find((s) => s.id === f.stationId)?.outlet ?? 'restaurant');
-  const groups = outlet && outlet !== 'fruit' ? outletDef(outlet, outletDefs).groups : [];
+  // 分类那一格的提示：只列还有在售的菜用的（没有菜用的分类自动消失，第 4.2 节；名单等下一次加分类、上传时才去掉），加上这道菜原来的
+  const groups = outlet && outlet !== 'fruit' ? groupsInUse(outletDef(outlet, outletDefs).groups, board.dishes, outlet, dish ? [dish.group] : []) : [];
   // 出餐位置：在用的位置（叫「其他包房」的那个分区合进最后一列，SM27）；新菜没动过的按出品口的默认勾
   const { locZones, locDefault } = useDishLocZones(board);
   const loc = f.loc ?? (outlet ? locDefault(outlet) : null);

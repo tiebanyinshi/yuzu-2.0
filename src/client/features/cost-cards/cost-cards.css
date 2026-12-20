@@ -293,7 +293,9 @@
 }
 .cc-app .view.on {
   display: block;
-  animation: cc-fade 0.28s ease both;
+  /* 只在开始前套用起点（backwards），播完不留 transform：留下的 translateY(0) 会让手机底部固定的「成本合计」条
+     改成贴着这一页的底、盖住「一键生成成本」（#555） */
+  animation: cc-fade 0.28s ease backwards;
 }
 @keyframes cc-fade {
   from {
@@ -2084,6 +2086,7 @@
 }
 .cc-app .send-row input {
   flex: 1;
+  min-width: 0;
   height: 34px;
   padding: 0 11px;
   border-radius: 8px;
@@ -2765,6 +2768,16 @@
   }
   .cc-app .row .r-meta {
     font-size: 12px;
+  }
+  /* 弹窗里的明细表：手机上收窄左右留白，表头与名称以外的格子不拆字（#555；放不下时在明细框里横着滑） */
+  .cc-app .dtable th,
+  .cc-app .dtable td {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .cc-app .dtable th,
+  .cc-app .dtable td:not(.nm) {
+    white-space: nowrap;
   }
   .cc-app .cat-row {
     grid-template-columns: 1fr;
@@ -3665,6 +3678,24 @@
   color: #8a6420;
   vertical-align: middle;
   touch-action: manipulation;
+}
+/* 编辑快捷成本卡时，「改价」跟在单价说明后面；一行放不下（手机）就换到下一行。改价要对着现价看，
+   单价说明这时按空格换行、不打省略号，按钮也不被裁掉（#555，手机上原来按钮整个被 r-meta 裁掉） */
+.cc-app .row .r-meta.cc-meta-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  white-space: normal;
+}
+.cc-app .row .r-meta.cc-meta-price > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.cc-app .row .r-meta.cc-meta-price .cc-price-btn {
+  flex-shrink: 0;
+  margin-left: 0;
 }
 .cc-app .cc-price-btn svg {
   width: 12px;

@@ -77,7 +77,7 @@ export interface RoomCenterRules {
    * 同等级再按登记先后；alertMinutes：VIP 候排（还没排到技师）超过几分钟标红提醒前台（预留时长，0 不提醒）。默认开、按等级、10 分钟（待确认 RF42）
    */
   vipQueue: { enabled: boolean; byGrade: boolean; alertMinutes: number };
-  /** 房态优化需求 10：不加入自动排房的房间（空间编号）；自动排房、排队等房自动留房都跳过它们，手动敲房号照样能选（待确认 RF43） */
+  /** 房态优化需求 10（店主 2026-12-19 明确：默认全部房间参与自动排房，除非后台手动或批量设为不参加）：不加入自动排房的房间（空间编号）；自动排房、排队等房自动留房都跳过它们，手动敲房号照样能选 */
   autoExcluded: number[];
   /**
    * 店主 2026-12-11 追加第 2、3 条：技师服务的房间在价目表「房间价格」里有价的（足浴房 399/2H起开、超时 199/H……），
@@ -142,7 +142,7 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   awaitTechAlertMinutes: 30,
   capacityCheck: true,
   autoDirtyMinutes: 20,
-  designatedIdleOnly: true,
+  designatedIdleOnly: false,
   leisure: { categoryIds: [], businessTypes: [...DEFAULT_LEISURE_BUSINESS_TYPES], rev: 2 },
   vipQueue: { enabled: true, byGrade: true, alertMinutes: 10 },
   autoExcluded: [],
@@ -155,8 +155,8 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
 };
 /** 今日过夜标准最多填多少（分）：¥100,000 */
 export const MAX_OVERNIGHT_STANDARD = 10_000_000;
-/** 不加入自动排房的房间最多几间 */
-export const MAX_AUTO_EXCLUDED = 200;
+/** 不加入自动排房的房间最多几间（支持后台批量排除大型门店的整组/整行房间） */
+export const MAX_AUTO_EXCLUDED = 1000;
 
 export const MAX_RULE_MINUTES = 240;
 export const ROOM_FEE_STEP_OPTIONS = [15, 30, 60] as const;

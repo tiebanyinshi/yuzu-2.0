@@ -31,6 +31,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
+import { SUPPLIER_FILTERS, suppliersInView, type SupplierFilter } from './supplierFilters';
 import {
   AdmissionBadges,
   AdmissionSection,
@@ -717,16 +718,6 @@ function toForm(m: Material | null) {
 
 // ───────────────────────── 供应商 ─────────────────────────
 
-/** 供应商按状态筛（原来商城那个视图的筛法，ES33 并进来） */
-type SupplierFilter = 'all' | 'approved' | 'pending' | 'suspended' | 'inactive';
-const SUPPLIER_FILTERS: { value: SupplierFilter; label: string; test: (s: Supplier) => boolean }[] = [
-  { value: 'all', label: '全部状态', test: () => true },
-  { value: 'approved', label: '已准入', test: (s) => s.active && s.admission === 'approved' },
-  { value: 'pending', label: '待准入', test: (s) => s.active && s.admission === 'pending' },
-  { value: 'suspended', label: '准入暂停', test: (s) => s.active && s.admission === 'suspended' },
-  { value: 'inactive', label: '已停用', test: (s) => !s.active },
-];
-
 /**
  * 供应商档案（店主 2026-12-11 两个视图合成一个，ES33）：原来商城那个视图的搜索、按状态筛、在架报价几条并进来，
  * 这家的报价与历史采购在对话框里看（能维护或审核报价的人才有）
@@ -740,12 +731,9 @@ function Suppliers({ editable }: { editable: boolean }) {
   const quoteAccess = useShopQuoteAccess();
   const shopRows = useShopSupplierRows(quoteAccess);
   const shopById = useMemo(() => new Map((shopRows.data ?? []).map((r) => [r.id, r])), [shopRows.data]);
-  const kw = q.trim().toLowerCase();
-  const filtered = !!kw || status !== 'all';
-  const statusTest = SUPPLIER_FILTERS.find((f) => f.value === status)!.test;
-  const list = (suppliers.data ?? []).filter(
-    (s) => statusTest(s) && (!kw || `${s.code} ${s.name} ${s.contact} ${s.phone} ${s.note} ${s.profile.categories} ${s.profile.mainGoods} ${s.profile.creditCode}`.toLowerCase().includes(kw)),
-  );
+  // 列表只列在用的（店主 2026-12-13，LS13，#549）：默认「全部在用」，停用的在状态筛选「已停用」里单独看（supplierFilters.ts）
+  const filtered = !!q.trim() || status !== 'all';
+  const list = suppliersInView(suppliers.data ?? [], status, q);
   // 负责人（「审核」权限）没有维护档案的权限也能打开，看证照、准入或暂停（8.0.7 2.1）
   const openable = editable || can('inventory.approve') || can('payable.manage');
   const [editing, setEditing] = useState<Supplier | 'new' | null>(null);
@@ -818,8 +806,8 @@ function Suppliers({ editable }: { editable: boolean }) {
       ) : list.length === 0 ? (
         <EmptyState
           art="search"
-          title="没有符合条件的供应商"
-          description="换个关键词或状态再找。"
+          title={filtered ? '没有符合条件的供应商' : '没有在用的供应商'}
+          description={filtered ? '换个关键词或状态再找。' : '停用的在状态筛选「已停用」里看。'}
           className="rounded-lg border border-dashed border-line-strong"
           action={
             filtered ? (

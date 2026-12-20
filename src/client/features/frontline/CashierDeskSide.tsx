@@ -25,6 +25,7 @@ import { depositWord, prepaidNote } from './cashierDeskPrepay';
 import { cardDueOf } from './cashierDeskGoLabel';
 import { dueWithStays, type StayLine } from './cashierDeskStay';
 import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
+import { AmountPending } from './CashierDeskMates';
 import type { CashierDeskAway } from './cashierDeskAway';
 import { AwaySideList, AwaySideToggle } from './CashierDeskAwayList';
 import { leaveTicketText, type TeamLeavePlan } from '@shared/group-reception';
@@ -67,6 +68,7 @@ export function CashierDeskTeam({
   cursor,
   now,
   onDrop,
+  dropArmed = false,
   checkAll,
   remaining,
   nextGuest,
@@ -95,6 +97,8 @@ export function CashierDeskTeam({
   deposits: readonly TagDeposit[] | undefined;
   /** 放下这一组（这次不买单），和按两次 Esc 一样 */
   onDrop: () => void;
+  /** 按了一次 Esc：按钮上就地写「再按一次 Esc 放下这一组」（SY1，原来是屏幕顶上的提示） */
+  dropArmed?: boolean;
   /** 全选 / 全不选（I06） */
   checkAll: (on: boolean) => void;
   /** 结清以后同组还没结的手牌（I06）：有就留在同组，点一张接着结 */
@@ -176,6 +180,7 @@ export function CashierDeskTeam({
               const on = payIds.includes(m.visitId);
               const stay = stayIds.includes(m.visitId);
               const current = m.visitId === v.id;
+              const amount = nowAmount(m.visitId); // 核对还在取时 null：先放占位（#482）
               return (
                 <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && !stay && 'opacity-60')}>
                   <label
@@ -216,7 +221,9 @@ export function CashierDeskTeam({
                       )}
                     </span>
                     <span className="shrink-0 text-right">
-                      <Money cents={nowAmount(m.visitId) ?? m.amountCents} className={cn('text-[14px] font-semibold', !on && !stay && 'line-through')} />
+                      <span data-testid={`team-amount-${m.tagCode}`}>
+                        {amount === null ? <AmountPending /> : <Money cents={amount} className={cn('text-[14px] font-semibold', !on && !stay && 'line-through')} />}
+                      </span>
                       {/* CX10：每张写它的那一种（结账离场的勾着，不另写） */}
                       {/* CX79：已办团员离场的不能手勾，跟主手牌（或团里最后在店的几位）一起结 */}
                       {m.teamLeft && !m.merged ? (
@@ -329,11 +336,22 @@ export function CashierDeskTeam({
             type="button"
             onClick={onDrop}
             title="这次不买单：滴过的手牌都清掉，账照旧挂在手牌上"
-            className="tap relative ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-2.5 font-semibold whitespace-nowrap text-ink-2 hover:border-line-strong"
+            className={cn(
+              'tap relative ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold whitespace-nowrap',
+              dropArmed ? 'border-clay bg-clay-soft text-clay' : 'border-line text-ink-2 hover:border-line-strong',
+            )}
             data-testid="team-drop"
+            data-armed={dropArmed || undefined}
           >
-            放下这组 <Kbd>Esc</Kbd>
-            <Kbd>Esc</Kbd>
+            {dropArmed ? (
+              <span role="status">
+                再按一次 <Kbd>Esc</Kbd> 放下这一组
+              </span>
+            ) : (
+              <>
+                放下这组 <Kbd>Esc</Kbd> ×2
+              </>
+            )}
           </button>
         </div>
       )}
@@ -380,7 +398,8 @@ export function CashierDeskReceipt({
   codeOf: (id: number) => string;
   lineDiscount: number;
   paying: boolean;
-  activeReduce: StagedReduce | null;
+  /** 整单减免；整单免掉（SY5，收款时授权）也写在这一行，title 是「整单免掉」 */
+  activeReduce: (Pick<StagedReduce, 'amount' | 'reason'> & { title?: string }) | null;
   autoDiscount: MemberDiscountOption | null;
   countCard: CountCardPick;
   perkCoupon: CheckoutCouponOption | null;
@@ -595,7 +614,9 @@ export function CashierDeskReceipt({
                 )}
                 {!paying && activeReduce && (
                   <div className="flex justify-between gap-2">
-                    <dt className="text-ink-3">整单减免 · {activeReduce.reason}</dt>
+                    <dt className="text-ink-3">
+                      {activeReduce.title ?? '整单减免'} · {activeReduce.reason}
+                    </dt>
                     <dd>
                       <Money cents={-activeReduce.amount} signed />
                     </dd>

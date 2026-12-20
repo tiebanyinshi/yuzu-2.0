@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -200,6 +201,83 @@ test('FR-08 单价保密', async ({ step }) => {
     const sub = await api(ctx.app, keeper, 'POST', `/api/inventory/docs/${id}/submit`, {});
     expect(sub.status, JSON.stringify(sub.body)).toBe(200);
     expect(Number((await ctx.sql<{ amountCents: number }[]>`SELECT amount_cents FROM inv_docs WHERE id = ${id}`)[0]!.amountCents)).toBe(9600);
+  });
+
+  // #549：请求里的行原来不带原明细编号，删掉同一样物料中间的一行，后面的行按顺序对上前一行的价
+  await step('改单按原明细编号沿用原价（#549）：同一样物料三行删掉中间一行各行价不变；别的单、别的物料的编号不认；不带编号的请求摘要与升级前一样', async () => {
+    const m = await material('PX07', 2000);
+    const other = await material('PX08', 2000);
+    const draft = { docDate: today, docType: 'receipt', supplierId, direct: true, action: 'save' };
+    const box = (n: number) => ({ deliveredMilli: q(12 * n), acceptedMilli: q(12 * n) });
+    // 看得到单价的人（店主）登记：同一样物料三行，一箱 18、22、26 元，另一样物料一行 30 元
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
+      ...draft,
+      clientKey: randomUUID(),
+      lines: [
+        { materialId: m.id, ...box(1), priceCents: 1800 },
+        { materialId: m.id, ...box(2), priceCents: 2200 },
+        { materialId: m.id, ...box(3), priceCents: 2600 },
+        { materialId: other.id, ...box(1), priceCents: 3000 },
+      ],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const id = r.body.doc.id as number;
+    // 另一张单上一行 99 元：它的明细编号不能拿来给这张单定价
+    const foreign = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', { ...draft, clientKey: randomUUID(), lines: [{ materialId: m.id, ...box(1), priceCents: 9900 }] });
+    expect(foreign.status, JSON.stringify(foreign.body)).toBe(201);
+    const foreignLineId = foreign.body.doc.lines[0].id as number;
+    const stored = async () =>
+      (await ctx.sql<{ materialId: number; priceCents: number }[]>`SELECT material_id, price_cents FROM inv_doc_lines WHERE doc_id = ${id} ORDER BY line_no`).map((x) => [
+        Number(x.materialId),
+        Number(x.priceCents),
+      ]);
+    // 库管打开编辑页拿到的各行明细编号（看不到单价）
+    const linesNow = async () => (await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${id}`)).body.lines as { id: number; materialId: number; priceCents: number | null }[];
+    const before = await linesNow();
+    expect(before.map((l) => l.priceCents)).toEqual([null, null, null, null]);
+    // 删掉中间那行（22 元），带着原明细编号保存：第三行照旧 26 元，不对上前一行的 22 元
+    const dropped = await api(ctx.app, keeper, 'PUT', `/api/inventory/docs/${id}`, {
+      ...draft,
+      lines: [
+        { materialId: m.id, ...box(1), lineId: before[0]!.id },
+        { materialId: m.id, ...box(3), lineId: before[2]!.id },
+        { materialId: other.id, ...box(1), lineId: before[3]!.id },
+      ],
+    });
+    expect(dropped.status, JSON.stringify(dropped.body)).toBe(200);
+    expect(await stored()).toEqual([
+      [m.id, 1800],
+      [m.id, 2600],
+      [other.id, 3000],
+    ]);
+    // 保存后明细重写、编号换新；对不上的编号不认，照旧按第几行：
+    // 别的单的编号（99 元那行）、另一样物料那行的编号（30 元）都不拿来定价，新加的行沿用这样物料原来最后一行的价
+    const after = await linesNow();
+    expect(after.map((l) => l.id).some((x) => before.some((b) => b.id === x))).toBe(false);
+    const mixed = await api(ctx.app, keeper, 'PUT', `/api/inventory/docs/${id}`, {
+      ...draft,
+      lines: [
+        { materialId: m.id, ...box(1), lineId: foreignLineId },
+        { materialId: m.id, ...box(3), lineId: after[2]!.id },
+        { materialId: other.id, ...box(1), lineId: after[2]!.id },
+        { materialId: m.id, ...box(1) },
+      ],
+    });
+    expect(mixed.status, JSON.stringify(mixed.body)).toBe(200);
+    expect(await stored()).toEqual([
+      [m.id, 1800],
+      [m.id, 2600],
+      [other.id, 3000],
+      [m.id, 2600],
+    ]);
+    // 新建的单不带原明细编号：请求摘要与升级前（没有这个字段）一样，升级前「结果待确认」的原请求原样重提照样认得出；带了的另算
+    const raw = { ...draft, clientKey: randomUUID(), lines: [{ materialId: m.id, ...box(1) }] };
+    const { body, meta } = parseDocRequest(raw);
+    const b = body as typeof body & { lines: { lineId?: unknown }[] };
+    const pre = { ...b, lines: b.lines.map(({ lineId: _id, ...l }) => l) } as unknown as typeof body;
+    expect(docRequestHashes(body, meta)).toEqual(docRequestHashes(pre, meta));
+    const withId = parseDocRequest({ ...raw, lines: [{ ...raw.lines[0]!, lineId: 1 }] });
+    expect(docRequestHashes(withId.body, withId.meta).requestHash).not.toBe(docRequestHashes(body, meta).requestHash);
   });
 
   // Codex 安全审查 1875829：库管看不到价格，绕过页面直接在没有采购单的行上带单价，等于自己定了应付与库存成本

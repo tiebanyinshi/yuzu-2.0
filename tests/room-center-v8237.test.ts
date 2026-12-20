@@ -182,9 +182,9 @@ test('第六项 房间点单能力开关', async ({ step }) => {
   const admin = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin;
   const outletsOf = async (code: string) => (await roomById(spaceId[code]!)).orderOutlets;
 
-  await step('没设为默认（升级前的样子）：水吧果吧都开，餐饮只足浴房开', async () => {
+  await step('没设为默认（店主 2026-12-19 迁移 1033）：仅足浴房、客房与轰趴房默认开全出品口，SPA 等其余房型默认关闭点单', async () => {
     if ((await admin()).categories.length === 0) expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories/defaults')).status).toBe(200);
-    expect(await outletsOf('S301')).toEqual(['water', 'fruit']);
+    expect(await outletsOf('S301')).toEqual([]);
     expect(await outletsOf('F311')).toEqual(['restaurant', 'water', 'fruit']);
   });
   await step('按房型批量设、单间覆盖、改回跟房型、恢复默认；店员不能改', async () => {

@@ -38,7 +38,7 @@ test('能安排技师的位置（hostsTechnicians）', async ({ step }) => {
 });
 
 test('康美养生页：不能安排技师的位置不列康美养生那一套键（noHostBlocks）', async ({ step }) => {
-  await step('大厅电竞、虫洞位、娱乐室：加钟、加项目、换技师、换项目、上下钟、换房、F8、候排、提醒、提成人、补单都拦；改房态、维修、点单照旧', () => {
+  await step('大厅电竞、虫洞位、娱乐室：加钟、加项目、换技师、换项目、上下钟、换房、F8、候排、提醒、补单都拦；改房态、维修、点单照旧', () => {
     for (const r of [card('hall', '大厅电竞'), card('hall', '虫洞', true), card('party', '娱乐室')]) {
       expect(isServiceRoom(r), r.businessType).toBe(false);
       for (const k of TECH_ONLY_KEYS) expect(noHostBlocks(r, k), `${r.businessType} ${k}`).toBe(true);

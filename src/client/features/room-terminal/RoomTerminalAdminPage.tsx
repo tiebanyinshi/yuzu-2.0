@@ -20,6 +20,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
+import { GuestMassageAdminCard } from './GuestMassageAdminCard';
 
 const POLL_MS = 10_000;
 
@@ -60,8 +61,8 @@ export function RoomTerminalAdminPage() {
   };
 
   const dispatch = can('technician.dispatch');
-  // 响应、完成呼叫（BT8）：钟房、前台接待、客房的岗位（与接口同一组权限）；只维护名册的只看
-  const canCall = dispatch || can('frontdesk.operate') || can('room.operate');
+  // 响应、完成呼叫（BT8）：钟房、前台接待、客房、康美部（与接口同一组权限）；只维护名册的只看
+  const canCall = dispatch || can('frontdesk.operate') || can('room.operate') || can('room.arrange') || can('room.dispatch');
   const pendingRequests = view?.requests.filter((r) => r.status === 'pending').length ?? 0;
   const openCalls = view?.calls.filter((c) => c.status === 'pending' || c.status === 'acked').length ?? 0;
 
@@ -333,6 +334,7 @@ export function RoomTerminalAdminPage() {
             </div>
           </div>
         )}
+        <GuestMassageAdminCard />
       </div>
 
       <ReasonDialog

@@ -12,10 +12,12 @@ import { diningSlotOf } from '@shared/dining';
 import type { PickupBoard, PickupProgress, PickupState } from '@shared/dining-meals';
 import type { Db, Tx } from '../db';
 import { guardAny } from '../auth/guard';
-import type { Deps } from '../lib/context';
-import { notFound } from '../lib/errors';
+import { ctxOf, type Deps, type OpContext } from '../lib/context';
+import { conflict, notFound } from '../lib/errors';
+import { lockOpKey } from '../lib/fences';
 import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
+import { withTx } from '../lib/tx';
 import { loadDiningOutlets } from './dining-v8139';
 import { businessDate } from './frontdesk/index';
 
@@ -87,8 +89,48 @@ export async function pickupBoard(deps: Deps): Promise<PickupBoard> {
   return { date, making, ready };
 }
 
+const CallInput = z.object({ clientKey: z.uuid('操作编号不正确，请刷新页面后重试') });
+const CallParams = z.object({ orderNo: z.string().trim().min(1, '单号不正确').max(40, '单号不正确') });
+
+/**
+ * 吧台待取餐页 F2 叫号（水吧功能变更需求，店主 2026-12-17：叫号次数存下来）：记一次，返回这张取餐号到这一次为止一共叫了几次。
+ * 带操作编号：同一个编号原样重提返回原来的次数（不多记），用在别的取餐号、别的店上拒绝。
+ * 只有「请取餐」（做好了、还没取）的能叫；只是记一笔，不动出品单的状态。
+ * 加锁：操作编号咨询锁 → 取餐号一行（FOR UPDATE，同一张号的叫号串行，次数不会两个一样）；不锁出品单（docs/LOCKING.md 餐饮一节）
+ */
+export async function callPickup(deps: Deps, orderNoRaw: string, raw: unknown, ctx: OpContext): Promise<{ calls: number; pickupNo: number }> {
+  const { orderNo } = parse(CallParams, { orderNo: orderNoRaw });
+  const { clientKey } = parse(CallInput, raw);
+  const at = ctx.at ?? new Date();
+  return withTx(deps.sql, async (tx) => {
+    await lockOpKey(tx, `pickup_call:${clientKey}`);
+    const [seen] = await tx<{ id: number; storeId: number; orderNo: string; pickupNo: number; ticketId: number }[]>`
+      SELECT c.id, c.store_id, p.order_no, p.pickup_no, c.pickup_ticket_id AS ticket_id
+      FROM pickup_calls c JOIN pickup_tickets p ON p.id = c.pickup_ticket_id WHERE c.client_key = ${clientKey}`;
+    if (seen) {
+      if (seen.orderNo !== orderNo || Number(seen.storeId) !== currentStoreId()) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请刷新页面后重新发起');
+      const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM pickup_calls WHERE pickup_ticket_id = ${seen.ticketId} AND id <= ${seen.id}`;
+      return { calls: Number(n!.n), pickupNo: Number(seen.pickupNo) };
+    }
+    const [t] = await tx<{ id: number; pickupNo: number }[]>`
+      SELECT id, pickup_no FROM pickup_tickets WHERE order_no = ${orderNo} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    if (!t) throw notFound('这一单没有取餐号（果吧、桌台的单不叫号）');
+    const [s] = await tx<{ statuses: string[] }[]>`
+      SELECT coalesce(array_agg(status ORDER BY id), '{}') AS statuses FROM kitchen_items WHERE order_no = ${orderNo} AND store_id = ${currentStoreId()}`;
+    if (stateOf(s?.statuses ?? []) !== 'ready') throw conflict('PICKUP_NOT_READY', '这一单不在「请取餐」（还没做好、已经取走或撤了），不用叫号；请刷新');
+    await tx`INSERT INTO pickup_calls (store_id, pickup_ticket_id, client_key, staff_id, created_at) VALUES (${currentStoreId()}, ${t.id}, ${clientKey}, ${ctx.actor.id}, ${at})`;
+    const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM pickup_calls WHERE pickup_ticket_id = ${t.id}`;
+    return { calls: Number(n!.n), pickupNo: Number(t.pickupNo) };
+  });
+}
+
 export function registerPickupRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/dining/pickups', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async () => pickupBoard(deps));
+  // 吧台待取餐页 F2 叫号：记一次（带操作编号），返回叫了几次
+  app.post('/api/dining/pickups/:orderNo/call', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) => {
+    const { orderNo } = parse(CallParams, req.params);
+    return { ok: true, ...(await callPickup(deps, orderNo, req.body ?? {}, ctxOf(req))) };
+  });
   // 客人扫小票二维码（不登录）：只认随机编号，只给这一单的号与进度
   app.get('/api/public/pickup/:token', async (req) => {
     const { token } = parse(z.object({ token: z.uuid('取餐码不正确') }), req.params);

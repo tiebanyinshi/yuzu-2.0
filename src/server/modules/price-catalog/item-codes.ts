@@ -104,7 +104,7 @@ const SET_ORDER = { active: 0, draft: 1, retired: 2 } as const;
 export async function backfillPriceItemCodes(sql: Sql, log: (msg: string) => void = () => {}): Promise<number> {
   const stores = await sql<{ storeId: number }[]>`
     SELECT DISTINCT s.store_id FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
-    WHERE e.item_code IS NULL AND e.kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[]) AND e.sheet <> 'dish' ORDER BY s.store_id`;
+    WHERE e.item_code IS NULL AND e.kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[]) AND e.sheet NOT IN ('dish', 'room') ORDER BY s.store_id`;
   let total = 0;
   for (const { storeId } of stores) {
     const n = await sql.begin(async (tx) => {
@@ -116,7 +116,7 @@ export async function backfillPriceItemCodes(sql: Sql, log: (msg: string) => voi
       for (const s of sets) {
         const rows = await tx<{ id: number; sheet: PriceSheet; kind: PriceCatalogEntry['kind']; section: string; category: string; name: string; itemCode: string | null }[]>`
           SELECT id, sheet, kind, section, category, name, item_code FROM price_catalog_entries
-          WHERE set_id = ${s.id} AND sheet <> 'dish' ORDER BY array_position(${[...PRICE_SHEETS]}::text[], sheet), sort_order, id`;
+          WHERE set_id = ${s.id} AND sheet NOT IN ('dish', 'room') ORDER BY array_position(${[...PRICE_SHEETS]}::text[], sheet), sort_order, id`;
         const entries = rows.map((r) => ({ ...r, id: Number(r.id) }) as unknown as PriceCatalogEntry);
         if (!entries.some(needsCode)) continue;
         const r = await assignItemCodes(tx, entries, { storeId, staffId: null, source: 'backfill' });

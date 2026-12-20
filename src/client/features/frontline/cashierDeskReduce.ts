@@ -66,10 +66,10 @@ export function compApproversText(limits: CompLimits | undefined, amount: number
 /** 问「减多少钱」时输入框下面那一行：敲了金额就写减免后的应收，没敲、没看懂、减多了各有一句 */
 export function reduceLiveText(text: string, o: { now: DueSplit; reducible: number; preview: (amount: number) => DueSplit | null; parse: (t: string) => number | null }): string {
   const t = text.trim();
-  if (!t) return '敲金额，这里先算出减免后的应收';
+  if (!t) return '敲金额，这里先算出减免后的应收；整单免掉敲「免单」';
   const amount = o.parse(t);
   if (amount === null || amount <= 0) return '金额没看懂：只输数字，例如 50';
-  if (amount >= o.reducible) return `减免不能比能减的 ${formatYuan(o.reducible)} 还多`;
+  if (amount >= o.reducible) return `不比能减的 ${formatYuan(o.reducible)} 少：回车问要不要整单免掉`; // SY5
   const after = o.preview(amount);
   if (!after) return '';
   const less = o.now.due - after.due;

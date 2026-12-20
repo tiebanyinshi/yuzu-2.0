@@ -6,7 +6,7 @@ import { calendarDateOf, clockTextOf, DEFAULT_STORE_TIMEZONE, isValidTimeZone, o
 import { loadTimeZone } from '../src/server/lib/dates';
 import { clockSkewText, localClockSkewMs, noteServerTime } from '../src/client/lib/serverClock';
 import { parseStoreWall, storeMinuteOfDay, storeToday, storeWallValue } from '../src/client/lib/storeTime';
-import { displayTimeZone, setDisplayTimeZone } from '../src/client/lib/utils';
+import { displayTimeZone, formatClock, formatDate, formatDateTime, formatFullDateTime, formatTime, setDisplayTimeZone } from '../src/client/lib/utils';
 import { TEST_PROCESS_TZ } from './app-only-env';
 
 const SH = 'Asia/Shanghai';
@@ -69,6 +69,25 @@ describe('页面的门店时间（lib/storeTime、lib/serverClock）', () => {
       setDisplayTimeZone('Etc/GMT+5');
       try {
         expect(storeWallValue(EARLY)).toBe('2026-12-14T12:30');
+      } finally {
+        setDisplayTimeZone(SH);
+      }
+    });
+    await step('页面显示的钟点按门店时区：毫秒数、Date、接口给的字符串都一样，零点写 00（#649）', () => {
+      const midnight = Date.parse('2026-12-14T16:00:05Z'); // 北京时间 15 号 00:00:05，UTC 还是 14 号
+      expect(formatTime(EARLY)).toBe('01:30');
+      expect(formatTime(new Date(EARLY))).toBe('01:30');
+      expect(formatTime(new Date(EARLY).toISOString())).toBe('01:30');
+      expect(formatDateTime(EARLY)).toBe('12/15 01:30');
+      expect(formatDate(EARLY)).toBe('2026/12/15');
+      expect(formatClock(midnight)).toBe('00:00:05');
+      expect(formatFullDateTime(midnight)).toBe('2026/12/15 00:00:05');
+      // 登录后换成会话里的门店时区，跟着换
+      setDisplayTimeZone('Etc/GMT+5');
+      try {
+        expect(formatDateTime(EARLY)).toBe('12/14 12:30');
+        expect(formatClock(midnight)).toBe('11:00:05');
+        expect(formatFullDateTime(midnight)).toBe('2026/12/14 11:00:05');
       } finally {
         setDisplayTimeZone(SH);
       }

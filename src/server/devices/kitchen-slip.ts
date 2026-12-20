@@ -4,6 +4,7 @@
 // 第 2 批：单头小字写哪一种单（厨房单 / 总单 / 分单 / 传菜单 / 区域单 / 退菜单 / 加急单 / 起菜单）；小单（退菜、加急、起菜）单头加粗，写原因。
 // 第 3b 批：断网存在平板上、网通后补发的单，单头加一行「断网补单 · 平板 12:03 下的」。
 
+import { renderKitchenSlipV2 } from './kitchen-slip-raster';
 import { renderReceipt } from './print-raster';
 import { pickupLabel } from '@shared/dining-meals';
 import { KITCHEN_CHANGE_LABELS, KITCHEN_REPRINT_TITLES, type KitchenChangeKind, type KitchenPrintReason } from '@shared/kitchen-print';
@@ -47,6 +48,8 @@ export interface KitchenTicketDoc {
   title: string;
   /** 退菜、加急、起菜的小单（第 2 批，ZB17）：为什么出、原因（退菜写退菜原因） */
   change?: { kind: KitchenChangeKind; note: string };
+  /** 变更小单的发起时刻（用于 V2 样式与原单时刻对照；未传时回退 printedAt / orderedAt） */
+  changedAt?: Date | null;
   where: string;
   pickupNo?: number;
   guest: string | null;
@@ -67,6 +70,10 @@ export interface KitchenSlipMeta {
   paperWidth?: 58 | 80;
   touchill?: boolean;
   layout?: import('@shared/print-design').PrintLayout;
+  /** 本次排单打印的时刻（按门店时区显示补打/变更时刻与延迟分钟） */
+  printedAt?: Date;
+  /** 显式要求回退原生 ESC/POS 文本版式（测试与诊断用） */
+  plainText?: boolean;
 }
 
 /** 送到哪（与厨房屏的 whereOf 同一个说法）：桌号、房号、手牌号 */
@@ -83,13 +90,18 @@ export function kitchenWhere(x: { tableName: string | null; tagCode: string | nu
 const time = (at: Date, timeZone: string) => slipStamp(at, timeZone).slice(11);
 
 export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): Buffer {
+  const branded = meta.touchill && meta.paperWidth !== 58 && !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
+  // 汤崎 80mm 高定版 V2：覆盖全部 5 类厨房与水吧/果吧单据；门店在「标签与票据」发布了水吧/果吧自定义版面时优先走自定义版面。
+  if (meta.touchill && meta.paperWidth !== 58 && !meta.plainText && !(branded && meta.layout)) {
+    const v2 = renderKitchenSlipV2(d, meta);
+    if (v2) return v2.bytes();
+  }
   const cols = columnsOf(meta.paperWidth);
   const p = new EscPos().init();
   const text = (s: string, indent = 0) => {
     for (const l of wrapByWidth(s, cols - indent)) p.line(`${' '.repeat(indent)}${l}`);
   };
   const fields: { meta: string[]; items: string[]; summary: string[] } = { meta: [], items: [], summary: [] };
-  const branded = meta.touchill && meta.paperWidth !== 58 && !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
   if (branded) {
     const badge = ' 制作单 ';
     const station = d.stationName + (d.title === '厨房单' ? '' : ' · ' + d.title);

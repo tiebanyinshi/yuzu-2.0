@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import { formatYuan } from '@shared/money';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -153,5 +154,59 @@ test('DL3 结账时多出：手工登记的原路退回，各笔登记退款参�
     expect(code(await checkout([v], due, pays, { depositRefundRefs: [{ depositNo: d.depositNo, ref: 'POS1111' }] }))).toBe('DEPOSIT_CHANGED');
     expect((await checkout([v], due, pays)).status).toBe(200);
     expect(await row(d.depositNo)).toMatchObject({ status: 'refunded', refundRef: '' });
+  });
+});
+
+test('DL3 结账时多出、原路退回的进日报「押金 / 预付退款」（#739）', async ({ step }) => {
+  type Report = { groups?: { kind: string; amount: number; items: { docNo: string | null; amount: number | null; description: string }[] }[] };
+  const refundLines = async (date: string) =>
+    ((await api(ctx.app, ctx.owner, 'GET', `/api/reports/sensitive-ops?date=${date}`)).body as Report).groups?.find((g) => g.kind === 'deposit_refund')?.items ?? [];
+  let bank = { depositNo: '', checkoutId: 0, checkoutNo: '' };
+  let date = '';
+  await step('多出的那部分一笔一行：方式、金额、参考号、结账单号；整笔没抵的按整笔；正好用完的、现金的不列', async () => {
+    const v = await enter();
+    const due = await total([v]);
+    const d = await collect(v, due + 500, 'bank_card', 'current_bill_prepay');
+    const paid = await checkout([v], due, [{ method: 'bank_card', amount: due, ref: `押金 ${d.depositNo} 抵扣`, depositNo: d.depositNo }], {
+      depositRefundRefs: [{ depositNo: d.depositNo, ref: 'POS6601' }],
+    });
+    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    bank = { depositNo: d.depositNo, checkoutId: paid.body.id as number, checkoutNo: paid.body.checkoutNo as string };
+    date = (await row(d.depositNo)).refundDate!;
+
+    const w = await enter();
+    const wDue = await total([w]);
+    const whole = await collect(w, 3000, 'alipay');
+    expect((await checkout([w], wDue, [{ method: 'cash', amount: wDue, ref: '' }], { depositRefundRefs: [{ depositNo: whole.depositNo, ref: 'ZFB6602' }] })).status).toBe(200);
+
+    const x = await enter();
+    const xDue = await total([x]);
+    const exact = await collect(x, xDue, 'wechat', 'current_bill_prepay');
+    expect((await checkout([x], xDue, [{ method: 'wechat', amount: xDue, ref: `押金 ${exact.depositNo} 抵扣`, depositNo: exact.depositNo }])).status).toBe(200);
+
+    const c = await enter();
+    const cDue = await total([c]);
+    const cash = await collect(c, cDue + 800, 'cash', 'current_bill_prepay');
+    expect((await checkout([c], cDue, [{ method: 'cash', amount: cDue, ref: '', depositNo: cash.depositNo }])).status).toBe(200);
+
+    const lines = await refundLines(date);
+    const bankLine = lines.find((i) => i.docNo === d.depositNo);
+    expect(bankLine?.amount).toBe(500);
+    expect(bankLine?.description).toContain('结账时多出的预付');
+    expect(bankLine?.description).toContain(`银行卡 ${formatYuan(500)}（原路退回，退款参考号 POS6601；结账单 ${bank.checkoutNo}）`);
+    const wholeLine = lines.find((i) => i.docNo === whole.depositNo);
+    expect(wholeLine?.amount).toBe(3000);
+    expect(wholeLine?.description).toContain(`结账时多出的押金`);
+    expect(wholeLine?.description).toContain(`支付宝 ${formatYuan(3000)}（原路退回，退款参考号 ZFB6602；`);
+    expect(lines.filter((i) => i.docNo === exact.depositNo || i.docNo === cash.depositNo)).toEqual([]);
+    // 一笔只列一次（单独退的那几笔照旧是「退押金 / 退预付」开头）
+    expect(lines.filter((i) => i.docNo === d.depositNo)).toHaveLength(1);
+  });
+  await step('结账单后来反结账了照样列、金额不变，写「已反结账」（钱已经原路退回去了）', async () => {
+    const voided = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${bank.checkoutId}/void`, { reason: '收错了' });
+    expect(voided.status, JSON.stringify(voided.body)).toBe(200);
+    const line = (await refundLines(date)).find((i) => i.docNo === bank.depositNo);
+    expect(line?.amount).toBe(500);
+    expect(line?.description).toContain(`结账单 ${bank.checkoutNo}，已反结账）`);
   });
 });

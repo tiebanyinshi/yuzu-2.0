@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import {
+  apiLogoutInSpec,
   compilerIncomplete,
   compilerProblems,
   floatingQueries,
@@ -11,6 +12,7 @@ import {
   lightButtonWithoutFill,
   nativeSelectWithBorder,
   runNode,
+  scrollAreaWithoutPosition,
   staleTechGrades,
   storeTimeProblems,
   tapWithoutPosition,
@@ -180,6 +182,43 @@ describe('点按热区 .tap 带定位', () => {
     ].join('\n');
     const found = tapWithoutPosition(code) as { line: number }[];
     expect(found.map((f) => f.line)).toEqual([1, 6]);
+  });
+});
+
+describe('会滚动的内容区带定位（2026-12-20 后台「房间」滚到底外壳被推走、屏幕下面只剩底色）', () => {
+  it('<main>、app-content 样式里会滚却没有 relative / absolute / sticky / fixed / @container 的认出来；带了的、不滚的、别的 div、只在宽屏带定位的照规则分开', () => {
+    const code = [
+      `<main className="scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto">`,
+      `<main className="scroll-thin relative min-h-0 min-w-0 flex-1 overflow-y-auto">`,
+      `<main className="@container flex min-h-0 flex-1 overflow-y-auto p-4 lg:overflow-hidden">`,
+      `<div ref={content} className="scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="app-content">`,
+      `<div className="max-h-96 overflow-y-auto">`,
+      `<main className="min-h-dvh bg-paper px-5 py-10">`,
+      `<main`,
+      `  ref={area}`,
+      `  className={cn('flex lg:relative lg:overflow-auto p-6', phone && 'items-start')}`,
+      `>`,
+      `<main className={cn('relative flex overflow-auto p-6', phone ? 'items-start' : 'items-center')}>`,
+      `<div className="relative overflow-y-auto" data-testid="app-content">`,
+    ].join('\n');
+    const found = scrollAreaWithoutPosition(code) as { line: number }[];
+    expect(found.map((f) => f.line)).toEqual([1, 4, 7]);
+  });
+});
+
+describe('用例换账号先离开页面（2026-12-20 #894 全量 CI：warehouses 的下一个账号被送回上一个账号的页面）', () => {
+  it("浏览器用例里直接写 '/api/auth/logout' 的行认出来（引号不论）；别的接口、只在注释里提到退出的放过", () => {
+    const code = [
+      `const logout = (page: Page) => page.request.post('/api/auth/logout');`,
+      `await logoutByApi(page);`,
+      `await api.post("/api/auth/logout");`,
+      `await page.request.post('/api/auth/login', { data });`,
+      `// 换账号前先退出（见 ./session）`,
+      'await page.request.post(`/api/auth/logout`);',
+      `await s('POST', '/api/staffmp/auth/logout', token, {});`,
+    ].join('\n');
+    const found = apiLogoutInSpec(code) as { line: number }[];
+    expect(found.map((f) => f.line)).toEqual([1, 3, 6]);
   });
 });
 

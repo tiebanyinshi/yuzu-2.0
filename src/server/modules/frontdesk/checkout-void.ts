@@ -196,7 +196,7 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     if (linked.length) {
       throw conflict(
         'STAY_PREPAY_LINKED',
-        `这张结账单的扫码钱替留下的手牌先付了预付 ${linked.map((d) => d.depositNo).join('、')}${linked.some((d) => d.status !== 'held') ? '（有的已在那张手牌结账时抵掉）' : ''}，不能反结账；还押着的先单独退掉再反结账`,
+        `这张结账单的扫码钱替买单不离场的手牌付了预付 ${linked.map((d) => d.depositNo).join('、')}${linked.some((d) => d.status !== 'held') ? '（有的已在那张手牌结账时抵掉）' : ''}，不能反结账；还押着的先单独退掉再反结账`,
         { depositNos: linked.map((d) => d.depositNo) },
       );
     }

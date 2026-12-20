@@ -267,6 +267,15 @@ test('工作台预览的条件（设计师 2026-12-17，docs/EMENU_STUDIO_1217.m
     // 现在：不写时间也取得到
     await seen('');
   });
+  await step('预览页里换条件（第二步）：平板账号凭码取得到能选的菜单与餐段，与工作台弹窗里的一样', async () => {
+    const studio = (await api<StudioMenuList>(ctx.app, ctx.owner, 'GET', '/api/studio/emenu/menus')).body;
+    // 平板账号没有工作台的权限：工作台那个接口拿不到，所以凭码另给一个
+    expect((await api(ctx.app, pad, 'GET', '/api/studio/emenu/menus')).status).toBe(403);
+    const viaCode = await api<StudioMenuList>(ctx.app, pad, 'GET', `/api/studio/preview/${code}/menus`);
+    expect(viaCode.status, JSON.stringify(viaCode.body)).toBe(200);
+    expect(viaCode.body).toEqual(studio);
+    expect(viaCode.body.menus.some((m) => !m.active)).toBe(true);
+  });
   await step('平板账号凭码也能看；码过期、菜单不是本店的、时间写错拒绝；平板的实时接口不认这些条件', async () => {
     expect((await seen('?at=12:00', pad)).meal).toBe('lunch');
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${code}/menu?menu=999999`)).status).toBe(404);
@@ -278,8 +287,10 @@ test('工作台预览的条件（设计师 2026-12-17，docs/EMENU_STUDIO_1217.m
     expect([tried.body.menuId, tried.body.meal]).toEqual([live.menuId, live.meal]);
     const mpCode = (await api<{ code: string }>(ctx.app, ctx.owner, 'POST', '/api/studio/mp/preview-code', { doc: defaultStudioDoc('mp') })).body.code;
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${mpCode}/menu`)).status).toBe(404);
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${mpCode}/menus`)).status).toBe(404);
     await ctx.sql`UPDATE studio_preview_codes SET expires_at = now() - interval '1 minute' WHERE code = ${code}`;
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${code}/menu`)).status).toBe(404);
+    expect((await api(ctx.app, pad, 'GET', `/api/studio/preview/${code}/menus`)).status).toBe(404);
   });
 });
 
@@ -312,6 +323,7 @@ describe('第二家店（#603 安全审查 P1：菜单按店分）', () => {
       expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/emenu/catalog?menu=${mine.id}`)).status).toBe(404);
       // 工作台预览（2026-12-17）：本店的预览码在别家店取不到菜单
       expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqCode}/menu`)).status).toBe(404);
+      expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqCode}/menus`)).status).toBe(404);
       // 平板：这家店还没建菜单，照旧用本店那一份
       expect(there.tabletMenuId).toBe(hq.tabletMenuId);
       // 这家店建了自己的菜单（同名也行）以后，平板用自己的

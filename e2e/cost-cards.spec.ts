@@ -12,7 +12,7 @@
 //     当日汇总的卡片、导入弹窗的「下载模板」与板块。
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { afterPasswordChange, passPortal } from './portal';
 
@@ -34,6 +34,48 @@ async function makeItem(page: Page, name: string, priceCents: number): Promise<{
   });
   expect(r.ok(), await r.text()).toBe(true);
   return ((await r.json()) as { item: { id: number; name: string } }).item;
+}
+
+/** 按钮正中间最上面的是它自己（没被固定条、裁切盖住），点得到 */
+async function expectOnTop(l: Locator, what: string) {
+  const hit = await l.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return top && el.contains(top) ? 'self' : `${top?.tagName.toLowerCase()}.${(top?.getAttribute('class') ?? '').split(' ').slice(0, 2).join('.')}`;
+  });
+  expect(hit, `${what}没被盖住`).toBe('self');
+}
+
+/** 整块落在每个裁切（overflow: hidden / clip）的外层里：被裁掉的部分看不见、也点不到（#555：「改价」整个被单价说明那一行裁掉） */
+async function expectNotClipped(l: Locator, what: string) {
+  const clippedBy = await l.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (![s.overflowX, s.overflowY].some((o) => o === 'hidden' || o === 'clip')) continue;
+      const c = p.getBoundingClientRect();
+      if (r.left < c.left - 1 || r.right > c.right + 1 || r.top < c.top - 1 || r.bottom > c.bottom + 1)
+        return `${p.tagName.toLowerCase()}.${(p.getAttribute('class') ?? '').split(' ').slice(0, 2).join('.')}`;
+    }
+    return null;
+  });
+  expect(clippedBy, `${what}没被外层裁掉`).toBeNull();
+}
+
+/** 明细表的表头与名称以外的格子都只占一行（手机上不拆成一字一行、数字与单位不分开）：同一格里的字，上沿相差超过 6px 算换了行 */
+async function expectCellsOneLine(table: Locator) {
+  await expect(table).toBeVisible();
+  const wrapped = await table.evaluate((el) =>
+    [...el.querySelectorAll('th, td:not(.nm)')]
+      .filter((c) => {
+        const range = document.createRange();
+        range.selectNodeContents(c);
+        const tops = [...range.getClientRects()].filter((r) => r.width > 0).map((r) => r.top);
+        return tops.length > 0 && Math.max(...tops) - Math.min(...tops) > 6;
+      })
+      .map((c) => (c.textContent ?? '').trim()),
+  );
+  expect(wrapped, '表头与数字一行').toEqual([]);
 }
 
 /** 在「我要建单」点一样原料、填品名 */
@@ -375,6 +417,87 @@ test.describe('成本卡', () => {
     // 导入成本卡表只有「成本卡：全部」看得到（CC37）
     await expect(other.getByTestId('cc-import-open')).toHaveCount(0);
     await context.close();
+  });
+
+  // #555 扫描（360 × 800，商米 V3）：手机底部的「成本合计」条贴着这一页的底、盖住「一键生成成本」过（页面过场留下的 transform
+  // 让固定条改成相对这一页）；弹窗里的明细表一格一个字、收件人框超出弹窗过；修改快捷成本卡时每行的「改价」被说明那一行裁掉过
+  test('手机 360 × 800：「一键生成成本」不被底部合计条盖住；弹窗明细表不拆字、收件人框不超出；「改价」点得到（#555）', async ({ page }) => {
+    test.setTimeout(90_000);
+    await login(page);
+    const beef = await makeItem(page, `牛腩手机${stamp}`, 6000);
+    const egg = await makeItem(page, `鸡蛋手机${stamp}`, 1200);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/erp/cost-cards');
+    const name = `手机建单${stamp}`;
+    await draft(page, beef.name, name);
+    await page.getByTestId('cc-shelf-item').filter({ hasText: egg.name }).click();
+    await expect(page.getByTestId('cc-row')).toHaveCount(2);
+    await page.getByTestId('cc-quick-opt').click();
+
+    const generate = page.getByTestId('cc-generate');
+    await generate.scrollIntoViewIfNeeded();
+    await expectOnTop(generate, '「一键生成成本」');
+    await expect(page.locator('.cc-app .m-total.on')).toBeVisible();
+    const bar = await page.locator('.cc-app .m-total.on').boundingBox();
+    expect(bar!.y + bar!.height, '合计条贴着屏幕底，不是贴着这一页的底').toBeGreaterThanOrEqual(800 - 1);
+    await generate.click();
+
+    // 成本卡已生成：原料、用量、折算单价、小计四栏，表头和数字都一行
+    const generated = page.getByTestId('cc-generated');
+    await expect(generated).toContainText(name);
+    await expectCellsOneLine(generated.locator('table.dtable'));
+    await generated.getByRole('button', { name: '关闭' }).click();
+
+    // 当日出单完成：五栏的出单明细不拆字；收件人框在弹窗里，弹窗内容不横着滚
+    await page.getByTestId('cc-tab-today').click();
+    const billRow = page.getByTestId('cc-bill-row').filter({ hasText: name });
+    const tick = billRow.getByRole('button', { name: `勾选${name}` });
+    if ((await tick.getAttribute('aria-pressed')) !== 'true') await tick.click();
+    await page.getByTestId('cc-bill').click();
+    const done = page.getByTestId('cc-bill-done');
+    await expect(done).toContainText(/出单号 RC\d{8}-\d{4}/);
+    await expectCellsOneLine(done.locator('table.dtable'));
+    const modal = (await done.boundingBox())!;
+    const to = (await done.getByTestId('cc-send-to').boundingBox())!;
+    expect(to.x + to.width, '收件人框不超出弹窗右边').toBeLessThanOrEqual(modal.x + modal.width + 1);
+    expect(await done.locator('.modal-body').evaluate((el) => el.scrollWidth - el.clientWidth), '弹窗内容不横着滚').toBeLessThanOrEqual(1);
+    await done.getByRole('button', { name: '关闭' }).click();
+
+    // 修改快捷成本卡：每行的「改价」露在外面，点得到
+    await page.getByTestId('cc-tab-calc').click();
+    const panel = page.getByTestId('cc-quick-panel');
+    await page.getByTestId('cc-quick-open').click();
+    await panel.getByTestId('cc-quick-search').fill(name);
+    const row = panel.getByTestId('cc-quick-row').filter({ hasText: name });
+    await row.getByTestId('cc-quick-edit').click();
+    // 单子里还有刚才的两样原料：先问要不要换成这张卡
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(page.getByTestId('cc-editing-quick')).toContainText(name);
+    const price = page.getByTestId('cc-row-price');
+    await expect(price).toHaveCount(2);
+    for (const b of await price.all()) {
+      // 先量有没有被裁：滚进视野会把 overflow: hidden 的那一行也横着滚过去，裁掉的按钮就「露」出来了
+      await expectNotClipped(b, '「改价」');
+      await b.scrollIntoViewIfNeeded();
+      await expectOnTop(b, '「改价」');
+    }
+    // 旁边的单价说明看得全（放不下时「改价」换到下一行，不把单价挤成「¥6…」）
+    for (const note of await page.getByTestId('cc-row').locator('.r-meta > span').all()) await expectNotClipped(note, `单价说明「${await note.textContent()}」`);
+    const cut = await page
+      .getByTestId('cc-row')
+      .locator('.r-meta > span')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+    expect(cut, '单价说明没被截断').toEqual([]);
+    await price.first().click();
+    await expect(page.getByTestId('cc-price-edit')).toBeVisible();
+    await page.getByTestId('cc-price-edit').getByRole('button', { name: '关闭' }).click();
+
+    // 收尾：删掉这张快捷成本卡
+    await page.getByTestId('cc-quick-open').click();
+    await panel.getByTestId('cc-quick-search').fill(name);
+    await row.getByTestId('cc-quick-del').click();
+    await page.getByTestId('cc-confirm-ok').click();
+    await expect(row).toHaveCount(0);
   });
 
   test('管理者看板还在 ERP「库存 → 成本」里', async ({ page }) => {

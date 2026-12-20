@@ -3,6 +3,7 @@
  * 店主 12-13 又说「按钮上的文字太多了」：按钮只写动作（2–6 个字），收多少写在上面的大字，谁走看左栏的勾和大字上面那行，不在按钮上再写一遍（CX83）。
  * 办不了是灰的，原因写在大字上面、旁边给「去办」按钮。只管算字，状态都在 CashierDeskPage 里。
  */
+import type { CheckoutPreview } from '@shared/checkout';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import type { Mate } from './cashierDeskModel';
 
@@ -59,5 +60,12 @@ export function cardDueOf(x: { amount: number; lineDiscount?: number }): number 
   return x.amount - (x.lineDiscount ?? 0);
 }
 
-/** 同 cardDueOf；这张不在核对里（还在取、没勾）为 null */
-export const cardDueOrNull = (x: { amount: number; lineDiscount?: number } | null | undefined): number | null => (x ? cardDueOf(x) : null);
+/**
+ * 左栏、中栏区块头每张写的数（#482）：核对里有这张就是 cardDueOf；核对还在取（刚打开一组、勾选变了）为 null，页面先放占位，
+ * 不先写不含门票的账单数、取回来再跳；没在取（出错、停了）才退回账单数
+ */
+export function nowAmountOf(check: { data?: Pick<CheckoutPreview, 'visits'>; isFetching: boolean }, visitId: number, billAmount: number | undefined): number | null {
+  const row = check.data?.visits.find((x) => x.visitId === visitId);
+  if (row) return cardDueOf(row);
+  return check.isFetching ? null : (billAmount ?? null);
+}

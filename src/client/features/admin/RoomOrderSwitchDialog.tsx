@@ -106,7 +106,7 @@ export function OrderSwitchDialog({ admin, category, onClose, onSaved }: { admin
             )}
           </div>
           <SwitchBoxes value={catValue} disabled={busy} onChange={(v) => void saveCategory(v)} testId="order-switch-category" />
-          {category.orderOutlets === null && <p className="text-[12.5px] text-ink-3">默认：水吧、果吧开，餐饮只在足浴房开（升级前的样子）。</p>}
+          {category.orderOutlets === null && <p className="text-[12.5px] text-ink-3">默认：足浴房、客房、轰趴房开放餐饮、水吧、果吧，其他房型默认关闭。</p>}
         </section>
         {rooms.length > 0 && (
           <section className="space-y-2">

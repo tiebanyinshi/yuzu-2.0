@@ -4,7 +4,7 @@
 // 这里直接调饭堂的规则函数（员工小程序、门口终端照调的就是这几个），staff 域名的提示页见 tests/canteen-retired.test.ts。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect } from 'vitest';
+import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
 import { test } from './steps';
 import { businessDateOf } from '../src/shared/business-date';
 import { signCanteenCode } from '../src/shared/canteen';
@@ -288,7 +288,15 @@ test('菜单与点赞', async ({ step }) => {
 
 test('管理后台', async ({ step }) => {
   await step('概览：今天各餐人数、饭卡统计（对上 WCP 账号的）、赞最多的菜、饭卡码密钥配了没有', async () => {
-    const o = (await admin('GET', '/api/erp/canteen/overview')).body;
+    // 概览按门店系统此刻的钟取「今天」，用例的 today 是文件开头取的：整份跑过门店时间 0 点两边就差一天（#676，R40）。
+    // 只在取概览时把 Date 定在 today 的中午（照 tests/canteen-terminal.test.ts），取完放回真实时间
+    vi.useFakeTimers({ toFake: ['Date'], now: at('12:00') });
+    let o: any;
+    try {
+      o = (await admin('GET', '/api/erp/canteen/overview')).body;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(o.enabled).toBe(true);
     expect(o.people).toMatchObject({ linked: 0 });
     expect(o.people.active).toBeGreaterThan(4);

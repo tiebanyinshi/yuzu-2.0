@@ -1,6 +1,6 @@
 // 菜品 SKU 表第 3 批 3b（docs/DISH_SKU_MATRIX.md 第 3 节「表里这几列在编辑框里是同样的几格」）：菜品管理的编辑框照表的几列写——
 //   · 分类（group）：出品口跟着档口1 所属的那一处（SM1、SM13：档口1 没换的照这道菜原来的出品口）；名单里没有的新分类
-//     加进这一处的名单（与上传菜品表一样，第 4.2 节）；果吧不分类；
+//     加进这一处的名单（与上传菜品表一样，第 4.2 节），加的时候没有在售的菜用的分类去掉；果吧不分类；
 //   · 出餐位置（locations）：勾了的在用的位置与「其他包房」，写进每道菜自己的出餐位置（与上传菜品表同一份，dish-locations.ts）；
 //     还没换算的门店先换算；停用的位置上原来能点的照原样留着（表里、编辑框里都只有在用的位置）。
 // 加锁（docs/LOCKING.md「菜品管理」）：调用方已取「菜品维护」咨询锁与菜品行；加分类取规则锁，出餐位置取门店的「分区」锁（在规则锁之后）。
@@ -8,6 +8,8 @@
 import { z } from 'zod';
 import {
   DINING_OUTLET_LABELS,
+  diningSlotOf,
+  GROUPED_OUTLETS,
   isDiningOutlet,
   MAX_DINING_GROUP_NAME,
   MAX_DINING_GROUPS,
@@ -15,8 +17,10 @@ import {
   outletDef,
   stationOutletByName,
   type DiningOutlet,
+  type DiningOutletDef,
   type DiningRules,
   type DiningSlot,
+  type GroupedOutlet,
 } from '@shared/dining';
 import { defaultRooms, defaultZoneAllowed } from '@shared/dish-locations';
 import { DISH_GROUP_BAD, DISH_SHEET_ROOMS } from '@shared/dish-sheet';
@@ -78,19 +82,57 @@ export function sheetSlot(group: string, station: StationOutletRow, cur: { stati
   return { outlet, group: g };
 }
 
-/** 名单里没有的新分类接在这一处名单的最后（规则锁；锁住以后再读一遍名单） */
-export async function addDishGroup(tx: Tx, slot: DiningSlot, staffId: number): Promise<boolean> {
-  if (slot.outlet === 'fruit' || outletDef(slot.outlet, await loadDiningOutlets(tx)).groups.includes(slot.group)) return false;
+/**
+ * 在售的菜（没删、没清理）用的小分类，按出品口；归法与菜品表、点单一样（diningSlotOf）。
+ * 调用方已取「菜品维护」咨询锁：别的菜品维护（编辑、上下架、上传）都在这把锁后面，读到的就是此刻在售的
+ */
+export async function groupsUsedNow(db: Db, outlets: readonly DiningOutletDef[]): Promise<Record<GroupedOutlet, Set<string>>> {
+  const rows = await db<{ diningOutlet: string | null; diningGroup: string | null; category: string; stationName: string }[]>`
+    SELECT i.dining_outlet, i.dining_group, i.category, s.name AS station_name
+    FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id
+    WHERE i.active AND NOT i.technician_required AND i.dish_deleted_at IS NULL AND i.dish_purged_at IS NULL`;
+  const used: Record<GroupedOutlet, Set<string>> = { restaurant: new Set(), water: new Set() };
+  for (const r of rows) {
+    const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
+    if (slot.outlet !== 'fruit') used[slot.outlet].add(slot.group);
+  }
+  return used;
+}
+
+/**
+ * 名单里没有的分类接在这一处名单的最后（规则锁；锁住以后再读一遍名单）：编辑框交了新分类、停售的菜上架时它的分类已经去掉了。
+ * 要加的那一处，没有在售的菜用、这次也不要的分类先去掉（第 4.2 节「没有菜用的分类自动消失」），满不满只数剩下的
+ */
+export async function addDishGroups(tx: Tx, slots: readonly DiningSlot[], staffId: number): Promise<boolean> {
+  const want = slots.filter((s): s is DiningSlot & { outlet: GroupedOutlet } => s.outlet !== 'fruit' && s.group !== '');
+  const missing = (outlets: readonly DiningOutletDef[]) => want.filter((s) => !outletDef(s.outlet, outlets).groups.includes(s.group));
+  if (missing(await loadDiningOutlets(tx)).length === 0) return false;
   await lockSettings(tx);
   const outlets = await loadDiningOutlets(tx);
-  const groups = outletDef(slot.outlet, outlets).groups;
-  if (groups.includes(slot.group)) return false;
-  if (groups.length >= MAX_DINING_GROUPS) throw unprocessable('DINING_GROUPS_FULL', `${DINING_OUTLET_LABELS[slot.outlet]}的分类最多 ${MAX_DINING_GROUPS} 个，请选一个已有的分类`);
+  const add = missing(outlets);
+  if (add.length === 0) return false;
+  const used = await groupsUsedNow(tx, outlets);
+  const next: Partial<Record<GroupedOutlet, string[]>> = {};
+  for (const o of GROUPED_OUTLETS) {
+    const mine = [...new Set(add.filter((s) => s.outlet === o).map((s) => s.group))];
+    if (mine.length === 0) continue;
+    const keep = want.filter((s) => s.outlet === o).map((s) => s.group);
+    const list = outletDef(o, outlets).groups.filter((g) => used[o].has(g) || keep.includes(g));
+    if (list.length + mine.length > MAX_DINING_GROUPS) {
+      throw unprocessable(
+        'DINING_GROUPS_FULL',
+        `${DINING_OUTLET_LABELS[o]}的分类最多 ${MAX_DINING_GROUPS} 个（在售的菜已经用了 ${list.length} 个），「${mine.join('、')}」加不进去：请换成一个已有的分类`,
+      );
+    }
+    next[o] = [...list, ...mine];
+  }
   const cur = (await settingRow<Partial<DiningRules>>(tx, 'dining_rules'))?.value ?? {};
-  const og = { restaurant: outletDef('restaurant', outlets).groups, water: outletDef('water', outlets).groups, ...cur.outletGroups, [slot.outlet]: [...groups, slot.group] };
+  const og = { restaurant: outletDef('restaurant', outlets).groups, water: outletDef('water', outlets).groups, ...cur.outletGroups, ...next };
   await upsertSetting(tx, 'dining_rules', { ...cur, outletGroups: og }, staffId);
   return true;
 }
+
+export const addDishGroup = (tx: Tx, slot: DiningSlot, staffId: number): Promise<boolean> => addDishGroups(tx, [slot], staffId);
 
 /**
  * 写出餐位置（编辑框，与上传菜品表写同一份）：不带的不改。outletBefore 是这道菜原来的出品口（新菜为 null），

@@ -226,6 +226,22 @@
   }
 }
 
+/*
+ * 最多几行、多出来的裁掉的菜名（行数写在元素自己的 -webkit-line-clamp 上；店主 2026-12-19《工作台优化需求》第 1 条「字体裁剪」）。
+ * 行框只有 1em 高（见上面「行框」），字的上缘会伸出行框一点：整块 overflow: hidden 会把第一行的上缘切掉一丝（16 号字约 1 像素，
+ * 放大一档更明显）。改成不裁溢出、用 clip-path 只裁下面多出来的行——上面留 0.3em、左右留 0.1em 给伸出去的笔画，下沿照旧齐着框。
+ * 不认识 clip-path: inset() 的旧浏览器退回整块裁（与以前一样，上缘可能被切掉一丝）。
+ */
+.emenu .em-clamp {
+  overflow: hidden;
+}
+@supports (clip-path: inset(-1px 0 0 0)) {
+  .emenu .em-clamp {
+    overflow: visible;
+    clip-path: inset(-0.3em -0.1em 0 -0.1em);
+  }
+}
+
 /* 菜单页一页一页左右翻（8.0.13 起跟手拖动，strip.tsx）：横向的拖动交给页面自己，浏览器不接手 */
 .emenu-strip {
   overflow: hidden;

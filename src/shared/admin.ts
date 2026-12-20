@@ -32,8 +32,8 @@ export const ADMIN_SECTIONS = {
   dashboard: {
     path: '/admin/dashboard',
     label: '数据看板',
-    // 8.0.18：ERP 的「营业数据」并进来（页签「营业数据」），带着原来的权限 erp.revenue
-    perms: ['ledger.readToday', 'report.executive', 'report.members', 'member.retention', 'report.technicians', 'marketing.cost', 'erp.revenue'],
+    // 8.0.18：ERP 的「营业数据」并进来（页签「营业数据」），带着原来的权限 erp.revenue；2026-12-19：新增「康美出单统计」（kangmeiSales.read）
+    perms: ['ledger.readToday', 'report.executive', 'report.members', 'member.retention', 'report.technicians', 'kangmeiSales.read', 'marketing.cost', 'erp.revenue'],
   },
   settings: { path: '/admin/settings', label: '规则总表', perms: ['settings.manage', 'audit.read'] },
   // 8.0.17（IA5）：原来叫「经营规则」，与「规则总表」分不清，改叫「门店基本规则」（路径不变）
@@ -117,9 +117,9 @@ export const ADMIN_SECTIONS = {
   apps: {
     path: '/admin/apps',
     label: '应用工作台',
-    perms: ['canteen.manage', 'canteen.mailbox', 'patrol.read', 'patrol.manage', 'techMobile.manage', 'techMobile.deviceApprove', 'csReview.manage'],
+    perms: ['canteen.manage', 'canteen.menu', 'canteen.mailbox', 'patrol.read', 'patrol.manage', 'techMobile.manage', 'techMobile.deviceApprove', 'csReview.manage'],
   },
-  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage', 'canteen.mailbox'] },
+  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage', 'canteen.menu', 'canteen.mailbox'] },
   patrol: { path: '/admin/patrol', label: '安保巡场', perms: ['patrol.read', 'patrol.manage'] },
   techMobile: { path: '/admin/tech-mobile', label: '技师手机端', perms: ['techMobile.manage', 'techMobile.deviceApprove'] },
   csReviews: { path: '/admin/cs-reviews', label: '差评公示', perms: ['csReview.manage'] },

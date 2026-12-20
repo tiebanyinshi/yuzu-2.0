@@ -5,7 +5,7 @@
 - 收银台按摩礼遇（图片）：「会员按摩每满 ¥1600、非会员每满 ¥1800，可减免对应手牌消费时长的裸票一张，可累计，可用于同行贵宾。」
 - 水吧：「水吧的收费商品，所有门票客人可以2小时免费点1杯/份；不是之前首杯免费的逻辑」。取代 8.2.19 的首杯免费（`docs/V82219_WATER_BAR.md` 第 2.1 节）。
 
-纯算法在 `src/shared/cashier-gifts.ts`（前后端共用），用例在 `tests/cashier-gifts.test.ts`（秒级）、`tests/massage-gift.test.ts`、`tests/water-bar-v829.test.ts`。
+纯算法在 `src/shared/cashier-gifts.ts`（前后端共用），用例在 `tests/cashier-gifts.test.ts`（秒级）、`tests/massage-gift.test.ts`、`tests/water-bar-v829.test.ts`；收银台点「不用按摩礼遇」再用次卡抵按摩结账的浏览器用例在 `e2e/cashier-massage-gift.spec.ts`（门店电脑，#526）。
 
 ## 1. 按摩礼遇
 

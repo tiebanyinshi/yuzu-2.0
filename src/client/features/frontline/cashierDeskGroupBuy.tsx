@@ -20,11 +20,26 @@ import { useVoucherStatus, VoucherVerifyDialog } from '../pay/VoucherVerify';
 import type { Ask, StagedCoupon } from './cashierDeskModel';
 
 /**
+ * 通用团购券能抵的基数：应收（不含服务费）减单项打折后，再扣掉不进通用团购券抵扣的团队套餐成交价 / 保底差额（TD10）
+ * 与收银台一步退房、一步结束挂的房费（JG52），与服务端 checkout-preview.ts / checkout.ts 同一口径。
+ */
+export function groupBuyDueOf(p: Pick<CheckoutPreview, 'visits'> | undefined, due: number): number {
+  if (!p) return due;
+  let excluded = 0;
+  for (const v of p.visits) {
+    if (v.deal) excluded += v.deal.price + v.deal.shortfall;
+    for (const f of v.stayFees ?? []) excluded += f.amount;
+    for (const f of v.usageFees ?? []) excluded += f.amount;
+  }
+  return Math.max(0, due - excluded);
+}
+
+/**
  * 结账核对里登记着的团购券 → 账单与收款用的样子（金额是此刻抵的）。给了 due（应收减单项打折）的，通用代金券按这次用的
  * 会员折扣、店内券、次卡（benefit）重算：它们先抵，通用的抵剩下的（Codex #169；结账时服务端按收款里的同样算）
  */
 export const stagedHolds = (p: CheckoutPreview | undefined, due?: number | null, benefit = 0): StagedCoupon[] =>
-  (due === undefined || due === null ? (p?.groupBuys ?? []) : withBenefit(p?.groupBuys ?? [], due, benefit).items).map((h) => ({
+  (due === undefined || due === null ? (p?.groupBuys ?? []) : withBenefit(p?.groupBuys ?? [], groupBuyDueOf(p, due), benefit).items).map((h) => ({
     holdId: h.id,
     visitId: h.visitId,
     tagCode: h.tagCode,

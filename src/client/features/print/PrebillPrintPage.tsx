@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { useParams } from 'react-router';
+import { useParams, useSearchParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { prebillLineView, prebillTicketView } from '@shared/print';
 import { serviceFeeText } from '@shared/table-charges';
 import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
-import { useSession } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, Rule, SlipHeader, stamp, yuan } from './PrintFrame';
 
 // 收银台「打单」（8.1.44《前台系统开发》第 9 条，docs/V8144_CASHIER.md）：80mm 预结单——几张手牌的已挂明细与按此刻估算的门票、
@@ -15,13 +15,17 @@ import { PrintedAt, PrintFrame, Row, Rule, SlipHeader, stamp, yuan } from './Pri
 // CX05 写基数，@shared/checkout-payable）；店内券、次卡在结账时选，预结单上不扣，写明「以结账为准」。
 
 export function PrebillPrintPage() {
+  const can = useCan();
+  const [params] = useSearchParams();
+  const room = params.get('room')?.trim() ?? '';
   const ids = (useParams().ids ?? '')
     .split(',')
     .map(Number)
     .filter((n) => Number.isInteger(n) && n > 0);
+  const useRoomScoped = !can('frontdesk.read') && !!room && ids.length === 1;
   const q = useQuery({
-    queryKey: ['print', 'prebill', ids.join(',')],
-    queryFn: () => api.get<CheckoutPreview>(`/api/frontdesk/checkout-preview?ids=${ids.join(',')}`),
+    queryKey: ['print', 'prebill', ids.join(','), useRoomScoped ? room : ''],
+    queryFn: () => api.get<CheckoutPreview>(useRoomScoped ? `/api/room-center/rooms/${encodeURIComponent(room)}/guests/${ids[0]}/prebill` : `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`),
     enabled: ids.length > 0,
     refetchOnWindowFocus: false,
   });

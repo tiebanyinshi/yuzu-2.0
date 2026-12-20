@@ -1,6 +1,7 @@
 // 后台「对外接口」（8.0.21，docs/INTEGRATIONS_V8021.md 第 1 节）：
 //   · 每一样现在是哪种模式（没配置 / 模拟 / 已配置、等联调）——只由运行环境决定，页面上改不了；正式接口要的环境变量只显示配没配；
 //   · 门店开关：启用扫码收款、启用平台验券、平台验券每天自动对账的时间（默认都开、06:10）；
+//   · 通联每天对账的结果（docs/ALLINPAY.md 第 9 节）；
 //   · 最近的对外调用（打码后的摘要），可以只看失败的、按业务对象查。
 
 import { useEffect, useState } from 'react';
@@ -13,6 +14,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from './AdminShell';
 import { AiRulesCard } from '../ai/AiRulesCard';
+import { PayReconcileCard } from './PayReconcileCard';
 
 interface KindInfo {
   kind: string;
@@ -107,7 +109,8 @@ export function IntegrationsSection() {
             </ul>
           )}
           <p className="mt-2 text-[12.5px] text-ink-3">
-            8.0.21 只有接口与模拟实现：正式的等店主拿到商户号、平台应用后联调（「已配置，等联调」时照旧手选、手输）。模拟只在开发、测试实例里能开（INTEGRATIONS_MOCK=true）。
+            写着「已配置」的配了环境变量就直接用（AI
+            辅助、通联的扫码收款）；写着「已配置，等联调」的只有接口与模拟实现，正式的等店主拿到商户号、平台应用后联调，这期间照旧手选、手输。模拟只在开发、测试实例里能开（INTEGRATIONS_MOCK=true）。
           </p>
         </Card>
 
@@ -150,6 +153,8 @@ export function IntegrationsSection() {
             </div>
           )}
         </Card>
+
+        <PayReconcileCard />
 
         <AiRulesCard />
 

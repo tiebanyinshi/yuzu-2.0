@@ -1,13 +1,13 @@
 // 8.1.44 收银台（docs/V8144_CASHIER.md）：
 //   · 前台备注：记经办人与时间、同组 / 单人、可带标签；同一操作编号重提只记一条，内容对不上拒绝；只追加，撤下留原因；
 //     手牌板带出标签（收银台清单标「客诉」）；权限：有发牌或结账权限的都能写，撤下限写的人或值班经理及以上；
-//   · 买角代号：前台规则里的 buyCodes（默认空），只有店主能改，代号 1–4 位数字、不重复，项目要在售、有那一档价格；
+//   · 买角代号（前台规则里的 buyCodes）店主 2026-12-16 随「买角」去掉：升级前存下的不再带给页面，保存规则时丢掉；
 //   · 接待发牌不带票种时照旧用默认票种（发卡台去掉「选择套餐」后的发牌请求），带票种的旧请求照旧能用。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { FrontdeskBoard, FrontdeskRules, VisitDetail } from '../src/shared/frontdesk';
+import type { FrontdeskBoard, VisitDetail } from '../src/shared/frontdesk';
 import { DEFAULT_DICTIONARIES } from '../src/shared/custom-fields';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -114,31 +114,20 @@ test('前台备注：同组 / 单人，记经办人与时间', async ({ step }) 
   });
 });
 
-describe('买角代号（前台规则 buyCodes）', () => {
-  it('默认没有代号；只有店主能改；代号格式、重复、项目在售都核对；看板带给收银台', async () => {
-    const get = async () => (await api<FrontdeskRules>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/rules')).body;
-    expect((await get()).buyCodes).toEqual([]);
-    const put = (who: string, buyCodes: unknown) => api(ctx.app, who, 'PUT', '/api/frontdesk/rules', { buyCodes });
-    expect((await put(ctx.clerk, [{ code: '8', itemId, tier: 'standard' }])).status).toBe(403);
-    expect((await put(ctx.owner, [{ code: '12345', itemId, tier: 'standard' }])).status).toBe(400);
-    expect((await put(ctx.owner, [{ code: 'A1', itemId, tier: 'standard' }])).status).toBe(400);
-    expect(
-      (
-        await put(ctx.owner, [
-          { code: '8', itemId, tier: 'standard' },
-          { code: '8', itemId, tier: 'standard' },
-        ])
-      ).status,
-    ).toBe(400);
-    expect((await put(ctx.owner, [{ code: '8', itemId, tier: 'premium' }])).status).toBe(400);
-    expect((await put(ctx.owner, [{ code: '8', itemId: 999999, tier: 'standard' }])).status).toBe(400);
-    const ok = await put(ctx.owner, [{ code: '8', itemId, tier: 'standard' }]);
+describe('买角去掉（店主 2026-12-16：并进补单台，收银台一律只记账）', () => {
+  it('升级前存下的买角代号不再带给页面；旧页面保存时带了也不存，改别的规则时库里的旧代号随之丢掉', async () => {
+    // 8.1.44–8.5.28 存下的代号：直接写库造升级前的数据
+    await ctx.sql`INSERT INTO settings (key, value) VALUES ('frontdesk_rules', ${ctx.sql.json({ buyCodes: [{ code: '8', itemId, tier: 'standard' }] } as never)})
+      ON CONFLICT (key) DO UPDATE SET value = settings.value || EXCLUDED.value`;
+    const stored = async () => (await ctx.sql<{ value: Record<string, unknown> }[]>`SELECT value FROM settings WHERE key = 'frontdesk_rules'`)[0]!.value;
+    expect(await stored()).toHaveProperty('buyCodes');
+    expect((await api<Record<string, unknown>>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/rules')).body).not.toHaveProperty('buyCodes');
+    expect((await api<FrontdeskBoard>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body.rules).not.toHaveProperty('buyCodes');
+    const ok = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { selfVoidMinutes: 15, buyCodes: [{ code: '9', itemId, tier: 'standard' }] });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    expect((await get()).buyCodes).toEqual([{ code: '8', itemId, tier: 'standard' }]);
-    // 只改别的规则不动代号
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { selfVoidMinutes: 15 })).status).toBe(200);
-    const board = (await api<FrontdeskBoard>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body;
-    expect(board.rules.buyCodes).toEqual([{ code: '8', itemId, tier: 'standard' }]);
+    expect(ok.body).not.toHaveProperty('buyCodes');
+    expect(await stored()).not.toHaveProperty('buyCodes');
+    expect(await stored()).toMatchObject({ selfVoidMinutes: 15 });
   });
 });
 

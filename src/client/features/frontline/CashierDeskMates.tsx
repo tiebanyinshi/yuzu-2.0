@@ -15,7 +15,7 @@ import { useVisitsBatch } from '../frontdesk/queries';
 import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
 import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
-import { isKid, KidMark, kidTicketNote } from './cashierDeskKid';
+import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
 
 /** 中栏连续排要的东西（页面一个对象传进来） */
 export type MateStream = {
@@ -30,7 +30,7 @@ export type MateStream = {
   unlock?: () => void;
   /** 收银台改版 ⑦：抬头会员那一行的「设 / 改消费密码」「撤下会员」（cashierDeskMember.tsx） */
   memberActs?: import('./cashierDeskMember').MemberActs;
-  /** 收银改版第一批：每张的此刻金额和左栏、小票用同一个数（结账核对，含团队套餐、门票）；还没取到是 null */
+  /** 收银改版第一批：每张的此刻金额和左栏、小票用同一个数（结账核对，含团队套餐、门票）；核对还在取是 null（先放占位，#482） */
   nowAmount?: (id: number) => number | null;
 };
 
@@ -91,10 +91,10 @@ function BlockHead({
   focused,
   onClick,
   headRef,
-  amount = null,
+  amount,
 }: {
   d: VisitDetail | undefined;
-  /** 结账核对给的此刻金额（和左栏同一个数）；没有时照账单自己算（不含团队套餐） */
+  /** 结账核对给的此刻金额（和左栏同一个数）；null：核对还在取，先放占位（#482）；没给时照账单自己算（不含团队套餐） */
   amount?: number | null;
   mate: Mate;
   on: boolean;
@@ -103,7 +103,7 @@ function BlockHead({
   onClick: () => void;
   headRef?: (el: HTMLButtonElement | null) => void;
 }) {
-  const subtotal = amount ?? (d ? d.bill.amountCents + (d.ticket?.amount ?? 0) + ticketExtraOf(d.ticket) - (d.bill.discountCents ?? 0) : mate.amountCents);
+  const subtotal = amount !== undefined ? amount : d ? d.bill.amountCents + (d.ticket?.amount ?? 0) + ticketExtraOf(d.ticket) - (d.bill.discountCents ?? 0) : mate.amountCents;
   return (
     <button
       ref={headRef}
@@ -119,6 +119,7 @@ function BlockHead({
       {d?.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{d.memberGrade.label}</span>}
       {/* 前台体验 04：发卡台标了儿童的，区块头上标出来 */}
       {isKid(d?.guest.category) && <KidMark code={`head-${mate.tagCode}`} />}
+      <SmallKidsMark kids={d?.kids} code={`head-${mate.tagCode}`} />
       {d?.billLock && (
         <span className="rounded-sm bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`mate-locked-${mate.tagCode}`}>
           已锁单
@@ -128,13 +129,35 @@ function BlockHead({
       {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：买单不离场 / 这次不管） */}
       {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">{MATE_CHOICE_LABELS.stay}</span>}
       {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">{MATE_CHOICE_LABELS.skip}</span>}
-      <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
+      <span data-testid={`mate-amount-${mate.tagCode}`}>{subtotal === null ? <AmountPending /> : <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />}</span>
     </button>
   );
 }
 
 /** 别的手牌的区块：只读的门票与明细，点一行切过去并选中它 */
-function MateBlock({ d, mate, on, stay, amount, onPick }: { d: VisitBatchItem | undefined; mate: Mate; on: boolean; stay: boolean; amount: number | null; onPick: (lineId: number | null) => void }) {
+/**
+ * 一张牌的金额还在算（结账核对还没取回来：刚打开一组、勾选变了）：左栏、中栏区块头放一道微光占位，不先写不含门票的账单数、取回来再跳（#482）。
+ * 写在按钮里，用 span 不用 Skeleton 的 div；减少动态效果时微光不动（styles.css）
+ */
+export function AmountPending() {
+  return <span className="mo-shimmer inline-block h-4 w-14 rounded-md bg-paper-3/70 align-middle" title="正在算这张牌的金额" data-pending="1" />;
+}
+
+function MateBlock({
+  d,
+  mate,
+  on,
+  stay,
+  amount,
+  onPick,
+}: {
+  d: VisitBatchItem | undefined;
+  mate: Mate;
+  on: boolean;
+  stay: boolean;
+  amount: number | null | undefined;
+  onPick: (lineId: number | null) => void;
+}) {
   return (
     <div className={cn(!on && !stay && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
       <BlockHead d={d} mate={mate} on={on} stay={stay} amount={amount} focused={false} onClick={() => onPick(null)} />
@@ -212,7 +235,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
       mate={m}
       on={s.payIds.includes(m.visitId)}
       stay={!!s.stayIds?.includes(m.visitId)}
-      amount={s.nowAmount?.(m.visitId) ?? null}
+      amount={s.nowAmount?.(m.visitId)}
       onPick={(lineId) => {
         s.select(m.visitId);
         if (lineId !== null) pickLine(lineId);
@@ -229,7 +252,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
           mate={me}
           on={s.payIds.includes(v.id)}
           stay={!!s.stayIds?.includes(v.id)}
-          amount={s.nowAmount?.(v.id) ?? null}
+          amount={s.nowAmount?.(v.id)}
           focused
           onClick={() => undefined}
           headRef={(el) => {

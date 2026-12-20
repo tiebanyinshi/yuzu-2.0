@@ -34,6 +34,8 @@
         <span class="wordmark-en">yuzu</span>
       </a>
       <a class="nav-staff" href="https://staff.yuzusystem.xyz">柚子饭堂</a>
+      <!-- 下载门店应用（店主 2026-12-20）：跳到本页的下载区；安装包都在门店系统的下载页上，官网不放 -->
+      <a class="nav-apps" href="#apps" aria-label="下载门店应用">下载<span class="nav-apps-more">门店应用</span></a>
       <a class="btn btn-primary btn-sm" href="https://sys.yuzusystem.xyz" data-magnetic>进入系统</a>
     </header>
 
@@ -148,6 +150,49 @@
         </ul>
       </section>
 
+      <!-- 下载门店应用（店主 2026-12-20，docs/WEBSITE.md 第 2 节）：只放静态链接，链到门店系统不用登录的下载页
+           https://sys.yuzusystem.xyz/download 的四个锚点；安装包与版本号都在下载页上（每台服务器自己的 app-downloads），这里不写死、不跨域取 -->
+      <section class="apps" id="apps" aria-labelledby="apps-title">
+        <div class="apps-copy">
+          <h2 id="apps-title" class="section-title">把柚子装进店里的机器</h2>
+          <p class="section-lede">收银机、前台电脑、经理的手机，各有各的装法。安装包和最新版本都在门店系统的下载页上，不用登录就能打开。</p>
+          <p class="apps-note"><span class="apps-note-dot" aria-hidden="true"></span>装好以后打开，还要用自己的柚子账号登录门店系统；能进哪几扇门，跟网页上一样按岗位来。</p>
+          <a class="btn btn-primary" href="https://sys.yuzusystem.xyz/download" data-magnetic>打开下载页</a>
+        </div>
+        <div class="apps-shelf">
+          <p class="apps-group">要下载安装的</p>
+          <ul class="apps-list">
+            <li class="app">
+              <span class="dev dev-tablet" aria-hidden="true"><i></i></span>
+              <h3 class="app-name">安卓</h3>
+              <p class="app-text">门店平板、收银机用的「柚子门店」应用。</p>
+              <a class="app-link" href="https://sys.yuzusystem.xyz/download#android">下载安卓版<span class="app-arrow" aria-hidden="true">→</span></a>
+            </li>
+            <li class="app">
+              <span class="dev dev-monitor" aria-hidden="true"><i></i></span>
+              <h3 class="app-name">Windows</h3>
+              <p class="app-text">前台电脑用的安装包。</p>
+              <a class="app-link" href="https://sys.yuzusystem.xyz/download#windows">下载 Windows 版<span class="app-arrow" aria-hidden="true">→</span></a>
+            </li>
+          </ul>
+          <p class="apps-group">不用下载的</p>
+          <ul class="apps-list">
+            <li class="app">
+              <span class="dev dev-laptop" aria-hidden="true"><i></i></span>
+              <h3 class="app-name">Mac</h3>
+              <p class="app-text">在浏览器里打开柚子，添加到桌面就行。</p>
+              <a class="app-link" href="https://sys.yuzusystem.xyz/download#mac">看 Mac 怎么添加<span class="app-arrow" aria-hidden="true">→</span></a>
+            </li>
+            <li class="app">
+              <span class="dev dev-phone" aria-hidden="true"><i></i></span>
+              <h3 class="app-name">iPhone / iPad</h3>
+              <p class="app-text">在 Safari 里打开柚子，添加到主屏幕就行。</p>
+              <a class="app-link" href="https://sys.yuzusystem.xyz/download#ios">看 iPhone / iPad 怎么添加<span class="app-arrow" aria-hidden="true">→</span></a>
+            </li>
+          </ul>
+        </div>
+      </section>
+
       <!-- 收尾：进门 -->
       <section class="close" aria-labelledby="close-title">
         <h2 id="close-title" class="close-title">进门吧</h2>
@@ -166,6 +211,7 @@
       <nav class="foot-links" aria-label="站点">
         <a href="https://sys.yuzusystem.xyz">sys.yuzusystem.xyz</a>
         <a href="https://staff.yuzusystem.xyz">staff.yuzusystem.xyz</a>
+        <a class="foot-apps" href="https://sys.yuzusystem.xyz/download">下载门店应用</a>
       </nav>
       <p class="foot-note">
         © 2026 汤崎

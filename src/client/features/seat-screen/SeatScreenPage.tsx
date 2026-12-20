@@ -348,7 +348,7 @@ export function SeatScreenPage({ preview = false }: { preview?: boolean }) {
         </label>
       </section>
 
-      <main className="flex-1 overflow-y-auto px-10 pb-10">
+      <main className="relative flex-1 overflow-y-auto px-10 pb-10">
         {list.length === 0 ? (
           <div className="grid h-[50vh] place-items-center text-[20px] text-ink-3">{idleOnly ? '这会儿没有空闲的技师，可以关掉「只看空闲」排下一钟' : '这里暂时没有技师'}</div>
         ) : (

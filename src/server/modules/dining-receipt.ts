@@ -5,7 +5,17 @@
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { diningOutletsOf, diningSlotOf, receiptLineState, type DiningGroupSummary, type DiningReceipt, type DiningReceiptLine, type DiningReceiptOrder, type KitchenStatus } from '@shared/dining';
+import {
+  diningOutletsOf,
+  diningSlotOf,
+  receiptLineState,
+  servedTrackedFor,
+  type DiningGroupSummary,
+  type DiningReceipt,
+  type DiningReceiptLine,
+  type DiningReceiptOrder,
+  type KitchenStatus,
+} from '@shared/dining';
 import type { DishPart } from '@shared/dishes';
 import type { Db } from '../db';
 import type { Deps } from '../lib/context';
@@ -101,7 +111,8 @@ export async function diningReceipt(db: Db, q: { session?: number; visit?: numbe
       note: r.note ?? '',
       parts: r.parts ?? [],
       kitchenStatus: r.kitchenStatus,
-      state: receiptLineState(r.status, r.kitchenStatus, rules.trackServed),
+      // 水吧、果吧做好了是「待取餐」，客人取走才算已上（水吧功能变更需求第 2 条）
+      state: receiptLineState(r.status, r.kitchenStatus, servedTrackedFor(slot.outlet, rules.trackServed)),
     };
     const g = groups.get(key);
     if (g) g.lines.push(line);

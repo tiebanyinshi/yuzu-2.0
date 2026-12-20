@@ -32,7 +32,22 @@ describe('康美养生改房态的权限', () => {
 });
 
 describe('开始计费、撤销计费的按钮（第 64 节）', () => {
-  const off = { fee: { status: 'off' as const, runId: null, startedAt: null, amount: 0, text: '', until: null, round: null, choices: [], startText: '起开 2 小时 ¥176', payerVisitId: null } };
+  const off = {
+    fee: {
+      status: 'off' as const,
+      runId: null,
+      startedAt: null,
+      amount: 0,
+      text: '',
+      until: null,
+      round: null,
+      choices: [],
+      startText: '起开 2 小时 ¥176',
+      payerVisitId: null,
+      pending: false,
+      freeUntil: null,
+    },
+  };
   const running = { fee: { ...off.fee, status: 'running' as const, runId: 1, startedAt: '2026-12-16T10:00:00.000Z', amount: 17600, payerVisitId: 1 } };
   it('没有房费卡片的不列；未计费列开始计费、计费中列撤销计费，亮不亮跟着传进来的权限', () => {
     expect(feeActionsOf({ fee: null }, true, () => {})).toEqual([]);

@@ -52,6 +52,7 @@ import { businessToday, couponsOfIssue, createTemplate, getTemplate, issueDate, 
 import { maskCustomerPhones } from './customer/routes';
 import { erpOpAbandoned } from './erp-ops';
 import { searchMembers } from './members';
+import { roomFeeDepartments } from './room-fee-plans';
 
 const SETTING_KEY = 'gift_rules';
 const SHARE_TOP = 8;
@@ -548,7 +549,8 @@ export function registerSignGiftRoutes(app: FastifyInstance, deps: Deps) {
         SELECT id, name, coalesce(nullif(category, ''), '未分类') AS category, active FROM service_items ORDER BY active DESC, category, name`,
       await sql<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM ticket_types ORDER BY active DESC, sort_order, id`,
     ];
-    const categories = ['门票', '客房', ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类'];
+    // 5e-1（JG21）：按价格表收的房费记成各房间类型的部门
+    const categories = ['门票', '客房', ...(await roomFeeDepartments(sql)), ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类'];
     return { items, ticketTypes, categories: [...new Set(categories)] };
   });
   app.post('/api/gifts/types', { preHandler: guard('gift.manage') }, async (req, reply) => {

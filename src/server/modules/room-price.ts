@@ -4,6 +4,7 @@
 // （不分大小写、不管空格：价目表的「足浴房」就是房型「足浴房」）。在用的价目表里没有、或那一行没有价的不按这个算（照旧按房态中心规则里的房费设置）。
 // 只读，不加锁：价目表切换生效与房型台账各有自己的锁，这里读到的是提交了的那一版。
 
+import type { PriceVariant } from '@shared/price-catalog';
 import { PARTY_ROOM_DAY_MINUTES, usableTiers, type PartyRoomTier } from '@shared/party-room-price';
 import type { CatalogRoomPrice } from '@shared/room-center-1211';
 import type { Db } from '../db';
@@ -14,22 +15,70 @@ const nameKey = (name: string) => name.replace(/\s+/g, '').toLowerCase();
 /** 房态中心房间价格对得上的价目表行：房间价格这一张里、按房型算的（派对房、餐厅包房各有自己的计费，不在这里） */
 const ROOM_PRICE_KINDS = new Set(['room_type']);
 
+interface LegacyRoomEntryRow {
+  id: number;
+  kind: string;
+  name: string;
+  priceCents: number | null;
+  durationMinutes: number | null;
+  extraPriceCents: number | null;
+  extraMinutes: number | null;
+  capCents: number | null;
+  roomNumbers: string[] | null;
+  variants: PriceVariant[] | null;
+}
+
+/**
+ * 2026-12-19：全品类价目表已不再管「房间价格」。
+ * 旧计费回退从本店最近一次生效过、且仍留有未删除 sheet='room' 记录的价目表（优先当前 active，否则回退最新 retired，绝不读 draft）读取；
+ * 这样门店后续导入/切换新价目表（含单条追加）时不会静默丢弃旧房费回退价与轰趴房档位。
+ */
+async function loadLegacyRoomEntries(db: Db): Promise<LegacyRoomEntryRow[]> {
+  const rows = await db<LegacyRoomEntryRow[]>`
+    WITH legacy_set AS (
+      SELECT s.id
+      FROM price_catalog_sets s
+      WHERE s.store_id = ${currentStoreId()}
+        AND s.status IN ('active', 'retired')
+        AND EXISTS (
+          SELECT 1 FROM price_catalog_entries e
+          WHERE e.set_id = s.id AND e.sheet = 'room' AND e.deleted_at IS NULL
+        )
+      ORDER BY (s.status = 'active') DESC, s.activated_at DESC NULLS LAST, s.id DESC
+      LIMIT 1
+    )
+    SELECT e.id, e.kind, e.name, e.price_cents, e.duration_minutes, e.extra_price_cents, e.extra_minutes, e.cap_cents, e.room_numbers, e.variants
+    FROM price_catalog_entries e
+    JOIN legacy_set ls ON ls.id = e.set_id
+    WHERE e.sheet = 'room' AND e.active AND e.deleted_at IS NULL
+    ORDER BY e.sort_order, e.id`;
+  return rows.map((r) => ({
+    ...r,
+    id: Number(r.id),
+    priceCents: r.priceCents === null ? null : Number(r.priceCents),
+    durationMinutes: r.durationMinutes === null ? null : Number(r.durationMinutes),
+    extraPriceCents: r.extraPriceCents === null ? null : Number(r.extraPriceCents),
+    extraMinutes: r.extraMinutes === null ? null : Number(r.extraMinutes),
+    capCents: r.capCents === null ? null : Number(r.capCents),
+    roomNumbers: r.roomNumbers ?? [],
+    variants: r.variants ?? [],
+  }));
+}
+
 /** 这几间房（空间编号）各对哪一行价；对不上的不在结果里 */
 export async function catalogRoomPrices(db: Db, spaceIds: readonly number[]): Promise<Map<number, CatalogRoomPrice>> {
   const out = new Map<number, CatalogRoomPrice>();
   const ids = [...new Set(spaceIds)];
   if (!ids.length) return out;
-  // 价目表模块的入口牵着收银台一大串，静态引用会在启动时绕成环（room-center-fees ← 收银台 ← …），用到时再取
-  const { activePriceCatalog } = await import('./price-catalog');
-  const { entries } = await activePriceCatalog(db);
-  const priced = entries.filter((e) => e.sheet === 'room' && ROOM_PRICE_KINDS.has(e.kind) && e.priceCents !== null && e.priceCents > 0);
+  const entries = await loadLegacyRoomEntries(db);
+  const priced = entries.filter((e) => ROOM_PRICE_KINDS.has(e.kind) && e.priceCents !== null && e.priceCents > 0);
   if (!priced.length) return out;
   const spaces = await db<{ id: number; code: string; businessType: string; roomCategoryId: number | null }[]>`
     SELECT id, coalesce(bed_no, code) AS code, business_type, room_category_id FROM spaces WHERE id IN ${db(ids)} AND store_id = ${currentStoreId()}`;
   const cats = await db<{ id: number; name: string; groupName: string; businessTypes: string[] }[]>`
     SELECT id, name, group_name, business_types FROM room_categories WHERE store_id = ${currentStoreId()} AND active ORDER BY sort_order, id`;
   const byCode = new Map<string, (typeof priced)[number]>();
-  for (const e of priced) for (const code of e.roomNumbers) if (!byCode.has(code.toUpperCase())) byCode.set(code.toUpperCase(), e);
+  for (const e of priced) for (const code of e.roomNumbers ?? []) if (!byCode.has(code.toUpperCase())) byCode.set(code.toUpperCase(), e);
   const byName = new Map<string, (typeof priced)[number]>();
   for (const e of priced) if (!byName.has(nameKey(e.name))) byName.set(nameKey(e.name), e);
   for (const s of spaces) {
@@ -93,9 +142,8 @@ export async function catalogPartyRoomPrices(db: Db, spaceIds: readonly number[]
   const out = new Map<number, CatalogPartyRoomPrice>();
   const ids = [...new Set(spaceIds)];
   if (!ids.length) return out;
-  const { activePriceCatalog } = await import('./price-catalog');
-  const { entries } = await activePriceCatalog(db);
-  const party = entries.filter((e) => e.sheet === 'room' && e.kind === 'party_room' && e.variants.length > 0);
+  const entries = await loadLegacyRoomEntries(db);
+  const party = entries.filter((e) => e.kind === 'party_room' && (e.variants?.length ?? 0) > 0);
   if (!party.length) return out;
   const spaces = await db<{ id: number; code: string }[]>`
     SELECT id, coalesce(bed_no, code) AS code FROM spaces WHERE id IN ${db(ids)} AND store_id = ${currentStoreId()}`;
@@ -103,7 +151,7 @@ export async function catalogPartyRoomPrices(db: Db, spaceIds: readonly number[]
     const code = s.code.toUpperCase();
     for (const e of party) {
       const tiers = usableTiers(
-        e.variants
+        (e.variants ?? [])
           .filter((v) => (v.roomNumbers ?? []).some((c) => c.toUpperCase() === code))
           .map((v) => ({
             label: v.label,

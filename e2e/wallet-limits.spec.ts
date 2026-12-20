@@ -3,6 +3,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ensureShift } from './shift';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -101,7 +102,7 @@ test.describe('单笔上限与撤销时限', () => {
         return page.getByRole('dialog').filter({ hasText: '撤销消费（整单）' });
       };
 
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'zhangjl');
       let dialog = await openReversal();
       await expect(dialog).toContainText('已超过撤销时限（消费后 2 小时内）');
@@ -109,7 +110,7 @@ test.describe('单笔上限与撤销时限', () => {
       await expect(dialog.getByRole('button', { name: '确认撤销并恢复余额' })).toBeDisabled();
       await dialog.getByRole('button', { name: '取消', exact: true }).click();
 
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       dialog = await openReversal();
       await expect(dialog).toContainText('店主可以继续撤销');

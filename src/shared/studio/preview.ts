@@ -3,6 +3,8 @@
 // 页面与服务端共用。
 
 import type { EmenuMenu, EmenuSpecView } from '../emenu';
+import { previewMenuOf } from '../emenu-menus';
+import type { StudioMenuList } from './api';
 
 /** 菜怎么显示：all 全部能点（看完成稿）；live 照选的时间（出餐时间、水吧果吧供应时间按选的钟点，沽清、下架照现在的） */
 export type StudioPreviewDishes = 'all' | 'live';
@@ -68,6 +70,25 @@ export function studioPreviewMenuPath(code: string, view: StudioPreviewView): st
   if (view.at !== null) q.set('at', studioClockText(view.at));
   q.set('dishes', view.dishes);
   return `/api/studio/preview/${encodeURIComponent(code)}/menu?${query(q)}`;
+}
+
+/**
+ * 「按时间自动」在这个钟点会用哪份：与选桌页同一个口径（两餐之间算下一餐）。列表按「启用的在前、排序」来，序号就是排序；
+ * 列表没带每份菜单管哪几餐（旧服务端）时为 null
+ */
+export function studioPreviewAutoMenu(list: StudioMenuList | null | undefined, minute: number): { id: number; name: string } | null {
+  if (!list || !list.menus.every((m) => m.periods)) return null;
+  const menus = list.menus.map((m, i) => ({ id: m.id, name: m.name, active: m.active, periods: m.periods!, sortOrder: i }));
+  const hit = previewMenuOf(menus, list.meals ?? [], minute);
+  return hit ? { id: hit.id, name: hit.name } : null;
+}
+
+/** 预览的「时间」是哪一项：现在、某一餐（正好是那一餐开始的时刻）、自定义钟点 */
+export type StudioPreviewTime = 'now' | 'custom' | `meal:${string}`;
+export function studioPreviewTimeOf(at: number | null, meals: StudioMenuList['meals']): StudioPreviewTime {
+  if (at === null) return 'now';
+  const meal = (meals ?? []).find((p) => p.start === at);
+  return meal ? `meal:${meal.key}` : 'custom';
 }
 
 const orderable = (s: EmenuSpecView): EmenuSpecView => {

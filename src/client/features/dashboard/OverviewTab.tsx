@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Banknote, Gift, ReceiptText, Tag, TrendingUp, UserPlus, UsersRound, Wallet } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS } from '@shared/checkout';
-import { ARRIVAL_SEX_LABELS, arrivalMixTotals, type ArrivalSex, type ExecutiveReport } from '@shared/reports';
+import { ARRIVAL_SEX_LABELS, arrivalKidsTotals, arrivalMixTotals, type ArrivalSex, type ExecutiveReport } from '@shared/reports';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { DataTable } from '../../components/DataTable';
@@ -180,7 +180,7 @@ export function OverviewTab() {
               </Card>
             </div>
 
-            <ArrivalsCard arrivals={d.arrivals} mix={d.arrivalMix ?? []} startHour={startHour} />
+            <ArrivalsCard arrivals={d.arrivals} mix={d.arrivalMix ?? []} kids={d.arrivalKids ?? []} startHour={startHour} />
           </>
         )
       )}
@@ -194,9 +194,20 @@ const hh = (h: number) => String(h).padStart(2, '0');
  * 到店时段（1205-12）：各小时到店人数；下面两组比例——男宾 / 女宾 / 儿童、客人类型。
  * 默认看整段，点一根柱子看那一小时的（再点一次回到整段）。
  */
-function ArrivalsCard({ arrivals, mix, startHour }: { arrivals: ExecutiveReport['arrivals']; mix: ExecutiveReport['arrivalMix']; startHour: number }) {
+function ArrivalsCard({
+  arrivals,
+  mix,
+  kids,
+  startHour,
+}: {
+  arrivals: ExecutiveReport['arrivals'];
+  mix: ExecutiveReport['arrivalMix'];
+  kids: NonNullable<ExecutiveReport['arrivalKids']>;
+  startHour: number;
+}) {
   const [hour, setHour] = useState<number | null>(null);
   const totals = arrivalMixTotals(mix, hour);
+  const small = arrivalKidsTotals(kids, hour);
   const scope = hour === null ? '整段' : `${hh(hour)}:00–${hh(hour)}:59`;
   return (
     <Card className="p-5" data-testid="arrivals-card">
@@ -223,6 +234,12 @@ function ArrivalsCard({ arrivals, mix, startHour }: { arrivals: ExecutiveReport[
             empty="这一段没有到店的客人"
             rows={(Object.keys(ARRIVAL_SEX_LABELS) as ArrivalSex[]).filter((k) => totals.sexes[k] > 0).map((k) => ({ key: k, label: ARRIVAL_SEX_LABELS[k], value: totals.sexes[k] }))}
           />
+          {small.boys + small.girls > 0 && (
+            <p className="mt-2 text-[12.5px] text-ink-3" data-testid="arrival-kids">
+              另有 1 米以下儿童 {small.boys + small.girls} 位（{[small.boys ? `男童 ${small.boys}` : '', small.girls ? `女童 ${small.girls}` : ''].filter(Boolean).join(' · ')}
+              ），免票不发牌，不算在到店人数里
+            </p>
+          )}
         </div>
         <div>
           <p className="text-[13px] font-semibold text-ink-2">

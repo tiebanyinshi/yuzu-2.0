@@ -1,6 +1,6 @@
 // 预约技师（店主 2026-12-13 第一份技师需求第 5 条，docs/TECH_1213.md 第 6 节；TO7–TO10）：
 //   · GET  /api/tech-bookings?from&to：一段日期里的技师预约（「预约技师」看一天，「技师预约查询」看一段，最多 92 天），带订单状态要的规则、组别、技师、项目；
-//   · POST /api/tech-bookings：新建（预约类型、手牌号、技师、项目与等级、时间、电话、姓名、提成人、备注、先付款）——时段核对、锁、操作编号都走原来的新建预约；
+//   · POST /api/tech-bookings：新建（预约类型、手牌号、技师、项目与等级、时间、电话、姓名、备注、先付款）——时段核对、锁、操作编号都走原来的新建预约；
 //   · POST /api/tech-bookings/:id/step：下一步（登记已付款、技师接单、钟房确认）；到店、取消、小程序的确认照旧走 /api/bookings/:id/change。
 // 权限「技师预约」（booking.technician，原来就有）。不在这里收钱（TO7）：登记已付款只记谁、几点登记的。
 // 锁：新建与原来的新建一样（技师预约的咨询锁）；下一步锁预约单一行（与确认、取消同一个顺序），操作编号类型照旧 booking_change。
@@ -11,8 +11,6 @@ import { ISO_DATE } from '@shared/business-date';
 import { canServe, TECH_GRADES } from '@shared/technicians';
 import {
   firstStage,
-  MAX_CREDIT_NAME,
-  MAX_CREDIT_NO,
   nextStage,
   TECH_BOOKING_MAX_DAYS,
   TECH_BOOKING_STEP_LABELS,
@@ -35,7 +33,6 @@ import { idParam, parse } from '../lib/validate';
 import { checkVersion, createBookingTx, loadBookingRules, lockBooking, stillOpen, TagCodeField } from './bookings';
 import { businessDate, runIdempotent, saveKey } from './frontdesk';
 import { loadPricedItems } from './pricing';
-import { findCreditPerson } from './room-credits';
 import { pushBookingToTechTx } from './tech-mobile';
 import { loadTechnicianRules, loadTechnicians } from './technicians';
 
@@ -57,7 +54,7 @@ export async function techBookingRows(db: Db, from: string, to: string, id?: num
   const rows = await db<Row[]>`
     SELECT b.id, b.booking_no, b.source, b.status, b.stage, b.booking_type, b.guest_name, b.guest_phone, m.name AS member_name, b.tag_code,
            b.technician_id, t.tech_no, t.name AS tech_name, t.group_id, b.item_id, i.name AS item_name, b.item_tier,
-           b.starts_at, b.ends_at, b.business_date::text AS business_date, b.note, b.credit_no, b.credit_name, st.display_name AS created_by_name,
+           b.starts_at, b.ends_at, b.business_date::text AS business_date, b.note, st.display_name AS created_by_name,
            b.paid_at, b.accepted_at, b.confirmed_at, b.arrived_at, b.cancel_reason, b.version,
            b.tech_confirm_status, b.tech_confirm_pushed_at, b.tech_confirmed_at, tcs.display_name AS tech_confirmed_by_name, b.tech_decline_reason,
            -- 已到店的派了哪一钟（与前台预约看板同一个取法，bookings.ts）：没派的页面给「去派钟」（店主 2026-12-14 TB5）
@@ -138,12 +135,11 @@ const CreateInput = z.object({
     .transform((s) => s.replace(/[\s-]/g, ''))
     .pipe(z.string().regex(/^1\d{10}$/, '联系电话请输入 11 位手机号')),
   guestName: z.string('请填姓名').trim().min(1, '请填姓名').max(32, '姓名最多 32 字'),
-  creditNo: z.string().trim().max(MAX_CREDIT_NO, `提成人工号最多 ${MAX_CREDIT_NO} 个字`).default(''),
   note: z.string().trim().max(MAX_BOOKING_NOTE, `备注最多 ${MAX_BOOKING_NOTE} 字`).default(''),
   payFirst: z.boolean().default(false),
 });
 
-/** 新建技师预约：原来的新建（时段、锁、预约单号、审计）之后，同一个事务里记上类型、等级、提成人与从哪一步开始 */
+/** 新建技师预约：原来的新建（时段、锁、预约单号、审计）之后，同一个事务里记上类型、等级与从哪一步开始 */
 export async function createTechBooking(deps: Deps, raw: unknown, ctx: OpContext): Promise<TechBookingRow> {
   const input = parse(CreateInput, raw);
   const { clientKey: key, ...payload } = input;
@@ -152,8 +148,6 @@ export async function createTechBooking(deps: Deps, raw: unknown, ctx: OpContext
     // 项目等级：双价的项目才记，没选的按这位技师的等级；单价的不记
     const item = (await loadPricedItems(tx, [payload.itemId])).get(payload.itemId);
     const tier = item && item.prices.length > 1 ? (payload.itemTier ?? (await loadTechnicians(tx, [payload.technicianId])).get(payload.technicianId)?.grade ?? null) : null;
-    // 提成人：找法同房态的提成人（员工、系统账号、技师工号），找不到的拒绝
-    const credit = payload.creditNo ? await findCreditPerson(tx, payload.creditNo) : null;
     // 若手机号在本店/在用会员中唯一命中，顺带绑定 member_id，方便发卡台与康美养生刷手牌自动识别预约
     const matchedMembers = await tx<{ id: number }[]>`SELECT id FROM members WHERE phone = ${payload.guestPhone} AND status = 'active' LIMIT 2`;
     const memberId = matchedMembers.length === 1 ? Number(matchedMembers[0]!.id) : null;
@@ -181,8 +175,7 @@ export async function createTechBooking(deps: Deps, raw: unknown, ctx: OpContext
     );
     const initStage = firstStage(payload.bookingType, payload.payFirst);
     await tx`
-      UPDATE bookings SET booking_type = ${payload.bookingType}, item_tier = ${tier}, credit_no = ${credit?.no ?? ''}, credit_name = ${(credit?.name ?? '').slice(0, MAX_CREDIT_NAME)},
-             stage = ${initStage}
+      UPDATE bookings SET booking_type = ${payload.bookingType}, item_tier = ${tier}, stage = ${initStage}
       WHERE id = ${id}`;
     // 钟房录入预约并指定技师后（非待支付），自动推送到技师本人手机端待确认接钟
     if (initStage !== 'unpaid') await pushBookingToTechTx(tx, id, ctx.actor.id, ctx.at ?? new Date());

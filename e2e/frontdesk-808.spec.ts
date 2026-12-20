@@ -14,6 +14,7 @@ import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { DiningAdmin } from '../src/shared/dining';
 import { ensureDish } from './dish-fixture';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -27,7 +28,7 @@ async function login(page: Page, username: string) {
 }
 
 async function relogin(page: Page, username: string) {
-  await page.request.post('/api/auth/logout');
+  await logoutByApi(page);
   await login(page, username);
 }
 
@@ -165,7 +166,7 @@ test.describe('8.0.8 前台整改', () => {
       await relogin(page, 'linlan');
       await clearVisit(page, guest.visitId, 'E2E：收尾');
     } finally {
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       const res = await page.request.put('/api/admin/dining/rules', { data: { enabled, trackServed, warnMinutes, tablesEnabled, voidFreeCents } });
       expect(res.ok(), await res.text()).toBe(true);

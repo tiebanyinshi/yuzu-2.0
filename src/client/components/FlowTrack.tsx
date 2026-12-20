@@ -108,13 +108,14 @@ export function FlowTrack({ nodes, density = 'full', label, className }: { nodes
       <ol aria-label={label} className={cn('scroll-thin flex overflow-x-auto', compact ? 'pb-1' : 'pb-2')}>
         {nodes.map((n, i) => {
           const prev = nodes[i - 1];
+          // 紧凑的一排：环节名一行不折（#555：手机上「需求审核」折成「需求审 / 核」），每格至少放得下自己的名字，放不下整条左右滑
           return (
-            <li key={n.key} className={cn('relative flex flex-1 justify-center', compact ? 'min-w-[52px]' : 'min-w-[104px]')}>
+            <li key={n.key} className={cn('relative flex flex-1 justify-center', compact ? 'min-w-max' : 'min-w-[104px]')}>
               {/* 与上一个环节之间的线：上一个做完了是绿的 */}
               {prev && <span aria-hidden className={cn('absolute right-1/2 left-[-50%] h-0.5', compact ? 'top-[19px]' : 'top-[23px]', prev.state === 'done' ? 'bg-pine/35' : 'bg-line')} />}
               <NodeShell
                 node={n}
-                className={cn('relative flex w-full flex-col items-center px-1 text-center', compact ? 'pt-1 pb-1' : 'pt-1 pb-1.5')}
+                className={cn('relative flex w-full flex-col items-center px-1 text-center', compact ? 'min-w-[52px] pt-1 pb-1' : 'pt-1 pb-1.5')}
                 onClick={compact ? () => setPicked(n.key) : undefined}
                 pressed={compact ? selected?.key === n.key : undefined}
               >
@@ -126,7 +127,7 @@ export function FlowTrack({ nodes, density = 'full', label, className }: { nodes
                 <span
                   className={cn(
                     'mt-1 font-bold',
-                    compact ? 'text-[12px] leading-tight' : 'text-[13px]',
+                    compact ? 'text-[12px] leading-tight whitespace-nowrap' : 'text-[13px]',
                     n.state === 'pending' ? 'text-ink-3' : 'text-ink',
                     compact && selected?.key === n.key && 'text-pine underline decoration-2 underline-offset-4',
                   )}

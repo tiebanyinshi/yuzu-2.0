@@ -27,7 +27,7 @@ import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatDateTime, formatTime, isTypingTarget } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
@@ -56,7 +56,6 @@ import {
   type Space,
   type TableStateKey,
 } from './leisureDeskModel';
-import { useLeisureSetup } from './leisureDeskSetup';
 import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
 import { askNote, createDigitHold, REPAIR_CHOICES } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
@@ -276,18 +275,6 @@ export function LeisureDeskPage() {
     toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body });
   };
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
-  // 店主「按价目表一键建」：就地问建在哪一层、确认建哪几种，不弹窗（接口现成：/api/admin/leisure/plan、/setup）
-  const setup = useLeisureSetup({
-    kit,
-    enabled: canSetup,
-    blocked: () => !!kit.ask && (no(keyed('先完成右下这一步，或按 Esc 返回', '先完成右边这一步，或点「返回」')), true),
-    say: (title, body, tone) => say(title, body, null, tone),
-    onDone: () => {
-      void qc.invalidateQueries({ queryKey: ['usages'] });
-      void qc.invalidateQueries({ queryKey: roomCenterKey });
-      void qc.invalidateQueries({ queryKey: roomsKey });
-    },
-  });
   /** 选中一台（在别的类别里就换过去） */
   const locate = (s: Space) => {
     setType(s.businessType);
@@ -560,7 +547,7 @@ export function LeisureDeskPage() {
         prompt: '按数字选一档，或输小时数（12）、天数（2天）',
         options: REPAIR_CHOICES.map((x) => ({
           label: x.label,
-          sub: `预计 ${new Date(serverNowMs() + x.hours * 3_600_000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
+          sub: `预计 ${formatDateTime(serverNowMs() + x.hours * 3_600_000)}`,
           value: String(x.hours),
         })),
         placeholder: '12 或 2天',
@@ -572,12 +559,7 @@ export function LeisureDeskPage() {
       if (!(hours > 0) || hours > 365 * 24) return no('预计时间要比现在晚、一年以内', '没有设维修');
       const expectedAt = new Date(serverNowMs() + hours * 3_600_000);
       const ok = await state.run('maintenance', { reason: reason.trim(), expectedAt: expectedAt.toISOString(), expectedVersion: room.version }, `维修 台 ${s.code}：${reason.trim()}`);
-      if (ok)
-        say(
-          `${s.code} 设为维修：${reason.trim()}`,
-          `预计 ${expectedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 修好；维修期间不能开台，${keyed('修好以后选中它按 F9 恢复使用', '修好以后选中它点「恢复使用」')}`,
-          s.id,
-        );
+      if (ok) say(`${s.code} 设为维修：${reason.trim()}`, `预计 ${formatDateTime(expectedAt)} 修好；维修期间不能开台，${keyed('修好以后选中它按 F9 恢复使用', '修好以后选中它点「恢复使用」')}`, s.id);
       return;
     }
     const action = a.action;
@@ -869,17 +851,6 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && (canHousekeep ? ' · 只能改房态' : ' · 只能看')}
         </span>
-        {canSetup && (
-          <button
-            type="button"
-            onClick={() => void setup.run()}
-            className="tap relative text-[12.5px] font-semibold text-pine underline-offset-2 hover:underline lg:ml-auto"
-            data-testid="leisure-setup"
-            title="照价目表「娱乐价格」建台位与计费（店主）"
-          >
-            按价目表一键建
-          </button>
-        )}
       </header>
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：类别页签、计费说明、台位卡片 */}
@@ -958,8 +929,8 @@ export function LeisureDeskPage() {
             ) : types.length === 0 ? (
               <Notice tone="info" title="还没有休闲娱乐的台位" data-testid="leisure-empty">
                 {canSetup
-                  ? '点页头「按价目表一键建」，按价目表「娱乐价格」建网吧、桌球的台位与计费；空间台账里已经有台球、足球这些的，到后台「房间 → 价格表」下面「原来的配置」的房型树「休闲娱乐 → 台位」选哪些业态算台位。'
-                  : '请店主在休闲娱乐页按价目表一键建台位与计费，或在后台「房间 → 价格表」下面「原来的配置」的房型树「台位」选哪些业态算台位。'}
+                  ? '请到后台「空间台账 → 导入」导入休闲娱乐台位，或到「房间 → 规则」配置哪些业态算台位与计费。'
+                  : '请店主在后台「空间台账 → 导入」导入台位，或在「房间 → 规则」配置哪些业态算台位与计费。'}
               </Notice>
             ) : (
               <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2.5" data-testid="leisure-spaces">

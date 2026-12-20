@@ -150,6 +150,8 @@ export interface TodoInput {
   mailboxUnread?: number;
   /** 本人负责的部门待整改回复的差评条数（差评公示 1.19.0） */
   csPendingReply?: number;
+  /** 考勤组要人脸且未选择「不用人脸」时，人脸被退回或未录的待办状态 */
+  faceAction?: 'rejected' | 'none' | null;
 }
 
 /** 被驳回多久以内的还提（太早的不提了） */
@@ -169,6 +171,11 @@ export function todoRows(t: TodoInput): TodoRow[] {
   const rows: TodoRow[] = [];
   if (t.pendingPunchAt) rows.push({ key: 'pending', icon: 'punch', text: '上一次打卡没收到门店系统的回复', sub: `${t.pendingPunchAt} · 去确认，不会重复打`, page: PUNCH_PAGE, urgent: true });
   if (t.missedPunch) rows.push({ key: 'missed', icon: 'attendance', text: '今天有缺卡', sub: '可以提交补卡', page: '/pages/apply/index', urgent: true });
+  if (t.faceAction === 'rejected') {
+    rows.push({ key: 'faceRejected', icon: 'face', text: '人脸录入被退回，请重新录入', sub: '通过人事审核后才能刷脸打卡', page: '/pages/face/index', urgent: true });
+  } else if (t.faceAction === 'none') {
+    rows.push({ key: 'faceNeeded', icon: 'face', text: '请完成人脸录入', sub: '所在考勤组打卡需要刷脸（也可选择改用自拍）', page: '/pages/face/index', urgent: true });
+  }
   const csPending = t.csPendingReply ?? 0;
   if (csPending > 0) {
     rows.push({

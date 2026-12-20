@@ -10,8 +10,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { expandRoomList } from '@shared/room-types';
-import { MAX_ROOM_DISPLAY_NAME, priceRowOfSpace, type RoomCellPlan } from '@shared/room-groups';
-import { MAX_BUSINESS_TYPE, SPACE_CODE_RE } from '@shared/spaces';
+import { MAX_ROOM_DISPLAY_NAME, type RoomCellPlan } from '@shared/room-groups';
+import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, SPACE_CODE_RE } from '@shared/spaces';
 import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
@@ -20,7 +20,7 @@ import { currentStoreId } from '../lib/store-context';
 import type { Db } from '../db';
 import { idParam, parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
-import { loadRoomPriceTable, recordRoomPriceChange } from './room-price-table';
+import { loadRoomPriceTable, priceTableSpaces, recordRoomPriceChange } from './room-price-table';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
 import { lockCategories } from './table-types';
@@ -50,12 +50,6 @@ const CellApplyInput = CellInput.extend({
   expect: z.object({ create: z.array(z.string()), restore: z.array(z.string()), move: z.array(z.string()), disable: z.array(z.string()) }),
 });
 
-/** 一个房型（这一行）现在有哪几间：按房号直接指定的，加上按业态归进来的（照房态页的归法） */
-async function rowRoomIds(db: Db, categoryId: number): Promise<Set<number>> {
-  const admin = await roomCategoriesAdmin(db);
-  return new Set(admin.spaces.filter((s) => priceRowOfSpace(s) === categoryId).map((s) => s.spaceId));
-}
-
 interface CellState {
   plan: RoomCellPlan;
   spaces: Map<string, SpaceRow>;
@@ -68,30 +62,33 @@ interface CellState {
 
 /** 算房号格子改成这样要做什么（只读）；有问题的进 blocked */
 async function planCell(deps: Deps, db: Db, categoryId: number, input: z.infer<typeof CellInput>): Promise<CellState> {
-  const [cat] = await db<{ id: number; name: string; groupId: number | null; capacity: number | null; version: number }[]>`
-    SELECT id, name, group_id, capacity, version FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
+  const [cat] = await db<{ id: number; name: string; source: string; groupId: number | null; capacity: number | null; hotelRoomTypeId: number | null; version: number }[]>`
+    SELECT id, name, source, group_id, capacity, hotel_room_type_id, version FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
   if (!cat) throw notFound('这一行不存在或已删除，请刷新');
   // 空着 = 这一行不要房了（都停用）；「待补充」照空着算
   const blank = !input.rooms.trim() || input.rooms.trim() === '待补充';
   const parsed = blank ? { rooms: [] as string[], error: null } : expandRoomList(input.rooms);
-  const plan: RoomCellPlan = { rooms: [], create: [], restore: [], move: [], disable: [], keep: [], blocked: [], version: Number(cat.version) };
+  const plan: RoomCellPlan = { rooms: [], create: [], restore: [], move: [], disable: [], keep: [], blocked: [], notes: [], version: Number(cat.version) };
   if (parsed.error) plan.blocked.push({ code: '', reason: parsed.error });
   const codes = [...new Set(parsed.rooms)];
   for (const c of codes) if (!SPACE_CODE_RE.test(c)) plan.blocked.push({ code: c, reason: `房号「${c}」写法不对（字母开头、2–8 位字母或数字）` });
   plan.rooms = codes;
-  const current = await rowRoomIds(db, categoryId);
+  // 每间房归哪一行照价格表的归法（客房照客房的归法，priceTableSpaces）：这一行现在有哪几间、别的行的叫什么
+  const admin = await roomCategoriesAdmin(db);
+  const homes = await priceTableSpaces(db, admin);
+  const current = new Set(homes.filter((h) => h.categoryId === categoryId).map((h) => h.spaceId));
   const currentRows = current.size
     ? await db<SpaceRow[]>`SELECT id, code, floor_id, zone_id, business_type, room_category_id, active, deleted_at, version FROM spaces WHERE id IN ${db([...current])}`
     : [];
-  const named = codes.length ? await db<SpaceRow[]>`SELECT id, code, floor_id, zone_id, business_type, room_category_id, active, deleted_at, version FROM spaces WHERE code IN ${db(codes)}` : [];
+  // 只认本店的（空间编码按店唯一，迁移 154；别的店同一个编码的不能当成这家的「移过来」）
+  const named = codes.length
+    ? await db<SpaceRow[]>`
+        SELECT id, code, floor_id, zone_id, business_type, room_category_id, active, deleted_at, version FROM spaces WHERE store_id = ${currentStoreId()} AND code IN ${db(codes)}`
+    : [];
   const spaces = new Map([...currentRows, ...named].map((s) => [s.code, s]));
   const otherOwner = new Map<number, string>();
-  const admin = await roomCategoriesAdmin(db);
   const catName = new Map(admin.categories.map((c) => [c.id, c.name]));
-  for (const s of admin.spaces) {
-    const row = priceRowOfSpace(s);
-    if (row !== null && row !== categoryId) otherOwner.set(s.spaceId, catName.get(row) ?? '');
-  }
+  for (const h of homes) if (h.categoryId !== categoryId) otherOwner.set(h.spaceId, catName.get(h.categoryId) ?? '');
   for (const code of codes) {
     const s = spaces.get(code);
     if (!s) plan.create.push(code);
@@ -141,6 +138,40 @@ async function planCell(deps: Deps, db: Db, categoryId: number, input: z.infer<t
   );
   for (const m of plan.move) if (busy.has(Number(spaces.get(m.code)!.id))) plan.blocked.push({ code: m.code, reason: `${m.code} 有人在用，不能从「${m.from}」移过来` });
   for (const c of plan.disable) if (busy.has(Number(spaces.get(c)!.id))) plan.blocked.push({ code: c, reason: `${c} 有人在用，不能停用` });
+  // 客房（店主 2026-12-18：客房那几行改房号写进去了也看不见）：「客房」业态的房按客房的归法归行，只认按客房收的行；入住单挂在客房房间上
+  const hotelRow = cat.source === 'hotel';
+  // 改好以后的业态：新建、恢复、移过来的照组头（没设的跟这一行别的房间，apply 里的 bt）；留着的不改
+  const changing = new Set([...plan.create, ...plan.restore, ...plan.move.map((m) => m.code)]);
+  const finalType = (code: string) => (changing.has(code) ? businessType : '') || spaces.get(code)?.businessType || '';
+  const existingIds = [...spaces.values()].map((x) => Number(x.id));
+  const roomOf = new Map(
+    (existingIds.length ? await db<{ spaceId: number; roomNo: string }[]>`SELECT space_id, room_no FROM rooms WHERE active AND space_id IN ${db(existingIds)}` : []).map(
+      (r) => [Number(r.spaceId), r.roomNo] as const,
+    ),
+  );
+  const linkedRoom = (code: string) => (spaces.has(code) ? roomOf.get(Number(spaces.get(code)!.id)) : undefined);
+  // 挂着客房房间的：这里停了客房房间还在（还能入住），与空间台账停用同一条（SPACE_HAS_ROOM）；换到不按客房收的行、改成别的业态，客房房间就挂在不是客房的空间上
+  for (const c of plan.disable) {
+    const r = linkedRoom(c);
+    if (r !== undefined) plan.blocked.push({ code: c, reason: `${c} 挂着客房房间「${r}」，不能在这里停用：先在后台「房间 → 客房」里取消挂接或停用这间客房房间` });
+  }
+  for (const c of [...plan.restore, ...plan.move.map((m) => m.code)]) {
+    const r = linkedRoom(c);
+    if (r !== undefined && (!hotelRow || finalType(c) !== ROOM_BUSINESS_TYPE)) plan.blocked.push({ code: c, reason: `${c} 挂着客房房间「${r}」，只能放在按客房收、业态是「客房」的行` });
+  }
+  // 业态是「客房」的只归按客房收的行（hotelCategoryOf）：放进别的行价格表、房态上都看不见
+  const wrongHotel = hotelRow ? [] : [...plan.create, ...plan.restore, ...plan.move.map((m) => m.code)].filter((c) => finalType(c) === ROOM_BUSINESS_TYPE);
+  if (wrongHotel.length) plan.blocked.push({ code: wrongHotel.join('、'), reason: `${wrongHotel.join('、')} 的业态是「客房」，只能放在怎么收是「客房」的行：这一行放进来价格表、房态上都看不见` });
+  // 提醒：改好以后这一行没有客房房间的客房（前台还不能入住），不挡保存
+  if (hotelRow) {
+    const bare = codes.filter((c) => finalType(c) === ROOM_BUSINESS_TYPE && linkedRoom(c) === undefined);
+    if (bare.length) {
+      const enabled = admin.hotel.enabled;
+      plan.notes.push(
+        `${bare.join('、')} 还没有客房房间，前台还不能入住：${enabled ? '' : '先在「房间 → 规则 → 客房」里开启客房功能，'}到本页下面「原来的配置」的房型树里打开「${cat.name}」，${cat.hotelRoomTypeId === null ? '先「选客房房型」，再' : ''}点「建客房房间」`,
+      );
+    }
+  }
   plan.create.sort();
   plan.restore.sort();
   plan.move.sort((a, b) => a.code.localeCompare(b.code));
@@ -214,7 +245,7 @@ export async function applyRoomCell(deps: Deps, categoryId: number, raw: unknown
         note: [
           p.create.length ? `新建 ${p.create.join('、')}` : '',
           p.restore.length ? `恢复 ${p.restore.join('、')}` : '',
-          p.move.length ? `移过来 ${p.move.map((m) => `${m.code}（原「${m.from}」）`).join('、')}` : '',
+          p.move.length ? `移过来 ${p.move.map((m) => `${m.code}（${m.from ? `原「${m.from}」` : '原来没归到哪一行'}）`).join('、')}` : '',
           p.disable.length ? `停用 ${p.disable.join('、')}` : '',
         ]
           .filter(Boolean)

@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="__PACKAGE_NAME__"
+    android:versionCode="__VERSION_CODE__"
+    android:versionName="__VERSION_NAME__">
+
+    <uses-sdk
+        android:minSdkVersion="24"
+        android:targetSdkVersion="30" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+
+    <uses-feature
+        android:glEsVersion="0x00020000"
+        android:required="true" />
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="__APP_LABEL__"
+        android:theme="@style/Theme.YuzuGuestMassage"
+        android:usesCleartextTraffic="true">
+
+        <!-- 独立桌面入口：不抢占 HOME 默认桌面、不含呼叫服务员入口，可与柚子包房终端及另一只按摩 APK 同机并存 -->
+        <activity
+            android:name="com.yuzu.guestmassage.MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize|stateHidden">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- AndroidX Startup：每个 APK 使用唯一 authorities，防止同机安装冲突 -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="__PACKAGE_NAME__.androidx-startup"
+            android:exported="false">
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                android:value="androidx.startup" />
+        </provider>
+
+        <!-- Mozilla GeckoView 128 ESR 多进程渲染、网络与 GPU 服务 -->
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab0"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab0" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab1"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab1" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab2"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab2" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab3"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab3" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab4"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab4" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab5"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab5" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab6"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab6" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$tab7"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":tab7" />
+        <service
+            android:name="org.mozilla.gecko.media.MediaManager"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":media" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$gmplugin"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":gmplugin" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$socket"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":socket" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$gpu"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":gpu" />
+        <service
+            android:name="org.mozilla.gecko.process.GeckoChildProcessServices$utility"
+            android:enabled="true"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:process=":utility" />
+    </application>
+</manifest>

@@ -26,6 +26,8 @@
 
 B 扫 C：收银员扫客人的付款码，到账自动记收款（CW7）。
 
+> 店主 2026-12-19 起正式通道接通联收银宝（微信、支付宝由通联一家收），正式实现、5 分钟撤单与退款的规矩、环境变量见 `docs/ALLINPAY.md`；本店单号后面多了 6 位随机尾巴。下面是 8.0.21 当时的设计，流程与表没变。
+
 - `pay_transactions`：支付方（`wechat|alipay`）、用途（`checkout|recharge`）、本店单号（唯一）、金额、状态 `paying|paid|failed|closed|refunding|refunded`（只往前走）、支付方单号、付款时间、用掉它的结账单 / 充值（`consumed_kind`、`consumed_id`）、经办人、班次、操作编号；`pay_refunds`：退款（原交易、金额、原因、状态 `pending|done|failed`、支付方退款单号、来源退款单）。
 - **收款**（结账、充值的收款区里「微信 / 支付宝」那一行多一个「扫码收款」）：
   1. 扫付款码 → `POST /api/pay/terminal`（操作编号、方式、金额、付款码）→ 先写一条 `paying` 的交易（提交），**事务外**调支付方；
@@ -97,20 +99,27 @@ B 扫 C：收银员扫客人的付款码，到账自动记收款（CW7）。
 - `EInvoice`：`issue(申请) → {状态, 发票号码, PDF}`、`query`、`red(作废)`。开票申请（`docs/FINANCE_V8021.md` 第 3 节）「交给服务商开」时调用，事务外；模拟实现直接返回一个假号码与一页 PDF（写明「模拟」）。
 - `BankDirect`：`pay(批次)`、`query`。批量付款（同上第 5 节）有直连时多一个「直接付款」按钮，没有就只能导出文件。模拟实现按批次逐笔返回成功。
 - 两样的正式实现同样等账号（数电票服务商、银行银企直连开通）联调时做。
+- 电子发票的正式实现（店主 2026-12-19 TL28）：
+  - 接通联全电发票，`src/server/integrations/allinpay-invoice.ts`、`src/server/modules/einvoice-allinpay.ts`，`docs/ALLINPAY.md` 第 13 节。
+  - 通联开票是异步的，不走上面同步的 `EInvoice` 适配器：交上去只回「已受理」，开好、冲好由每分钟任务查回。
+  - 运行环境配了门店收银那套 `ALLINPAY_*` 再写 `ALLINPAY_EINVOICE=on` 才接，后台「对外接口」里是「通联全电发票」一行；没接时照旧是模拟或没配置。
 
 ## 6. 环境变量（只放运行环境）
 
-| 接口                   | 变量（正式）                                                                                        |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| 微信付款码支付         | `WXPAY_MICRO_MCH_ID`、`WXPAY_MICRO_APP_ID`、`WXPAY_MICRO_API_KEY`、退款证书 `WXPAY_MICRO_CERT_PATH` |
-| 支付宝当面付           | `ALIPAY_APP_ID`、`ALIPAY_PRIVATE_KEY_PATH`、`ALIPAY_PUBLIC_KEY_PATH`                                |
-| 美团团购               | `MEITUAN_APP_KEY`、`MEITUAN_APP_SECRET`、`MEITUAN_SESSION`                                          |
-| 抖音来客               | `DOUYIN_CLIENT_KEY`、`DOUYIN_CLIENT_SECRET`、`DOUYIN_ACCOUNT_ID`                                    |
-| 数电票服务商           | 联调时按服务商定                                                                                    |
-| 银企直连               | 联调时按银行定                                                                                      |
-| 模拟（只在开发、测试） | `INTEGRATIONS_MOCK=true`                                                                            |
+| 接口                   | 变量（正式）                                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 微信付款码支付         | `WXPAY_MICRO_MCH_ID`、`WXPAY_MICRO_APP_ID`、`WXPAY_MICRO_API_KEY`、退款证书 `WXPAY_MICRO_CERT_PATH`                     |
+| 支付宝当面付           | `ALIPAY_APP_ID`、`ALIPAY_PRIVATE_KEY_PATH`、`ALIPAY_PUBLIC_KEY_PATH`                                                    |
+| 通联收银宝（付款码）   | `ALLINPAY_ENV`、`ALLINPAY_CUSID`、`ALLINPAY_APPID`、两把密钥的文件、`ALLINPAY_TERMNO` 等，见 `docs/ALLINPAY.md` 第 5 节 |
+| 美团团购               | `MEITUAN_APP_KEY`、`MEITUAN_APP_SECRET`、`MEITUAN_SESSION`                                                              |
+| 抖音来客               | `DOUYIN_CLIENT_KEY`、`DOUYIN_CLIENT_SECRET`、`DOUYIN_ACCOUNT_ID`                                                        |
+| 数电票服务商           | 联调时按服务商定                                                                                                        |
+| 银企直连               | 联调时按银行定                                                                                                          |
+| 模拟（只在开发、测试） | `INTEGRATIONS_MOCK=true`                                                                                                |
 
 小程序线的 `WXPAY_*`（JSAPI）是它自己的，主线不读；付款码支付用的商户号可能与它同一个，变量照样分开放。
+
+微信付款码支付、支付宝当面付两行是 8.0.21 留的位置，没有写正式实现；扫码收款的正式通道是通联那一行（店主 2026-12-19，TL1）。
 
 ## 7. 迁移号
 

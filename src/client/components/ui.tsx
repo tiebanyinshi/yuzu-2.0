@@ -374,3 +374,23 @@ export function InfoItem({ label, children, wide, full }: { label: string; child
     </div>
   );
 }
+
+/**
+ * 名称里带的短括注整段一行（#555）：「云泉日用（模拟）」折行时不从括号中间拆成「（模 / 拟）」。
+ * 只管八个字以内的括注，更长的照常折行，不撑出格子
+ */
+export function KeepParens({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(（[^（）]{1,8}）)/).map((part, i) =>
+        i % 2 ? (
+          <span key={i} className="whitespace-nowrap">
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}

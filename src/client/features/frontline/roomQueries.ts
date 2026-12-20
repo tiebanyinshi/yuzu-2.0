@@ -4,6 +4,7 @@
 
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ClockroomBoard } from '@shared/clockroom';
+import type { TagByCard } from '@shared/frontdesk-risk';
 import type { RoomCard, RoomCenterBoard, RoomHistory } from '@shared/room-center';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -90,8 +91,11 @@ export function useRoomAction(room: Pick<RoomCard, 'spaceId' | 'code'>, type: Ro
   return { type, op, run, busy: op.busy, locked: op.locked, resolved: () => refresh() };
 }
 
-/** 「结果待确认」查回来：按挂账的编号查到这位客人的账单，就是登记（续钟）已经生效——没有最新的看板，交给页面重新取 */
-export const foundPosted = (found: { found: true } | { found: false }): true | null => (found.found && 'visit' in found ? true : null);
+/** 「结果待确认」查回来：按挂账的编号查到这位客人的账单或房态挂账结果，就是登记（续钟/加项/补单等）已经生效——交给页面重新取 */
+export const foundPosted = (found: { found: true; type?: string } | { found: false }): true | null => (found.found && ('visit' in found || found.type === 'room_bill') ? true : null);
+
+/** 房态与项目安排按芯片号查手牌（不依赖 frontdesk.read） */
+export const lookupRoomCard = (uid: string) => api.get<TagByCard>(`/api/room-center/tags/by-card?uid=${encodeURIComponent(uid)}`);
 
 /** 房间的操作地址 */
 export const roomUrl = (spaceId: number, action: string) => `/api/room-center/rooms/${spaceId}/${action}`;

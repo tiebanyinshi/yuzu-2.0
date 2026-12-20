@@ -110,7 +110,7 @@ export function PlayPassCard() {
               {itemOptions}
             </Select>
           </Field>
-          <Field label="哪几类娱乐随门票结" hint="有畅玩券的免费，没有的按上面的规则收；不勾的照价收。休闲娱乐页上的类别在「房态中心规则」里设" className="sm:col-span-2">
+          <Field label="哪几类娱乐随门票结" hint="有畅玩券的免费，没有的按上面的规则收；不勾的照价收。包含休闲娱乐台位及房间价格表里「按人按小时」的房型" className="sm:col-span-2">
             {v.leisureTypes.length === 0 ? (
               <p className="text-[13px] text-ink-3">休闲娱乐页上还没有类别</p>
             ) : (

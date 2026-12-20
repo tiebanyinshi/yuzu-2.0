@@ -3,19 +3,28 @@
 // 退房、下钟后自动转待清、收银台结账时房费按它算（room-center-fees.ts 的 quoteRoomFee、cashierRoomFees），房间结束时收尾（这里的 endIdleFeeRunsTx）。
 // 这个文件只读计费单、收尾，不引房态中心的写操作，免得互相引用。
 
-import { roomFeeQuote, type FeeChoice, type FeeQuote } from '@shared/room-fee-calc';
+import { FEE_REGISTRATION_KINDS } from '@shared/room-center';
+import type { FeeChoice } from '@shared/room-fee-calc';
+import { feeRunQuoteOf, type FeeRunPrice, type FeeRunQuote } from '@shared/room-fee-run-quote';
 import type { RoomFeePlan } from '@shared/room-fees';
+import type { PlanClock, PlanInterval } from '@shared/room-price-plan';
 import type { Db, Tx } from '../db';
+import { storeTimeZone } from '../lib/dates';
 import { conflict } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
+import { loadSettings } from './settings';
 
-/** 一段：开始计费或换进这间房那一刻的房间与收费方案快照 */
+/**
+ * 一段：开始计费或换进这间房那一刻的房间与收费快照。5e 以前开始计费的带旧收费方案 plan；
+ * 5e-1 起「新房费计价」按价格表收的带 price（价格表那一行的收法、营业额项，@shared/room-fee-run-quote）
+ */
 export interface FeeRunSegment {
   at: string;
   spaceId: number;
   room: string;
   categoryId: number;
-  plan: RoomFeePlan;
+  plan?: RoomFeePlan;
+  price?: FeeRunPrice;
 }
 
 export interface FeeRun {
@@ -87,13 +96,47 @@ export async function chargedOfRun(db: Db, runId: number): Promise<number> {
   return Number(row?.amount ?? 0);
 }
 
-/** 计费单到 at 这一刻应收多少（@shared/room-fee-calc）；算不了返回原因 */
-export function feeRunQuote(run: Pick<FeeRun, 'segments' | 'choice'>, at: Date): FeeQuote | string {
-  return roomFeeQuote(
-    run.segments.map((s) => ({ startMs: Date.parse(s.at), plan: s.plan, room: s.room })),
-    at.getTime(),
-    run.choice,
-  );
+/** 算计费单要的：门店时区与营业日切换（不用进程时区），按价格表收的按摩后计时房开始计费以后又上的钟（JG18） */
+export interface FeeRunFacts {
+  clock: PlanClock;
+  later: Map<number, PlanInterval[]>;
+}
+
+/** 门店时区与营业日几点切换 */
+export async function feeClock(db: Db): Promise<PlanClock> {
+  return { timeZone: storeTimeZone(), businessStartHour: (await loadSettings(db)).businessDayStartHour };
+}
+
+/**
+ * 这几张计费单算价要的事实（只读）：按价格表收的按摩后计时单，开始计费以后在它待过的房间里又上的钟（技师上钟期间不计房费、
+ * 下钟后再免费、再确认，JG18；不算「不占房」的钟）。每间房只认这张单在那间房的那一段时间里上的钟：
+ * 换走以后那间房来了别的客人，他们的钟跟这张单无关（Codex 审查 #758）
+ */
+export async function feeRunFacts(db: Db, runs: readonly Pick<FeeRun, 'id' | 'startedAt' | 'segments'>[]): Promise<FeeRunFacts> {
+  const clock = await feeClock(db);
+  const later = new Map<number, PlanInterval[]>();
+  const massage = runs.filter((r) => r.segments[0]?.price?.plan.mode === 'massage');
+  for (const r of massage) {
+    const out: PlanInterval[] = [];
+    for (const [i, seg] of r.segments.entries()) {
+      // 这一段：从开始计费（第一段）或换进来那一刻，到换走那一刻（最后一段到现在）
+      const from = i === 0 ? new Date(r.startedAt) : new Date(seg.at);
+      const to = r.segments[i + 1] ? new Date(r.segments[i + 1]!.at) : null;
+      const rows = await db<{ startedAt: Date; endedAt: Date | null }[]>`
+        SELECT started_at, ended_at FROM technician_sessions
+        WHERE space_id = ${seg.spaceId} AND NOT room_neutral AND status IN ('serving', 'done') AND started_at IS NOT NULL
+          AND started_at >= ${from} AND (${to}::timestamptz IS NULL OR started_at < ${to})
+        ORDER BY started_at, id`;
+      for (const x of rows) out.push({ startMs: new Date(x.startedAt).getTime(), endMs: x.endedAt ? new Date(x.endedAt).getTime() : null });
+    }
+    later.set(r.id, out);
+  }
+  return { clock, later };
+}
+
+/** 计费单到 at 这一刻应收多少（旧单照 @shared/room-fee-calc，按价格表的照 5a）；算不了返回原因 */
+export function feeRunQuote(run: Pick<FeeRun, 'id' | 'segments' | 'choice'>, at: Date, facts: FeeRunFacts): FeeRunQuote | string {
+  return feeRunQuoteOf(run.segments, run.choice, at.getTime(), facts.clock, facts.later.get(run.id) ?? []);
 }
 
 /**
@@ -106,7 +149,7 @@ export async function endIdleFeeRunsTx(tx: Tx, spaceIds: number[], at: Date, sta
   const rows = await tx<{ id: number }[]>`
     UPDATE room_fee_runs r SET status = 'ended', ended_at = greatest(${at}::timestamptz, r.started_at), ended_by = ${staffId}, version = r.version + 1
     WHERE r.store_id = ${currentStoreId()} AND r.status = 'running' AND r.space_id IN ${tx([...new Set(spaceIds)])}
-      AND NOT EXISTS (SELECT 1 FROM room_registrations g WHERE g.space_id = r.space_id AND g.status = 'open' AND g.kind IN ('normal', 'bracket'))
+      AND NOT EXISTS (SELECT 1 FROM room_registrations g WHERE g.space_id = r.space_id AND g.status = 'open' AND g.kind IN ${tx([...FEE_REGISTRATION_KINDS])})
     RETURNING r.id`;
   return rows.map((r) => Number(r.id));
 }
@@ -122,17 +165,26 @@ async function endFeeRunTx(tx: Tx, runId: number, at: Date, staffId: number): Pr
 export const MAX_FEE_SEGMENTS = 50;
 
 /**
- * 换房：计费单跟着换到新房间（事务里，两间房的房态行、登记单、这张计费单都已锁），接一段——照原来那一段的收费方案快照
- * （整间换、单独换都只能换同一个房型，FT-11；FJ42 开始计费以后按那一刻的价）。换去的房间剩下没收尾的旧单先收尾
+ * 换房：计费单跟着换到新房间（事务里，两间房的房态行、登记单、这张计费单都已锁），接一段——同一个房型照原来那一段的收费快照
+ * （FJ42 开始计费以后按那一刻的价）；换到同一个房间类型里别的房型（5e-2c）用调用方给的新房型快照。换去的房间剩下没收尾的旧单先收尾
  */
-export async function moveFeeRunTx(tx: Tx, run: FeeRun, to: { spaceId: number; room: string }, at: Date, staffId: number): Promise<void> {
+export async function moveFeeRunTx(
+  tx: Tx,
+  run: FeeRun,
+  to: { spaceId: number; room: string } & Partial<Pick<FeeRunSegment, 'categoryId' | 'price' | 'plan'>>,
+  at: Date,
+  staffId: number,
+): Promise<void> {
   if (run.segments.length >= MAX_FEE_SEGMENTS) {
     throw conflict('FEE_RUN_SEGMENTS', `这间房计费以来已经换了 ${MAX_FEE_SEGMENTS - 1} 次房：先退房结房费，再开房重新计费`);
   }
   const stale = await runningFeeRun(tx, to.spaceId, true);
   if (stale) await endFeeRunTx(tx, stale.id, at, staffId);
   const last = run.segments[run.segments.length - 1]!;
-  const next: FeeRunSegment = { ...last, at: new Date(Math.max(at.getTime(), Date.parse(last.at))).toISOString(), spaceId: to.spaceId, room: to.room };
+  const moved = { at: new Date(Math.max(at.getTime(), Date.parse(last.at))).toISOString(), spaceId: to.spaceId, room: to.room };
+  // 同一个房型照抄上一段的收费快照；换到同一个房间类型里别的房型（5e-2c），记换去那个房型这一刻的价（按摩的上下钟与「还在」只在第一段）
+  const next: FeeRunSegment =
+    to.categoryId === undefined || to.categoryId === last.categoryId ? { ...last, ...moved } : { ...moved, categoryId: to.categoryId, ...(to.price ? { price: to.price } : { plan: to.plan! }) };
   await tx`
     UPDATE room_fee_runs SET space_id = ${to.spaceId}, segments = ${tx.json([...run.segments, next] as never)}, version = version + 1
     WHERE id = ${run.id} AND status = 'running'`;

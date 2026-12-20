@@ -22,7 +22,7 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, KeepParens, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { MaterialPicker } from '../inventory/inputs';
 import { useMaterials, useSuppliers } from '../inventory/queries';
 import { PriceHistoryButton } from './PriceHistory';
@@ -804,14 +804,19 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
               </span>
             </span>
             <label className="flex items-center gap-1 text-[12px] text-ink-3">
-              <MoneyInput
-                aria-label={`${l.materialName} 含税单价`}
-                value={prices[l.id] ?? ''}
-                onChange={(e) => setPrices((p) => ({ ...p, [l.id]: e.target.value }))}
-                className="h-9 text-right"
-                data-testid={`qt-price-${l.id}`}
-              />
-              /{l.purchaseUnit}
+              {/* 单价框可以收窄、单位不拆行（#555：原来单价框占满 150px，「/盒」被挤成上下两行） */}
+              <span className="min-w-0 flex-1">
+                <MoneyInput
+                  aria-label={`${l.materialName} 含税单价`}
+                  value={prices[l.id] ?? ''}
+                  onChange={(e) => setPrices((p) => ({ ...p, [l.id]: e.target.value }))}
+                  className="h-9 text-right"
+                  data-testid={`qt-price-${l.id}`}
+                />
+              </span>
+              <span className="shrink-0 whitespace-nowrap" data-testid={`qt-unit-${l.id}`}>
+                /{l.purchaseUnit}
+              </span>
             </label>
           </li>
         ))}
@@ -904,7 +909,7 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
             <label className={cn('flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-[13px]', quoteId === q.id ? 'border-pine bg-pine-tint/40' : 'border-line')}>
               <input type="radio" name="award-quote" className="accent-[var(--color-pine)]" checked={quoteId === q.id} onChange={() => setQuoteId(q.id)} data-testid={`award-quote-${q.id}`} />
               <span className="flex-1 font-semibold">
-                第 {q.rank} 名 · {q.supplier.name}
+                第 {q.rank} 名 · <KeepParens text={q.supplier.name} />
               </span>
               <span className="text-ink-3">{q.payTerms}</span>
               <Money cents={q.landedCents} className="font-bold" />

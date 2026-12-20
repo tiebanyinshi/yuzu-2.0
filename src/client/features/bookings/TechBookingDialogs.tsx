@@ -1,5 +1,5 @@
 // 预约技师的两个弹窗（docs/TECH_1213.md 第 6 节）：
-//   · 新建：预约类型、手牌号、技师号、项目与等级、日期时间、联系电话、姓名、提成人、备注、先付款；姓名、电话、技师号、预约时间必填；
+//   · 新建：预约类型、手牌号、技师号、项目与等级、日期时间、联系电话、姓名、备注、先付款；姓名、电话、技师号、预约时间必填；
 //   · 一张单的下一步（登记已付款、技师接单、钟房确认）、小程序单的确认、到店、取消。
 // 写操作都走前台的「结果待确认」（超时、断网、服务器出错：查回 / 原样重提 / 确认作废，不给「重试」）。
 // 店主 2026-12-14（TB5，docs/TECH_1213.md 第 10 节）：技师预约从前台「预约」撤掉，原来只在那里的一报多、改时间、记爽约挪过来——
@@ -11,16 +11,7 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { describeDate } from '@shared/labels';
 import { TECH_GRADE_LABELS, TECH_GRADES, type TechGrade } from '@shared/technicians';
-import {
-  MAX_CREDIT_NO,
-  TECH_BOOKING_STEP_LABELS,
-  TECH_BOOKING_TYPE_LABELS,
-  TECH_BOOKING_TYPES,
-  type TechBookingList,
-  type TechBookingRow,
-  type TechBookingStep,
-  type TechBookingType,
-} from '@shared/tech-bookings';
+import { TECH_BOOKING_STEP_LABELS, TECH_BOOKING_TYPE_LABELS, TECH_BOOKING_TYPES, type TechBookingList, type TechBookingRow, type TechBookingStep, type TechBookingType } from '@shared/tech-bookings';
 import { MAX_BOOKING_NOTE, type BookingBoard } from '@shared/bookings';
 import { shiftDate } from '@shared/labels';
 import { api } from '../../lib/api';
@@ -57,7 +48,6 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
   const [time, setTime] = useState('');
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
-  const [creditNo, setCreditNo] = useState('');
   const [note, setNote] = useState('');
   const [payFirst, setPayFirst] = useState(false);
   const op = useFrontdeskOp<Done>({ type: 'booking_create', visitId: null, staffName: session.staff.displayName, pick: (f) => (f.type === 'booking_create' ? f.booking : null) });
@@ -87,7 +77,6 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
       startsAt,
       guestPhone: phoneText,
       guestName: name.trim(),
-      creditNo: creditNo.trim(),
       note: note.trim(),
       payFirst,
     };
@@ -174,10 +163,7 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
           <Field label="联系电话（必填）" htmlFor="tb-phone" error={phoneText && !PHONE.test(phoneText) ? '请输入 11 位手机号' : null}>
             <Input id="tb-phone" value={phone} inputMode="tel" onChange={(e) => setPhone(e.target.value)} data-testid="tb-phone" />
           </Field>
-          <Field label="提成人" htmlFor="tb-credit" hint="工号：员工、技师都行（选填）">
-            <Input id="tb-credit" value={creditNo} maxLength={MAX_CREDIT_NO} onChange={(e) => setCreditNo(e.target.value)} data-testid="tb-credit" />
-          </Field>
-          <Field label="备注" htmlFor="tb-note">
+          <Field label="备注" htmlFor="tb-note" className="sm:col-span-2">
             <Input id="tb-note" value={note} maxLength={MAX_BOOKING_NOTE} onChange={(e) => setNote(e.target.value)} data-testid="tb-note" />
           </Field>
           <label className="flex items-center gap-2 text-[13.5px] sm:col-span-2">

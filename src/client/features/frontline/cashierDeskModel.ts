@@ -10,6 +10,7 @@ import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { awayDueMinutes } from '@shared/away-lock';
+import type { Permission } from '@shared/permissions';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import { stayMinutes } from '../frontdesk/queries';
@@ -19,7 +20,8 @@ import { stayMinutes } from '../frontdesk/queries';
  * 还没接上的（促销、附加费、审批中心、操作日志）藏起来了。F2 原来空着留给促销（CX59 G1），外出改版（店主 2026-12-13 AW5）起是「外出」，促销上线时另找键。
  * alias：改名以前的叫法（CX59 G4 统一成 同行 / 加入本单 / 移出同行 / 全组离场 / 全部不管），「/」敲旧名字或旧拼音首字母照样找得到。
  */
-export type Cmd = { id: string; name: string; key: string; alias?: readonly string[] };
+/** need：要这个权限才列出来（没有的账号「/」敲不到、全部功能和快捷栏里也没有） */
+export type Cmd = { id: string; name: string; key: string; alias?: readonly string[]; need?: Permission };
 export const CMDS: readonly Cmd[] = [
   { id: 'member', name: '会员', key: 'F1' },
   // 外出改版（AW5–AW7）：F2 锁勾上的一张或几张外出、收预付走收款区；锁着的按 F2 就是回来解锁（cashierDeskAway.ts）。「几人一起外出」并进来了（AW6）
@@ -50,9 +52,12 @@ export const CMDS: readonly Cmd[] = [
   { id: 'checks', name: '自检', key: '' },
   { id: 'risk', name: '风险手牌', key: '' },
   { id: 'find', name: '找客人', key: '' },
-  { id: 'add', name: '补单', key: '' },
-  { id: 'buy', name: '买角', key: '' },
-  { id: 'backfill', name: '补录纸质单', key: '' },
+  // 店主 2026-12-20 整理命令表：「补录纸质单」名字和「补单」太像、平时用不到，挪出「加东西」，改叫「断网补录」；只有能补录的账号看得到，旧叫法照样敲得到
+  { id: 'backfill', name: '断网补录', key: '', alias: ['补录纸质单', '补录', '纸质单'], need: 'frontdesk.backfill' },
+  // 店主 2026-12-20：收银台分两个入口（取代 12-16 的「一律只记账」）——「下单」照常出单：菜进出品口、按摩进钟房；
+  // 「补单」不出单：只记账，菜记成已上、选了技师的按摩记成已做完。原「买角」的叫法敲到下单（买角原来就出单）
+  { id: 'order', name: '下单', key: '', alias: ['买角', '出单', '现做'] },
+  { id: 'add', name: '补单', key: '', alias: ['加项目'] },
   { id: 'merge', name: '加入本单', key: '', alias: ['并单'] },
   { id: 'remove', name: '移出同行', key: '', alias: ['移除手牌'] },
   { id: 'note', name: '备注', key: '' },
@@ -189,27 +194,25 @@ export function payChannelShift(s: { wasId: PayMethod['id']; now: PayMethod; pay
 /**
  * 收款时按 ⌥ / Alt + 数字、⌥N 怎么办（需求方 2026-12-01「修」：收款收到一半按 ⌥数字 被全局快捷键切走）。
  * 收款时一律不切走（已收的几笔还没结账，切走就没了；扫码已经扣了钱的那笔会变成「收了钱没入账」）：
- * ⌥1–⌥9 选第几种收款方式（同旧版买单对话框里的肌肉记忆；编号按新版收款方式的顺序）；⌥0（全部功能，从那里会切走）、⌥N（系统通知页）只提示。
- * 收款明细（旧版的 PaymentsSection，按钮上写着「微信⌥1 支付宝⌥2 …」）展开着时，⌥1–⌥9 照按钮上写的加第几种（rows = 那排按钮，没展开是 null）。
- * 返回 pick = 选这一种；row = 点明细里第几个按钮；text = 不切也不选，提示这一句
+ * ⌥1–⌥9 选第几种收款方式（同旧版买单对话框里的肌肉记忆；编号按新版收款方式的顺序）；⌥N（系统通知页）只提示。
+ * 收银台结账流程（店主 2026-12-17，SY2）：⌥ 数字只对应底部那一排，中栏收款明细展开着也一样（原来展开时照明细按钮加第几种，
+ * 底部按钮上写的「2 人民币现金」就成了「加一笔支付宝」）；⌥0 是底部那一排没有的「更多方式」（团购券、券抵扣、优惠、公司承担、其他），收款时不打开全部功能。
+ * 收齐了正在核对（reviewing）时不换方式：已记的几笔照样结清，要改先 Esc 回去。
+ * 返回 pick = 选这一种；more = 打开更多方式；text = 不切也不选，提示这一句
  */
 export function payAltKey(
   k: string,
-  s: { methods: PayMethods; payStep: PayStep | null; busy: boolean; locked: boolean; asking: string | null; rows: readonly { label: string; disabled: boolean }[] | null },
-): { pick: number } | { row: number } | { text: string; body?: string } {
+  s: { methods: PayMethods; payStep: PayStep | null; busy: boolean; locked: boolean; asking: string | null; reviewing?: boolean },
+): { pick: number } | { more: true } | { text: string; body?: string } {
   const stay = '正在收款，没有切走：已收的几笔还没结账，切走就没了';
-  if (k === '0' || k === 'N') return { text: `正在收款：⌥${k} 先不${k === '0' ? '打开全部功能' : '去系统通知'}`, body: `${stay}。先结清，或按 Esc 退回账单再按` };
+  if (k === 'N') return { text: '正在收款：⌥N 先不去系统通知', body: `${stay}。先结清，或按 Esc 退回账单再按` };
   if (s.busy) return { text: '正在结账，稍等', body: stay };
-  if (s.locked) return { text: '这一笔结账结果待确认', body: '先在上面「结果待确认」里查回或处理，再换收款方式' };
+  if (s.locked) return { text: '这一笔结账结果待确认', body: '先点结账区的「查回结果」，或在中栏「结果待确认」里处理，再换收款方式' };
   if (s.asking) return { text: `正在「${s.asking}」`, body: '先回车或 Esc 结束这一步，再换收款方式' };
   if (s.payStep) return { text: s.payStep.kind === 'scan' ? '正在等扫码，没有换方式' : `正在等 ${s.payStep.label} 收款，没有换方式`, body: '先收完这一笔，或按 Esc 改金额再换' };
+  if (s.reviewing) return { text: '已经收齐，正在核对，没有换方式', body: '回车按已记的几笔结清；要改收款先按 Esc 回去' };
+  if (k === '0') return { more: true };
   const i = Number(k) - 1;
-  if (s.rows) {
-    const r = s.rows[i];
-    if (!r) return { text: `收款明细里只有 ${s.rows.length} 种可以加`, body: `⌥1–⌥${s.rows.length} 加第几种（按钮上写着）；${stay}` };
-    if (r.disabled) return { text: `「${r.label}」现在加不了`, body: '按钮是灰的：应收还没取到，或者这一单已经用了优惠、券、次卡' };
-    return { row: i };
-  }
   const m = s.methods.list[i];
   if (!m) return { text: `收款方式只有 ${s.methods.list.length} 种`, body: `⌥1–⌥${s.methods.list.length} 选第几种；${stay}` };
   const off = s.methods.offOf(m);
@@ -350,7 +353,15 @@ export type StagedReduce = { key: string; amount: number; reason: string; adjust
  * refRequired：交易号 / 参考号必填。第三方支付 1205-16（店主 2026-12-05）起必填；收银台改版 CX73（店主 2026-12-07）起 POS 机的参考号、
  * 手工登记的微信 / 支付宝的单号也必填（每天导出对账）。method：这一步记成哪种收款（POS 机、第三方支付记银行卡；微信、支付宝照原样）
  */
-export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay' };
+/** push：「POS机」这一步能推单到通联 POS（cashierDeskPos.tsx，docs/ALLINPAY.md 第 7 节）：空着回车推金额，输了参考号照旧手工登记 */
+export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean; method?: 'bank_card' | 'wechat' | 'alipay'; push?: boolean };
+
+/**
+ * 收款时要收银员看一眼的那一句（店主 2026-12-17，SY1 / SY2：照注意力就地写）：写在结账区按钮正上方，不弹到屏幕顶上。
+ * confirm = 再按一次回车才收（按钮上也写「确认用「X」收」）；action = 旁边给一个「去办」（会员卡不够时的「去充值」）。
+ * 离开收款、换收款方式、改输入框、下一次回车都会清掉
+ */
+export type PayNote = { tone: 'confirm' | 'info' | 'error'; title: string; body?: string; action?: { label: string; run: () => void } };
 
 /** 次卡这次抵多少：权益里选的每张卡各抵几次，按柚子同一个算法分好；一张都没选上是 null */
 export function countCardOf(p: CheckoutPreview | undefined, activeUses: Record<number, number>) {
@@ -376,6 +387,32 @@ export const itemDirect = (i: ServiceItem) => !i.technicianRequired && i.prices.
 /** 收款行在小票和结账区里怎么叫：押金抵扣的那一笔（带押金单号，不看备注写了什么，#537）写「押金抵扣」，港元写「港元」 */
 export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; deposit?: string }) =>
   r.deposit ? `押金抵扣（${CHECKOUT_METHOD_LABELS[r.method]}）` : r.method === 'cash' && r.hkd ? '港元' : CHECKOUT_METHOD_LABELS[r.method];
+
+/**
+ * 收银台结账区（分笔清单、核对清单）里一笔怎么叫（店主 2026-12-17，SY3）：照收款时按的那个按钮（via：人民币现金、POS机、第三方支付、会员卡……），
+ * 记账类别和按钮不一样的（POS机、第三方支付记银行卡）后面写一句「记银行卡」；扫码到账的写「扫码 · 微信」。押金抵扣、港元、自动带上的几笔照 rowLabel。
+ * 打印的小票、右边预结小票、日报都还照 rowLabel（记账的叫法）
+ */
+export function payRowName(r: { method: CheckoutMethod; hkd: boolean; deposit?: string; via?: string; payTx?: unknown }): { name: string; books: string | null } {
+  if (r.deposit || (r.method === 'cash' && r.hkd)) return { name: rowLabel(r), books: null };
+  if (r.payTx) return { name: r.method === 'bank_card' ? 'POS 刷卡' : `扫码 · ${CHECKOUT_METHOD_LABELS[r.method]}`, books: null };
+  const name = r.via ?? CHECKOUT_METHOD_LABELS[r.method];
+  return { name, books: r.method === 'bank_card' && name !== CHECKOUT_METHOD_LABELS.bank_card ? `记${CHECKOUT_METHOD_LABELS.bank_card}` : null };
+}
+
+/**
+ * 底部收款方式那一排没有的（SY2）：「⌥0 更多方式」里选，加一笔以后到中栏收款明细里填原因、授权。应收还没取到不能加。
+ * 优惠 / 免单、团购券、券只留一个入口（店主 2026-12-17，SY5「照推荐只留一个入口」）：F4 减免（整单免掉也在 F4）、F11 团购券、
+ * 「权益」里的会员券和敲的券码，收款时不再从这里加（cashierDeskPerks.ts）
+ */
+export const MORE_PAY_METHODS = ['company', 'other'] as const satisfies readonly CheckoutMethod[];
+export function morePayOptions(s: { ready: boolean }) {
+  const sub: Record<(typeof MORE_PAY_METHODS)[number], string> = {
+    company: '公司内部承担，值班经理当场授权',
+    other: '别的收款方式，要写备注',
+  };
+  return MORE_PAY_METHODS.map((m) => ({ method: m, label: CHECKOUT_METHOD_LABELS[m], sub: sub[m], off: s.ready ? null : '应收还没取到，稍等' }));
+}
 
 /**
  * 一张在店手牌有哪些风险（照 demo 合成一处）：在店太久、临时外出、锁牌外出、有异常待办、挂账多。
@@ -472,3 +509,6 @@ export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore'
   if (o.canDiscount) return null;
   return kind === 'waive' ? '这个账号没有结账权限，不能免房费：请值班经理处理' : '这个账号没有结账权限，不能赠送、打折、改价：请值班经理处理';
 }
+
+/** 这个账号能用的命令（命令表里带 need 的要有那个权限） */
+export const cmdsFor = (can: (p: Permission) => boolean): readonly Cmd[] => CMDS.filter((c) => !c.need || can(c.need));

@@ -332,8 +332,9 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     path: '/admin/canteen',
     pages: ['/erp/canteen'],
     apis: ['/api/erp/canteen'],
-    // 8.2.44：只有柚子信箱权限的（人事）也进得来，只看柚子信箱
-    perms: ['canteen.manage', 'canteen.mailbox'],
+    // 8.2.44：只有柚子信箱权限的（人事）也进得来，只看柚子信箱；
+    // 2026-12-20：有 canteen.menu（出品部负责人）也进得来，只看菜单（含导入一周菜单）与开饭时间
+    perms: ['canteen.manage', 'canteen.menu', 'canteen.mailbox'],
     defaultEnabled: true,
     requires: [],
   },

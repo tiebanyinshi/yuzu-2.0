@@ -1526,6 +1526,9 @@ const CHANGE_ACTIONS = [
   'kitchen_pass_saved',
   'dining_zone_saved',
   'dining_zone_deleted',
+  'item_room_group_saved',
+  'item_room_group_deleted',
+  'item_room_group_assigned',
   'dining_category_rules_saved',
   'items_station_updated',
   'items_slot_updated',
@@ -1598,6 +1601,7 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       if (detail.key === 'play_pass_rules') return '修改了畅玩券规则';
       if (detail.key === 'booking_rules') return '修改了预约规则';
       if (detail.key === 'guide_rules') return '修改了对客导览的设置';
+      if (detail.key === 'einvoice_rules') return '修改了通联开票设置（开票内容、税率、印码、自动交）';
       const after = (detail.after ?? {}) as Record<string, unknown>;
       const keys = Object.keys(after).map((x) => SETTING_LABELS[x] ?? x);
       return keys.length ? `修改了${keys.join('、')}` : '修改了经营规则';
@@ -1650,6 +1654,12 @@ function describeChange(action: string, detail: Record<string, unknown>): string
       return typeof detail.summary === 'string' ? detail.summary : '保存了分区';
     case 'dining_zone_deleted':
       return typeof detail.summary === 'string' ? detail.summary : '删除了分区';
+    case 'item_room_group_saved':
+      return typeof detail.summary === 'string' ? detail.summary : '保存了按摩项目分类';
+    case 'item_room_group_deleted':
+      return typeof detail.summary === 'string' ? detail.summary : '删除了按摩项目分类';
+    case 'item_room_group_assigned':
+      return typeof detail.summary === 'string' ? detail.summary : '调整了项目归哪个按摩项目分类';
     case 'dining_category_rules_saved':
       return typeof detail.summary === 'string' ? detail.summary : '保存了分类在哪能点';
     case 'items_station_updated':

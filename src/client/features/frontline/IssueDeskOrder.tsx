@@ -4,7 +4,7 @@
  */
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { areaLabel, AREA_BUSY_WINDOW_MINUTES, type AreaStatus } from '@shared/desk-areas';
-import { normalizeTagCode, tagArea, tagBlockedText, tagIssuable, ZONE_LABELS, type BoardTag, type CheckinResult } from '@shared/frontdesk';
+import { kidsCount, normalizeTagCode, tagArea, tagBlockedText, tagIssuable, ZONE_LABELS, type BoardTag, type CheckinResult, type VisitKids } from '@shared/frontdesk';
 import { crowdAdvice, type GuestRules } from '@shared/frontdesk-v8223';
 import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -15,7 +15,7 @@ import { areaKey, areaText, byCode, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember,
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
 import { IssueDeskBoard } from './IssueDeskBoard';
-import { KID_CAT } from './issueDeskCats';
+import { KidsOrderBlock, KidsPill, type KidInput } from './IssueDeskKids';
 import type { useBoard } from '../frontdesk/queries';
 
 /** 左上：手牌区域（区域 / 手牌两个视图） */
@@ -327,8 +327,8 @@ export function IssueDeskInput({
   setCatMode: (on: boolean) => void;
   /** 点「按类型」格两边的 ‹ ›：换上一类 / 下一类（1205-02） */
   stepCat: (dir: 1 | -1) => void;
-  /** 儿童格（1205-02）：几位、格里敲的字、用男童还是女童的牌、是不是正在敲这一格；null = 后台类型清单没有「儿童」，不显示 */
-  kid: null | { n: number; buf: string; sex: Sex; active: boolean; pick: () => void; flip: () => void };
+  /** 1 米以下儿童（店主 2026-12-17）：平时一个小按钮「＋ 儿童」，点开填男童、女童几位（不发牌） */
+  kid: KidInput;
   codeMode: boolean;
   inCat: boolean;
   serving: boolean;
@@ -348,8 +348,8 @@ export function IssueDeskInput({
 }) {
   const hint = codeMode
     ? `回车找这张手牌：${normalizeTagCode(buf[focus])}（敲末几位也行）`
-    : kid?.active
-      ? `敲数字 = 几位儿童 · ← → 换${kid.sex === 'male' ? '女童' : '男童'}（儿童用同性别家长那边的牌）· Tab 到按类型 · Enter 发牌`
+    : kid.open
+      ? `1 米以下儿童：敲数字 =${kid.row === 'male' ? '男童' : '女童'}几位 · ${kid.row === 'male' ? 'Tab 到女童' : 'Tab 到下一格'} · 回车收起（儿童不发牌，记在大人的牌上）`
       : inCat
         ? curCat === cats[0]
           ? `「${cats[0] ?? ''}」是没分到别的类型的人 · ← → 换类型 · Tab 回男宾 · Enter 发牌`
@@ -383,11 +383,11 @@ export function IssueDeskInput({
                 setCatMode(false);
                 setFocus(s);
               }}
-              aria-pressed={!inCat && !kid?.active && focus === s}
+              aria-pressed={!inCat && !kid.open && focus === s}
               data-testid={`count-${s}`}
               className={cn(
                 'flex h-14 min-w-[150px] items-center gap-2 rounded-[14px] border bg-card px-4',
-                !inCat && !kid?.active && focus === s ? 'border-pine ring-2 ring-pine' : 'border-line-strong',
+                !inCat && !kid.open && focus === s ? 'border-pine ring-2 ring-pine' : 'border-line-strong',
               )}
             >
               <span className="text-[14px] font-semibold text-ink-2">{ZONE_LABELS[s].short}</span>
@@ -397,33 +397,8 @@ export function IssueDeskInput({
               <span className="text-[14px] text-ink-3">{buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? '牌号' : '位'}</span>
             </button>
           ))}
-          {kid && (
-            // 儿童格：点格子进这一格敲人数；点「男童 / 女童」换用哪一边的牌（两个按钮并排，不套在一起）
-            <div
-              role="group"
-              aria-label="儿童"
-              data-testid="count-kid"
-              className={cn('flex h-14 min-w-[190px] items-center gap-1 rounded-[14px] border bg-card pr-3 pl-1', kid.active ? 'border-pine ring-2 ring-pine' : 'border-line-strong')}
-            >
-              <button type="button" onClick={kid.pick} aria-pressed={kid.active} data-testid="count-kid-pick" className="flex h-full items-center gap-2 rounded-[12px] px-3">
-                <span className="text-[14px] font-semibold text-ink-2">儿童</span>
-                <span className={cn('num min-w-[32px] text-center text-[26px] leading-none font-bold', !kid.n && 'text-ink-4')}>{kid.buf || kid.n || 0}</span>
-                <span className="text-[14px] text-ink-3">位</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  kid.flip();
-                  kid.pick();
-                }}
-                data-testid="count-kid-sex"
-                title="儿童用同性别家长那边的牌：点一下换男童 / 女童"
-                className="h-9 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-              >
-                {kid.sex === 'male' ? '男童' : '女童'}
-              </button>
-            </div>
-          )}
+          {/* 1 米以下儿童（店主 2026-12-17）：平时只这一个小按钮，点开填人数 */}
+          <KidsPill kid={kid} />
           {cats.length > 1 && (
             // 按类型格：‹ › 点一下换上一类 / 下一类（1205-02），中间点一下进类型格；键盘 ← → 照旧
             <div
@@ -468,7 +443,7 @@ export function IssueDeskInput({
             </div>
           )}
           <span className="text-[12px] text-ink-3">
-            <Kbd>Tab</Kbd> 换男 / 女{kid ? ' / 儿童' : ''}
+            <Kbd>Tab</Kbd> 换男 / 女 / 儿童
             {cats.length > 1 ? ' / 按类型' : ''}
           </span>
         </div>
@@ -517,7 +492,8 @@ export function IssueDeskOrder({
   cats,
   catFor,
   pickCat,
-  kid,
+  kids,
+  hosts,
   inCat,
   curCat,
   cycleCat,
@@ -543,8 +519,9 @@ export function IssueDeskOrder({
   catFor: (code: string) => string;
   /** 点右边某一类：左边按类型跳到这一类、进类型格 */
   pickCat: (i: number) => void;
-  /** 儿童几位（1205-02，左边儿童格里改）；null = 不显示 */
-  kid: null | { n: number; active: boolean; pick: () => void };
+  /** 1 米以下儿童（店主 2026-12-17）：这一单填的几位、记在哪几张牌上（不发牌） */
+  kids: VisitKids;
+  hosts: Record<string, VisitKids>;
   inCat: boolean;
   curCat: string | null;
   /** 点一张牌：这一张单独换到下一类 */
@@ -562,11 +539,12 @@ export function IssueDeskOrder({
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-[14px] font-bold">接待单</h2>
         <span className="num text-[12.5px] text-ink-3">
-          {allCodes.length} 位{Object.keys(memberOf).filter((c) => mine.has(c)).length ? ` · 会员 ${Object.keys(memberOf).filter((c) => mine.has(c)).length} 位` : ''}
+          {kidsCount(kids) ? `大人 ${allCodes.length} 位 · 儿童 ${kidsCount(kids)} 位` : `${allCodes.length} 位`}
+          {Object.keys(memberOf).filter((c) => mine.has(c)).length ? ` · 会员 ${Object.keys(memberOf).filter((c) => mine.has(c)).length} 位` : ''}
         </span>
       </div>
       {join && <p className="mt-1 text-[12.5px] font-semibold text-ember-deep">加到主牌 {join.lead} 这一组</p>}
-      {(cats.length > 1 || kid) && (
+      {cats.length > 1 && (
         <div className="mt-2 flex flex-wrap gap-1.5" data-testid="order-cats">
           {cats.map((c, i) => {
             const n = allCodes.filter((code) => catFor(code) === c).length;
@@ -587,21 +565,6 @@ export function IssueDeskOrder({
               </button>
             );
           })}
-          {kid && (
-            <button
-              type="button"
-              onClick={kid.pick}
-              aria-pressed={kid.active}
-              data-testid="order-cat-kid"
-              data-count={kid.n}
-              className={cn(
-                'h-8 rounded-full border px-2.5 text-[12.5px] font-semibold',
-                kid.active ? 'border-pine bg-pine text-paper' : kid.n > 0 ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2',
-              )}
-            >
-              {KID_CAT} <span className="num opacity-80">{kid.n}</span>
-            </button>
-          )}
         </div>
       )}
       {SEXES.map((s) =>
@@ -672,6 +635,7 @@ export function IssueDeskOrder({
           </div>
         ),
       )}
+      <KidsOrderBlock kids={kids} hosts={hosts} plan={plan} />
       <PendingPanel op={op} onResolved={(d) => settle(d.visits, join)} />
       {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
       <Button variant="primary" size="lg" className="mt-3 h-14 w-full text-[16px]" onClick={() => void issue()} disabled={op.busy || allCodes.length === 0} data-testid="issue-go">

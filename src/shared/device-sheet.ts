@@ -66,7 +66,7 @@ export function sheetQuantity(text: string): number | null {
 /** 备注（或名称）写着还没到的 */
 export const notArrivedWord = (text: string): string | null => /未到货|未到|未定|待采购|未采购|未安装/.exec(text)?.[0] ?? null;
 
-/** 部门 → 默认区域（按名字猜，导入的人在预览里可以改；待确认，见 docs/PENDING_DECISIONS.md「硬件连接」） */
+/** 部门 → 默认区域（按名字猜，导入的人在预览里可以改；店主 2026-12-18 照默认定（#711），见 docs/PENDING_DECISIONS.md「硬件连接」） */
 const DEPARTMENT_AREA_HINTS: readonly [RegExp, string][] = [
   [/接待/, '接待'],
   [/前厅|前台|收银/, '收银'],
@@ -152,8 +152,8 @@ export function recognizeDevice(line: DeviceSheetLine): RecognizedDevice | { ski
   if (/小闪2|小闪二|FLASH2/.test(text)) return fromQuote('flash2', 'keyboard');
   // 爱普生 TM-T83III 的机身型号是 M352A（docs/HARDWARE.md 第 11 节）；表里也有写成「TM-T83lll」的
   if (/TMT83|M352A/.test(text)) return fromPreset('epson-tm-t83iii', 'tmt83', /M352A/.test(text) && !/TMT83/.test(text) ? '表里型号写 M352A（即 TM-T83III）' : '');
-  // M378A：按 TM-L100 认（采购清单水吧 3 台标签机就是它；待核铭牌）
-  if (/TML100|M378A/.test(text)) return fromPreset('tm-l100', 'tml100', /M378A/.test(text) && !/TML100/.test(text) ? '表里型号写 M378A，按 TM-L100 登记（待核铭牌）' : '');
+  // M378A：按 TM-L100 认（采购清单水吧 3 台标签机就是它；店主 2026-12-18 定照此登记，#711）
+  if (/TML100|M378A/.test(text)) return fromPreset('tm-l100', 'tml100', /M378A/.test(text) && !/TML100/.test(text) ? '表里型号写 M378A，按 TM-L100 登记' : '');
   if (/GE231/.test(text)) return fromPreset('deli-ge231', null);
   if (/XPC260M/.test(text)) return fromPreset('xp-c260m', 'xpc260m');
   if (/XP246B/.test(text)) return fromPreset('xp-246b', 'xp246b');

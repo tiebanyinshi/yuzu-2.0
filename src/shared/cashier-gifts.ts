@@ -102,8 +102,8 @@ export const massageGiftPrices = (rules: Pick<MassageGiftRules, 'bare12hCode' | 
   bare24h: massageGiftBareOf(rules, tickets, 24).price,
 });
 
-/** 价目表「按摩及助浴」的 9 个板块（AY5）：收银项目的分类是这几个之一、或对接的是这张表的，就算按摩 */
-export const MASSAGE_GIFT_CATEGORIES = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理', '康美'] as const;
+/** 价目表「按摩及助浴」的板块（AY5，兼容新旧表）：收银项目的分类是这几个之一、或对接的是这张表的，就算按摩 */
+export const MASSAGE_GIFT_CATEGORIES = ['康疗', '康养', 'SPA', '中医', '面护', '头疗房', '头疗', '大堂按摩', '足疗', '采耳', '加项', '小项', '助浴', '护理', '康美'] as const;
 
 /** 一张票（结账时按实际定出来的每一张）：档位价与它是 12 小时档还是 24 小时档 */
 export interface MassageGiftTicket {

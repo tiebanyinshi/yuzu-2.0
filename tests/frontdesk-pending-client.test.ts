@@ -87,6 +87,10 @@ test('排队等房的待确认记录只认固定的样子（Codex 安全审查 #
   await checkStep('对得上的照认，发出去的按这几样重新拼', () => {
     expect(roomWaitRequest(op())).toEqual({ url: ROOM_WAIT_URL, body: { clientKey: key, visitId: 12, itemId: 7, tier: 'standard' } });
     expect(roomWaitRequest(op({ body: { clientKey: key, visitId: 12, itemId: 7 } }))?.body.tier).toBeNull();
+    expect(roomWaitRequest(op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: null, targetCategoryId: 3, vip: true } }))).toEqual({
+      url: ROOM_WAIT_URL,
+      body: { clientKey: key, visitId: 12, itemId: 7, tier: null, targetCategoryId: 3, vip: true },
+    });
     expect(isTrustedPending(op())).toBe(true);
   });
   await checkStep('地址、编号、来访、内容有一样对不上就不认（不列、不重提）', () => {
@@ -98,6 +102,8 @@ test('排队等房的待确认记录只认固定的样子（Codex 安全审查 #
       op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: null, reason: '反结账' } }),
       op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: 'vip' } }),
       op({ body: { clientKey: key, visitId: 12, itemId: '7', tier: null } }),
+      op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: null, targetCategoryId: -1 } }),
+      op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: null, vip: 'yes' } }),
       op({ body: [key] }),
       op({ body: null }),
     ];

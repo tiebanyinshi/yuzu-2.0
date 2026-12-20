@@ -38,7 +38,7 @@ export function useBackfillGuard(o: { backfill: ReturnType<typeof useBackfill>; 
   useEffect(() => {
     if (!result || !backfill.state.active || backfill.state.mode === 'supplement') return;
     backfill.setState(OFF);
-    toast({ tone: 'info', title: '补录条关了', body: '每结完一单自动关；下一张纸质单再按「补录纸质单」打开' });
+    toast({ tone: 'info', title: '补录条关了', body: '每结完一单自动关；下一张纸质单再敲「/断网补录」打开' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result]);
 }

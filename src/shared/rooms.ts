@@ -152,6 +152,8 @@ export interface RoomQuote {
   memberGrade: number | null;
   /** 有会员价却没用上的原因（结账时的折扣更低）；别的情况是 null */
   reason: string | null;
+  /** 房间价格表 5e-3c：按价格表收的客房能选的钟点 / 过夜（不打会员价）；入住带选的 stay 与它的 rate。不按价格表的没有 */
+  stays?: { stay: 'clock' | 'night'; rate: number; hours: number | null }[];
 }
 
 export interface Room {

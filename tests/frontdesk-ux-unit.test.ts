@@ -17,6 +17,7 @@ import type { PayRow } from '../src/client/features/frontdesk/payments';
 import { heldRowsOf, heldText, heldTotal } from '../src/client/features/frontline/cashierDeskHeld';
 import { isKid, kidTicketNote } from '../src/client/features/frontline/cashierDeskKid';
 import { compApproversText, dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from '../src/client/features/frontline/cashierDeskReduce';
+import { groupBuyDueOf, stagedHolds } from '../src/client/features/frontline/cashierDeskGroupBuy';
 import { collectSplitOf, doneSplitOf, skipCodesOf } from '../src/client/features/frontline/cashierDeskStay';
 import { settledOf, staleAfterSettle } from '../src/client/features/frontline/cashierDeskTeam';
 import { complaintsPrintUrl, narrowText } from '../src/client/features/frontline/complaintDeskModel';
@@ -147,9 +148,10 @@ test('07 F4 减免：基数、服务费、抹零加到屏上的应收（cashierD
   });
   await step('敲金额时下面那一行：没敲、没看懂、减多了、减了以后各有一句', () => {
     const o = { now, reducible: 50_900, preview: (amount: number) => (amount === 20_500 ? after : { ...now }), parse: (t: string) => (/^\d+$/.test(t) ? Number(t) * 100 : null) };
-    expect(reduceLiveText('', o)).toBe('敲金额，这里先算出减免后的应收');
+    expect(reduceLiveText('', o)).toBe('敲金额，这里先算出减免后的应收；整单免掉敲「免单」');
     expect(reduceLiveText('abc', o)).toBe('金额没看懂：只输数字，例如 50');
-    expect(reduceLiveText('509', o)).toBe('减免不能比能减的 ¥509.00 还多');
+    // SY5：敲的不比能减的少，回车问要不要整单免掉（原来只拦下，整单免掉要到收款时从更多方式加）
+    expect(reduceLiveText('509', o)).toBe('不比能减的 ¥509.00 少：回车问要不要整单免掉');
     expect(reduceLiveText('205', o)).toBe('减 ¥205.00 以后：基数 ¥304.00 + 服务费 ¥30.40 − 抹零 ¥0.40 = 减免后应收 ¥334.00（比现在少收 ¥225.00）');
     expect(reduceLiveText('1', o)).toContain('（和现在一样）');
   });
@@ -177,6 +179,39 @@ test('07 F4 减免：基数、服务费、抹零加到屏上的应收（cashierD
     expect(reducePreviewOf(undefined, 50_900, 1_000, null)).toBeNull();
     expect(reducePreviewOf({} as CheckoutPreview, null, 1_000, null)).toBeNull();
     expect(reducePreviewOf({} as CheckoutPreview, 50_900, 0, null)).toBeNull();
+  });
+  await step('一步退房 / 一步结束挂的房费与团队套餐成交价不计入通用团购券抵扣上限（JG52、TD10）', () => {
+    const hold = {
+      id: 1,
+      visitId: 11,
+      tagCode: 'C911',
+      platform: 'meituan' as const,
+      code: 'GB911001',
+      dealName: '通用2000',
+      faceCents: 200_000,
+      coverTicket: false,
+      lineIds: [] as number[],
+      verificationId: null,
+      amount: 16_800,
+      coveredCents: null,
+      coverText: '通用代金券',
+      problem: null,
+    };
+    const partyPreview = {
+      visits: [{ visitId: 11, usageFees: [{ usageId: 1, usageNo: 'SY-1', spaceCode: 'P01', amount: 159_900 }] }],
+      groupBuys: [hold],
+    } as unknown as CheckoutPreview;
+    expect(groupBuyDueOf(partyPreview, 176_700)).toBe(16_800);
+    expect(stagedHolds(partyPreview, 176_700, 0)[0]?.amount).toBe(16_800);
+    expect(stagedHolds(partyPreview, 176_700, 5_000)[0]?.amount).toBe(11_800);
+    expect(reducePreviewOf(partyPreview, 176_700, 1_000, null)?.offsets).toBe(16_800);
+
+    const stayPreview = {
+      visits: [{ visitId: 12, stayFees: [{ stayId: 2, stayNo: 'KF-2', roomNo: 'K01', amount: 9_900 }], deal: { price: 20_000, covered: [], coveredTotal: 0, shortfall: 5_000 } }],
+      groupBuys: [{ ...hold, id: 2, visitId: 12, faceCents: 100_000, amount: 41_700 }],
+    } as unknown as CheckoutPreview;
+    expect(groupBuyDueOf(stayPreview, 76_600)).toBe(41_700);
+    expect(stagedHolds(stayPreview, 76_600, 0)[0]?.amount).toBe(41_700);
   });
 });
 

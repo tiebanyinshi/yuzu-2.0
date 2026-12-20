@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { feePlanProblem, feePlanText, FEE_MODES, MAX_FEE_PACKAGES, OPEN_ASKS, type RoomFeePlan, type RoomFeePlanView } from '@shared/room-fees';
 import type { RoomSource } from '@shared/room-center';
+import { fullPricePlan, type RoomPricePlan, type RoomPricePlanFull } from '@shared/room-price-plan';
 import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
@@ -222,4 +223,52 @@ export async function writeFeePlan(
 /** 本店房型的收费方案，在事务里读（房型台账导入算计划时；调用方已取房型清单的咨询锁） */
 export async function feePlansByCategory(db: Db): Promise<Map<number, RoomFeePlan>> {
   return new Map((await loadFeePlans(db)).map((p) => [p.categoryId, planOf(p)]));
+}
+
+/** 价格表那一行的收法与营业额项（5e-1）：门店开关「新房费计价」打开以后开始计费的房按它收 */
+export interface CategoryPrice {
+  plan: RoomPricePlanFull;
+  /** 房费记哪项营业额（JG21）：这一行的「营业额项」，没填用房间类型名，再没有用房型名 */
+  department: string;
+}
+
+/** 本店每个房型在价格表里设的收法（price_mode 不为空的；在用的、没删的房型）。只读 */
+export async function pricePlansByCategory(db: Db): Promise<Map<number, CategoryPrice>> {
+  const rows = await db<{ categoryId: number; plan: RoomPricePlan; department: string }[]>`
+    SELECT p.category_id,
+           json_build_object('mode', p.price_mode, 'freeMinutes', p.free_minutes, 'hourPrice', p.plan_hour_price, 'startPrice', p.start_price, 'startHours', p.start_hours,
+                             'capPrice', p.cap_price, 'capHours', p.cap_hours, 'overnightPrice', p.overnight_price, 'tiers', p.tiers, 'graceMinutes', p.plan_grace_minutes) AS plan,
+           coalesce(nullif(btrim(p.revenue_item), ''), g.name, c.name) AS department
+    FROM room_category_fee_plans p JOIN room_categories c ON c.id = p.category_id LEFT JOIN room_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
+    WHERE p.store_id = ${currentStoreId()} AND p.price_mode IS NOT NULL AND c.deleted_at IS NULL
+    ORDER BY p.category_id`;
+  return new Map(rows.map((r) => [Number(r.categoryId), { plan: fullPricePlan(r.plan), department: r.department.slice(0, 12).trim() }]));
+}
+
+/** 一个房型开始计费照什么收：价格表的收法（price）或第 3 批的旧收费方案（legacy）；都没有为 null */
+export type FeeSource = { kind: 'price'; price: CategoryPrice } | { kind: 'legacy'; plan: RoomFeePlan } | null;
+
+/**
+ * 「新房费计价」打开以后开始计费的房照什么收（5e-1）——这一处是唯一的分支：价格表设了收法的照价格表；
+ * 还没设的照第 3 批的旧收费方案（待确认，默认做法 a：不漏收）。店主改选「不收、提示先设收法」或「打开开关前先核对」时只改这里
+ */
+export function feeSourceOf(categoryId: number | null, prices: ReadonlyMap<number, CategoryPrice>, plans: ReadonlyMap<number, RoomFeePlan>): FeeSource {
+  if (categoryId === null) return null;
+  const price = prices.get(categoryId);
+  if (price) return { kind: 'price', price };
+  const plan = plans.get(categoryId);
+  return plan ? { kind: 'legacy', plan } : null;
+}
+
+/**
+ * 按价格表收的房费会记成哪几个部门（营业额项，没填用房间类型名，JG21）：券、赠送选「适用的部门」时列出来（5e-1）。只读。
+ * 券、赠送全公司一套，这里不按店过滤（各店的房间类型都列）
+ */
+export async function roomFeeDepartments(db: Db): Promise<string[]> {
+  const rows = await db<{ department: string }[]>`
+    SELECT DISTINCT left(coalesce(nullif(btrim(p.revenue_item), ''), g.name, c.name), 12) AS department
+    FROM room_category_fee_plans p JOIN room_categories c ON c.id = p.category_id LEFT JOIN room_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
+    WHERE p.price_mode IS NOT NULL AND p.price_mode <> 'free' AND c.deleted_at IS NULL
+    ORDER BY 1`;
+  return rows.map((r) => r.department.trim());
 }

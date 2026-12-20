@@ -36,6 +36,7 @@ import { StorePricesCard } from './StorePricesCard';
 import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
 import { PlayPassCard } from './PlayPassCard';
+import { ItemRoomGroupsPane } from './ItemRoomGroupsPane';
 import { OfficialTablePane } from './OfficialTablePane';
 import type { ItemRooms } from '@shared/room-waits';
 import { ADMIN_SECTIONS } from '@shared/admin';
@@ -57,6 +58,8 @@ const CATALOG_TABS = [
   { key: 'full', label: '全品类价目表' },
   // 汤崎技师项目正式表（店主 2026-12-08，docs/TECH_COMMISSION_1208.md 第 6 节）：时长、单钟/双钟、分类快捷键
   { key: 'official', label: '技师项目正式表' },
+  // 按摩项目分类（店主 2026-12-18，docs/ITEM_ROOM_GROUPS.md）：「房间 → 项目与房间」那张表的行，项目归哪一类
+  { key: 'groups', label: '按摩项目分类' },
   { key: 'tickets', label: '门票' },
   // 6 小时浴票 + 畅玩券（店主 2026-12-10，docs/PLAY_PASS.md）：规则、说明、统计
   { key: 'pass', label: '畅玩券' },
@@ -262,6 +265,9 @@ export function CatalogTab() {
       </SubPane>
       <SubPane tab="official">
         <OfficialTablePane />
+      </SubPane>
+      <SubPane tab="groups">
+        <ItemRoomGroupsPane />
       </SubPane>
       <SubPane tab="tickets">
         <TicketTypesCard />

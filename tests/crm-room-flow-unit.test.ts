@@ -33,11 +33,11 @@ test('需求 3 当前人数 / 核定人数', async ({ step }) => {
 describe('需求 5 自动排房', () => {
   const list = [room('S10', 4), room('S2', 2), room('S3', 1), room('S4', null), room('S1', 2)];
   test('按人数筛选容量合适的客房', async ({ step }) => {
-    await step('一位：核定人数最小的先（不占大房），同样大按房号；没填核定人数的排在填了的后面', () =>
-      expect(rankRooms(list, 1, { check: true }).map((r) => r.code)).toEqual(['S3', 'S1', 'S2', 'S10', 'S4']),
+    await step('一位：核定人数最小的先（不占大房），同样大随机；没填核定人数的排在填了的后面', () =>
+      expect(rankRooms(list, 1, { check: true, seed: 0 }).map((r) => r.code)).toEqual(['S3', 'S1', 'S2', 'S10', 'S4']),
     );
     await step('两位：放不下的不列；选中的那间、留给这位客人的排前面', () => {
-      expect(rankRooms(list, 2, { check: true }).map((r) => r.code)).toEqual(['S1', 'S2', 'S10', 'S4']);
+      expect(rankRooms(list, 2, { check: true, seed: 0 }).map((r) => r.code)).toEqual(['S1', 'S2', 'S10', 'S4']);
       expect(rankRooms(list, 2, { check: true, prefer: 'k-S10' }).map((r) => r.code)[0]).toBe('S10');
       expect(
         rankRooms(list, 2, { check: true, prefer: 'k-S10', held: (r) => r.code === 'S2' })

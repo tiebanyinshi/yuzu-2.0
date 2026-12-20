@@ -1046,6 +1046,120 @@ test.describe('前端线 · 桌台（新版）· F5 会员那一问认会员码�
 });
 
 // 8.3.25 换到原地址、旧版删了（QM9、QM10）：旧版 dining-tables.spec.ts 的「开台响应丢失」改到新版
+test.describe('前端线 · 桌台（新版）· 平板手牌开的台（#661）', () => {
+  test('看板写平板开的台、F7 不并台；F9 问「清台 …（平板开的台 · 手牌 X）」，「还在吃」不发请求，「清台」带这次开台清掉、桌子空出来（只读，看板与清台用改过的接口固定）', async ({ page }) => {
+    // 演示库没有平板手牌开的台：只把这一页取到的看板多放一张（不动真的桌台），清台请求在浏览器里接住；服务端的清台见 tests/emenu-tag-open.test.ts
+    const TABLE = 990_661;
+    const SESSION = 990_662;
+    const NAME = 'E2E平板桌';
+    const clears: Record<string, unknown>[] = [];
+    let cleared = false;
+    await login(page, 'linlan');
+    await page.route(
+      (url) => url.pathname === '/api/dining/tables',
+      async (route) => {
+        const res = await route.fetch();
+        const real = (await res.json()) as TablesBoard;
+        const now = new Date().toISOString();
+        const session = {
+          id: SESSION,
+          sessionNo: 'E2E-平板开台',
+          tableId: TABLE,
+          guests: 3,
+          guestLabel: '手牌 T661',
+          memberId: null,
+          memberName: null,
+          openedAt: now,
+          openedByName: '开台平板',
+          amount: 0,
+          lineCount: 0,
+          pendingDishes: 0,
+          mergedInto: null,
+          oldestWaitingAt: null,
+          kind: 'tag' as const,
+        };
+        const tile = {
+          id: TABLE,
+          name: NAME,
+          area: real.tables[0]?.area ?? '',
+          seats: 4,
+          sortOrder: 0,
+          active: true,
+          state: 'available' as const,
+          maintenanceReason: null,
+          maintenanceUntil: null,
+          stateSince: now,
+          session: cleared ? null : session,
+        };
+        await route.fulfill({ response: res, json: { ...real, tables: [tile, ...real.tables] } });
+      },
+    );
+    await page.route(`**/api/dining/tables/sessions/${SESSION}`, (route) =>
+      route.fulfill({
+        json: {
+          id: SESSION,
+          sessionNo: 'E2E-平板开台',
+          status: 'open',
+          tableId: TABLE,
+          tableName: NAME,
+          area: '',
+          guests: 3,
+          guestLabel: '手牌 T661',
+          member: null,
+          openedAt: new Date().toISOString(),
+          openedByName: '开台平板',
+          closedAt: null,
+          closeReason: null,
+          billId: 0,
+          billNo: '',
+          amount: 0,
+          lines: [],
+          pending: [],
+          moves: [],
+          mergedInto: null,
+          merged: [],
+        } satisfies TableSessionDetail,
+      }),
+    );
+    await page.route(`**/api/dining/tables/${TABLE}/clear`, async (route) => {
+      clears.push(route.request().postDataJSON() as Record<string, unknown>);
+      cleared = true;
+      await route.fulfill({ json: { eventId: 990_663, tableId: TABLE, kind: 'clear', at: new Date().toISOString(), replayed: false } });
+    });
+    await page.goto(NEW_URL);
+    const tile = page.getByTestId(`tables-tile-${NAME}`);
+    await expect(tile).toHaveAttribute('data-state', 'open');
+    await tile.click();
+    await expect(page.getByTestId('tables-detail')).toContainText('平板开的台：菜记在客人手牌上、离店时在前台一起结，这里不结账，吃完 F9 清台');
+    // F7 并台：平板开的台不并，说一句、不问哪桌
+    await page.getByTestId('tables-input').focus();
+    await page.keyboard.press('F7');
+    await expect(page.getByText(`${NAME} 是平板开的台，不用并台`).first()).toBeVisible();
+    await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+    // F9 先问一句；「还在吃」什么都不发
+    const ask = page.getByTestId('tables-ask');
+    await page.keyboard.press('F9');
+    await expect(ask).toContainText(`清台 ${NAME}（平板开的台 · 手牌 T661）`);
+    await page
+      .getByTestId('ask-panel')
+      .getByRole('button', { name: /还在吃/ })
+      .click();
+    await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+    expect(clears).toEqual([]);
+    await expect(tile).toHaveAttribute('data-state', 'open');
+    // 再按 F9 选「清台」：只清确认时看到的这一次开台（带开台号），桌子空出来
+    await page.keyboard.press('F9');
+    await page
+      .getByTestId('ask-panel')
+      .getByRole('button', { name: /^1?\s*清台/ })
+      .click();
+    await expect(page.getByTestId('tables-recent')).toContainText(`${NAME} 已清台`);
+    expect(clears).toHaveLength(1);
+    expect(clears[0]).toMatchObject({ sessionId: SESSION, clientKey: expect.any(String) });
+    await expect(tile).toHaveAttribute('data-state', 'free', { timeout: 15_000 });
+  });
+});
+
 test.describe('前端线 · 桌台（新版）· 换到原地址（8.3.25）', () => {
   test('开台响应丢失：右下记着待确认、刷新后横幅还在，在别的页「去处理」回到原地址那一笔；网络恢复查回已生效，只开了一次', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');

@@ -5,7 +5,7 @@ import { ensureInitialOwner } from './bootstrap';
 import { loadConfig } from './config';
 import { createSql } from './db';
 import { migrate } from './migrate';
-import { backfillPriceItemCodes, backfillStoreLinkedCodes } from './modules/price-catalog';
+import { alignPriceItemCategories, backfillPriceItemCodes, backfillStoreLinkedCodes } from './modules/price-catalog';
 import { syncProductLibraryAtStartup } from './modules/product-library';
 import { convertDishLocationsAtStartup } from './modules/dish-sheet';
 import { runMinuteJobs, type JobLog } from './jobs';
@@ -53,6 +53,9 @@ async function main() {
   await backfillPriceItemCodes(sql, (msg) => console.log(msg));
   // 门票、餐价的项目编码（店主 2026-12-11，PL2）：还没编码的票种与四段餐接着门店的号补上（做过的不再做）
   await backfillStoreLinkedCodes(sql, (msg) => console.log(msg));
+  // 按摩及助浴改过板块、收银项目类别没跟上的（店主 2026-12-18：新加的 SPA 项目要进「项目与房间」的 SPA 那一行）：按生效中的价目表对齐一次，
+  // 对齐过的不再动。出错不拦启动（只记一行）：没对齐的下次改这一项或切换生效时照样跟上
+  await alignPriceItemCategories(sql, (msg) => console.log(msg)).catch((e: unknown) => console.error('价目表收银项目类别对齐没做成（不拦启动）', e));
   // 商品库（店主 2026-12-11，迁移 670）：内置类目补齐、存量商品一次建档发编码（做过的不再做）；之后每分钟的任务补新来的。
   // 出错不拦启动（只记一行）：商品库是登记处，收银、开单都不靠它
   await syncProductLibraryAtStartup(

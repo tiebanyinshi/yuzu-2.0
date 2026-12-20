@@ -1,10 +1,9 @@
 /**
  * 钟房看板（技师板块第 1 批，docs/TECH_1216.md 第 3.1、3.3 节）：提醒条（缺技师、待接单、起钟超时、打白板、即将上班）、工种页签、
- * 准备 / 等待 / 服务三段卡片（勾「显示没当班的」多一段），点卡片出菜单（叫号、暂离、休假、停牌、上下牌、调排位、排到队尾、技师资料）。
- * 只读：菜单里的动作都是钟房页现成的（同 F 键，写入与「结果待确认」照旧）；规矩在 @shared/clockroom-board。
+ * 准备 / 等待 / 服务三段卡片（勾「显示没当班的」多一段）。点卡片只选中这位：他的详情、操作按钮（同 F 键）与技师查询都在右栏
+ * （店主 2026-12-17 定 JF26：原来点卡片还弹一个菜单，和右栏那排按钮重复，去掉了）。只读；规矩在 @shared/clockroom-board。
  * 倒计时按门店系统的钟（useServerNow），日子、钟点按门店时区。
  */
-import { useEffect, useRef } from 'react';
 import { minuteOfDay } from '@shared/business-date';
 import { techFilterOf, type BoardSession, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { DEFAULT_CLOCKROOM_ALERTS } from '@shared/clockroom-alerts';
@@ -27,17 +26,10 @@ import {
 import { spaceLabel } from '@shared/spaces';
 import { useServerNow } from '../../lib/serverClock';
 import { cn, displayTimeZone, formatTime } from '../../lib/utils';
-import { Kbd } from '../../components/ui';
 import { clockText, servingLook } from './clockDeskModel';
 
 export type BoardAlert = 'short' | 'accept' | 'late' | 'white' | 'upcoming';
 export const BOARD_ALERT_LABELS: Record<BoardAlert, string> = { short: '缺技师', accept: '待接单', late: '起钟超时', white: '打白板', upcoming: '即将上班' };
-
-/** 菜单里的一项：同钟房页的 F 键动作 */
-export type BoardAct = { key: string; name: (t: BoardTechnician) => string; on: (t: BoardTechnician) => boolean; run: (t: BoardTechnician) => unknown };
-
-/** 在钟上、叫了没到的人，菜单里这几样做不了（下钟后才能做） */
-const BUSY_BLOCKED = new Set(['F2', 'F3', 'F6', 'F10']);
 
 /** 看板上要用的几样（钟房页、右栏共用）：每位的准备倒计时、钟单、白板、提醒条的计数 */
 export function boardFacts(board: ClockroomBoard, now: number) {
@@ -101,11 +93,7 @@ export function ClockDeskKanban({
   alert,
   onAlert,
   selId,
-  menuFor,
   onPick,
-  onCloseMenu,
-  acts,
-  onLookup,
 }: {
   board: ClockroomBoard;
   /** 搜索、工种页签筛过的技师 */
@@ -118,11 +106,7 @@ export function ClockDeskKanban({
   alert: BoardAlert | null;
   onAlert: (a: BoardAlert | null) => void;
   selId: number | null;
-  menuFor: number | null;
   onPick: (t: BoardTechnician) => void;
-  onCloseMenu: () => void;
-  acts: BoardAct[];
-  onLookup: (t: BoardTechnician) => void;
 }) {
   // 倒计时每秒走（按门店系统的钟，前台电脑的钟不准也不影响）
   const now = useServerNow(board.serverTime, 1000);
@@ -207,7 +191,7 @@ export function ClockDeskKanban({
           显示没当班的
         </label>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto px-4 pb-4" data-testid="board-lanes" onScroll={onCloseMenu}>
+      <div className="min-h-0 flex-1 overflow-auto px-4 pb-4" data-testid="board-lanes">
         {lanes.map((l) => (
           <section key={l.key} className="mt-3" aria-label={l.name} data-testid={`board-lane-${l.key}`}>
             <h3 className="flex flex-wrap items-baseline gap-x-2 text-[13px] font-bold text-ink">
@@ -233,11 +217,7 @@ export function ClockDeskKanban({
                     now={now}
                     facts={f}
                     picked={t.id === selId}
-                    menuOpen={t.id === menuFor}
                     onPick={onPick}
-                    onClose={onCloseMenu}
-                    acts={acts}
-                    onLookup={onLookup}
                     kindTab={kindTab}
                     short={boardKindsOf(t).some((k) => (shortOf.get(k)?.short ?? 0) > 0)}
                   />
@@ -258,11 +238,7 @@ function TechCard({
   now,
   facts,
   picked,
-  menuOpen,
   onPick,
-  onClose,
-  acts,
-  onLookup,
   kindTab,
   short,
 }: {
@@ -272,11 +248,7 @@ function TechCard({
   now: number;
   facts: ReturnType<typeof boardFacts>;
   picked: boolean;
-  menuOpen: boolean;
   onPick: (t: BoardTechnician) => void;
-  onClose: () => void;
-  acts: BoardAct[];
-  onLookup: (t: BoardTechnician) => void;
   kindTab: string | null;
   short: boolean;
 }) {
@@ -328,126 +300,60 @@ function TechCard({
       ? { w: serve.progress, c: serve.over ? 'bg-clay' : 'bg-lake' }
       : null;
   return (
-    <div className="relative">
-      <button
-        type="button"
-        onClick={() => onPick(t)}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        className={cn(
-          'tap relative flex w-full flex-col overflow-hidden rounded-[12px] border bg-card px-3 pt-2 pb-2.5 text-left',
-          tone,
-          picked && 'outline outline-2 -outline-offset-1 outline-yuzu',
-          t.startOverdue && 'border-clay',
-        )}
-        data-testid={`board-card-${t.id}`}
-        data-lane={lane}
-      >
-        <span className="flex items-baseline gap-1.5">
-          <span className={cn('num text-[22px] leading-none font-bold', t.startOverdue && 'text-clay')}>{t.techNo}</span>
-          <span className="min-w-0 flex-1 truncate text-[14px] font-bold">{t.name}</span>
-          {pos !== null && lane === 'wait' && (
-            <span className={cn('num text-[13px] font-bold', t.state === 'rest' ? 'text-ink-4' : 'text-ink-2')} title={posLabel} data-testid={`board-pos-${t.id}`}>
-              {live !== null && !kindTab ? '总' : ''}#{pos}
-            </span>
-          )}
-        </span>
-        <span className="mt-1 flex flex-wrap items-center gap-1 text-[12px]">
-          <span className="text-ink-3">{kindName(t.kind)}</span>
-          {/* 第 4 批：兼做的工种带「兼」字；在兼做的那个工种页签里标出来 */}
-          {extras.map((k) => (
-            <span key={k} className={cn('rounded px-1', secondary && k === kindTab ? 'bg-lake-soft font-bold text-lake' : 'bg-paper-2 text-ink-2')} data-testid={`board-extra-${t.id}-${k}`}>
-              兼{k}
-            </span>
-          ))}
-          {/* 今日轮数小点：一钟一个，点钟、call 钟的湖蓝 */}
-          <span className="flex items-center gap-0.5" aria-label={`今天 ${r.total} 轮，点钟或 call 钟 ${r.picked} 轮`} data-testid={`board-rounds-${t.id}`}>
-            {(t.rounds ?? []).slice(0, 8).map((x, i) => (
-              <span key={i} className={cn('size-2 rounded-full', x.callType === 'rotation' ? 'bg-ink-3' : 'bg-lake')} />
-            ))}
-            {r.total > 8 && <span className="num text-ink-3">+{r.total - 8}</span>}
-            {r.total === 0 && <span className="text-ink-4">0 轮</span>}
-          </span>
-          {white && (
-            <span className="rounded bg-yuzu-soft px-1 font-bold text-yuzu-deep" data-testid={`board-white-${t.id}`}>
-              白板
-            </span>
-          )}
-          {short && lane === 'wait' && f === 'idle' && <span className="rounded bg-pine-tint px-1 font-semibold text-pine">可派</span>}
-          {offSoon && <span className="rounded bg-paper-3 px-1 font-semibold text-ink-2">{offSoon}</span>}
-        </span>
-        <span className={cn('mt-1 truncate text-[12.5px]', statusTone)} data-testid={`board-status-${t.id}`}>
-          {status}
-        </span>
-        {bar && (
-          <span className="absolute inset-x-0 bottom-0 block h-1 bg-paper-3" aria-hidden>
-            <span className={cn('block h-full', bar.c)} style={{ width: `${bar.w * 100}%` }} />
-          </span>
-        )}
-      </button>
-      {menuOpen && <CardMenu t={t} acts={acts} onClose={onClose} onLookup={onLookup} />}
-    </div>
-  );
-}
-
-/** 点卡片出的菜单（再点一次或 Esc 关）：做不了的变灰；在钟上的顶上写一句为什么 */
-function CardMenu({ t, acts, onClose, onLookup }: { t: BoardTechnician; acts: BoardAct[]; onClose: () => void; onLookup: (t: BoardTechnician) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus({ preventScroll: true });
-    const down = (e: MouseEvent) => {
-      if (ref.current && !ref.current.parentElement?.contains(e.target as Node)) onClose();
-    };
-    window.addEventListener('mousedown', down);
-    return () => window.removeEventListener('mousedown', down);
-  }, [onClose]);
-  const busy = !!t.busy;
-  return (
-    <div
-      ref={ref}
-      role="menu"
-      aria-label={`${t.techNo} 号 ${t.name}`}
-      className="absolute top-full left-0 z-20 mt-1 w-[220px] rounded-[12px] border border-line-strong bg-card p-1 shadow-lg"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          onClose();
-        }
-      }}
-      data-testid={`board-menu-${t.id}`}
+    <button
+      type="button"
+      onClick={() => onPick(t)}
+      aria-pressed={picked}
+      className={cn(
+        'tap relative flex w-full flex-col overflow-hidden rounded-[12px] border bg-card px-3 pt-2 pb-2.5 text-left',
+        tone,
+        picked && 'outline outline-2 -outline-offset-1 outline-yuzu',
+        t.startOverdue && 'border-clay',
+      )}
+      data-testid={`board-card-${t.id}`}
+      data-lane={lane}
     >
-      {busy && <p className="px-2.5 py-1.5 text-[12px] text-ink-3">{t.busy?.status === 'serving' ? '在钟上' : '叫了还没到房'}：下钟后才能暂离、休假、停牌、下牌</p>}
-      {acts.map((a) => {
-        const on = a.on(t) && !(busy && BUSY_BLOCKED.has(a.key));
-        return (
-          <button
-            key={a.key}
-            type="button"
-            role="menuitem"
-            disabled={!on}
-            onClick={() => {
-              onClose();
-              void a.run(t);
-            }}
-            className="flex h-10 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[14px] font-semibold text-ink hover:bg-paper-3 disabled:text-ink-4 disabled:hover:bg-transparent"
-          >
-            <span className="flex-1">{a.name(t)}</span>
-            <Kbd>{a.key}</Kbd>
-          </button>
-        );
-      })}
-      <button
-        type="button"
-        role="menuitem"
-        onClick={() => {
-          onClose();
-          onLookup(t);
-        }}
-        className="flex h-10 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[14px] font-semibold text-ink hover:bg-paper-3"
-      >
-        <span className="flex-1">技师资料</span>
-        <Kbd>F8</Kbd>
-      </button>
-    </div>
+      <span className="flex items-baseline gap-1.5">
+        <span className={cn('num text-[22px] leading-none font-bold', t.startOverdue && 'text-clay')}>{t.techNo}</span>
+        <span className="min-w-0 flex-1 truncate text-[14px] font-bold">{t.name}</span>
+        {pos !== null && lane === 'wait' && (
+          <span className={cn('num text-[13px] font-bold', t.state === 'rest' ? 'text-ink-4' : 'text-ink-2')} title={posLabel} data-testid={`board-pos-${t.id}`}>
+            {live !== null && !kindTab ? '总' : ''}#{pos}
+          </span>
+        )}
+      </span>
+      <span className="mt-1 flex flex-wrap items-center gap-1 text-[12px]">
+        <span className="text-ink-3">{kindName(t.kind)}</span>
+        {/* 第 4 批：兼做的工种带「兼」字；在兼做的那个工种页签里标出来 */}
+        {extras.map((k) => (
+          <span key={k} className={cn('rounded px-1', secondary && k === kindTab ? 'bg-lake-soft font-bold text-lake' : 'bg-paper-2 text-ink-2')} data-testid={`board-extra-${t.id}-${k}`}>
+            兼{k}
+          </span>
+        ))}
+        {/* 今日轮数小点：一钟一个，点钟、call 钟的湖蓝 */}
+        <span className="flex items-center gap-0.5" aria-label={`今天 ${r.total} 轮，点钟或 call 钟 ${r.picked} 轮`} data-testid={`board-rounds-${t.id}`}>
+          {(t.rounds ?? []).slice(0, 8).map((x, i) => (
+            <span key={i} className={cn('size-2 rounded-full', x.callType === 'rotation' ? 'bg-ink-3' : 'bg-lake')} />
+          ))}
+          {r.total > 8 && <span className="num text-ink-3">+{r.total - 8}</span>}
+          {r.total === 0 && <span className="text-ink-4">0 轮</span>}
+        </span>
+        {white && (
+          <span className="rounded bg-yuzu-soft px-1 font-bold text-yuzu-deep" data-testid={`board-white-${t.id}`}>
+            白板
+          </span>
+        )}
+        {short && lane === 'wait' && f === 'idle' && <span className="rounded bg-pine-tint px-1 font-semibold text-pine">可派</span>}
+        {offSoon && <span className="rounded bg-paper-3 px-1 font-semibold text-ink-2">{offSoon}</span>}
+      </span>
+      <span className={cn('mt-1 truncate text-[12.5px]', statusTone)} data-testid={`board-status-${t.id}`}>
+        {status}
+      </span>
+      {bar && (
+        <span className="absolute inset-x-0 bottom-0 block h-1 bg-paper-3" aria-hidden>
+          <span className={cn('block h-full', bar.c)} style={{ width: `${bar.w * 100}%` }} />
+        </span>
+      )}
+    </button>
   );
 }

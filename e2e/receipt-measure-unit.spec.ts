@@ -4,6 +4,7 @@
 //   选自定义单位、填「袋」与 1 袋 = 10 条，数量框跟着按袋填；送达 2（袋）确认入库 → 库存多 20 条，
 //   单据详情写「自定义单位（袋）：1 袋 = 10 条，送达 2 袋、合格实收 2 袋」。
 //   另一条（Codex 审查 1875829）：库存单位本身是 kg 的物料、接口按斤登记的草稿，编辑页照原单位与换算带回，只改备注存草稿数量不变。
+//   再一条（#549）：同一样物料三行各是各的价的草稿，编辑页删掉中间那行存草稿，剩下两行照旧是自己的价（页面带原明细编号）。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；
 // 只收一次性内裤（M007，别的用例不看它的结存），重跑不撞。
 import { expect, test, type Page } from '@playwright/test';
@@ -130,5 +131,49 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     );
     expect(doc.lines).toHaveLength(1);
     expect(doc.lines[0]).toMatchObject({ qtyMilli: 12_500, deliveredMilli: 12_500, measure: 'weight', measureUnit: '斤', measureFactorMilli: 500 });
+  });
+
+  // #549：页面不带单价、请求里的行原来也不带原明细编号，删掉同一样物料中间的一行，后面那行按顺序对上了中间那行的价
+  test('编辑同一样物料三行不同价的草稿：删掉中间那行存草稿，剩下两行照旧是自己的价', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page);
+    const run = Date.now().toString(36).slice(-5).toUpperCase();
+    const made = await page.request.post('/api/inventory/materials', {
+      data: { code: `E2E-549-${run}`, name: `E2E 三行三个价 ${run}`, category: 'E2E', inventoryUnit: '瓶', purchaseUnit: '箱', purchaseFactorMilli: 12_000, refPriceCents: 2_000 },
+    });
+    expect(made.status(), await made.text()).toBe(201);
+    const materialId = ((await made.json()) as { id: number }).id;
+    const supplier = (await getJson<{ id: number; active: boolean; admission: string }[]>(page, '/api/inventory/suppliers')).find((x) => x.active && x.admission === 'approved')!;
+    const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    // 看得到单价的人从接口登记（导入、采购登记那样带成交价）：1 箱 18 元、2 箱 22 元、3 箱 26 元
+    const line = (boxes: number, priceCents: number) => ({ materialId, deliveredMilli: boxes * 12_000, acceptedMilli: boxes * 12_000, priceCents });
+    const created = await page.request.post('/api/inventory/docs', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        docDate: me.calendarToday,
+        docType: 'receipt',
+        supplierId: supplier.id,
+        direct: true,
+        action: 'save',
+        lines: [line(1, 1_800), line(2, 2_200), line(3, 2_600)],
+      },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const docId = ((await created.json()) as { doc: { id: number } }).doc.id;
+
+    await page.goto(`/inventory/direct/${docId}/edit`);
+    const remove = page.getByRole('button', { name: '删除这一行' });
+    const delivered = () => page.getByRole('textbox', { name: /送达数量/ }).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+    await expect(remove).toHaveCount(3);
+    await expect.poll(delivered).toEqual(['1', '2', '3']);
+    await remove.nth(1).click();
+    await expect.poll(delivered).toEqual(['1', '3']);
+    await page.getByRole('button', { name: '存草稿' }).click();
+    const saved = async () => (await getJson<{ lines: { deliveredMilli: number; priceCents: number | null }[] }>(page, `/api/inventory/docs/${docId}`)).lines;
+    await expect.poll(async () => (await saved()).length, { timeout: 15_000 }).toBe(2);
+    expect((await saved()).map((l) => [l.deliveredMilli, l.priceCents])).toEqual([
+      [12_000, 1_800],
+      [36_000, 2_600],
+    ]);
   });
 });

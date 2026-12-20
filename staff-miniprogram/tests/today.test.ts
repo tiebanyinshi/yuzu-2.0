@@ -154,6 +154,16 @@ describe('待办', () => {
     });
     expect(rows[0]).toMatchObject({ text: '2 张工资条待确认', page: '/pages/payslips/index' });
   });
+
+  it('考勤组要人脸且被退回或未录：排在首页紧急待办，直达人脸录入页', () => {
+    const base = { pendingPunchAt: null, approvalsTodo: 0, ccUnread: 0, missedPunch: false, unsignedPayslips: [] };
+    expect(todoRows({ ...base, faceAction: 'rejected' })).toEqual([
+      { key: 'faceRejected', icon: 'face', text: '人脸录入被退回，请重新录入', sub: '通过人事审核后才能刷脸打卡', page: '/pages/face/index', urgent: true },
+    ]);
+    expect(todoRows({ ...base, faceAction: 'none' })).toEqual([
+      { key: 'faceNeeded', icon: 'face', text: '请完成人脸录入', sub: '所在考勤组打卡需要刷脸（也可选择改用自拍）', page: '/pages/face/index', urgent: true },
+    ]);
+  });
 });
 
 describe('待办（第二版）：我的申请被驳回、必修快到期', () => {

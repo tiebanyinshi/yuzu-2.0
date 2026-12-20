@@ -5,7 +5,18 @@ import { test } from './steps';
 import { DEFAULT_MEAL_PERIODS } from '../src/shared/dining-meals';
 import type { EmenuDishView, EmenuMenu } from '../src/shared/emenu';
 import { previewMenuOf, tabletMenuOf } from '../src/shared/emenu-menus';
-import { allOrderableMenu, parseStudioClock, readStudioPreviewView, studioClockText, studioPreviewMenuPath, studioPreviewPath, type StudioPreviewView } from '../src/shared/studio';
+import {
+  allOrderableMenu,
+  parseStudioClock,
+  readStudioPreviewView,
+  studioClockText,
+  studioPreviewAutoMenu,
+  studioPreviewMenuPath,
+  studioPreviewPath,
+  studioPreviewTimeOf,
+  type StudioMenuList,
+  type StudioPreviewView,
+} from '../src/shared/studio';
 
 const P = DEFAULT_MEAL_PERIODS; // 早 6:00–10:30、午 11:00–14:30、晚 17:00–21:00、夜宵 22:00–2:00
 
@@ -52,6 +63,33 @@ test('按时间自动用哪份菜单（与选桌页同一个口径）', async ({
     expect(previewMenuOf(menus, P, 23 * 60)?.id).toBe(1);
     expect(previewMenuOf(menus, [], 600)?.id).toBe(1);
     expect(previewMenuOf([{ ...menus[2]! }], P, 23 * 60)).toBeNull();
+  });
+});
+
+test('弹窗与预览页里的「按时间自动用哪份」「时间是哪一项」（第二步两处共用）', async ({ step }) => {
+  const meals = P.map((p) => ({ key: p.key, name: p.key, start: p.start, end: p.end }));
+  const list: StudioMenuList = {
+    menus: [
+      { id: 7, name: '午市菜单', active: true, periods: ['lunch'] },
+      { id: 8, name: '晚市菜单', active: true, periods: ['dinner'] },
+      { id: 9, name: '旧菜单', active: false, periods: ['lunch', 'dinner'] },
+    ],
+    tabletMenuId: 7,
+    meals,
+  };
+  await step('列表的先后就是排序：12:00 午市、15:30 两餐之间算晚市、停用的不挑', () => {
+    expect(studioPreviewAutoMenu(list, 12 * 60)).toEqual({ id: 7, name: '午市菜单' });
+    expect(studioPreviewAutoMenu(list, 15 * 60 + 30)).toEqual({ id: 8, name: '晚市菜单' });
+  });
+  await step('旧服务端没带每份菜单管哪几餐、还没取到列表：不写会用哪份', () => {
+    expect(studioPreviewAutoMenu({ menus: [{ id: 7, name: '午市菜单', active: true }], tabletMenuId: 7 }, 600)).toBeNull();
+    expect(studioPreviewAutoMenu(null, 600)).toBeNull();
+  });
+  await step('时间：没写是现在；正好是某一餐开始的时刻算那一餐；别的算自定义', () => {
+    expect(studioPreviewTimeOf(null, meals)).toBe('now');
+    expect(studioPreviewTimeOf(17 * 60, meals)).toBe('meal:dinner');
+    expect(studioPreviewTimeOf(17 * 60 + 5, meals)).toBe('custom');
+    expect(studioPreviewTimeOf(17 * 60, undefined)).toBe('custom');
   });
 });
 

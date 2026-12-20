@@ -14,6 +14,7 @@ import type { SpaceLedger } from '../src/shared/spaces';
 import { floorplanSampleDxf } from '../src/server/demo/floorplan-sample';
 import { clickNav } from './nav';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -97,7 +98,7 @@ test.describe('v0.7.19 对客导览', () => {
       await expect(markers).toContainText('自动识别');
 
       // ② 前台看导览屏（侧栏「导览」）：停住轮播、换到二层，派对区是动区色块；有前台、出入口、电梯图标；不显示房号
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'xiaozhou');
       await clickNav(page, '导览');
       await expect(page).toHaveURL(/\/crm\/guide$/);
@@ -127,7 +128,7 @@ test.describe('v0.7.19 对客导览', () => {
       await noHorizontalScroll(page);
 
       // ③ 全屏投屏：轮播秒数改成 5 秒（店主），两层轮流显示；Esc 退出全屏、留在导览屏。旧版大屏模式的地址跳到这里
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       await send(page, 'put', '/api/admin/guide/rules', { carouselSeconds: 5 });
       await page.goto('/guide/screen');
@@ -144,7 +145,7 @@ test.describe('v0.7.19 对客导览', () => {
       await expect(page).toHaveURL(/\/crm\/guide$/);
     } finally {
       // 收尾：轮播秒数改回、派对区改回原来的分类
-      await page.request.post('/api/auth/logout');
+      await logoutByApi(page);
       await login(page, 'linlan');
       await send(page, 'put', '/api/admin/guide/rules', { carouselSeconds: before.rules.carouselSeconds });
       const cur = (await getJson<GuideAdmin>(page, '/api/admin/guide')).zones.find((z) => z.name === '样例派对区');

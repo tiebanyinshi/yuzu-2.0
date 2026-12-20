@@ -25,7 +25,7 @@ import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { sweepAutoDirty } from '../src/server/modules/room-center-auto';
 import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 let foot = 0;
@@ -881,6 +881,113 @@ test('超过 15 分钟撤销计费的当场授权（3d-2，FJ13）', async ({ st
       await checkout(code);
       await clean(code);
     }
+    await selfCheck();
+  });
+});
+
+// JG50（店主 2026-12-17）：按摩类一间一份房费——计费中最后一位换到有人的房。
+// 拦的缺陷：换到正在计费的房时原来那间的房费漏收、或两边都收；换到没在计费的房时计费单丢了、或那间又另开一张
+test('计费中最后一位换到有人的房（JG50）', async ({ step }) => {
+  const active = async (visitId: number) => (await feeLines(visitId)).filter((l) => l.status === 'active').map((l) => l.amount);
+
+  await step('换去的房正在计费：原来那间先给前台看房费、结到现在挂他，计费单收尾；过去以后算在那一份里，不另收', async () => {
+    const [g, h] = await enter(2);
+    await register('F311', g!.tagCode, '01');
+    expect((await act('F311', 'fee-start')).status).toBe(200);
+    await finishAll('F311');
+    await register('F312', h!.tagCode, '02');
+    expect((await act('F312', 'fee-start')).status).toBe(200);
+    await age('F311', 150);
+    const body = { visitId: g!.visitId, toSpaceId: spaceId.F312, note: '' };
+    const ask = await act('F311', 'move-guest', body);
+    expect([ask.status, errCode(ask)]).toEqual([422, 'ROOM_FEE_CONFIRM']);
+    const fee = (ask.body as { error: { details: { roomFee: number } } }).error.details.roomFee;
+    expect(fee).toBe(8800);
+    expect(errCode(await act('F311', 'move-guest', { ...body, seenRoomFee: fee + 1 }))).toBe('ROOM_FEE_CHANGED');
+    const mv = await act('F311', 'move-guest', { ...body, seenRoomFee: fee });
+    expect(mv.status, JSON.stringify(mv.body)).toBe(200);
+    expect(await active(g!.visitId)).toEqual([17600, 8800]);
+    expect((await runs('F311')).at(-1)!.status).toBe('ended');
+    expect((await runs('F312')).filter((r) => r.status === 'running')).toEqual([expect.objectContaining({ visitId: h!.visitId })]);
+    // 那一间退房：照它那一张收（挂开始计费的 h），g 不再另收
+    await finishAll('F312');
+    const p = await checkout('F312');
+    expect(p.roomFee?.tagCode ?? h!.tagCode).toBe(h!.tagCode);
+    expect(await active(g!.visitId)).toEqual([17600, 8800]);
+    await clean('F311');
+    await clean('F312');
+    await selfCheck();
+  });
+
+  await step('换去的房有人、没在计费：计费单整张跟过去接着算，那间不再另开', async () => {
+    const [g, h] = await enter(2);
+    await register('F311', g!.tagCode, '03');
+    expect((await act('F311', 'fee-start')).status).toBe(200);
+    await finishAll('F311');
+    await register('F313', h!.tagCode, '04');
+    const run = (await runs('F311')).at(-1)!;
+    // 没在计费的不用看房费
+    const mv = await act('F311', 'move-guest', { visitId: g!.visitId, toSpaceId: spaceId.F313, note: '' });
+    expect(mv.status, JSON.stringify(mv.body)).toBe(200);
+    expect((await runs('F313')).at(-1)).toMatchObject({ id: run.id, status: 'running', visitId: g!.visitId });
+    expect(errCode(await act('F313', 'fee-start'))).toBe('FEE_RUNNING');
+    expect(await active(g!.visitId)).toEqual([17600]);
+    await finishAll('F313');
+    await checkout('F313');
+    expect((await runs('F313')).at(-1)!.status).toBe('ended');
+    await clean('F311');
+    await clean('F313');
+    await selfCheck();
+  });
+});
+
+// 收银台算的房态房费与限部门的折扣券（主线 2026-12-17，与 #803 客房同一个缺陷）：结账时房态房费那一行要在记收款之后才挂。
+// 拦的缺陷：先挂房费再记收款，券按挂上以后的明细重算，比核对时多出房费那一行的折扣，整笔报「券额变了」（COUPON_AMOUNT_CHANGED），刷新也过不去
+test('收银台房态房费与限「客房」的折扣券', async ({ step }) => {
+  await step('打开开关，会员带一张限「客房」的八折券，开房开始计费、超时；收银台结账用券照核对时的金额收，房费照收', async () => {
+    expect((await rules({ newRoomFee: { enabled: true } })).newRoomFee.enabled).toBe(true);
+    const member = await createMember(ctx, '房费券会员', '19900008811');
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', {
+      clientKey: randomUUID(),
+      validity: 'days',
+      validDays: 30,
+      name: '客房八折（合成）',
+      kind: 'discount',
+      ratePercent: 80,
+      scope: 'categories',
+      scopeCategories: ['客房'],
+    });
+    expect(t.status, JSON.stringify(t.body)).toBe(200);
+    const issued = await api(ctx.app, ctx.owner, 'POST', `/api/members/${member.id}/coupons`, { clientKey: randomUUID(), templateId: t.body.id, quantity: 1, reason: '合成用例' });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    tagNo += 1;
+    const tagCode = `F${String(tagNo).padStart(3, '0')}`;
+    const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female', memberId: member.id }] });
+    expect(v.status, JSON.stringify(v.body)).toBe(201);
+    const visitId = v.body.visits[0].id as number;
+    await register('F311', tagCode, '01');
+    expect((await act('F311', 'fee-start')).status).toBe(200);
+    await age('F311', 150);
+    await finishAll('F311');
+    const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {
+      totalAmount: number;
+      storeCoupons: { code: string; usable: boolean; amount: number; templateName: string }[];
+    };
+    const coupon = p.storeCoupons.find((c) => c.templateName === '客房八折（合成）')!;
+    // 开始计费时挂的起开 176 打八折抵 35.2；结账时才挂的超时 88 不进券的抵扣（与预览一致）
+    expect(coupon).toMatchObject({ usable: true, amount: 3520 });
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: [visitId],
+      expectedTotal: p.totalAmount,
+      payments: [
+        { method: 'store_coupon', code: coupon.code, amount: coupon.amount },
+        { method: 'cash', amount: p.totalAmount - coupon.amount },
+      ],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await feeLines(visitId)).filter((l) => l.status === 'active').map((l) => l.amount)).toEqual([17600, 8800]);
+    await clean('F311');
     await selfCheck();
   });
 });

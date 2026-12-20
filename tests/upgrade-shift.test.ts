@@ -105,7 +105,8 @@ beforeAll(async () => {
   await sql`CREATE TABLE member_grade_events (id bigserial PRIMARY KEY, member_id bigint, kind text, business_date date, from_grade smallint, from_tier smallint, to_grade smallint, to_tier smallint, cycle_start date, cycle_end date, grace_until date, cycle_spend bigint, rolling_recharge bigint, recharge_id bigint, consumption_id bigint, staff_id bigint, reason text, client_key uuid)`;
   await sql`INSERT INTO settings (key, value) VALUES ('membership_rules', '{"firstRechargeMinCents": 0, "topUpMinCents": 0}'::jsonb)`;
   // 现版本首笔充值时按会员权益发首充礼（041 才有，042 加了折扣类的几列，047 加了同行几位，058 加了会员挑战、停车优惠的几列）：写入期间临时建空的权益表，迁移前删掉
-  await sql`CREATE TABLE benefits (id bigint, code text, name text, category text, start_grade smallint, start_tier smallint, period text, quantity smallint, tier_quantities jsonb, template_id bigint, events text[], festival_dates date[], discount_target text, companion_count smallint, companion_counts jsonb, weekdays smallint[], month_days smallint[], visit_target smallint, is_parking boolean, parking_hours smallint, parking_hours_by_tier jsonb, content text, conditions text, status text, version integer, sort_order integer)`;
+  // 1004 加了包房房费折扣的房间类型（discount_room_groups）
+  await sql`CREATE TABLE benefits (id bigint, code text, name text, category text, start_grade smallint, start_tier smallint, period text, quantity smallint, tier_quantities jsonb, template_id bigint, events text[], festival_dates date[], discount_target text, discount_room_groups text[], companion_count smallint, companion_counts jsonb, weekdays smallint[], month_days smallint[], visit_target smallint, is_parking boolean, parking_hours smallint, parking_hours_by_tier jsonb, content text, conditions text, status text, version integer, sort_order integer)`;
   // 现版本结账时记浴票延迟（045 才有）：写入期间临时加结账单的两列，迁移前删掉
   await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_extension_minutes smallint NOT NULL DEFAULT 0, ADD COLUMN ticket_extension_benefit_id bigint`;
   // 现版本结账时按用料记扣料事件（128 才有那张表）：写入期间把这个开关关上，迁移前删掉
@@ -129,9 +130,15 @@ beforeAll(async () => {
   // 结账时不管畅玩券规则开没开都读「随门票结」的自动折扣（2026-12-11）：多建 tier、rule 两列，
   // 连带按开台记录认娱乐项目：开台表上面已经建了，再加开台时间一列，另建计费明细与空间两张最小的空表（052、032 才有），迁移前删掉
   await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz, tier text, rule text)`;
-  await sql`CREATE TABLE space_usage_charges (line_id bigint, usage_id bigint)`;
+  // 5e-3b-2（迁移 1012）：按人按小时一段一条的按这一位登记的时刻算，多建 guest_id 一列
+  await sql`CREATE TABLE space_usage_charges (line_id bigint, usage_id bigint, guest_id bigint)`;
   await sql`ALTER TABLE space_usages ADD COLUMN opened_at timestamptz`;
-  await sql`CREATE TABLE spaces (id bigint, business_type text)`;
+  // 房间价格表 5e-3a（迁移 1008）：结账核对使用单时看有没有价格表快照，多建一列
+  await sql`ALTER TABLE space_usages ADD COLUMN price jsonb`;
+  // 5e-3b（迁移 1009）：结账先看这几位在按人按小时使用单里的那一段，另建最小的空表
+  await sql`CREATE TABLE space_usage_guests (id bigint, usage_id bigint, visit_id bigint, payer boolean, joined_at timestamptz, left_at timestamptz, left_by bigint, left_kind text)`;
+  // 5e-3b-2（迁移 1012）：结账先看带门票的同伴（报房号），空间多建房号一列
+  await sql`CREATE TABLE spaces (id bigint, business_type text, code text)`;
   // 转单过来的「随门票结」顺着转单记录找回最初那一行（2026-12-11，WQ21；转单记录 025 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE bill_line_moves (from_visit_id bigint, from_line_id bigint, to_visit_id bigint, to_line_id bigint)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
@@ -208,6 +215,7 @@ beforeAll(async () => {
   await sql`DROP TABLE room_stays`;
   await sql`DROP TABLE rooms`;
   await sql`DROP FUNCTION yuzu_snapshot_checkout_items(bigint, boolean)`;
+  await sql`DROP TABLE space_usage_guests`;
   await sql`DROP TABLE space_usages`;
   await sql`DROP TABLE room_registrations`;
   await sql`DROP TABLE room_categories`;

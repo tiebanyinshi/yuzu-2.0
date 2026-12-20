@@ -38,7 +38,6 @@ import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
-import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
@@ -74,10 +73,6 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity implements UsbCardReader.Listener {
 
-    private static final String EXTENSION_LOCATION = "resource://android/assets/yuzu-bridge/";
-    private static final String EXTENSION_ID = "yuzu-bridge@yuzusystem.xyz";
-    private static final String NATIVE_APP_NAME = "yuzuShell";
-
     /** 云端版本静默巡检间隔（60 秒，轮询带 no-store 的 /api/ping） */
     private static final long CLOUD_SYNC_INTERVAL_MS = 60 * 1000L;
     /** 技师操作中延后自动刷新的重试间隔（15 秒） */
@@ -92,9 +87,6 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
     private static final Pattern JSON_CLIENT_PAT = Pattern.compile("\"client\"\\s*:\\s*\"([^\"]{1,160})\"");
     private static final Pattern JSON_INSTANCE_PAT = Pattern.compile("\"instance\"\\s*:\\s*\"([^\"]{1,32})\"");
     private static final Pattern SAFE_HOST_PAT = Pattern.compile("^[A-Za-z0-9.-]{1,253}$");
-
-    /** GeckoRuntime 在单个 Android 进程内必须保持唯一单例 */
-    private static GeckoRuntime sRuntime;
 
     private TerminalConfig config;
     private FrameLayout rootLayout;
@@ -421,34 +413,12 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
         }
     }
 
-    private synchronized GeckoRuntime ensureRuntime() {
-        if (sRuntime == null) {
-            GeckoRuntimeSettings.Builder builder = new GeckoRuntimeSettings.Builder()
-                    .javaScriptEnabled(true)
-                    .remoteDebuggingEnabled(BuildConfig.WEBVIEW_DEBUG)
-                    .consoleOutput(true)
-                    .automaticFontSizeAdjustment(false)
-                    .fontInflation(false)
-                    .doubleTapZoomingEnabled(false)
-                    .inputAutoZoomEnabled(false)
-                    .enterpriseRootsEnabled(true)
-                    .extensionsWebAPIEnabled(true)
-                    .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_LIGHT)
-                    .locales(new String[]{"zh-CN"});
-            sRuntime = GeckoRuntime.create(getApplicationContext(), builder.build());
-        }
-        applyRuntimeZoom();
-        return sRuntime;
+    private GeckoRuntime ensureRuntime() {
+        return GeckoEngineHolder.ensureRuntime(this, config);
     }
 
     private void applyRuntimeZoom() {
-        if (sRuntime == null) return;
-        int manualZoom = config.getTextZoom();
-        float factor = (manualZoom > 0) ? (manualZoom / 100.0f) : 1.0f;
-        try {
-            sRuntime.getSettings().setFontSizeFactor(factor);
-        } catch (Throwable ignored) {
-        }
+        GeckoEngineHolder.applyRuntimeZoom(config);
     }
 
     private boolean initGeckoEngine() {
@@ -488,6 +458,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
 
     private void createAndAttachSession(GeckoRuntime runtime) {
         if (geckoSession != null) {
+            GeckoEngineHolder.clearMainSession(geckoSession);
             try {
                 geckoSession.close();
             } catch (Throwable ignored) {
@@ -514,6 +485,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
                                          Boolean hasUserGesture) {
                 if (url != null) {
                     currentLocation = url;
+                    GeckoEngineHolder.updateMainLocation(url);
                 }
             }
 
@@ -614,6 +586,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
 
         session.open(runtime);
         geckoSession = session;
+        GeckoEngineHolder.registerMainSession(session);
         if (geckoView != null) {
             geckoView.setSession(session);
         }
@@ -643,18 +616,22 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
             }
             return;
         }
-        runtime.getWebExtensionController()
-                .ensureBuiltIn(EXTENSION_LOCATION, EXTENSION_ID)
-                .accept(ext -> {
-                    if (ext != null) {
-                        bridgeExtension = ext;
-                        if (geckoSession != null) {
-                            bindExtensionToSession(ext, geckoSession);
-                        }
+        GeckoEngineHolder.ensureBridgeExtension(runtime, new GeckoEngineHolder.ExtensionCallback() {
+            @Override
+            public void onReady(WebExtension ext) {
+                if (ext != null) {
+                    bridgeExtension = ext;
+                    if (geckoSession != null) {
+                        bindExtensionToSession(ext, geckoSession);
                     }
-                }, err -> {
-                    // 扩展注册失败不影响主页面打开
-                });
+                }
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                // 扩展注册失败不影响主页面打开
+            }
+        });
     }
 
     private void bindExtensionToSession(WebExtension ext, GeckoSession session) {
@@ -662,6 +639,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
             @Override
             public void onConnect(WebExtension.Port port) {
                 activeBridgePort = port;
+                GeckoEngineHolder.registerMainBridgePort(session, port, currentLocation);
                 port.setDelegate(new WebExtension.PortDelegate() {
                     @Override
                     public void onPortMessage(Object message, WebExtension.Port p) {
@@ -670,6 +648,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
 
                     @Override
                     public void onDisconnect(WebExtension.Port p) {
+                        GeckoEngineHolder.unregisterMainBridgePort(p);
                         if (activeBridgePort == p) {
                             activeBridgePort = null;
                         }
@@ -677,7 +656,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
                 });
                 pushBridgeConfig();
             }
-        }, NATIVE_APP_NAME);
+        }, GeckoEngineHolder.NATIVE_APP_NAME);
     }
 
     private void handleBridgeMessage(Object message) {
@@ -687,10 +666,17 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
         JSONObject obj = (JSONObject) message;
         String type = obj.optString("type", "");
         if ("ready".equals(type)) {
+            String href = obj.optString("href", "");
+            if (!href.isEmpty()) {
+                currentLocation = href;
+                GeckoEngineHolder.updateMainLocation(href);
+            }
             pushBridgeConfig();
             handleMountStatusReport(obj.optBoolean("hasRoot", false), obj.optBoolean("mounted", false));
         } else if ("mount_status".equals(type)) {
             handleMountStatusReport(obj.optBoolean("hasRoot", false), obj.optBoolean("mounted", false));
+        } else if ("quick_call_result".equals(type)) {
+            GeckoEngineHolder.handleQuickCallResult(obj);
         } else if ("tts_speak".equals(type)) {
             String text = obj.optString("text", "");
             speakNow(text);
@@ -926,8 +912,9 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
                 Toast.LENGTH_LONG).show();
 
         // 仅清理 HTTP / 图片缓存（ALL_CACHES），绝不清理 COOKIES 与 DOM_STORAGES，保证不掉登录态、不解绑房间
-        if (sRuntime != null) {
-            sRuntime.getStorageController()
+        GeckoRuntime rt = GeckoEngineHolder.getRuntimeOrNull();
+        if (rt != null) {
+            rt.getStorageController()
                     .clearData(StorageController.ClearFlags.ALL_CACHES)
                     .finally_(() -> mainHandler.post(() -> loadTargetUrl(true)));
         } else {
@@ -1222,7 +1209,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
         box.addView(cbBoot);
 
         AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("柚子包房终端 · 外壳设置与诊断 (v2.0.0)")
+                .setTitle("柚子包房终端 · 外壳设置与诊断 (v" + TerminalConfig.SHELL_VERSION_NAME + ")")
                 .setView(scroll)
                 .setPositiveButton("保存并重新加载", (d, w) -> {
                     config.setServerUrl(etUrl.getText().toString());
@@ -1240,8 +1227,9 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
                 })
                 .setNeutralButton("立即同步云端最新版 / 试音", (d, w) -> {
                     speakNow("语音播报正常，18号技师上钟，泰式古法舒压，90分钟");
-                    if (sRuntime != null) {
-                        sRuntime.getStorageController()
+                    GeckoRuntime rt = GeckoEngineHolder.getRuntimeOrNull();
+                    if (rt != null) {
+                        rt.getStorageController()
                                 .clearData(StorageController.ClearFlags.ALL_CACHES)
                                 .finally_(() -> mainHandler.post(() -> loadTargetUrl(true)));
                     } else {
@@ -1264,6 +1252,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        GeckoEngineHolder.setMainResumed(true);
         applyImmersiveFullscreen();
         if (geckoSession != null) {
             geckoSession.setActive(true);
@@ -1273,6 +1262,7 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
 
     @Override
     protected void onPause() {
+        GeckoEngineHolder.setMainResumed(false);
         if (geckoSession != null) {
             geckoSession.setActive(false);
         }
@@ -1392,13 +1382,17 @@ public class MainActivity extends Activity implements UsbCardReader.Listener {
             geckoView = null;
         }
         if (geckoSession != null) {
+            GeckoEngineHolder.clearMainSession(geckoSession);
             try {
                 geckoSession.close();
             } catch (Throwable ignored) {
             }
             geckoSession = null;
         }
-        activeBridgePort = null;
+        if (activeBridgePort != null) {
+            GeckoEngineHolder.unregisterMainBridgePort(activeBridgePort);
+            activeBridgePort = null;
+        }
         super.onDestroy();
     }
 }

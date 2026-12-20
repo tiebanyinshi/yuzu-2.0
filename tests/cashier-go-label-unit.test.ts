@@ -3,9 +3,10 @@
 // 「全部功能」八组把每个命令都收进去、每个都有一句说明、按说明里的字也搜得到。秒级，不连数据库。
 import { expect } from 'vitest';
 import { test } from './steps';
+import type { CheckoutPreview } from '../src/shared/checkout';
 import type { TeamLeavePlan, TeamSplit } from '../src/shared/group-reception';
 import { CMDS, type Mate } from '../src/client/features/frontline/cashierDeskModel';
-import { codesText, goLabelOf } from '../src/client/features/frontline/cashierDeskGoLabel';
+import { codesText, goLabelOf, nowAmountOf } from '../src/client/features/frontline/cashierDeskGoLabel';
 import { allCmdHit, CMD_GROUPS, CMD_HINTS } from '../src/client/features/frontline/CashierDeskAllCmds';
 
 const mate = (visitId: number, tagCode: string, extra: Partial<Mate> = {}): Mate => ({ visitId, tagCode, label: '散客', amountCents: 0, lineCount: 0, ...extra });
@@ -81,5 +82,22 @@ test('全部功能：八组', async ({ step }) => {
     expect(allCmdHit(leave, '本人买单')).toBe(true);
     expect(allCmdHit(leave, '先走')).toBe(true);
     expect(allCmdHit(leave, '再发')).toBe(true);
+  });
+});
+
+test('nowAmountOf：左栏、中栏每张写的数（#482）', async ({ step }) => {
+  const visits = [{ visitId: 1, amount: 62_700, lineDiscount: 4_000 }] as unknown as CheckoutPreview['visits'];
+  await step('核对里有这张：应收减掉单项打折与套餐抵掉的（同 cardDueOf）', () => {
+    expect(nowAmountOf({ data: { visits }, isFetching: false }, 1, 12_800)).toBe(58_700);
+    expect(nowAmountOf({ data: { visits }, isFetching: true }, 1, 12_800)).toBe(58_700);
+  });
+  await step('核对还在取（刚打开一组、勾选变了）：null，页面先放占位，不先写不含门票的账单数', () => {
+    expect(nowAmountOf({ data: undefined, isFetching: true }, 1, 12_800)).toBeNull();
+    expect(nowAmountOf({ data: { visits }, isFetching: true }, 2, 12_800)).toBeNull();
+  });
+  await step('没在取（出错、停了）也没有这张：退回账单数；连账单数都没有是 null', () => {
+    expect(nowAmountOf({ data: undefined, isFetching: false }, 1, 12_800)).toBe(12_800);
+    expect(nowAmountOf({ data: { visits }, isFetching: false }, 2, 12_800)).toBe(12_800);
+    expect(nowAmountOf({ data: undefined, isFetching: false }, 1, undefined)).toBeNull();
   });
 });

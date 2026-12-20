@@ -13,6 +13,7 @@
 ```
 
 - 官网上所有「进入系统」「登录柚子系统」都链到 `https://sys.yuzusystem.xyz`，「柚子饭堂」链到 `https://staff.yuzusystem.xyz`（写死在 `website/index.html`，换域名要改那里）。
+- 「下载门店应用」（2026-12-20）链到 `https://sys.yuzusystem.xyz/download` 与它的 `#android`、`#windows`、`#mac`、`#ios` 四个锚点，也写死在 `website/index.html`（`WEBSITE.md` 第 2.1 节）。
 - 官网不经过 yuzu 应用，不读任何业务数据；放在哪台机器、和正式服是不是同机都可以。建议与正式服同一台的 Caddy 多一个站点（证书一起管）。
 
 ## 1. 先要有的（店主办）
@@ -73,12 +74,24 @@ www.yuzusystem.xyz {
 
 **首屏视频与分享图（8.1.46）**：官网从正式服的 `https://sys.yuzusystem.xyz/api/public/website/hero-video`、`/share-image` 取（Design → 素材库 → 用途「官网 · 首屏视频 / 分享图」，`docs/BOARDS.md` 第 5 节），所以 CSP 的 `img-src`、`media-src` 要放行 `https://sys.yuzusystem.xyz`（上面已经写上）；系统换域名时这两处与 `website/index.html` 里的地址一起改。`sys.` 前面的 Caddy 如果按路径限制了公网能打开什么（Z5），放行 `/api/public/*`（供应商、对账链接本来就在这下面）。正式服没开、没设素材时官网照原来的柚子池，没有分享图。
 
+### 2.1 下载门店应用的入口（2026-12-20）
+
+官网上只是一个入口，安装包与版本号都在门店系统的下载页 `https://sys.yuzusystem.xyz/download`（不用登录）上，官网不放安装包、不写版本号。入口要有东西可下，得先做完这两件（与官网部署无关、不分先后）：
+
+1. 正式服跑上带 `/download` 下载页的版本（照正式服的发版规矩，只部署 `main` 上的版本标签）；
+2. 本机角色把安卓、Windows 的安装包与清单放进正式服的 `app-downloads` 目录（放法见门店系统下载页的说明）。
+
+没做完之前，官网照常部署：点进去是打不开或「暂无安装包」，属预期。官网本身照旧只部署 `main` 上的版本标签或完整 SHA。
+
+**CSP 不用改**：下载区只是普通的 `<a href>` 跳到 `sys.`，不跨域取数据、不嵌页面、不加载 `sys.` 的图片或脚本，上面那一行 CSP 原样就行；`connect-src` 照旧只有 `'self'`。
+
 ## 3. 部署以后核对
 
 ```bash
 curl -sI https://yuzusystem.xyz | head -1                    # HTTP/2 200
 curl -s https://yuzusystem.xyz/VERSION.txt                    # 是刚部署的标签与完整 SHA
 curl -s https://yuzusystem.xyz | grep -c 'sys.yuzusystem.xyz' # ≥ 1：系统入口链接在
+curl -s https://yuzusystem.xyz | grep -c 'sys.yuzusystem.xyz/download' # ≥ 1：下载入口在
 curl -sI https://www.yuzusystem.xyz | grep -i location       # 跳到 https://yuzusystem.xyz/
 curl -sI https://yuzusystem.xyz/fonts/smiley-sans-subset.woff2 | grep -i content-type   # font/woff2
 ```
@@ -88,6 +101,7 @@ curl -sI https://yuzusystem.xyz/fonts/smiley-sans-subset.woff2 | grep -i content
 - 首屏「柚子」大字与右边一池柚子汤出来；点水面起涟漪。手机上不卡（卡的话记下机型，WebGL 不可用的设备会显示静态底色，不影响阅读）。
 - 往下滚「店里的一天」：宽屏横向走完五个时段，天色从白天到夜里；手机上竖排。
 - 「进入柚子系统」「登录柚子系统」打开 `https://sys.yuzusystem.xyz`（第 5 节换好之前会打不开，属预期）。
+- 右上「下载门店应用」跳到本页下载区；四台机器的链接分别打开 `https://sys.yuzusystem.xyz/download` 的安卓、Windows、Mac、iPhone / iPad 那一块（第 2.1 节两件事做完之前打不开或没有安装包，属预期）。
 - 系统设置里打开「减少动态效果」后，页面不再动，内容都在。
 - 开发者工具的控制台没有红字（CSP 拦了什么会在这里报）。
 

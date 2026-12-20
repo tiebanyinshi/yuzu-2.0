@@ -87,9 +87,12 @@ export type GroupedOutlet = (typeof GROUPED_OUTLETS)[number];
 export type DiningOutletGroups = Record<GroupedOutlet, string[]>;
 /** 默认的小分类（8.1.7 写死的名单，CF1） */
 export const DEFAULT_OUTLET_GROUPS: DiningOutletGroups = { restaurant: ['餐饮', '酒水'], water: ['手作饮料', '糖水', '调酒'] };
-/** 小分类最多 8 个字（181 迁移的约束）、一处最多 12 个 */
+/**
+ * 小分类最多 8 个字（181 迁移的约束）；一处最多 30 个（2026-12-19 从 12 个放宽：一份菜单的分类超过 12 个就传不进去，
+ * SM44 技术支持部定）。只数还有在售的菜用的分类，没有菜用的自动从名单里去掉（docs/DISH_SKU_MATRIX.md 第 4.2 节）
+ */
 export const MAX_DINING_GROUP_NAME = 8;
-export const MAX_DINING_GROUPS = 12;
+export const MAX_DINING_GROUPS = 30;
 
 /**
  * 餐饮规则里和钱有关、照旧只有「修改经营规则设置」能改的几项（菜单配置第 1 批，店主 2026-12-10 MC24，docs/MENU_CONFIG.md 第 4.1 节）。
@@ -292,6 +295,34 @@ export function diningSlotOf(
   return at('restaurant', '餐饮');
 }
 
+/**
+ * 菜品管理里一道菜的点单分类：停售的菜存的小分类已经不在名单里（没有在售的菜用、从名单里去掉了，DISH_SKU_MATRIX 第 4.2 节）的，
+ * 照存的写（不归到第一个小分类），上架时再加回名单；别的照 diningSlotOf。只给菜品管理与菜品表用，点单照 diningSlotOf
+ */
+export function dishSlotOf(
+  i: { outlet: string | null; group: string | null; category: string | null; stationName?: string | null; active: boolean },
+  outlets: readonly DiningOutletDef[] = DINING_OUTLETS,
+): DiningSlot & { assigned: boolean } {
+  const s = diningSlotOf(i, outlets);
+  const stored = (i.group ?? '').trim();
+  if (i.active || !s.assigned || s.outlet === 'fruit' || i.outlet !== s.outlet || !stored || stored === s.group) return s;
+  return { ...s, group: stored };
+}
+
+/**
+ * 这一处的名单里还有在售的菜用的小分类（照名单的先后）：没有在售的菜用的分类自动消失（DISH_SKU_MATRIX 第 4.2 节）。
+ * keep 是这次要留着的（正在编辑的这道菜的分类）
+ */
+export function groupsInUse(
+  list: readonly string[],
+  dishes: readonly { outlet: DiningOutlet; group: string; active: boolean; deleted?: boolean }[],
+  outlet: DiningOutlet,
+  keep: readonly string[] = [],
+): string[] {
+  const used = new Set(dishes.filter((d) => d.active && !d.deleted && d.outlet === outlet).map((d) => d.group));
+  return list.filter((g) => used.has(g) || keep.includes(g));
+}
+
 /** 按入口、小分类筛（台账、退菜记录、沽清列表）：不带入口为全部；带了入口、小分类为空为这一处全部 */
 export const slotMatches = (s: DiningSlot, outlet: DiningOutlet | null, groups: readonly string[]): boolean => !outlet || (s.outlet === outlet && (groups.length === 0 || groups.includes(s.group)));
 
@@ -361,6 +392,8 @@ export interface KitchenItem {
   deliverRoom: string;
   /** 8.3.46（吧台接口清单第 1 项）：这一单的取餐号（有水吧饮品的手牌客人的单才有；桌台的、果吧的、老的为空），一单的几杯同一个号 */
   pickupNo?: number | null;
+  /** 水吧功能变更需求（2026-12-17）：这张取餐号在吧台叫过几次号（pickup_calls 的行数；没有取餐号的为 0），一单的几杯同一个数 */
+  pickupCalls?: number;
   /** 8.3.46（后厨接口清单第 11 项）：退菜时间（没退的为空）；屏上「刚退的（别做了）」按它留 10 分钟 */
   cancelledAt?: string | null;
   /** 套餐在别的档口做的子项单（8.1.17 BW7）：主档口看得到各自做到哪了；不是套餐、老的出品单没有 */
@@ -851,6 +884,13 @@ export const RECEIPT_STATE_LABELS: Record<ReceiptLineState, string> = {
   done: '已出餐',
   voided: '已退',
 };
+
+/**
+ * 这一处做好了还要不要再记一下「已上 / 已取」（水吧功能变更需求第 2 条，店主 2026-12-17 定果吧同水吧）：
+ * 水吧、果吧做好了先进「待取餐」，客人取走（果吧送到）再按空格记已取，不跟后台「出餐即算上菜」走；
+ * 别的出品口照后台的规则（trackServed）
+ */
+export const servedTrackedFor = (outlet: DiningOutlet | null | undefined, trackServed: boolean): boolean => trackServed || outlet === 'water' || outlet === 'fruit';
 
 /**
  * 一道菜算哪一样（CF9）：明细作废了或出品单退了 → 已退；没有出品单（不进厨房）→ 已上；

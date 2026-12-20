@@ -57,6 +57,7 @@ function send(
   body: Record<string, unknown> | undefined,
   token: string | null,
   extraHeaders?: Record<string, string>,
+  timeoutMs = 15000,
 ): Promise<Raw> {
   return new Promise((resolve, reject) => {
     const header: Record<string, string> = { 'content-type': 'application/json', ...(extraHeaders || {}) };
@@ -67,7 +68,7 @@ function send(
       // 写操作一律带 JSON（空的也写 {}）
       data: method === 'GET' ? undefined : body || {},
       header,
-      timeout: 15000,
+      timeout: timeoutMs,
       success: (res) => {
         const h = (res.header || {}) as Record<string, string>;
         const ra = Number(h['retry-after'] || h['Retry-After'] || '');
@@ -107,9 +108,10 @@ async function sendWithBusyRetry(
   body: Record<string, unknown> | undefined,
   token: string | null,
   extraHeaders?: Record<string, string>,
+  timeoutMs = 15000,
 ): Promise<Raw> {
   for (let attempt = 0; ; attempt++) {
-    const r = await send(method, path, body, token, extraHeaders);
+    const r = await send(method, path, body, token, extraHeaders, timeoutMs);
     if (ok(r) || !BUSY.includes(errorOf(r.status, r.data).code) || attempt >= MAX_BUSY_RESENDS) return r;
     await new Promise((res) => setTimeout(res, busyDelay(attempt, r.retryAfterMs)));
   }
@@ -217,25 +219,31 @@ export function setGate(fn: ((code: string) => void) | null): void {
 }
 const GATE_CODES = ['PASSWORD_CHANGE_REQUIRED', 'POSITION_REQUIRED'];
 
-/** 要登录的接口：令牌过期时悄悄用微信重新登录、重发一次；还是不行抛 401 UNAUTHORIZED（页面去登录页） */
-export async function call<T>(method: Method, path: string, body?: Record<string, unknown>, extraHeaders?: Record<string, string>): Promise<T> {
+/** 要登录的接口：令牌过期时悄悄用微信重新登录、重发一次；还是不行抛 401 UNAUTHORIZED（页面去登录页）；timeoutMs 默认 15 秒 */
+export async function call<T>(
+  method: Method,
+  path: string,
+  body?: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
+  timeoutMs = 15000,
+): Promise<T> {
   if (!currentToken() && !(await reloginOnce())) throw apiError('UNAUTHORIZED', '请先登录', 401);
   const used = currentToken();
   const who = accountNow();
   /** 换上的令牌还是发这个请求的那个人、这期间没主动退出过 */
   const same = () => who !== null && accountNow() === who;
-  let r = await sendWithBusyRetry(method, path, body, used, extraHeaders);
+  let r = await sendWithBusyRetry(method, path, body, used, extraHeaders, timeoutMs);
   if (r.status === 401) {
     if (currentToken() === used) {
       // 这个令牌确实不认了：清掉、悄悄重新登录一次（只认同一个人，session.ts 的 silentRelogin）
       clearToken();
-      if ((await reloginOnce()) && same()) r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders);
+      if ((await reloginOnce()) && same()) r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders, timeoutMs);
     } else if (!currentToken()) {
       // 几个请求一起 401：前面那个已经清掉旧令牌、正在悄悄重新登录——等它（同一次），登录上了还是这个人就重发
-      if ((await reloginOnce()) && same()) r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders);
+      if ((await reloginOnce()) && same()) r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders, timeoutMs);
     } else if (same()) {
       // 这期间别的请求已经给同一个人换上了新令牌：用新的重发，不清掉它；换了人的不重发（交给页面去登录）
-      r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders);
+      r = await sendWithBusyRetry(method, path, body, currentToken(), extraHeaders, timeoutMs);
     }
   }
   if (ok(r)) return r.data as T;

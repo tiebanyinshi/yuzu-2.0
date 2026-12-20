@@ -54,6 +54,13 @@ describe('排队留房：先留首选的房型', () => {
       [11, 1],
     ]);
   });
+  it('房间价格表 5e-2c（第 5 节）：同一级里核定人数小的先排（人数刚好的优先），一样的照房号；没设人数的排在后面', () => {
+    const r = (spaceId: number, capacity: number | null): RoomSlot => ({ spaceId, categoryId: 3, itemCategories: null, preferredCategories: ['足部疗愈'], capacity });
+    expect(planHolds([{ id: 10, rooms: fit('足部疗愈') }], [r(1, null), r(2, 4), r(3, 2), r(4, 2)])).toEqual([[10, 3]]);
+    // 首选的再大也先于能做的小房
+    const small: RoomSlot = { spaceId: 5, categoryId: 4, itemCategories: null, capacity: 1 };
+    expect(planHolds([{ id: 10, rooms: fit('足部疗愈') }], [small, r(2, 4)])).toEqual([[10, 2]]);
+  });
 });
 
 const T0 = Date.parse('2026-12-15T06:00:00Z');

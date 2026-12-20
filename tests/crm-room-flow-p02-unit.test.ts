@@ -30,7 +30,7 @@ test('需求 11 部门归属', async ({ step }) => {
   await step('旧的规则里没有这几项：补默认值（20 分钟、点钟只派空闲的、派对房 / 宠物轰趴房 / 电竞房归休闲娱乐）', () => {
     const r = normalizeRoomCenterRules({});
     expect(r.autoDirtyMinutes).toBe(20);
-    expect(r.designatedIdleOnly).toBe(true);
+    expect(r.designatedIdleOnly).toBe(false);
     expect(r.leisure).toEqual({ categoryIds: [], businessTypes: ['派对房', '宠物轰趴房', '电竞房'], rev: 2 });
   });
   await step('第一份文档时存的清单（只写了另外加的业态）读出来补上派对房、宠物轰趴房；这一版存的照存的（能去掉派对房）', () => {

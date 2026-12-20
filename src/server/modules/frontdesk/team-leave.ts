@@ -535,7 +535,7 @@ export async function leaveChoresOf(tx: Tx, o: { visitId: number; tagCode: strin
     SELECT sp.code FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id WHERE r.visit_id = ${visitId} AND r.status = 'open' ORDER BY r.id LIMIT 1`;
   if (reg) blockers.push(`手牌 ${tagCode} 还登记在房间 ${reg.code}（房态中心），先在房态中心退房`);
   const [usage] = await openUsagesOf(tx, [visitId], at);
-  if (usage) blockers.push(`手牌 ${tagCode} 还开着 ${usage.spaceName} 的使用单，先结束使用`);
+  if (usage) blockers.push(usage.guest ? `手牌 ${tagCode} 还在 ${usage.spaceName} 按人计时，先在房态移出、把房费挂上` : `手牌 ${tagCode} 还开着 ${usage.spaceName} 的使用单，先结束使用`);
   return { blockers, held };
 }
 

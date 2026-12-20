@@ -38,6 +38,7 @@ import { badRequest, conflict, notFound } from '../lib/errors';
 import { pricesColumn } from './pricing';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk/common';
+import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 import { settledTechnicianLines, withCommission } from './commission';
 import { loadClockroomRules, lockQueue, queueSnapshot, signOutOnDeactivate } from './clockroom';
 import { saveRuleSetting } from '../lib/rule-settings';
@@ -486,6 +487,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         ip: req.ip,
       });
     });
+    wakeGuestMassageCatalogWatchers();
     return technicianAdmin(sql);
   });
 
@@ -517,18 +519,21 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         });
       }
     });
+    wakeGuestMassageCatalogWatchers();
     return technicianAdmin(sql);
   });
 
   // 技师规则：只改提交的字段，其余沿用当前规则（与前台规则相同的做法）
   app.put('/api/admin/technicians/rules', { preHandler: guard('settings.manage') }, async (req) => {
     await saveRuleSetting(sql, 'technician_rules', loadTechnicianRules, (before) => parse(RulesInput, { ...before, ...parse(RulesInput.partial(), req.body) }), ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return technicianAdmin(sql);
   });
 
   // 钟房与轮钟规则：只改提交的字段（与技师规则相同的做法）
   app.put('/api/admin/technicians/clockroom-rules', { preHandler: guard('settings.manage') }, async (req) => {
     await saveRuleSetting(sql, 'clockroom_rules', loadClockroomRules, (before) => parse(ClockroomRulesInput, { ...before, ...parse(ClockroomRulesInput.partial(), req.body) }), ctxOf(req));
+    wakeGuestMassageCatalogWatchers();
     return technicianAdmin(sql);
   });
 

@@ -21,7 +21,9 @@ export { nextDocNo, setTxTimeouts };
 
 export async function loadFrontdeskRules(db: Db): Promise<FrontdeskRules> {
   const row = await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules');
-  return { ...DEFAULT_FRONTDESK_RULES, ...row?.value };
+  // 店主 2026-12-16 去掉收银台「买角」：升级前存下的买角代号（buyCodes）不再带给页面；下次保存前台规则时按规则格式丢掉
+  const { buyCodes: _dropped, ...value } = (row?.value ?? {}) as Partial<FrontdeskRules> & { buyCodes?: unknown };
+  return { ...DEFAULT_FRONTDESK_RULES, ...value };
 }
 
 /** 前台按会员业务同一套营业日（例如凌晨 6 点切换），跨夜在店的客人归入入场时的营业日 */
@@ -54,6 +56,7 @@ export const FRONTDESK_OPS = [
   'usage_open',
   'usage_end',
   'usage_cancel',
+  'usage_guest',
   'checkout_refund',
   'booking_create',
   'booking_change',
@@ -112,6 +115,8 @@ export const FRONTDESK_OPS = [
   'team_preauth',
   // 收银台改版 CX37（迁移 937）：值班经理取消一张浴票的超时提醒（ref_id 是那次来访，编号也记在 visit_overtime_dismissals.client_key）
   'overtime_dismiss',
+  // 1 米以下儿童（店主 2026-12-17，迁移 1014，docs/KIDS_REGISTRATION.md）：在店里改记在这张牌上的男童、女童人数；对象是来访，在发卡台处理
+  'visit_kids',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -137,6 +142,7 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   usage_open: ['room.operate'],
   usage_end: ['room.operate'],
   usage_cancel: ['room.operate'],
+  usage_guest: ['room.operate'],
   checkout_refund: ['frontdesk.refund'],
   booking_create: ['booking.manage'],
   booking_change: ['booking.manage'],
@@ -177,6 +183,7 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   visit_pay_by_leave: ['frontdesk.checkout'],
   team_preauth: ['frontdesk.checkout'],
   overtime_dismiss: ['frontdesk.correct'],
+  visit_kids: ['frontdesk.operate'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

@@ -322,6 +322,7 @@ interface TicketRow {
   changeNote: string | null;
   printerDeviceId: number | null;
   createdBy: number;
+  createdAt?: Date;
   dismissedAt: Date | null;
 }
 
@@ -340,7 +341,7 @@ const printerOf = (db: Db) => db`
 /** 厨房单与它的档口、这会儿该打到哪台（锁的时候 FOR UPDATE OF t） */
 const ticketSelect = (db: Db) => db`
   SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, s.name AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
-         t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.dismissed_at
+         t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.created_at, t.dismissed_at
   FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id`;
 
 /** 横幅、打印任务上写的这一张：中厨 · 总单（第 1 批的独立档口只写档口名） */
@@ -390,7 +391,7 @@ const scopeOfCopies = (db: Db, t: Pick<TicketRow, 'kind' | 'route' | 'stationId'
 
 type DocTicket = Pick<
   TicketRow,
-  'storeId' | 'orderNo' | 'kind' | 'route' | 'stationId' | 'stationName' | 'stationIds' | 'itemId' | 'kitchenItemId' | 'area' | 'changeKind' | 'changeLines' | 'changeNote'
+  'storeId' | 'orderNo' | 'kind' | 'route' | 'stationId' | 'stationName' | 'stationIds' | 'itemId' | 'kitchenItemId' | 'area' | 'changeKind' | 'changeLines' | 'changeNote' | 'createdAt'
 >;
 
 /** 一张厨房单的内容：这张单管的菜（退了的不打），加上套餐在这个档口单独出的几样；小单是登记时的快照。没有可打的返回 null */
@@ -446,7 +447,7 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
       ...(l.copy ? { copy: l.copy } : {}),
     }));
     if (lines.length === 0) return null;
-    return { ...common, change: { kind: t.changeKind ?? 'void', note: t.changeNote ?? '' }, lines };
+    return { ...common, change: { kind: t.changeKind ?? 'void', note: t.changeNote ?? '' }, ...(t.createdAt ? { changedAt: new Date(t.createdAt) } : {}), lines };
   }
   // 水吧赠饮（WG3）：这一行此刻有效的赠饮折扣，出品单上标【赠】、写原价与实收（店主 2026-12-14 验收）
   const items = await db<{ id: number; name: string; quantity: number; note: string; urgent: boolean; hold: boolean; takeaway: boolean; amount: number; giftFinal: number | null }[]>`
@@ -550,7 +551,7 @@ async function insertPrint(
   t: TicketRow,
   d: PrinterRow,
   reason: KitchenPrintReason,
-  by: { staffId: number | null; clientKey?: string },
+  by: { staffId: number | null; clientKey?: string; now?: Date },
 ): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
   const doc = await kitchenTicketDoc(tx, t, reason);
   if (!doc) return null;
@@ -563,6 +564,7 @@ async function insertPrint(
     timeZone: deps.config.timezone,
     touchill: d.options.touchill,
     paperWidth: d.options.paperWidth === 58 ? 58 : 80,
+    printedAt: by.now ?? new Date(),
   });
   if (payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这张厨房单太长，打不到小票机上');
   const waiting = d.status === 'offline' || d.status === 'error';
@@ -677,7 +679,7 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
 }
 
 /** 处理一张：锁住厨房单，核对还是那个情况（没被点「不用打了」、最近一次打印没变），再交给打印机 */
-async function dispatchOne(deps: Deps, c: Candidate): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
+async function dispatchOne(deps: Deps, c: Candidate, now: Date): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
   return deps.sql.begin(async (tx) => {
     const [t] = await tx<TicketRow[]>`${ticketSelect(tx)} WHERE t.id = ${c.ticketId} FOR UPDATE OF t`;
     if (!t || t.dismissedAt !== null) return null;
@@ -690,7 +692,7 @@ async function dispatchOne(deps: Deps, c: Candidate): Promise<{ jobId: number; d
     const d = printers.get(Number(deviceId));
     // 打印机不能用的（停用了、没配好）：不建任务，横幅里写为什么，等人处理
     if (printerProblem(d, Number(t.storeId))) return null;
-    return insertPrint(tx, deps, t, d!, c.reason, { staffId: null });
+    return insertPrint(tx, deps, t, d!, c.reason, { staffId: null, now });
   });
 }
 
@@ -707,7 +709,7 @@ export async function dispatchKitchenTickets(deps: Deps, opts: { now?: Date; log
     const list = await findCandidates(deps.sql, now, after, pageSize);
     for (const c of list) {
       try {
-        const r = await runInStore(c.storeId, () => dispatchOne(deps, c));
+        const r = await runInStore(c.storeId, () => dispatchOne(deps, c, now));
         if (r) {
           made += 1;
           if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);

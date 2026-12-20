@@ -1,6 +1,6 @@
 // 餐饮（S5）：点单（挂到客人的手牌账单上，或点到桌台上）、桌台（不洗浴客人开台、单独结账）、厨房出品屏、沽清。
 // 8.3.20 起餐厅入口、沽清、吧台、上菜，8.3.24 起点单、厨房出品，8.3.25 起桌台是新版（frontline/*DeskPage，在页签行下面画；
-// docs/FRONTLINE_MERGE.md 第 4 节）；餐饮页自己画的只剩取餐叫号、台账、菜品管理。
+// docs/FRONTLINE_MERGE.md 第 4 节）；餐饮页自己画的只剩后厨总览、台账（取餐叫号收进吧台「待取餐」，水吧功能变更需求第 1 条）。
 // 功能关闭时（默认）主导航没有「餐饮」；直接打开地址时提示店主到后台开启。
 // 店员默认四页都有；后勤（厨房）只有厨房出品与沽清；只有点单权限的服务员在出品屏上只能「上菜」；
 // 收银（结账收款）能看桌台并结账。
@@ -18,7 +18,6 @@ import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { Notice } from '../../components/ui';
 import { LedgerTab } from './LedgerTab';
-import { PickupBoardTab } from './PickupBoardTab';
 import { OverviewTab } from './OverviewTab';
 import { diningTabPath, usableDiningTabs, type DiningTabKey } from './diningTabs';
 import { useDiningMenu, useServerNow, useTablesBoard } from './queries';
@@ -71,6 +70,8 @@ export function DiningPage() {
   if (tab === 'voids') return <Navigate to="/crm/dining/ledger?type=voided" replace />;
   // 菜单配置第 1 批（MC23）：菜品管理挪到后台「餐饮」，旧地址（书签、交接说明里的链接）跳过去，查询参数照带
   if (tab === 'dishes') return <Navigate to={`/admin/dining/dishes${search}${hash}`} replace />;
+  // 水吧功能变更需求第 1 条：「取餐叫号」页签删了，叫号收进吧台「待取餐」；旧地址（门口大屏的书签）跳到那一页
+  if (tab === 'pickup') return <Navigate to="/crm/dining/bar?view=ready" replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
   // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
   const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
@@ -132,7 +133,7 @@ export function DiningPage() {
         </div>
       )}
       <div className={NewTab ? 'contents' : 'scroll-thin min-h-0 flex-1 overflow-y-auto'}>
-        {NewTab ? null : current.key === 'pickup' ? <PickupBoardTab /> : current.key === 'overview' ? <OverviewTab headerSlot={headerSlot} /> : current.key === 'ledger' ? <LedgerTab /> : null}
+        {NewTab ? null : current.key === 'overview' ? <OverviewTab headerSlot={headerSlot} /> : current.key === 'ledger' ? <LedgerTab /> : null}
       </div>
     </>
   );

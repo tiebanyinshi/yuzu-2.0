@@ -8,7 +8,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { parse } from '../lib/validate';
-import { closeStale, clockroomBoard, lockQueue, lockSession, logEvent } from './clockroom';
+import { assertSessionRoom, closeStale, clockroomBoard, lockQueue, lockSession, logEvent } from './clockroom';
 import { businessDate, lockVisits, setTxTimeouts } from './frontdesk';
 import { locateSession } from './locations';
 import { logRoomEvent } from './room-center-core';
@@ -40,7 +40,7 @@ export interface TerminalArrive {
   technicianId: number;
 }
 
-export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpContext, terminal?: TerminalArrive): Promise<void> {
+export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpContext, terminal?: TerminalArrive, expectedSpaceId?: number): Promise<void> {
   const { tagCode } = parse(ArriveInput, raw);
   const at = ctx.at ?? new Date();
   // 与作废钟单（voidSession）同一顺序：先锁来访，再锁队列与钟单——核对记录引用来访（外键），不先锁来访会与作废互相等死
@@ -52,6 +52,7 @@ export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpCo
     await lockQueue(tx);
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
+    assertSessionRoom(s, expectedSpaceId);
     if (Number(s.visitId) !== Number(peek.visitId)) throw conflict('SESSION_CHANGED', `钟单 ${s.sessionNo} 刚换了客人，请刷新后再核对`);
     if (terminal) {
       if (s.spaceId === null || Number(s.spaceId) !== terminal.spaceId) throw conflict('SESSION_NOT_IN_ROOM', `钟单 ${s.sessionNo} 不是派到这间房的（可能刚换了房），请刷新`);

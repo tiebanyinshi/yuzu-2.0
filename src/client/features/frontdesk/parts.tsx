@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, ShieldAlert, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
 import { awayDueMinutes, awayTicketShortLabel, awayUntilText } from '@shared/away-lock';
-import { tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
+import { kidsCount, kidsLabel, tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { categoryMark, highRiskOf } from '@shared/frontdesk-v8223';
 import { cn, formatTime } from '../../lib/utils';
@@ -280,7 +280,7 @@ export function TagCard({
       onClick={onClick}
       data-testid={`tag-${tag.code}`}
       data-state={v ? 'in_use' : tag.locked ? 'locked' : (out ?? 'free')}
-      aria-label={`手牌 ${tag.code}，${ZONE_LABELS[tag.zone].title}${tag.kind === 'vip' ? `，VIP ${tag.vipLevel} 级` : ''}，${state}${over ? `，${over.label}` : ''}${v?.memberGradeLabel ? `，会员 ${v.memberGradeLabel}` : ''}${v ? `，未结 ${(v.amountCents / 100).toFixed(2)} 元` : ''}`}
+      aria-label={`手牌 ${tag.code}，${ZONE_LABELS[tag.zone].title}${tag.kind === 'vip' ? `，VIP ${tag.vipLevel} 级` : ''}，${state}${over ? `，${over.label}` : ''}${v?.memberGradeLabel ? `，会员 ${v.memberGradeLabel}` : ''}${v ? `，未结 ${(v.amountCents / 100).toFixed(2)} 元` : ''}${v && kidsCount(v.kids) ? `，带 1 米以下儿童 ${kidsLabel(v.kids)}` : ''}`}
       data-away={v?.awaySince ? 'true' : undefined}
       aria-pressed={selected}
       className={cn(
@@ -322,6 +322,16 @@ export function TagCard({
               </>
             ) : (
               <span className="min-w-0 truncate text-ink-3">{v.guestLabel || '散客'}</span>
+            )}
+            {/* 1 米以下儿童（店主 2026-12-17）：这张牌上记着几位（不发牌、跟着这张牌离店） */}
+            {kidsCount(v.kids) > 0 && (
+              <span
+                className="ml-auto shrink-0 rounded-sm bg-yuzu-soft px-1 text-[12px] leading-[15px] font-bold text-yuzu-deep"
+                title={`记着 1 米以下儿童：${kidsLabel(v.kids)}`}
+                data-testid={`tag-${tag.code}-kids`}
+              >
+                童 {kidsCount(v.kids)}
+              </span>
             )}
           </span>
           {v.groupNo && <GroupMark groupNo={v.groupNo} className="mt-1 ml-3.5 self-start" />}

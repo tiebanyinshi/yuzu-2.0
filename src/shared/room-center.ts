@@ -19,23 +19,29 @@ import type { OrderSwitch, RoomOrderSummary } from './room-orders';
 import type { BookingKind, BookingSource, BookingStatus } from './bookings';
 import type { TechBookingStage, TechBookingType } from './tech-bookings';
 import type { RoomDepartment } from './room-center-rules';
-import type { RoomCleanTaskView, RoomCreditView, RoomReminderView } from './room-center-1211';
+import type { RoomCleanTaskView, RoomReminderView } from './room-center-1211';
 import type { RoomFeePlanView } from './room-fees';
 
-/** 店主 2026-12-14：待清后面加「待查」（待清 → 待查 → 空闲，docs/CRM_ROOM_FLOW.md 第 50 节）；数组的先后就是房态页上分类的先后 */
-export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'inspect', 'maintenance', 'booked'] as const;
+/**
+ * 店主 2026-12-14：待清后面加「待查」（待清 → 待查 → 空闲，docs/CRM_ROOM_FLOW.md 第 50 节）；
+ * 店主 2026-12-18：维修后面加「占用」（第 70 节）。数组的先后就是房态页上分类的先后
+ */
+export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'inspect', 'maintenance', 'blocked', 'booked'] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
-export const ROOM_STATUS_LABELS: Record<RoomStatus, string> = { free: '空闲', in_use: '在用', dirty: '待清', inspect: '待查', maintenance: '维修', booked: '已预订' };
+export const ROOM_STATUS_LABELS: Record<RoomStatus, string> = { free: '空闲', in_use: '在用', dirty: '待清', inspect: '待查', maintenance: '维修', blocked: '占用', booked: '已预订' };
 
 /**
- * 几样同时成立时显示哪一个：维修 > 在用 > 待清 > 待查 > 已预订 > 空闲。
- * 维修的房间不该有人用（设维修时核对过），真有（两台终端同时操作）也照维修显示，提醒先处理；
+ * 几样同时成立时显示哪一个：在用 > 维修 > 占用 > 待清 > 待查 > 已预订 > 空闲。
+ * 店主 2026-12-18（第 70 节）：维修的房间不参与自动派房、手动派照常，所以维修的房间里可以有客人——有客人时照在用显示
+ * （卡片上另标「维修中」），客人走了回到维修，点「恢复使用」才结束维修。
+ * 占用（店主 2026-12-18）：空闲、已预订的房间才能占，占着的不能开，所以不会同时在用、待清；真有（两台终端同时操作）照前面那样显示。
  * 用着的房间不算待清（退房、下钟以后才是）；待清的房间今天有预订照样先显示待清——清洁完成之前不能开。
  * 待查（店主 2026-12-14）：清洁完成了、还没查房；查房完成之前同样不能开。查房以前又用了的照待清算（再清洁完成又是待查）
  */
-export function roomStatusOf(f: { maintenance: boolean; inUse: boolean; dirty: boolean; inspect?: boolean; booked: boolean }): RoomStatus {
-  if (f.maintenance) return 'maintenance';
+export function roomStatusOf(f: { maintenance: boolean; blocked?: boolean; inUse: boolean; dirty: boolean; inspect?: boolean; booked: boolean }): RoomStatus {
   if (f.inUse) return 'in_use';
+  if (f.maintenance) return 'maintenance';
+  if (f.blocked) return 'blocked';
   if (f.dirty) return 'dirty';
   if (f.inspect) return 'inspect';
   return f.booked ? 'booked' : 'free';
@@ -194,11 +200,21 @@ export interface RoomCounts {
   /** 待查（店主 2026-12-14） */
   inspect: number;
   maintenance: number;
+  /** 占用（店主 2026-12-18） */
+  blocked: number;
   booked: number;
 }
-export const EMPTY_ROOM_COUNTS: RoomCounts = { total: 0, free: 0, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, booked: 0 };
+export const EMPTY_ROOM_COUNTS: RoomCounts = { total: 0, free: 0, inUse: 0, dirty: 0, inspect: 0, maintenance: 0, blocked: 0, booked: 0 };
 /** 状态 → 数量里的哪一项 */
-export const ROOM_COUNT_KEY: Record<RoomStatus, keyof RoomCounts> = { free: 'free', in_use: 'inUse', dirty: 'dirty', inspect: 'inspect', maintenance: 'maintenance', booked: 'booked' };
+export const ROOM_COUNT_KEY: Record<RoomStatus, keyof RoomCounts> = {
+  free: 'free',
+  in_use: 'inUse',
+  dirty: 'dirty',
+  inspect: 'inspect',
+  maintenance: 'maintenance',
+  blocked: 'blocked',
+  booked: 'booked',
+};
 
 export interface RoomCategoryView {
   /** 页签的键：房型是 c<编号> */
@@ -276,8 +292,9 @@ export interface RoomGuestView {
   /** 房态优化需求 6：开单时加入了 VIP 队列（候排补排技师时排在普通单前面）；vipLevel 是当时的会员等级（散客 0） */
   vip?: boolean;
   vipLevel?: number;
-  /** 房态优化需求 3：这一单现在的提成人、扩钟人（只看房态的账号看不到，为空） */
-  credits?: RoomCreditView[];
+  /** 店主 2026-12-19（迁移 1027）：普通候排客人等满 20 分钟后由员工手动加入优先保护，保留原登记时间与 VIP 同等优先 */
+  priorityProtected?: boolean;
+  priorityProtectedAt?: string | null;
 }
 
 /** 排队的钟的派法：同一位技师接着做 / 到时候交给钟房按当时的轮钟派 */
@@ -307,6 +324,18 @@ export interface RoomMaintenance {
   reason: string;
   /** 预计完成时间 */
   expectedAt: string;
+  at: string;
+  byName: string;
+  /**
+   * 店主 2026-12-18（docs/CRM_ROOM_FLOW.md 第 70 节）：维修的房间能手动派进客人，客人走了以后照旧维修，
+   * 这时还没清洁（dirty）、还没查房（inspect）的写在这里——清洁完成、查房完成以前手动也派不进去；都收拾好了为 null。升级前的服务端没有这一项
+   */
+  pending?: 'dirty' | 'inspect' | null;
+}
+
+/** 占用（店主 2026-12-18，docs/CRM_ROOM_FLOW.md 第 70 节）：谁、什么时候、为什么占的 */
+export interface RoomBlock {
+  reason: string;
   at: string;
   byName: string;
 }
@@ -348,9 +377,14 @@ export interface RoomCard {
   usageOpen: boolean;
   /** 这个业态设了计费（派对房等；没设的结束不收房费） */
   usagePriced: boolean;
+  /** 房间价格表 5e-3a（FJ10）：现在开单按价格表收的轰趴房，开单要先选一档；不按价格表的为空 */
+  partyTiers?: { hours: number; price: number }[] | null;
   /** 客房：房态看板上的那一间（入住、入住单、改房态的对话框直接用它） */
   hotel: RoomBoardRoom | null;
+  /** 维修的原因、预计完成时间；店主 2026-12-18 起维修的房间能手动派进客人（照在用显示），这一项照旧带着 */
   maintenance: RoomMaintenance | null;
+  /** 占用（店主 2026-12-18）：没占用为 null；升级前的服务端没有这一项 */
+  blocked?: RoomBlock | null;
   /** 从什么时候起待清；不是待清为 null */
   dirtySince: string | null;
   dirtyNote: string;
@@ -399,6 +433,10 @@ export interface RoomCard {
   fee?: RoomFeeCard | null;
   /** 第 3 批 3d-3（FJ26）：这间房的房型「能挂开瓶费」（轰趴房）——卡片的手牌菜单里有「开瓶费」；只看房态的账号为 false。升级前的服务端没有这一项 */
   corkage?: boolean;
+  /** 5e-2b：这个房型能「只开房」（按小时 / 只卖套餐收、「新房费计价」开着）；F8 先问做项目还是只开房 */
+  openOnly?: boolean;
+  /** 5e-2c：换房能换到 moveKey 一样的房（「新房费计价」开着时同一个房间类型，否则同一个房型）；旧数据没有的照 categoryKey */
+  moveKey?: string;
 }
 
 /** 卡片上的房费（第 3 批 3b，docs/ROOM_BILLING_1215.md 第 4.4 节）：计费中、未计费 */
@@ -425,6 +463,13 @@ export interface RoomFeeCard {
   startText: string | null;
   /** 计费中：房费挂在哪位客人（来访）的手牌上（开始计费时先登记的那位，换过付费人的是换成的那位，3d-1）；未计费为 null */
   payerVisitId: number | null;
+  /**
+   * 按摩类房「待确认」（5e-2a，JG3、JG18）：下钟后免费到点、前台还没点「还在」或「已走」（卡片变红、进右栏清单）。
+   * 还没开始计费的：点「还在」就是开始计费；计费中又上钟、下钟后再到点的：点「还在」接着算。别的为 false
+   */
+  pending: boolean;
+  /** 按摩类房下钟后免费到几点（还在免费里、或已经到点待确认）；别的为 null */
+  freeUntil: string | null;
 }
 
 export interface RoomCenterBoard {
@@ -467,6 +512,10 @@ export interface RoomCenterBoard {
   reminders?: RoomReminderView[];
   /** 房态优化需求 6：VIP 队列的规则（后台「房态中心规则」） */
   vipQueue?: { enabled: boolean; byGrade: boolean; alertMinutes: number };
+  /** 店主 2026-12-19（迁移 1027）：安排项目候排 2:1 实际插队名额已用数（0–2） */
+  awaitCutInCount?: number;
+  /** 店主 2026-12-19（迁移 1027）：排队等房按目标房型桶（cat:<id> / any）的 2:1 实际插队名额已用数 */
+  waitCutIns?: Record<string, number>;
   /** 房态优化需求 10：不加入自动排房的房间（空间编号） */
   autoExcluded?: number[];
 }
@@ -532,13 +581,16 @@ export const ROOM_EVENT_KINDS = [
   // 8.3.57（迁移 830）：排队的钟（FL3，房2）、改已做完的安排（FL4，房5）
   'queue',
   'amend',
-  // 房态功能优化（店主 2026-12-11，迁移 985）：设提醒、提醒处理完 / 取消、提成人 / 扩钟人、指派清扫
+  // 房态功能优化（店主 2026-12-11，迁移 985）：设提醒、提醒处理完 / 取消、提成人 / 扩钟人（2026-12-19 下线写入，保留类型用于展示历史记录）、指派清扫
   'remind',
   'remind_end',
   'credit',
   'clean_assign',
   // 店主 2026-12-14（迁移 890）：查房完成（待查 → 空闲）
   'inspected',
+  // 店主 2026-12-18（迁移 1020）：占用、取消占用
+  'block',
+  'unblock',
   // 店主 2026-12-15 第 3 批 3b：开始计费、撤销计费记成「房费」（room_fee）事件，detail.feeAction 写 start / revoke（ROOM_FEE_ACTIONS）。
   // 不另加种类：事件种类约束在 775、830 按名单重建过，6xx 的迁移新装时排在它们前面，追加的种类会被冲掉
 ] as const;
@@ -571,15 +623,23 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   credit: '提成人 / 扩钟人',
   clean_assign: '指派清扫',
   inspected: '查房完成',
+  block: '占用',
+  unblock: '取消占用',
 };
 
 /** 第 3 批 3b：「房费」房间事件里的计费动作（detail.feeAction）；没写的是挂房费。3d-1 加换付费人（FJ31、FJ32） */
-export const ROOM_FEE_ACTIONS = { start: '开始计费', revoke: '撤销计费', payer: '换付费人' } as const;
+export const ROOM_FEE_ACTIONS = { start: '开始计费', revoke: '撤销计费', payer: '换付费人', still_here: '还在' } as const;
 export type RoomFeeAction = keyof typeof ROOM_FEE_ACTIONS;
 
 /** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.57 FL5 休息：休息大厅床位上休息、不带项目的客人） */
-export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill', 'rest'] as const;
+export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill', 'rest', 'room'] as const;
 export type RegistrationKind = (typeof REGISTRATION_KINDS)[number];
+/**
+ * 房费、计费单认的登记单种类：普通、括单，加上 5e-2b 的「只开房」（room：不做项目、只用房，迁移 1006）。
+ * 补单（backfill）、休息大厅的休息（rest）不收房费。SQL 里用 FEE_REGISTRATION_KINDS，代码里用 isFeeRegistration
+ */
+export const FEE_REGISTRATION_KINDS = ['normal', 'bracket', 'room'] as const satisfies readonly RegistrationKind[];
+export const isFeeRegistration = (kind: RegistrationKind): boolean => (FEE_REGISTRATION_KINDS as readonly string[]).includes(kind);
 
 /**
  * 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）带的操作编号记下的那一条房间事件（8.1.16）：
@@ -744,6 +804,8 @@ export interface RoomCheckoutPreview {
 
 export const MAX_ROOM_NOTE = 100;
 export const MAX_MAINTENANCE_REASON = 100;
+/** 占用的原因最多几个字（店主 2026-12-18：必须写原因，至少 2 个字；迁移 1020 的 CHECK） */
+export const MAX_BLOCK_REASON = 100;
 export const MAX_SELLER_NO = 32;
 /** 「项目安排」一次出单最多几行（CRM 房态 P04 需求 12；与房态中心一次安排几位同一个数，防敲错） */
 export const ROOM_BATCH_MAX = 12;
@@ -764,8 +826,8 @@ export function elapsedText(sinceIso: string, nowMs: number): string {
 }
 
 /**
- * 康美部的账户（福田店 FT-13）：岗位是康美部的、或带「康美部」职责的（店主、店总除外）。房态中心对他们只给房态与客人的手牌号，
- * 项目、技师、金额、客人姓名、预约、房间历史都不给
+ * 康美部的账户（福田店 FT-13）：岗位是康美部的、或带「康美部」职责的（店主、店总除外）。通常只给房态与手牌号。
+ * RF125 有 room.session 时额外给可做项目房间的明细，预约、房间历史和退房预览仍按原权限。
  */
 export const isRoomStatusOnly = (a: { role: string; position?: string | null; duties: readonly string[] }): boolean =>
   a.role !== 'owner' && a.role !== 'store_manager' && (!!a.position?.startsWith('kangmei.') || a.duties.includes('kangmei'));
@@ -795,10 +857,11 @@ export const hostsTechnicians = (kind: RoomSource, businessType: string, wormhol
 export const isPartyHostType = (businessType: string): boolean => /轰趴|派对/.test(businessType);
 /**
  * 钟单能记在哪种空间（派钟、换房间时核对，空间台账停用与改业态时拦，每日自检照这一条核对，#680）：技师服务类业态、
- * 休息大厅的床位（福田店 FT-16：大厅开单选床位）、开着使用单的轰趴房（第 59 节）。partyOpen 是这间有没有开着的使用单
+ * 休息大厅的床位（福田店 FT-16：大厅开单选床位）、开着使用单的轰趴房（第 59 节）。partyOpen 是这间有没有开着的使用单。
+ * groupDispatch：价格表的房间类型组头「开房派不派技师」选了「派」（店主 2026-12-18，JG57；服务端 room-dispatch.ts 查）——只加不减
  */
-export const takesSessions = (businessType: string, partyOpen: boolean): boolean =>
-  isTechnicianBusinessType(businessType) || isLobbyBusinessType(businessType) || (partyOpen && isPartyHostType(businessType));
+export const takesSessions = (businessType: string, partyOpen: boolean, groupDispatch = false): boolean =>
+  groupDispatch || isTechnicianBusinessType(businessType) || isLobbyBusinessType(businessType) || (partyOpen && isPartyHostType(businessType));
 /**
  * 能给房里的客人登记康美项目的轰趴房：开单即占用（kind party）、业态是轰趴房、不是虫洞位。
  * 要先开单计时（房费照使用单收），登记只是给在场的客人派技师——下钟就不占这间（同休息大厅），整间什么时候空看使用单（RF106）

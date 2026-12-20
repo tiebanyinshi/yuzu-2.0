@@ -54,7 +54,8 @@ export function retiredImportOf(header: readonly string[]): RetiredImport | null
   const h = new Set(header.map(importHeadKey));
   const any = (...names: string[]) => names.some((n) => h.has(n));
   if (h.has('设备类型') && any('位置号', '设备号')) return { name: '娱乐设备', use: '台位与价格', how: '台位类型、消费分区、台位号必填，收费几列不写的不改' };
-  if (h.has('房号') && h.has('房间类型')) return { name: '房间列表', use: '房间与房价', how: ROOM_PRICE_HOW };
+  if (h.has('房号') && h.has('房间类型'))
+    return { name: '房间列表', use: '房间列表（空间台账）', how: '已整合到「CRM 设置 → 空间台账 → 导入」，统一导入房间列表、休闲娱乐（虫洞/电竞）与休息大厅床位，不涉及价格' };
   if (!isRoomPriceHeader(header) && any('房型', '房型名称') && any('房间备注', '房间明细', '总数', '间数', '总间数')) return { name: '房型台账', use: '房间与房价', how: ROOM_PRICE_HOW };
   return null;
 }

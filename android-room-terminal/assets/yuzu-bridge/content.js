@@ -1,10 +1,12 @@
 /*
- * Yuzu Room Terminal GeckoView Built-in WebExtension Content Script (v2.0.0)
+ * Yuzu Room Terminal GeckoView Built-in WebExtension Content Script (v2.1.0)
  * - 无内联 <script>，100% 兼容服务端 Content-Security-Policy；
  * - 负责接收原生 USB HID 刷卡 UID 并驱动云端 RoomTerminalPage.tsx（React 19 受控输入框 #rt-badge / #rt-tag）；
  * - 负责监测云端 React 应用（#root）是否真实挂载，协助原生层识别 HTTP 502/503 网关错误页并触发 5 秒自动重连；
  * - 负责注入 1920×1080 大屏增强样式；
- * - 负责响应原生空闲巡检（避让操作弹窗与 5 秒撤销倒计时），确保云端自动热同步不打断技师操作。
+ * - 负责响应原生空闲巡检（避让操作弹窗与 5 秒撤销倒计时），确保云端自动热同步不打断技师操作；
+ * - v2.1.0 新增：响应「一键呼叫服务」独立入口（com.yuzu.roomcall → QuickCallOverlayActivity）的 quick_call 指令，
+ *   以当前同源登录态与房间绑定 Cookie 直接调用 POST /api/room-terminal/calls 通知康美部，不进入包房终端页。
  */
 (function () {
   'use strict';
@@ -219,6 +221,9 @@
     if (document.querySelector('[data-testid="rt-undo"]')) {
       return true;
     }
+    if (document.querySelector('[data-gm-busy="1"]')) {
+      return true;
+    }
     var badge = document.getElementById('rt-badge');
     if (badge && !badge.disabled && badge.value && badge.value.trim().length > 0) {
       return true;
@@ -228,6 +233,112 @@
       return true;
     }
     return false;
+  }
+
+  function postQuickCallResult(payload) {
+    if (!nativePort) {
+      return;
+    }
+    try {
+      nativePort.postMessage({
+        type: 'quick_call_result',
+        requestId: payload.requestId || 0,
+        ok: !!payload.ok,
+        alreadyOpen: !!payload.alreadyOpen,
+        status: payload.status || 0,
+        code: String(payload.code || ''),
+        message: String(payload.message || '')
+      });
+    } catch (_e) {}
+  }
+
+  function performQuickCall(requestId, clientKey, target, note) {
+    var reqKey = String(clientKey || '').trim();
+    var reqTarget = target ? String(target) : 'service';
+    if (!reqKey || reqTarget !== 'service') {
+      postQuickCallResult({
+        requestId: requestId,
+        ok: false,
+        alreadyOpen: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: '缺少有效的呼叫操作编号'
+      });
+      return;
+    }
+    var reqUrl = window.location.origin + '/api/room-terminal/calls';
+    var reqBody = JSON.stringify({
+      clientKey: reqKey,
+      target: reqTarget,
+      note: String(note || '')
+    });
+    // 优先使用 Firefox content script 的 content.fetch：严格继承页面同源上下文，确保附带 SameSite=Strict HttpOnly Cookie 与同源 Origin
+    var pageFetch =
+      typeof content !== 'undefined' && content && typeof content.fetch === 'function'
+        ? content.fetch.bind(content)
+        : window.fetch.bind(window);
+    try {
+      pageFetch(reqUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: reqBody
+      })
+        .then(function (res) {
+          return res.text().then(function (txt) {
+            var data = null;
+            try {
+              data = txt ? JSON.parse(txt) : null;
+            } catch (_e) {}
+            var errObj = data && data.error ? data.error : null;
+            var errCode = errObj && errObj.code ? String(errObj.code) : '';
+            var errMsg = errObj && errObj.message ? String(errObj.message) : '';
+            var alreadyOpen = res.status === 409 && errCode === 'CALL_OPEN';
+            var validSuccess = !!(res.ok && data && typeof data === 'object' && !Array.isArray(data) && !errObj && typeof data.serverTime === 'string');
+            if (res.ok && !validSuccess) {
+              postQuickCallResult({
+                requestId: requestId,
+                ok: false,
+                alreadyOpen: false,
+                status: 0,
+                code: 'INVALID_RESPONSE',
+                message: '门店系统返回异常，结果待确认'
+              });
+              return;
+            }
+            postQuickCallResult({
+              requestId: requestId,
+              ok: validSuccess || alreadyOpen,
+              alreadyOpen: alreadyOpen,
+              status: res.status,
+              code: errCode,
+              message: errMsg
+            });
+          });
+        })
+        .catch(function (err) {
+          postQuickCallResult({
+            requestId: requestId,
+            ok: false,
+            alreadyOpen: false,
+            status: 0,
+            code: 'NETWORK_ERROR',
+            message: err && err.message ? String(err.message) : '网络连接失败'
+          });
+        });
+    } catch (err) {
+      postQuickCallResult({
+        requestId: requestId,
+        ok: false,
+        alreadyOpen: false,
+        status: 0,
+        code: 'FETCH_EXCEPTION',
+        message: err && err.message ? String(err.message) : '发起呼叫失败'
+      });
+    }
   }
 
   function connectNative() {
@@ -265,6 +376,8 @@
           } catch (_e) {}
         } else if (msg.type === 'check_mount') {
           sendMountStatus(true);
+        } else if (msg.type === 'quick_call') {
+          performQuickCall(msg.requestId || 0, msg.clientKey || '', msg.target || 'service', msg.note || '');
         }
       });
       nativePort.onDisconnect.addListener(function () {

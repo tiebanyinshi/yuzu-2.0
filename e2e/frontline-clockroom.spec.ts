@@ -5,7 +5,7 @@
 //   ② 管人（会改技师状态，只在门店电脑跑）：专用技师（R97）敲工号回车就地列出能做的事 → 上牌 → F3 暂离选原因 → F3 回来 → F2 下牌；
 //   ③ 三台目标设备的四个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）；
 //   ④ 8.3.23 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
-//      只读（每个尺寸都跑，看板与日志在页面里换成假数据，不写库）：页头今日统计、技师的性别等级与连续被退、「上钟中」倒计时与快到钟 / 超时标红、
+//      只读（每个尺寸都跑，看板与日志在页面里换成假数据，不写库）：看板点卡片只选中这位、不弹菜单（JF26）、页头今日统计、技师的性别等级与连续被退、「上钟中」倒计时与快到钟 / 超时标红、
 //      「待上钟」、「钟房日志」全天与筛选、上钟播报的提示和链接、「结果待确认」带回（?resume=）、预约不是已到店的技师预约（?booking=）；
 //      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
@@ -379,6 +379,14 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => 
     try {
       await fakeBoard(page);
       await page.goto(NEW_URL);
+      // 看板点卡片（JF26，店主 2026-12-17）：只选中这位，不弹菜单；操作在右栏那一排，叫了没到的写一句为什么有几样是灰的
+      const card = page.getByTestId('board-card-990002');
+      await card.click();
+      await expect(card).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await expect(page.getByTestId('clock-detail')).toContainText('X92 号');
+      await expect(page.getByTestId('clock-acts-busy')).toHaveText('叫了还没到房：下钟后才能暂离、休假、停牌、下牌');
+      await expect(page.getByTestId('clock-acts')).toContainText('重叫');
       await openTechs(page);
       await expect(page.getByTestId('clock-desk')).toBeVisible();
       // 页头今日统计（同旧版的页头）

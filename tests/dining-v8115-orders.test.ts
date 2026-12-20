@@ -89,20 +89,26 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 test('按出品口下单（B3）', async ({ step }) => {
-  await step('康美部只有水吧、果吧：点餐厅的菜整单拒绝；不用「前台挂账」也能下单；店员三处都能点', async () => {
+  await step('康美部支持餐厅、水吧、果吧三处点单且无需「前台挂账」；去掉餐厅下单权限后点餐厅菜整单拒绝；店员三处都能点', async () => {
     const me = (await api(ctx.app, km, 'GET', '/api/auth/me')).body as { permissions: string[] };
-    expect(me.permissions).toEqual(expect.arrayContaining(['dining.order', 'dining.orderWater', 'dining.orderFruit']));
-    expect(me.permissions).not.toContain('dining.orderRestaurant');
+    expect(me.permissions).toEqual(expect.arrayContaining(['dining.order', 'dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit']));
     expect(me.permissions).not.toContain('frontdesk.operate');
     const g = await enter();
     expect((await order(g.visitId, ['柠檬茶'], {}, km)).status).toBe(200);
     expect((await order(g.visitId, ['果盘'], {}, km)).status).toBe(200);
-    const denied = await order(g.visitId, ['柠檬茶', '宫保鸡丁'], {}, km);
-    expect(denied.status).toBe(403);
-    expect(denied.body.error).toMatchObject({ code: 'OUTLET_FORBIDDEN', details: { items: ['宫保鸡丁'] } });
-    expect(denied.body.error.message).toContain('餐厅');
+    expect((await order(g.visitId, ['宫保鸡丁'], {}, km)).status).toBe(200);
+    // 去掉餐厅下单权限后，点餐厅的菜整单拒绝、一行都不记
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['dining.orderRestaurant'] })} WHERE username = 'gkm'`;
+    try {
+      const denied = await order(g.visitId, ['柠檬茶', '宫保鸡丁'], {}, km);
+      expect(denied.status).toBe(403);
+      expect(denied.body.error).toMatchObject({ code: 'OUTLET_FORBIDDEN', details: { items: ['宫保鸡丁'] } });
+      expect(denied.body.error.message).toContain('餐厅');
+    } finally {
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: [] })} WHERE username = 'gkm'`;
+    }
     const [count] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${g.visitId}`;
-    expect(count!.n).toBe(2);
+    expect(count!.n).toBe(3);
     expect((await order(g.visitId, ['宫保鸡丁', '柠檬茶', '果盘'])).status).toBe(200);
     // 康美部不能开台、不能给桌台点单（桌台照旧要「前台挂账」）
     expect((await api(ctx.app, km, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 1 })).status).toBe(403);
@@ -435,9 +441,14 @@ describe('加料、套餐与出品口（块 B 与菜品管理的接头，ZT26–
     } finally {
       expect((await setClerkPermissions([])).status).toBe(200);
     }
-    // 康美部（水吧、果吧）：水吧的套餐能点（含的宫保鸡丁不另核对），餐厅的套餐拒绝
-    expect((await post(km, { lines: [{ itemId: drinks, quantity: 1 }], expectedTotal: 5800 })).status).toBe(200);
-    expect((await post(km, { lines: [{ itemId: combo, quantity: 1 }], expectedTotal: 8800 })).body.error).toMatchObject({ code: 'OUTLET_FORBIDDEN', details: { items: ['双人套餐'] } });
+    // 仅保留水吧、果吧下单权限时：水吧的套餐能点（含的宫保鸡丁不另核对），餐厅的套餐拒绝
+    await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['dining.orderRestaurant'] })} WHERE username = 'gkm'`;
+    try {
+      expect((await post(km, { lines: [{ itemId: drinks, quantity: 1 }], expectedTotal: 5800 })).status).toBe(200);
+      expect((await post(km, { lines: [{ itemId: combo, quantity: 1 }], expectedTotal: 8800 })).body.error).toMatchObject({ code: 'OUTLET_FORBIDDEN', details: { items: ['双人套餐'] } });
+    } finally {
+      await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: [] })} WHERE username = 'gkm'`;
+    }
     // 两处都能下：照常，整单备注与这一行的备注分开存（ZT28）
     expect((await post(ctx.clerk, { lines: withAddon, expectedTotal: 3800 + 1800, orderNote: '一起上' })).status).toBe(200);
 

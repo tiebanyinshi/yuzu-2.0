@@ -124,15 +124,19 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
       expect(conventionCounts('src/server/jobs.ts', 'const refetchInterval = 60_000;')).toEqual({});
     });
 
-    await step('页面上按设备时区显示的日期钟点记数（locale-time，2026-12-15）：写了 timeZone 的、只格式化数字的、服务端的不算', () => {
+    await step('页面上按设备时区显示的日期钟点记数（locale-time，2026-12-15；不带选项的 Date 2026-12-17）：写了 timeZone 的、只格式化数字的、服务端的不算', () => {
       const code = [
         "const t = new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });",
         "const d = new Date(at).toLocaleString('zh-CN', { hour12: false });",
         "const day = new Date(at).toLocaleDateString('zh-CN');",
         "const ok = new Date(at).toLocaleString('zh-CN', { timeZone: tz, hour12: false });",
         "const n = (12345).toLocaleString('en-US');",
+        // 不带选项直接对 Date 调用：默认年月日加钟点，也按设备时区（2026-12-17，#649 收尾）
+        "const full = new Date(at).toLocaleString('zh-CN');",
+        'const bare = new Date(v.publishedAt).toLocaleString();',
+        "const money = (cents / 100).toLocaleString('zh-CN');",
       ].join('\n');
-      expect(conventionCounts('src/client/features/x/Page.tsx', code)).toEqual({ 'locale-time': 3 });
+      expect(conventionCounts('src/client/features/x/Page.tsx', code)).toEqual({ 'locale-time': 5 });
       expect(conventionCounts('src/server/modules/orders.ts', "const t = new Date(at).toLocaleTimeString('zh-CN');")).toEqual({});
     });
 

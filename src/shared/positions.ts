@@ -164,12 +164,15 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'room.arrange': 'entry',
   'room.map': 'entry',
   'room.dispatch': 'entry',
+  'room.session': 'entry',
   // 泡池（店主 2026-12-16，男宾部、女宾部看泡池、不看钟房）：刷手牌、刷工牌派钟，跟着业务录入走
   'technician.pool': 'entry',
   // 看技师电话（技师 12.02）：门店管理者看，随部门负责人
   'technician.phone': 'dept',
   // 技师提成绩效（12.13 第 3 条）：保健部负责人（高级管理员）与总经办，随部门负责人那一列
   'technician.performance': 'dept',
+  // 康美部员工出单统计（店主 2026-12-19）：康美部负责人与总经办，绝不给普通员工
+  'kangmeiSales.read': 'dept',
   'dining.order': 'entry',
   'dining.ledger': 'dept',
   'dining.kitchen': 'entry',
@@ -274,6 +277,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'approval.rules': 'account',
   // 基础数据 / 价格配置
   'settings.manage': 'base',
+  'kangmeiSales.config': 'base',
   'catalog.manage': 'base',
   'member.rules': 'base',
   'coupon.manage': 'base',
@@ -484,8 +488,10 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'technician.voidLate',
     'technician.phone',
     'costcard.ent',
+    // 店主 2026-12-18（RF135「只给娱乐部」，docs/CRM_ROOM_FLOW.md 第 71 节）：娱乐部自己开轰趴房、棋牌房这些开单即占用的房（迁移 1024）
+    'room.operate',
   ],
-  'ent.staff': [...AREA_OP, 'room.housekeep', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
+  'ent.staff': [...AREA_OP, 'room.housekeep', 'room.operate', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
   'dining.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
@@ -527,32 +533,35 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     ...BASE_OWN,
     ...LEAD_COMMON,
     'member.read',
-    'frontdesk.read',
-    'frontdesk.operate',
+    // 店主 2026-12-19：康美部（含负责人与员工）不再拥有前台查看、挂账与前台纠错权限；放开餐厅点单/退菜（默认仅足浴房、客房、轰趴房可点）
     'dining.order',
     'dining.ledger',
+    'dining.orderRestaurant',
     'dining.orderWater',
     'dining.orderFruit',
+    'dining.voidRestaurant',
     'dining.voidWater',
     'dining.voidFruit',
     'benefit.use',
-    'frontdesk.correct',
     'coupon.issue',
     'costcard.kangmei',
-    // 店主 2026-12-15：康美部用「项目安排」一次出单、看平面图（迁移 979）；康美养生房态页照旧只看房态与手牌号（FT-13）
+    // 店主 2026-12-15：康美部用「项目安排」一次出单、看平面图（迁移 979）；房内操作与退项目/补单/切换过夜用 room.session（迁移 1019、1033）
     'room.arrange',
     'room.map',
-    // 店主 2026-12-16：康美部在康美养生退房、换房（迁移 762）；看不到客人的账，免房费由前厅在收银台办
+    // 店主 2026-12-16：康美部在康美养生退房、换房（迁移 762）；免房费由前厅在收银台办
     'room.dispatch',
+    'room.session',
+    // 店主 2026-12-19：康美部员工出单统计与导出（仅部门负责人及以上，迁移 1026）
+    'kangmeiSales.read',
   ],
   'kangmei.staff': [
     ...BASE_OWN,
     'member.read',
-    'frontdesk.read',
-    'frontdesk.operate',
     'dining.order',
+    'dining.orderRestaurant',
     'dining.orderWater',
     'dining.orderFruit',
+    'dining.voidRestaurant',
     'dining.voidWater',
     'dining.voidFruit',
     'benefit.use',
@@ -560,10 +569,12 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'room.arrange',
     'room.map',
     'room.dispatch',
+    'room.session',
   ],
   // 店主 2026-12-16：「查看库存」「看成本」「核库」（都看得到总仓）收回，只看本部门的小仓；核库照 12-12（ES39）由采购做
+  // 店主 2026-12-20：改菜单、导入一周菜单与调整开饭时间（canteen.menu）仅给出品部负责人，普通员工收回
   'kitchen.lead': [...BASE_OWN, ...LEAD_COMMON, ...DEPT_STOCK, 'dining.kitchen', 'canteen.menu', 'canteen.checkin', 'costcard.dining'],
-  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate', 'canteen.menu', 'canteen.checkin', 'costcard.dining'],
+  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate', 'canteen.checkin', 'costcard.dining'],
   'wellness.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,

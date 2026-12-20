@@ -90,8 +90,7 @@ export function buildRoomTree(d: RoomCategoriesAdmin): RoomTreeNode[] {
   });
   const unplaced = d.spaces.filter((s) => !s.table && s.categoryId === null).sort(byCode);
   if (unplaced.length) tree.push({ kind: 'unplaced', id: 'unplaced', label: '还没归到房型', count: unplaced.length, children: unplaced.map(spaceNode) });
-  const inactive = d.categories.filter((c) => !c.active);
-  if (inactive.length) tree.push({ kind: 'inactive', id: 'inactive', label: '停用的房型', count: inactive.length, children: inactive.map(categoryNode) });
+  // 店主 2026-12-19：停用的房型不再显示，需要时新建
   return tree;
 }
 

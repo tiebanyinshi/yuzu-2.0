@@ -7,7 +7,7 @@ import { CircleCheck, Clock3, Plus, Trash2 } from 'lucide-react';
 import { prepRemainingMinutes, prepRemainingText, prepState, shelfText, type PrepBatch, type PrepItem, type PrepState } from '@shared/kitchen-waste';
 import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
 import { useKitchenOp } from './kitchenOps';
-import { cn, uuid } from '../../lib/utils';
+import { cn, formatTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { Button } from '../../components/ui';
 import { useToast } from '../../components/Toast';
@@ -132,7 +132,7 @@ function PrepDialog({ item, now, onClose, onChange }: { item: PrepItem | null; n
                 <span className="min-w-0 flex-1">
                   <span className={cn('num block text-[15px] font-bold', s.text)}>{prepRemainingText(prepRemainingMinutes(b, now))}</span>
                   <span className="block truncate text-[12px] text-ink-3">
-                    {new Date(b.madeAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} {b.madeBy} 做的
+                    {formatTime(b.madeAt)} {b.madeBy} 做的
                   </span>
                 </span>
                 <Button

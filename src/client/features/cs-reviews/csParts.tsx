@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCheck, Clock3, ImagePlus, Search, X } from 'lucide-react';
+import { AlertTriangle, CheckCheck, Clock3, ImagePlus, Search, Trash2, X } from 'lucide-react';
 import {
   CS_EVENT_KIND_LABELS,
   CS_MAX_IMAGES,
@@ -27,9 +27,9 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { ImageThumbs } from '../../components/Images';
-import { Sheet } from '../../components/Overlay';
+import { Dialog, Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, IconButton, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
 import { uploadPhoto } from '../oa/oaImage';
 import { CS_KEY, listQuery, useCsOp, useCsRefresh, type CsFilter } from './csApi';
 
@@ -93,7 +93,7 @@ export function ReplyCell({ row }: { row: CsReviewRow }) {
   return <span className="text-ink-4">—</span>;
 }
 
-/** 可复用的差评/评查/整改图片导入区：支持点击选择与拖拽上传，最多 4 张 */
+/** 可复用的差评/评查/整改图片导入区：支持点击选择、拖拽上传、大图预览，以及单张删除和「删除图片」模式（最多 4 张） */
 export function CsImageUploader({
   images,
   onChange,
@@ -119,7 +119,32 @@ export function CsImageUploader({
 }) {
   const [dragging, setDragging] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [deleteMode, setDeleteMode] = useState(false);
+  const [preview, setPreview] = useState<OaAttachment | null>(null);
   const file = useRef<HTMLInputElement>(null);
+
+  const inDeleteMode = deleteMode && images.length > 0;
+
+  // 图片清空或外部重置时自动退出删除模式，预览图不在列表中时关闭预览
+  useEffect(() => {
+    if (images.length === 0) setDeleteMode(false);
+    setPreview((cur) => (cur && images.some((img) => img.id === cur.id) ? cur : null));
+  }, [images]);
+
+  const removeImage = (id: number) => {
+    if (uploading) return;
+    onChange((old) => old.filter((x) => x.id !== id));
+    setNote(null);
+    setPreview((cur) => (cur?.id === id ? null : cur));
+  };
+
+  const clearImages = () => {
+    if (uploading) return;
+    onChange(() => []);
+    setNote(null);
+    setDeleteMode(false);
+    setPreview(null);
+  };
 
   const addImages = async (files: FileList | null) => {
     if (!files?.length || uploading) return;
@@ -135,6 +160,7 @@ export function CsImageUploader({
       .join('；');
     setNote(notes || null);
     if (!take.length) return;
+    setDeleteMode(false);
     onUploadingChange(true);
     try {
       for (const f of take) {
@@ -149,44 +175,145 @@ export function CsImageUploader({
     }
   };
 
+  const aside =
+    images.length > 0 ? (
+      inDeleteMode ? (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={clearImages}
+            className="tap relative inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[12.5px] font-medium text-clay transition-colors hover:bg-clay-soft disabled:text-ink-4"
+            data-testid={`${testId}-clear-all`}
+          >
+            <Trash2 className="size-3.5" aria-hidden />
+            清空全部
+          </button>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => setDeleteMode(false)}
+            className="tap relative inline-flex items-center rounded-sm bg-paper-2 px-2.5 py-0.5 text-[12.5px] font-semibold text-ink transition-colors hover:bg-paper-3 disabled:text-ink-4"
+            data-testid={`${testId}-delete-done`}
+          >
+            完成
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={uploading}
+          onClick={() => {
+            setDragging(false);
+            setDeleteMode(true);
+          }}
+          className="tap relative inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[12.5px] font-medium text-clay transition-colors hover:bg-clay-soft disabled:text-ink-4"
+          data-testid={`${testId}-delete-mode`}
+        >
+          <Trash2 className="size-3.5" aria-hidden />
+          删除图片
+        </button>
+      )
+    ) : null;
+
   return (
-    <Field label={label} hint={note ?? `点「${buttonText}」选择，或把图片拖到这里；上传前自动压缩`}>
+    <Field label={label} aside={aside} hint={inDeleteMode ? '删除模式：点任意图片即可移除，或点右上角「清空全部」一次移除' : (note ?? `点「${buttonText}」选择，或把图片拖到这里；上传前自动压缩`)}>
       <div
-        className={cn('flex flex-wrap items-center gap-2 rounded-lg border border-dashed p-2 transition-colors', dragging ? 'border-pine bg-pine-tint' : 'border-line')}
+        className={cn(
+          'flex flex-wrap items-center gap-3 rounded-lg border border-dashed p-3 transition-colors',
+          inDeleteMode ? 'border-clay/60 bg-clay-soft/25' : dragging ? 'border-pine bg-pine-tint' : 'border-line',
+        )}
         onDragEnter={(e) => {
-          if (!e.dataTransfer.types.includes('Files')) return;
+          if (inDeleteMode || !e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
           setDragging(true);
         }}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+          if (!inDeleteMode && e.dataTransfer.types.includes('Files')) e.preventDefault();
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
         }}
         onDrop={(e) => {
+          if (inDeleteMode) return;
           e.preventDefault();
           setDragging(false);
           void addImages(e.dataTransfer.files);
         }}
         data-testid={testId}
+        data-delete-mode={inDeleteMode ? 'true' : 'false'}
       >
-        {images.map((img) => (
-          <div key={img.id} className="relative size-16 overflow-hidden rounded-md border border-line">
-            <img src={img.thumbUrl ?? img.url} alt="" className="size-full object-cover" width={64} height={64} />
-            <IconButton label="删掉这张" className="absolute top-0.5 right-0.5 size-6 bg-card/90" onClick={() => onChange((old) => old.filter((x) => x.id !== img.id))}>
-              <X className="size-3.5" aria-hidden />
-            </IconButton>
+        {images.map((img, i) => (
+          <div key={img.id} className="relative size-16 shrink-0">
+            {inDeleteMode ? (
+              <button
+                type="button"
+                disabled={uploading}
+                aria-label={`删除第 ${i + 1} 张图片`}
+                title="点击删除这张图片"
+                onClick={() => removeImage(img.id)}
+                data-testid={`${testId}-delete-item-${i}`}
+                className="group relative size-full overflow-hidden rounded-md border-2 border-clay bg-paper-2 transition-transform duration-150 active:scale-95 disabled:opacity-50"
+              >
+                <img src={img.thumbUrl ?? img.url} alt="" className="size-full object-cover opacity-80 transition-opacity duration-150 group-hover:opacity-55" width={64} height={64} />
+                <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-0.5 bg-clay/90 py-0.5 text-[12px] leading-tight font-semibold text-paper">
+                  <Trash2 className="size-3" aria-hidden />
+                  删除
+                </span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPreview(img)}
+                  aria-label={`查看第 ${i + 1} 张图片`}
+                  data-testid={`${testId}-preview-${i}`}
+                  className="size-full overflow-hidden rounded-md border border-line bg-paper-2 transition-colors hover:border-line-strong"
+                >
+                  <img src={img.thumbUrl ?? img.url} alt="" className="size-full object-cover" width={64} height={64} />
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  aria-label={`删掉第 ${i + 1} 张图片`}
+                  title="删掉这张"
+                  onClick={() => removeImage(img.id)}
+                  data-testid={`${testId}-remove-${i}`}
+                  className="absolute -top-2 -right-2 z-10 inline-flex size-6 items-center justify-center rounded-full bg-ink/80 text-paper shadow-sm ring-2 ring-card transition-[background-color,transform] duration-150 hover:bg-clay active:scale-90 disabled:opacity-50"
+                >
+                  <X className="size-3.5" aria-hidden />
+                </button>
+              </>
+            )}
           </div>
         ))}
-        {images.length < CS_MAX_IMAGES && (
+        {!inDeleteMode && images.length < CS_MAX_IMAGES && (
           <Button size="sm" loading={uploading} icon={<ImagePlus className="size-4" aria-hidden />} onClick={() => file.current?.click()}>
             {buttonText}
           </Button>
         )}
-        {images.length >= CS_MAX_IMAGES && <span className="text-[12.5px] text-ink-3">已经 {CS_MAX_IMAGES} 张，要换先删一张</span>}
+        {!inDeleteMode && images.length >= CS_MAX_IMAGES && <span className="text-[12.5px] text-ink-3">已经 {CS_MAX_IMAGES} 张，要换先删一张</span>}
         <input ref={file} type="file" accept="image/*" multiple className="hidden" onChange={(e) => void addImages(e.target.files)} data-testid={inputTestId} />
       </div>
+      <Dialog
+        open={preview !== null}
+        onClose={() => setPreview(null)}
+        title="已导入图片预览"
+        footer={
+          preview ? (
+            <div className="flex w-full justify-end gap-2">
+              <Button variant="dangerOutline" disabled={uploading} icon={<Trash2 className="size-4" aria-hidden />} onClick={() => removeImage(preview.id)} data-testid={`${testId}-preview-remove`}>
+                删掉这张
+              </Button>
+              <Button variant="secondary" onClick={() => setPreview(null)} data-testid={`${testId}-preview-close`}>
+                关闭
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        {preview && <img src={preview.url} alt="" className="mx-auto max-h-[70dvh] w-auto rounded-md" />}
+      </Dialog>
     </Field>
   );
 }

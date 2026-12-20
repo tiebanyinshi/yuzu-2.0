@@ -40,10 +40,13 @@ const fmt = (d: Date | string, timeZone: string) => new Date(d).toLocaleString('
 
 /**
  * 核对补录的权限与实际时间的范围（结账前核对按实际时间计价时也用它）。
- * supplement：补单（8.2.3）——有「补单」权限的也行（只给挂账与结账预览用；接待、结账照旧只认「补录纸质单」）
+ * supplement：补单（8.2.3）——有「补单」权限的也行（只给挂账与结账预览用；接待、结账照旧只认「补录纸质单」）；
+ * roomSession：房态补单（店主 2026-12-19，迁移 1033）——仅在已核对房间作用域的房态补单里认「房内项目操作」（room.session），不放开前台纸质补录与补单台
  */
-export function checkBackfillAt(at: Date, actor: Actor, now = new Date(), supplement = false) {
-  if (!can(actor, 'frontdesk.backfill') && !(supplement && can(actor, 'frontdesk.supplement'))) throw forbidden(supplement ? '补单要有「补单」权限' : '补录纸质单需要值班经理、店总或店主');
+export function checkBackfillAt(at: Date, actor: Actor, now = new Date(), supplement = false, roomSession = false) {
+  if (!can(actor, 'frontdesk.backfill') && !(supplement && can(actor, 'frontdesk.supplement')) && !(roomSession && can(actor, 'room.session'))) {
+    throw forbidden(supplement ? '补单要有「补单」权限' : '补录纸质单需要值班经理、店总或店主');
+  }
   if (at.getTime() > now.getTime() + 60_000) throw unprocessable('BACKFILL_FUTURE', '补录的实际时间不能晚于现在，请核对纸质单上的时间');
   if (now.getTime() - at.getTime() > BACKFILL_WINDOW_HOURS * 3_600_000) {
     throw unprocessable('BACKFILL_WINDOW', `只能补录 ${BACKFILL_WINDOW_HOURS} 小时以内的纸质单；更早的请联系店主处理`);

@@ -5,7 +5,7 @@
 import type { NavigateFunction } from 'react-router';
 import { awayUntilText } from '@shared/away-lock';
 import { areaLabel } from '@shared/desk-areas';
-import { normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
+import { kidsCount, kidsLabel, NO_KIDS, normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
 import { INCIDENT_KIND_LABELS, type IncidentKind, type IncidentTodo } from '@shared/frontdesk-risk';
 import { formatYuan, parseYuan } from '@shared/money';
 import { ticketExtraOf } from '@shared/ticket-pick';
@@ -22,6 +22,7 @@ import type { useDeskMember } from './deskMember';
 import { VisitStatusChips } from '../frontdesk/parts';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
+import { GuestKids } from './IssueDeskKids';
 import { awayDeskLink, issueDeskAwayAct } from './cashierDeskAway';
 import { stayMinutes, stayText, useGuestRules, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
 
@@ -81,6 +82,8 @@ export function IssueDeskGroups({
           const on = !serving && g.key === group?.key;
           const male = g.tags.filter((t) => t.zone === 'male').length;
           const female = g.tags.filter((t) => t.zone === 'female').length;
+          // 1 米以下儿童（店主 2026-12-17）：这一组的牌上一共记了几位（不占牌）
+          const kids = g.tags.reduce((k, t) => ({ boys: k.boys + (t.visit!.kids?.boys ?? 0), girls: k.girls + (t.visit!.kids?.girls ?? 0) }), NO_KIDS);
           // 超时在店、高风险、外出、异常待办（店主 2026-12-02 补）：有标记的牌列出色标，几张牌的组在色标前写牌号；类型上一行已经写了，不再标
           const marked = g.tags.filter((t) => visitMarked(t.visit!, now, rules));
           return (
@@ -95,6 +98,11 @@ export function IssueDeskGroups({
                       for (const t of g.tags) if (t.visit!.guestCategory && t.visit!.guestCategory !== cats[0]) count.set(t.visit!.guestCategory, (count.get(t.visit!.guestCategory) ?? 0) + 1);
                       return count.size ? ` · ${[...count].map(([c, k]) => `${c} ${k}`).join(' · ')}` : '';
                     })()}
+                    {kidsCount(kids) > 0 && (
+                      <span className="ml-1.5 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid={`group-kids-${g.lead.code}`}>
+                        童 {kidsCount(kids)}（{kidsLabel(kids)}）
+                      </span>
+                    )}
                   </span>
                   <span className="block truncate text-[12px] text-ink-3">
                     {formatTime(g.latest)} · {[...new Set(g.tags.map((t) => `${ZONE_LABELS[t.zone].short}${t.kind === 'vip' ? ' VIP 柜' : areaLabel(tagArea(t.code))}`))].join('、')}
@@ -123,6 +131,7 @@ export function IssueDeskGroups({
                     {g.tags.map((t) => (
                       <span key={t.code} className="flex items-center gap-1 rounded-md border border-line bg-card py-1 pr-1 pl-2 text-[12.5px]">
                         <span className="num font-bold">{t.code}</span> <span className="text-ink-3">{t.visit!.memberName ?? (t.visit!.guestLabel || ZONE_LABELS[t.zone].short)}</span>
+                        {kidsCount(t.visit!.kids) > 0 && <span className="font-semibold text-yuzu-deep">带{kidsLabel(t.visit!.kids)}</span>}
                         {g.tags.length > 1 && (
                           <button
                             type="button"
@@ -416,6 +425,7 @@ export function IssueDeskGuestCard({
   acts,
   incidentOp,
   swapOp,
+  kidsOp,
   after,
 }: {
   cv: VisitDetail | null;
@@ -427,6 +437,8 @@ export function IssueDeskGuestCard({
   acts: GuestCardAct[];
   incidentOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
   swapOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
+  /** 改记在这张牌上的 1 米以下儿童（店主 2026-12-17） */
+  kidsOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
   after: (x: { id: number }, title: string, body?: string) => void;
 }) {
   return !cv ? (
@@ -486,6 +498,8 @@ export function IssueDeskGuestCard({
           ? ` · 异常待办 ${cv.incidents.filter((y) => !y.resolved && (y.kind === 'report' || y.kind === 'unsettled')).length} 条`
           : ''}
       </p>
+      {/* 1 米以下儿童（店主 2026-12-17）：记在这张牌上几位，补登、改都在这里 */}
+      <GuestKids cv={cv} kidsOp={kidsOp} after={after} />
       <div className="mt-2 flex flex-wrap gap-1.5" data-testid="card-acts">
         {acts.map((a, i) => (
           <button

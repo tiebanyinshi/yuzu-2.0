@@ -3,6 +3,7 @@
  * 提醒核实门店的免票 / 儿童票条件（例如身高）。只提醒：不因为标了儿童自动免票，也不在散客发牌时选票种（CRMZ3）；
  * 调票照旧在收银台选中门票按 →，免票的授权规矩不变。
  */
+import { kidsCount, kidsLabel, type VisitKids } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { cn } from '../../lib/utils';
 
@@ -24,4 +25,18 @@ export function KidMark({ code, className }: { code: string; className?: string 
  */
 export function kidTicketNote(ticketName: string, payable: number, how: string): string {
   return payable > 0 ? `儿童 · 现在按「${ticketName}」${formatYuan(payable)} 算，没有自动免票。核实门店条件（如身高）后${how}` : `儿童 · 门票「${ticketName}」${formatYuan(0)}`;
+}
+
+/**
+ * 店主 2026-12-17：记在这张牌上的 1 米以下儿童（免票、不发手牌，跟着这张牌结账离店）——「带男童 1 · 女童 1」。
+ * 门票、账单都不动，只让收银员看得见、结账时心里有数。没有时什么都不画
+ */
+export function SmallKidsMark({ kids, code, note = false, className }: { kids: VisitKids | null | undefined; code: string; note?: boolean; className?: string }) {
+  if (!kids || kidsCount(kids) === 0) return null;
+  return (
+    <span className={cn('rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep', className)} title="1 米以下儿童：免票、不发手牌，跟着这张牌结账离店" data-testid={`small-kids-${code}`}>
+      带{kidsLabel(kids)}
+      {note && <span className="font-normal">（1 米以下免票，不收费）</span>}
+    </span>
+  );
 }

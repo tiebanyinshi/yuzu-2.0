@@ -1,5 +1,5 @@
 // 重点观察：经理撤杯后立即取餐时看板仍含已撤的杯；到期 2027-01-16；来源 PR #144
-// 前端线第三波 · 吧台（新版，docs/FRONTLINE_BAR.md）：8.3.20 起是餐饮页签「吧台」/crm/dining/bar（/crm/new/bar 跳过去），旧版照旧在 /crm/dining/pickup（取餐叫号）与厨房出品。
+// 前端线第三波 · 吧台（新版，docs/FRONTLINE_BAR.md）：8.3.20 起是餐饮页签「吧台」/crm/dining/bar（/crm/new/bar 跳过去），旧版的「取餐叫号」页签 2026-12-17 删了（水吧功能变更需求第 1 条，/crm/dining/pickup 跳到吧台的待取餐页），叫号屏在待取餐页顶上。
 //   ① 新地址能打开：制作、待取餐两栏、右栏、底部整页唯一的输入框与一排键都在；页头「旧版取餐叫号」回原地址；对不上的有提示；
 //      没选中单按 F7 提示先选；没有弹窗；
 //   ② 主流程（会下单、推进、撤单，只在门店电脑跑；店主自己是经理）：敲手牌号开始点饮 → 点三杯、加急、果吧一份 → 空着回车下单（一杯一行）→
@@ -219,21 +219,29 @@ async function pickOption(page: Page, text: string) {
 }
 
 test.describe('前端线 · 吧台（新版）', () => {
-  test('新地址能打开：两栏、右栏、一排键、页头没有旧版取餐叫号、在餐饮页签行里；对不上的有提示；没选中按 F7 提示先选', async ({ page }) => {
+  test('新地址能打开：制作中、待取餐分页、右栏、一排键、没有「取餐叫号」页签、在餐饮页签行里；对不上的有提示；没选中按 F7 提示先选', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     await expect(page.getByTestId('bar-desk')).toBeVisible();
-    await expect(page.getByTestId('bar-col-make')).toBeVisible();
-    await expect(page.getByTestId('bar-col-ready')).toBeVisible();
     await expect(page.getByTestId('bar-side')).toBeVisible();
     await expect(page.getByTestId('bar-input')).toBeFocused();
+    // 水吧功能变更需求第 3 条：制作中、待取餐各是一页，点页签切换，不再并排
+    await expect(page.getByTestId('bar-col-make')).toBeVisible();
+    await expect(page.getByTestId('bar-col-ready')).toHaveCount(0);
+    await page.getByTestId('bar-tab-ready').click();
+    await expect(page.getByTestId('bar-col-ready')).toBeVisible();
+    await expect(page.getByTestId('bar-col-make')).toHaveCount(0);
+    // 第 1 条：取餐叫号收进待取餐页顶上
+    await expect(page.getByTestId('bar-pickups')).toBeVisible();
+    await page.getByTestId('bar-tab-make').click();
+    await expect(page.getByTestId('bar-col-make')).toBeVisible();
     await expect(page.locator('input:visible')).toHaveCount(1);
     await expect(page.getByTestId('bar-keys')).toContainText('下一步');
     await expect(page.getByTestId('bar-keys')).toContainText('打杯贴');
     await expect(page.getByTestId('bar-key-F7')).not.toContainText('暂未开放');
-    // 2026-12-15《后厨&吧台功能优化需求》第 2 条：页头不再有「旧版取餐叫号」（叫号屏照旧在「取餐叫号」页签）
+    // 2026-12-15《后厨&吧台功能优化需求》第 2 条：页头不再有「旧版取餐叫号」；水吧功能变更需求第 1 条：「取餐叫号」页签也删了
     await expect(page.getByTestId('bar-old')).toHaveCount(0);
-    await expect(page.getByTestId('dining-tab-pickup')).toBeVisible();
+    await expect(page.getByTestId('dining-tab-pickup')).toHaveCount(0);
     // 8.3.20 起在餐饮页签行里，侧栏「新版」一栏不再列
     await expect(page.getByTestId('dining-tab-bar')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-bar')).toHaveCount(0);
@@ -337,7 +345,11 @@ test.describe('前端线 · 吧台（新版）', () => {
       await expect(page.getByTestId('bar-recent')).toContainText(`${no} 开始做`);
       await page.keyboard.press(' ');
       await expect(page.getByTestId('bar-recent')).toContainText('请取餐');
+      // 做好了进「待取餐」那一页（水吧功能变更需求第 2、3 条）：换过去选中它
+      await page.getByTestId('bar-tab-ready').click();
       await expect(page.getByTestId('bar-list-ready')).toContainText(no);
+      await page.getByTestId(`bar-ticket-${no}`).click();
+      await input.focus();
       // F7：开现成的杯贴打印页（同右栏「打这一单杯贴」）
       const [pop] = await Promise.all([page.waitForEvent('popup'), page.keyboard.press('F7')]);
       expect(pop.url()).toContain(`/print/cup-labels/`);
@@ -378,9 +390,10 @@ test.describe('前端线 · 吧台（新版）', () => {
       await expect(page.getByTestId('bar-recent')).toContainText(`${no} 已取餐`);
       await expect.poll(async () => (await cupsOf(page, g!.visitId)).filter((k) => k.name === DRINK.name && k.status === 'served').length).toBe(1);
       await page.unroute(kitchenBoard);
-      // Tab 换果吧：果吧单不发取餐号
+      // Tab 换果吧：果吧单不发取餐号（前面在待取餐页取完了水吧那一单，切回「制作中」看果吧单）
       await page.keyboard.press('Tab');
       await expect(page.getByTestId('bar-title')).toContainText('制作屏 · 果吧');
+      await page.getByTestId('bar-tab-make').click();
       await expect(page.getByTestId('bar-list-make')).toContainText('果吧单');
       await expect(page.getByTestId('bar-list-make')).toContainText(FRUIT.name);
       await page.keyboard.press('Tab');
@@ -435,8 +448,9 @@ test.describe('前端线 · 吧台（新版）· 别的岗位', () => {
       });
       await k.page.goto(NEW_URL);
       await expect(k.page.getByTestId('bar-who')).toContainText('不能点饮');
-      await expect(k.page.getByTestId(`bar-ticket-${noDone}`)).toBeVisible();
       await expect(k.page.getByTestId('bar-input')).toBeFocused();
+      await k.page.getByTestId('bar-tab-ready').click();
+      await expect(k.page.getByTestId(`bar-ticket-${noDone}`)).toBeVisible();
       // 敲牌号回车：有做好待取的照样叫号核对，没有「给他点饮」
       await typeEnter(k.page, g!.code);
       await expect(k.page.getByTestId('bar-ask')).toContainText('叫号核对');
@@ -447,6 +461,7 @@ test.describe('前端线 · 吧台（新版）· 别的岗位', () => {
       // 再敲：只剩等叫的那一单，制作屏只列他的，提示不能下单
       await typeEnter(k.page, g!.code);
       await expect(k.page.getByText('你的岗位不能在水吧、果吧下单').first()).toBeVisible();
+      await k.page.getByTestId('bar-tab-make').click();
       await expect(k.page.getByTestId('bar-list-make')).toContainText(noHeld);
       await expect(k.page.getByTestId('bar-title')).toContainText('制作屏');
       // 等叫的单按空格：不给「起做」，提示等点单的同事（先 Esc 清掉框里的牌号，空格才是推进）
@@ -472,7 +487,7 @@ test.describe('前端线 · 吧台（新版）· 别的岗位', () => {
       await c.page.goto(NEW_URL);
       await expect(c.page.getByTestId('bar-desk')).toBeVisible();
       await c.page.getByTestId('bar-tab-served').click();
-      await c.page.getByTestId(`bar-ticket-${noDone}`).click();
+      await c.page.getByTestId(`bar-served-row-${noDone}`).click();
       await c.page.getByTestId('bar-input').focus();
       await c.page.keyboard.press('Delete');
       await pickOption(c.page, '水吧');
@@ -621,9 +636,13 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
         await page.keyboard.press('F5');
         await expect(page.getByTestId('bar-recent')).toContainText(`${no} 做好了，请取餐`);
         await expect.poll(() => statusOf(page, k.id)).toBe('done');
+        // 做好了进「待取餐」那一页（水吧功能变更需求第 2、3 条），叫号屏在那一页顶上
+        await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+        await page.getByTestId('bar-tab-ready').click();
         await expect(page.getByTestId('bar-list-ready')).toContainText(no);
         await expect(page.getByTestId('bar-pickups-ready')).toContainText(no);
-        await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+        await card.click();
+        await input.focus();
         // F4：没开始过就做好的 → 回待制作
         await stepTo(page, 'F4', k.id, 'queued');
         await expect(page.getByTestId('bar-recent')).toContainText(`${no} 撤回了一步`);
@@ -632,16 +651,25 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
         await stepTo(page, ' ', k.id, 'cooking');
         await stepTo(page, 'F4', k.id, 'queued');
         await expect(card).toContainText('待制作');
-        // 空格两下（开始做、做好了）→ F4 回制作中
+        // 空格两下（开始做、做好了）→ 到待取餐页选中它 → F4 回制作中
         await stepTo(page, ' ', k.id, 'cooking');
         await stepTo(page, ' ', k.id, 'done');
+        await page.getByTestId('bar-tab-ready').click();
+        await card.click();
+        await input.focus();
         await stepTo(page, 'F4', k.id, 'cooking');
         await expect(card).toContainText('制作中');
-        // 做好了 → 已取；在「已取」里 F4 撤回已取 → 回待取餐，叫号屏又写「请取餐」
+        // 做好了 → 待取餐页 F2 叫号（次数存在服务端）→ 空格已取；在「已取」里 F4 撤回已取 → 回待取餐，叫号屏又写「请取餐」
         await stepTo(page, ' ', k.id, 'done');
+        await page.getByTestId('bar-tab-ready').click();
+        await card.click();
+        await input.focus();
+        await page.keyboard.press('F2');
+        await expect(page.getByTestId('bar-recent')).toContainText(`叫号 ${no}（第 1 次）`);
+        await expect(card).toContainText('叫过 1 次');
         await stepTo(page, ' ', k.id, 'served');
         await page.getByTestId('bar-tab-served').click();
-        await card.click();
+        await page.getByTestId(`bar-served-row-${no}`).click();
         await input.focus();
         await stepTo(page, 'F4', k.id, 'done');
         await expect(page.getByTestId('bar-list-ready')).toContainText(no);
@@ -714,8 +742,8 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
           await send(page, 'post', `/api/kitchen/items/${k.id}/done`, { from: 'cooking' });
           await send(page, 'post', `/api/kitchen/items/${k.id}/serve`, { from: 'done' });
           await c.page.getByTestId('bar-tab-served').click();
-          await expect(card).toBeVisible();
-          await card.click();
+          await expect(c.page.getByTestId(`bar-served-row-${no}`)).toBeVisible();
+          await c.page.getByTestId(`bar-served-row-${no}`).click();
           await c.page.getByTestId('bar-input').focus();
           await c.page.keyboard.press('F4');
           await expect.poll(() => statusOf(page, k.id)).toBe('done');
@@ -733,6 +761,7 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
           await l.page.getByTestId('bar-input').focus();
           await l.page.keyboard.press('F5');
           await expect.poll(() => statusOf(page, k2.id)).toBe('done');
+          await l.page.getByTestId('bar-tab-ready').click();
           await expect(l.page.getByTestId('bar-list-ready')).toContainText(no2);
         }),
       );
@@ -770,12 +799,17 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
       await expect(part).toContainText(`套餐「${SET_HOT.name}」里的`);
       await expect(part).toContainText(DRINK.name);
       // 空格开始做 → 空格做好了（随套餐上、不叫号）→ F4 撤回到制作中
-      await part.click();
+      // 选中点卡片左上角（「套餐」那几个字）：卡片和旁边的饮品套餐卡同一排、被撑高时，正中间会落在卡片底下的「空格」键上，
+      // 一点就开始做了，再按空格变成做好了（列车 run 50292098987 的轨迹：点卡片后先发 start、按空格再发 done）
+      await part.click({ position: { x: 16, y: 14 } });
       await page.getByTestId('bar-input').focus();
       await stepTo(page, ' ', drinkPart.id, 'cooking', partStatus);
       await expect(part).toContainText('制作中');
       await stepTo(page, ' ', drinkPart.id, 'done', partStatus);
+      await page.getByTestId('bar-tab-ready').click();
       await expect(page.getByTestId('bar-list-ready').getByTestId(`bar-part-${drinkPart.id}`)).toContainText('随套餐上');
+      await part.click({ position: { x: 16, y: 14 } });
+      await page.getByTestId('bar-input').focus();
       await stepTo(page, 'F4', drinkPart.id, 'cooking', partStatus);
       // 子项单不打杯贴、不单独撤
       await page.keyboard.press('F7');
@@ -899,8 +933,10 @@ test.describe('前端线 · 吧台（新版）· 刷卡', () => {
       const no = await lastPickup(page, b!.visitId);
 
       await page.goto(NEW_URL);
+      await page.getByTestId('bar-tab-ready').click();
       await expect(page.getByTestId(`bar-ticket-${no}`)).toBeVisible();
       const input = page.getByTestId('bar-input');
+      await input.focus();
       // 快的读卡器滴乙：叫号核对，交给客人记已取；框里没有卡号
       await swipe(page, CARD.b);
       await expect(page.getByTestId('bar-ask')).toContainText('叫号核对');

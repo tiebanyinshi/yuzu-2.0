@@ -40,23 +40,70 @@
 
     <!-- 同意了：录入 -->
     <block wx:else>
-      <view wx:if="{{!summary.canSubmit}}" class="notice info section">已经交了一份，等人事审核完再录新的。</view>
-      <block wx:elif="{{!pending}}">
-        <view class="t-body section">{{summary.intro}}</view>
-        <view wx:if="{{phase === 'camera'}}" class="camera-box section">
-          <camera class="camera" device-position="front" flash="off" resolution="medium" binderror="onCameraError"></camera>
-          <view wx:if="{{prompt}}" class="prompt" aria-live="assertive">{{prompt}}</view>
+      <!-- 醒目结果卡片：明确提示录入成功或录入失败 -->
+      <view wx:if="{{resultKind === 'success'}}" class="result-card success section" aria-live="polite">
+        <view class="result-title">✓ {{resultTitle}}</view>
+        <view class="t-body result-detail">{{resultDetail}}</view>
+      </view>
+      <view wx:elif="{{resultKind === 'fail'}}" class="result-card fail section" aria-live="assertive">
+        <view class="result-title">✕ {{resultTitle}}</view>
+        <view class="t-body result-detail">{{resultDetail}}</view>
+      </view>
+
+      <view wx:if="{{!summary.canSubmit && resultKind !== 'success'}}" class="notice info section">已经交了一份，等人事审核完再录新的。</view>
+
+      <block wx:elif="{{summary.canSubmit && !pending}}">
+        <view id="face-camera-anchor" class="anchor"></view>
+        <view wx:if="{{phase === 'idle'}}" class="t-body section">{{summary.intro}}</view>
+
+        <!-- 实时引导拍摄区：进度条 + 顶部动作指令 + 人像椭圆轮廓 + 左右箭头指示 -->
+        <view wx:if="{{phase === 'camera'}}" class="capture-stage section">
+          <view class="stage-meta">
+            <view class="t-caption">第 {{guideStep}} / {{guideTotal}} 步</view>
+            <view class="t-caption muted">语音引导拍摄</view>
+          </view>
+          <view class="progress-track">
+            <view class="progress-fill" style="width: {{guideProgress}}%;"></view>
+          </view>
+
+          <view class="guide-banner" aria-live="assertive">
+            <view class="guide-title">{{guideTitle}}</view>
+            <view class="t-body guide-hint">{{guideHint}}</view>
+          </view>
+
+          <view class="camera-box">
+            <camera class="camera" device-position="front" flash="off" resolution="medium" bindinitdone="onCameraReady" binderror="onCameraError"></camera>
+            <view class="camera-overlay">
+              <view class="face-oval {{guideAligned ? 'aligned' : ''}}"></view>
+              <view wx:if="{{guideDir === 'left'}}" class="dir-pill left">← 慢慢向左转</view>
+              <view wx:elif="{{guideDir === 'right'}}" class="dir-pill right">慢慢向右转 →</view>
+            </view>
+          </view>
         </view>
-        <view wx:if="{{phase === 'checking'}}" class="notice info section">正在核对，请稍等…</view>
+
+        <view wx:if="{{phase === 'checking'}}" class="notice info section">{{checkingText}}</view>
+
         <view wx:if="{{cameraError}}" class="notice error section">
           <view>打不开摄像头：请允许员工小程序用摄像头。</view>
           <view class="link" bindtap="onOpenSetting" aria-role="button">去设置</view>
         </view>
-        <view wx:if="{{captureNote}}" class="notice success section">{{captureNote}}</view>
+
+        <!-- 连续失败 3 次及以上：给出针对性现场排查建议 -->
+        <view wx:if="{{failCount >= 3 && phase === 'idle'}}" class="card card-pad tips-card section">
+          <view class="t-body strong">多次录入失败？请检查这 4 点</view>
+          <view class="t-body muted tip-item">1. 到光线均匀明亮处，不要背对窗户或强灯。</view>
+          <view class="t-body muted tip-item">2. 摘下口罩、帽子和反光眼镜，露出完整五官。</view>
+          <view class="t-body muted tip-item">3. 背后不要站人，拿稳手机，按提示轻轻转头（约 20° 即可，不要转成全侧脸）。</view>
+          <view class="t-body muted tip-item">4. 仍录不上的，可点下方「撤回同意」改用定位 + 自拍打卡，或联系人事协助。</view>
+        </view>
+
         <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
-        <button wx:if="{{captureId}}" class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSubmit">{{busy ? '正在提交…' : '提交审核'}}</button>
-        <button class="btn {{captureId ? 'secondary' : 'primary'}} block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || phase !== 'idle'}}" bindtap="onStart">{{phase === 'idle' ? (captureId ? '重录' : '开始录入') : '正在录…'}}</button>
+
+        <button class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || phase !== 'idle'}}" bindtap="onStart">
+          {{phase === 'idle' ? (resultKind === 'fail' ? '重新录入' : '开始录入') : phase === 'camera' ? '正在录入…' : '正在核对提交…'}}
+        </button>
       </block>
+
       <view wx:if="{{actionError && (pending || !summary.canSubmit)}}" class="notice error section">{{actionError}}</view>
       <view class="link revoke" bindtap="onRevoke" aria-role="button">撤回同意（停用并删除人脸信息）</view>
     </block>

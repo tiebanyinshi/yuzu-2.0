@@ -17,7 +17,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
-/** 康美部的账户（只看房态，FT-13） */
+/** 旧职责的康美部账户 */
 let km = '';
 let foot = 0;
 let feeItem = 0;
@@ -134,10 +134,11 @@ test('轰趴房：先开房，开了房才安排康美项目（店主 2026-12-16
     expect(p.usage).toMatchObject({ tagCode: opener.tagCode, status: 'open' });
     expect(p.guests.map((g) => g.tagCode).sort()).toEqual([b.tagCode, c.tagCode].sort());
   });
-  await step('康美部只看房态：卡片不给使用单（手牌、金额），但看得出这间轰趴房开着（Codex 审查 #683：不然 F8 安排康美项目按不了）', async () => {
+  await step('康美部旧职责能看已开轰趴房的完整明细，F8 仍按开房状态判断', async () => {
     const kb = (await api(ctx.app, km, 'GET', '/api/room-center')).body as RoomCenterBoard;
     expect(kb.statusOnly).toBe(true);
-    expect(kb.rooms.find((r) => r.code === 'P201')).toMatchObject({ status: 'in_use', usage: null, usageOpen: true, amount: null });
+    const full = await room('P201');
+    expect(kb.rooms.find((r) => r.code === 'P201')).toMatchObject({ status: 'in_use', usage: full.usage, usageOpen: true, amount: full.amount, guests: full.guests });
     expect(kb.rooms.find((r) => r.code === 'S201')).toMatchObject({ usageOpen: false });
   });
   await step('点单挂开房的手牌（餐饮「只填房号」、房里点水吧果吧同一个口径）：有人登记了项目也不改挂', async () => {

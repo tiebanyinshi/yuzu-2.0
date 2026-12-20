@@ -216,6 +216,21 @@ a {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+/* 下载门店应用：窄屏只留「下载」两个字（读屏照样读整句，aria-label） */
+.nav-apps {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 15px;
+  color: var(--ink-2);
+  text-decoration: none;
+  padding: 0 var(--space-1);
+}
+.nav-apps:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 
 /* ── 首屏 ── */
 .hero {
@@ -661,6 +676,266 @@ a {
   }
 }
 
+/* ── 下载门店应用（店主 2026-12-20）──
+   不做四张一样的卡：左边一段话 + 一个主按钮，右边一格「货架」，分「要下载安装的」「不用下载的」两层，
+   每台机器一行：线描的小机器（屏幕里一颗柚子）、名字、一句话、一个链接。指到或键盘聚焦到哪一行，
+   那台机器的柚子就亮起来、往上浮一下，底线从左边走过去。减少动效时只换颜色不动（文末通用规则）。 */
+.apps {
+  display: grid;
+  gap: var(--space-5);
+  background: var(--paper-2);
+  padding: var(--space-8) var(--gutter) var(--space-7);
+}
+.apps > * {
+  min-width: 0;
+}
+.apps-copy,
+.apps-shelf {
+  width: 100%;
+  max-width: var(--max);
+  margin: 0 auto;
+}
+.apps-note {
+  margin-top: var(--space-3);
+  max-width: 34ch;
+  display: flex;
+  gap: 0.7rem;
+  align-items: baseline;
+  font-size: 16px;
+  color: var(--ink-2);
+}
+.apps-note-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--yuzu);
+  box-shadow: inset -2px -2px 0 oklch(70% 0.13 80);
+  transform: translateY(-1px);
+}
+.apps-copy .btn {
+  margin-top: var(--space-4);
+}
+.apps-group {
+  font-size: 0.9375rem;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  padding-bottom: var(--space-1);
+}
+.apps-list + .apps-group {
+  margin-top: var(--space-5);
+}
+.apps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.app {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  grid-template-areas:
+    'dev name'
+    'dev text'
+    'dev link';
+  column-gap: var(--space-3);
+  row-gap: 0.25rem;
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--rule);
+}
+.apps-list .app:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+/* 底线：指到或聚焦时从左边走过去 */
+.app::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--yuzu-hi);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.7s var(--ease-out);
+}
+.app:hover::after,
+.app:focus-within::after {
+  transform: scaleX(1);
+}
+.app-name {
+  grid-area: name;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(1.9rem, 3.2vw, 2.8rem);
+  line-height: 1.1;
+  font-synthesis: none;
+}
+.app-text {
+  grid-area: text;
+  color: var(--ink-2);
+}
+.app-link {
+  grid-area: link;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--relax);
+  text-decoration: none;
+}
+.app-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.app-arrow {
+  display: inline-block;
+  transition: transform 0.4s var(--ease-out);
+}
+.app:hover .app-arrow,
+.app:focus-within .app-arrow {
+  transform: translateX(5px);
+}
+
+/* 线描的小机器：边框画外形，<i> 是屏幕里那颗柚子 */
+.dev {
+  grid-area: dev;
+  position: relative;
+  justify-self: center;
+  align-self: start;
+  margin-top: 0.4rem;
+  color: var(--ink-2);
+}
+.dev,
+.dev::before,
+.dev::after {
+  border-color: currentColor;
+}
+.dev i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--rule);
+  transition:
+    background-color 0.4s var(--ease-out),
+    transform 0.6s var(--ease-out);
+}
+.app:hover .dev i,
+.app:focus-within .dev i {
+  background: var(--yuzu);
+  transform: translateY(-4px);
+}
+.dev-tablet {
+  width: 60px;
+  height: 42px;
+  border: 2px solid;
+  border-radius: 7px;
+}
+.dev-monitor {
+  width: 60px;
+  height: 40px;
+  border: 2px solid;
+  border-radius: 4px;
+  margin-bottom: 12px;
+}
+.dev-monitor::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  width: 26px;
+  height: 2px;
+  margin-left: -13px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.dev-monitor::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  width: 2px;
+  height: 8px;
+  margin-left: -1px;
+  background: currentColor;
+}
+.dev-laptop {
+  width: 52px;
+  height: 34px;
+  border: 2px solid;
+  border-radius: 5px 5px 0 0;
+  margin-bottom: 6px;
+}
+.dev-laptop::after {
+  content: '';
+  position: absolute;
+  left: -9px;
+  right: -9px;
+  bottom: -7px;
+  height: 5px;
+  border: 2px solid;
+  border-radius: 0 0 6px 6px;
+}
+.dev-phone {
+  width: 26px;
+  height: 46px;
+  border: 2px solid;
+  border-radius: 7px;
+  transform: translateX(-12px);
+}
+/* iPhone 旁边站一台 iPad */
+.dev-phone::after {
+  content: '';
+  position: absolute;
+  left: 28px;
+  bottom: -2px;
+  width: 34px;
+  height: 44px;
+  border: 2px solid;
+  border-radius: 6px;
+  opacity: 0.55;
+}
+
+@media (min-width: 640px) {
+  /* 宽一点：名字、一句话、链接排成一行 */
+  .app {
+    grid-template-columns: 4.5rem minmax(0, 11rem) minmax(0, 1fr) auto;
+    grid-template-areas: 'dev name text link';
+    padding: var(--space-4) 0;
+  }
+  .dev {
+    align-self: center;
+    margin-top: 0;
+  }
+  .app-link {
+    justify-self: end;
+  }
+}
+@media (min-width: 1100px) {
+  .apps {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: var(--space-6);
+    /* 底色铺满整宽，内容照全站一样收在 --max 里 */
+    padding-inline: max(var(--gutter), calc((100% - var(--max)) / 2 + var(--gutter)));
+    align-items: start;
+  }
+  .apps-copy {
+    position: sticky;
+    top: calc(var(--space-6) + var(--space-3));
+  }
+  .app {
+    grid-template-columns: 4.5rem minmax(0, 12rem) minmax(0, 1fr) auto;
+  }
+}
+
 /* ── 收尾 ── */
 .close {
   position: relative;
@@ -730,6 +1005,9 @@ a {
   text-decoration: none;
   font-family: var(--font-latin);
 }
+.foot-links a.foot-apps {
+  font-family: var(--font-body);
+}
 .foot-links a:hover {
   color: var(--ink);
   text-decoration: underline;
@@ -778,8 +1056,12 @@ html.js.ready [data-reveal] {
   }
 }
 @media (max-width: 520px) {
-  .nav-staff {
+  .nav-staff,
+  .nav-apps-more {
     display: none;
+  }
+  .nav {
+    gap: var(--space-1);
   }
   .door {
     padding: var(--space-3);

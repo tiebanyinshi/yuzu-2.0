@@ -43,7 +43,19 @@ import { parse } from '../../lib/validate';
 import { decryptFeature, encryptFeature, faceKeyOf, type FaceKey } from '../../face/crypto';
 import { createLocalEngine, createMockEngine, type FaceEngine, type MeasureResult } from '../../face/engine';
 import { readBlobBuffer } from '../blobs';
-import { cosine, judgeLiveness, LIVENESS_FAILURE_LABELS, QUALITY, QUALITY_ISSUE_LABELS, qualityIssues, randomActions, type FaceMeasure, type LivenessFrame } from '../../face/math';
+import { frontFaces } from '@shared/face-detect';
+import {
+  cosine,
+  judgeLiveness,
+  LIVENESS_FAILURE_LABELS,
+  QUALITY,
+  QUALITY_ISSUE_LABELS,
+  qualityIssues,
+  randomActions,
+  type FaceMeasure,
+  type LivenessFrame,
+  type LivenessVerdict,
+} from '../../face/math';
 import { notify } from './notifications';
 
 /** 记在特征上的模型名（换模型时旧特征要重算，按它认） */
@@ -167,15 +179,22 @@ const rethrowInvalid = (e: unknown): null => {
   return null;
 };
 
-/** 录入的第几张要什么角度：0 正面，1、2 稍侧（一左一右，方向在 enrollQuality 里核对） */
+/** 录入时过滤远景背景路人的脸宽比例：宽不到主脸该比例的当背景路人，不算多人 */
+const ENROLL_FRONT_FACE_RATIO = 0.75;
+
+/** 录入的第几张要什么角度：0 正面，1、2 稍侧（一左一右，方向在 enrollQuality / judgeEnroll 里核对） */
 const slotPose = (slot: number) => (slot === 0 ? 'front' : 'turn') as 'front' | 'turn';
 
-export function photoQuality(m: FaceMeasure, slot: number): FacePhotoQuality {
-  const issues = qualityIssues(m, slotPose(slot));
+export function photoQuality(m: FaceMeasure, slot: number, opts: { frontFaceRatio?: number } = {}): FacePhotoQuality {
+  const issues = qualityIssues(m, slotPose(slot), opts);
   return {
     slot,
     ok: issues.length === 0,
-    issues: issues.map((i) => (i === 'pose' ? (slot === 0 ? '请正对镜头' : '头再稍微侧一点（不要转太多）') : QUALITY_ISSUE_LABELS[i])),
+    issues: issues.map((i) => {
+      if (i === 'pose') return slot === 0 ? '请正对镜头' : '头稍微侧一点（不要转太多）';
+      if (i === 'low_score' && slot !== 0) return '侧脸不够清楚，转头慢一点';
+      return QUALITY_ISSUE_LABELS[i];
+    }),
     sharpness: m.main ? Math.round(m.main.sharpness) : null,
     brightness: m.main ? Math.round(m.main.brightness) : null,
     turn: m.main ? Math.round(m.main.pose.u * 1000) / 1000 : null,
@@ -193,7 +212,7 @@ export async function enrollQuality(engine: FaceEngine, photos: { fileName: stri
     }
     measures.push(r.measure);
   }
-  const quality = measures.map((m, i) => photoQuality(m, i));
+  const quality = measures.map((m, i) => photoQuality(m, i, { frontFaceRatio: ENROLL_FRONT_FACE_RATIO }));
   // 两张侧脸要一左一右
   const t1 = measures[1]?.main?.pose.u ?? 0;
   const t2 = measures[2]?.main?.pose.u ?? 0;
@@ -309,7 +328,12 @@ const FrameInput = z.object({
     .min(8)
     .max(Math.ceil((LIVENESS_CAPTURE.maxFrameBytes * 4) / 3) + 8),
 });
-const FramesInput = z.object({ frames: z.array(FrameInput).min(2).max(16) });
+const FramesInput = z.object({
+  frames: z.array(FrameInput).min(2).max(16),
+  /** 客户端设备与采集方式摘要（不含敏感信息，仅用于排查特定机型录入失败原因） */
+  device: z.string().trim().max(120).optional(),
+  captureMode: z.enum(['vk', 'timer', 'web']).optional(),
+});
 const ChallengeInput = z.object({ purpose: z.enum(['punch', 'enroll']).default('punch') });
 const ConsentInput = z.object({ kind: z.enum(['agree', 'decline', 'revoke']), version: z.string().max(40) });
 const CheckInput = z.object({ imageId: z.number().int().positive(), slot: z.number().int().min(0).max(2) });
@@ -360,11 +384,48 @@ async function measureFrames(engine: FaceEngine, frames: { step: 'start' | 'end'
   return measured;
 }
 
+/** 脱敏后的逐帧诊断摘要（不含照片像素或人脸特征，用于远程定位特定机型/光线失败原因） */
+function frameDiagnostics(measured: LivenessFrame[]) {
+  return measured.map((f) => ({
+    step: f.step,
+    faces: f.measure.faces.length,
+    frontFaces: frontFaces(f.measure.faces, ENROLL_FRONT_FACE_RATIO).length,
+    w: f.measure.width,
+    h: f.measure.height,
+    faceW: f.measure.faces[0] ? Math.round(f.measure.faces[0].box.w) : null,
+    score: f.measure.faces[0] ? round3(f.measure.faces[0].score) : null,
+    sharp: f.measure.main ? Math.round(f.measure.main.sharpness) : null,
+    bright: f.measure.main ? Math.round(f.measure.main.brightness) : null,
+    u: f.measure.main ? round3(f.measure.main.pose.u) : null,
+  }));
+}
+
+/** 面向员工的活体失败说明：按细化原因给出可直接照做的调整建议 */
+function enrollLivenessProblem(live: LivenessVerdict): string {
+  if (live.failure === 'face') {
+    if (live.reason === 'many_faces') return '画面里不止一个人，请换个背后没人的地方';
+    if (live.reason === 'action_no_face') return '转头幅度太大或太快，画面里看不到脸，请慢慢转一点点';
+    return '没看清正脸，请把脸对准圆框、保证光线充足';
+  }
+  if (live.failure === 'jump') return '画面晃动太大，请拿稳手机只轻轻转动头部';
+  if (live.failure === 'action') return '转头幅度不够，请按提示慢慢多转一点';
+  if (live.failure === 'identity') return '最后没回到正脸或画面模糊，请结束时正对镜头稳住一下';
+  return LIVENESS_FAILURE_LABELS[live.failure!];
+}
+
+/** 挑侧脸帧时的综合评分（越小越好）：优先贴近理想侧脸角度（约 22°），同时兼顾清晰度，避免挑到最极端侧脸拉低相似度 */
+function sideFrameRank(m: FaceMeasure): number {
+  const u = Math.abs(m.main?.pose.u ?? 0);
+  const sharp = Math.min(m.main?.sharpness ?? 0, 200);
+  return Math.abs(u - QUALITY.turnIdealDu) - sharp / 1000;
+}
+
 /**
- * 动态录入（事务外）：要按提示左右转头（动作活体）、开头正脸与两个方向各挑一帧过质量；
- * 留下正面、向左、向右三帧（keep，帧的下标）给提交录入时当照片。服务不可用时留开头与每个动作的第一帧，交人事看
+ * 动态录入（事务外）：要按提示左右转头（动作活体，兼容远景路人过滤、动作局部丢帧与双侧镜像自适配）、
+ * 挑出最清晰适中的正面、向左、向右三帧过质量并提前校验三张两两相似度（保证交帧通过后提交审核不二次打回）。
+ * 留下三帧下标（keep）给提交录入时当照片；服务不可用时留开头与每个动作的第一帧，交人事看。
  */
-async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[]): Promise<Verdict> {
+async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[], meta: { device?: string; captureMode?: string } = {}): Promise<Verdict> {
   const engine = faceEngineOf(config);
   const firstOf = (step: 'start' | number) => frames.findIndex((f) => f.step === step);
   const fallbackKeep = () => {
@@ -372,29 +433,81 @@ async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: '
     const right = c.actions.indexOf('right');
     return [firstOf('start'), firstOf(left), firstOf(right)].filter((i) => i >= 0);
   };
-  if (!engine) return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unconfigured' }, keep: fallbackKeep() };
+  const baseMeta = { ...(meta.device ? { device: meta.device } : {}), ...(meta.captureMode ? { captureMode: meta.captureMode } : {}) };
+  if (!engine) return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...baseMeta, reason: 'unconfigured' }, keep: fallbackKeep() };
   const measured = await measureFrames(engine, frames);
-  if (measured === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unavailable' }, keep: fallbackKeep() };
-  if (measured === 'unreadable') return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { problem: '画面读不出来' }, keep: [] };
-  const live = judgeLiveness(c.actions, measured);
-  const detail: Record<string, unknown> = { turns: live.turns.map(round3), failure: live.failure ?? null };
-  if (!live.ok) return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...detail, problem: LIVENESS_FAILURE_LABELS[live.failure!] }, keep: [] };
-  // 挑帧：开头正脸；每个方向转得最开、且在「稍侧」范围里的那一帧
-  const start = firstOf('start');
-  const base = measured[start]!.measure.main!.pose.u;
-  const pick = (action: 'left' | 'right') => {
-    const step = c.actions.indexOf(action);
-    const sign = action === 'left' ? 1 : -1;
-    const candidates = measured.map((f, i) => ({ f, i })).filter(({ f }) => f.step === step);
-    const ok = candidates.filter(({ f }) => qualityIssues(f.measure, 'turn').length === 0);
-    const pool = ok.length ? ok : candidates;
-    return pool.sort((a, b) => sign * (b.f.measure.main!.pose.u - base) - sign * (a.f.measure.main!.pose.u - base))[0]!.i;
+  if (measured === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...baseMeta, reason: 'unavailable' }, keep: fallbackKeep() };
+  if (measured === 'unreadable') return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...baseMeta, problem: '画面读不出来' }, keep: [] };
+  const diag = frameDiagnostics(measured);
+  const live = judgeLiveness(c.actions, measured, { allowMirror: true, frontFaceRatio: ENROLL_FRONT_FACE_RATIO, allowPartialActionDrop: true });
+  const detail: Record<string, unknown> = {
+    ...baseMeta,
+    turns: live.turns.map(round3),
+    failure: live.failure ?? null,
+    reason: live.reason ?? null,
+    mirrored: !!live.mirrored,
+    frames: diag,
   };
-  const keep = [start, pick('left'), pick('right')];
-  const issues = keep.map((i, slot) => photoQuality(measured[i]!.measure, slot)).filter((q) => !q.ok);
+  if (!live.ok) return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...detail, problem: enrollLivenessProblem(live) }, keep: [] };
+
+  const qOpts = { frontFaceRatio: ENROLL_FRONT_FACE_RATIO };
+  // 挑最清楚、最正的开头正脸帧（支持客户端传 1–2 帧 start 择优）
+  const startCandidates = measured.map((f, i) => ({ f, i })).filter(({ f }) => f.step === 'start' && frontFaces(f.measure.faces, ENROLL_FRONT_FACE_RATIO).length === 1 && !!f.measure.main);
+  const okStarts = startCandidates.filter(({ f }) => qualityIssues(f.measure, 'front', qOpts).length === 0);
+  const startPool = okStarts.length ? okStarts : startCandidates;
+  const start = startPool.sort((a, b) => Math.abs(a.f.measure.main!.pose.u) - Math.abs(b.f.measure.main!.pose.u) || b.f.measure.main!.sharpness - a.f.measure.main!.sharpness)[0]!.i;
+
+  // 若判定为整体镜像（部分安卓机型忽略 selfieMirror=false），按图片真实朝向归类稍向左（u > 0）与稍向右（u < 0）
+  const stepFor = (side: 'left' | 'right') => {
+    const target = live.mirrored ? (side === 'left' ? 'right' : 'left') : side;
+    return c.actions.indexOf(target);
+  };
+  const pickSide = (side: 'left' | 'right') => {
+    const step = stepFor(side);
+    const wantSign = side === 'left' ? 1 : -1;
+    const valid = measured.map((f, i) => ({ f, i })).filter(({ f }) => f.step === step && frontFaces(f.measure.faces, ENROLL_FRONT_FACE_RATIO).length === 1 && !!f.measure.main);
+    const ok = valid.filter(({ f }) => qualityIssues(f.measure, 'turn', qOpts).length === 0);
+    const okSigned = ok.filter(({ f }) => wantSign * f.measure.main!.pose.u > 0);
+    const pool = okSigned.length ? okSigned : ok.length ? ok : valid;
+    return pool.sort((a, b) => sideFrameRank(a.f.measure) - sideFrameRank(b.f.measure))[0]!.i;
+  };
+  const keep = [start, pickSide('left'), pickSide('right')];
+  const qualities = keep.map((i, slot) => photoQuality(measured[i]!.measure, slot, qOpts));
+  const issues = qualities.filter((q) => !q.ok);
   if (issues.length) {
     const problem = [...new Set(issues.flatMap((q) => q.issues))].join('、');
     return { faceResult: 'mismatch', liveness: 'pass', score: null, detail: { ...detail, problem }, keep: [] };
+  }
+  const t1 = measured[keep[1]!]!.measure.main!.pose.u;
+  const t2 = measured[keep[2]!]!.measure.main!.pose.u;
+  if (Math.sign(t1) === Math.sign(t2)) {
+    return { faceResult: 'mismatch', liveness: 'pass', score: null, detail: { ...detail, problem: '左右两次转头方向分不开，请一左一右慢慢转头' }, keep: [] };
+  }
+  // 提前算出三张留存照的特征并核对两两相似度，避免「录好了」点提交审核时才被打回
+  const keptFeatures: number[][] = [];
+  for (const idx of keep) {
+    const existing = measured[idx]!.measure.feature;
+    if (existing?.length) {
+      keptFeatures.push(existing);
+      continue;
+    }
+    const r = await engine.measure(frames[idx]!.data, { feature: true });
+    if (!r.ok) {
+      if (r.reason === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...detail, reason: 'unavailable' }, keep };
+      return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...detail, problem: '画面读不出来' }, keep: [] };
+    }
+    if (r.measure.feature?.length) keptFeatures.push(r.measure.feature);
+  }
+  let minPair: number | null = null;
+  for (let i = 0; i < keptFeatures.length; i++) {
+    for (let j = i + 1; j < keptFeatures.length; j++) {
+      const s = cosine(keptFeatures[i]!, keptFeatures[j]!);
+      minPair = minPair === null ? s : Math.min(minPair, s);
+    }
+  }
+  if (minPair !== null) detail.minPairSimilarity = round3(minPair);
+  if (minPair !== null && minPair < QUALITY.sameEnrollMin) {
+    return { faceResult: 'mismatch', liveness: 'pass', score: null, detail: { ...detail, problem: '正脸与侧脸差异较大，请转头幅度小一点、光线均匀后再试' }, keep: [] };
   }
   return { faceResult: 'pass', liveness: 'pass', score: null, detail, keep };
 }
@@ -620,11 +733,13 @@ export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: De
   });
 
   // 开始一次拍摄：enroll 动态录入（按提示左右转头，顺序随机）；punch 刷脸打卡（直接刷，不转头）
+  // 立刻预热本机模型子进程（不阻塞响应）：员工拍摄的几秒里模型已加载完，交帧时免去冷启动等待
   app.post('/api/oa/face/challenge', { preHandler: guard() }, async (req): Promise<FaceChallenge> => {
     const input = parse(ChallengeInput, req.body ?? {});
     const me = req.actor.id;
-    const [used] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_face_challenges WHERE staff_id = ${me} AND created_at > now() - interval '1 day'`;
+    const [used] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_face_challenges WHERE staff_id = ${me} AND purpose = ${input.purpose} AND created_at > now() - interval '1 day'`;
     if (used!.n >= CHALLENGE_DAY_MAX) throw new AppError(429, 'FACE_CHALLENGE_LIMIT', '今天刷脸的次数太多了，请找人事');
+    faceEngineOf(config)?.warm();
     const id = randomUUID();
     const actions = input.purpose === 'enroll' ? randomActions().slice(0, 2) : [];
     const ttl = input.purpose === 'enroll' ? ENROLL_TTL_SECONDS : CHALLENGE_TTL_SECONDS;
@@ -653,7 +768,7 @@ export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: De
     // 要留下的帧存给人事看：要是 JPEG（模拟模式的用例用 JSON 造画面，不核对）
     const isJpeg = (b: Buffer) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
     if (!frames.some((f) => f.step === 'start') || (!config.integrations.mock && frames.some((f) => !isJpeg(f.data)))) throw unprocessable('FACE_FRAME_INVALID', '画面不是照片，请重来');
-    const verdict = c.purpose === 'enroll' ? await judgeEnroll(config, c, frames) : await judgePunch(sql, config, c, frames);
+    const verdict = c.purpose === 'enroll' ? await judgeEnroll(config, c, frames, { device: input.device, captureMode: input.captureMode }) : await judgePunch(sql, config, c, frames);
     const out = await sql.begin(async (tx) => {
       const locked = await load(tx, true);
       if (!locked || locked.analyzedAt) return locked!;

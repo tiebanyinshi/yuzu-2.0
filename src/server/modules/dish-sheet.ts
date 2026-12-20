@@ -11,7 +11,8 @@
 //     应用启动时 ensureDishLocations 换算一次：按当时实际生效的「分类在哪能点」×「能点的分区」×「房态点单能点的分类」算出每道菜的位置，
 //     与默认不一样的才存（换算前后点单结果不变）；还没换算的门店第一次上传时先换算。
 //   · 和「已删除的菜」重名（LS18，店主 2026-12-16「我不想跳出去处理」）：表里写了它的编码或菜名的就地恢复再按表改；
-//     升级 763 清理掉的菜（LS17）不占名字、编码当新菜；和别的收银项目重名的预览就报（生效时不会再被「价目里已经有了」拒绝）。
+//     升级 763 清理掉的菜（LS17）不占名字、编码当新菜；和别的收银项目重名的预览就报（生效时不会再被「价目里已经有了」拒绝）；
+//     表里给现有的菜改名也一样不能和别的菜、已删除的菜、别的收银项目重名（#698，同菜品管理里改名）。
 //   · 此刻的样子（档口、分区、每道菜按表的写法换算好）在 dish-sheet-state.ts 读。
 //
 // 加锁（docs/LOCKING.md「菜品管理」）：操作编号 →「菜品维护」咨询锁（runDishOp）→ 菜品行（id 升序）→
@@ -745,6 +746,18 @@ function planSheet(s: SheetState, rows: DishSheetRow[], opts: { actor: Actor; ex
     else if (clash) issues.push({ row: i.row.row, name: i.row.name, message: `已经有一道「${clash.name}」（${clash.active ? '在售' : '下架了'}，不在表里）：同名请在名字上区分`, field: 'name' });
     else if (other !== undefined) issues.push({ row: i.row.row, name: i.row.name, message: `价目里已经有「${other}」（不是菜，是别的收银项目）：同名请在名字上区分`, field: 'name' });
   }
+  // 表里改了名的现有菜同样不能和别的菜、已删除的菜、别的收银项目撞（#698；与菜品管理里改名同一条 DISH_NAME_TAKEN）。
+  // 表里也在的菜按表里的新名字算（两道互换名字不算撞，表里两行同名上面已经报了）；只改大小写的不和自己比
+  for (const i of items.filter((x) => x.id !== null && x.write.name)) {
+    const k = i.row.name.trim().toLowerCase();
+    const was = byId.get(i.id!)?.name ?? '';
+    const clash = [...s.dishes, ...s.deleted].find((d) => d.id !== i.id && d.name.trim().toLowerCase() === k && !renamedAway.has(d.id));
+    const other = s.otherNames.get(k);
+    const head = `「${was}」改名成「${i.row.name}」`;
+    if (clash?.deleted) issues.push({ row: i.row.row, name: i.row.name, message: `${head}：已删除的菜里有一道同名的，请换一个名字（要用回那一道，在「已删除的菜」里恢复）`, field: 'name' });
+    else if (clash) issues.push({ row: i.row.row, name: i.row.name, message: `${head}：已经有一道「${clash.name}」（${clash.active ? '在售' : '下架了'}，不在表里），请换一个名字`, field: 'name' });
+    else if (other !== undefined) issues.push({ row: i.row.row, name: i.row.name, message: `${head}：价目里已经有「${other}」（不是菜，是别的收银项目），请换一个名字`, field: 'name' });
+  }
   if (matchedByName) notes.unshift({ row: 0, name: '', message: `编码空着的 ${matchedByName} 行按菜名对上了现有的菜：改这几道，不新加（变更清单里写着编码）` });
   const outlets = opts.outlets ?? [...new Set(items.map((i) => i.slot.outlet))];
   const inSheet = new Set(items.filter((i) => i.id !== null).map((i) => i.id!));
@@ -759,14 +772,19 @@ function planSheet(s: SheetState, rows: DishSheetRow[], opts: { actor: Actor; ex
   if (items.some((i) => i.kind === 'new' || i.write.price) && !can(opts.actor, DISH_PRICE_PERMISSION)) {
     issues.push({ row: 0, name: '', message: '表里有新菜或改了售价，要有「菜品管理：定价与改价」的权限' });
   }
-  // 点单分类名单：表里的先后在前，表里没有、还有菜在用的接在后面
+  // 点单分类名单 = 上传以后还在售的菜用的分类（第 4.2 节：表里出现的分类就是名单，没有菜用的自动消失）：
+  // 表里的菜，加上表里没有、点了「留着在售」的。先后照表（mergeGroups），没菜用的去掉；这一处一道在售的都不剩的不动名单
   const groups: Plan['groups'] = {};
   for (const o of ['restaurant', 'water'] as const) {
     if (!outlets.includes(o)) continue;
     const fromSheet = [...new Set(items.filter((i) => i.slot.outlet === o).map((i) => i.slot.group))];
+    const used = new Set([...fromSheet, ...kept.filter((d) => d.slot.outlet === o).map((d) => d.slot.group)]);
+    if (used.size === 0) continue;
     const now = outletDef(o, s.outlets).groups;
-    const list = mergeGroups(now, fromSheet);
-    if (list.length > MAX_DINING_GROUPS) issues.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}的分类最多 ${MAX_DINING_GROUPS} 个（表里加上还有菜在用的一共 ${list.length} 个）` });
+    const list = mergeGroups(now, fromSheet).filter((g) => used.has(g));
+    if (list.length > MAX_DINING_GROUPS) issues.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}的分类最多 ${MAX_DINING_GROUPS} 个（表里加上留着在售的菜用的一共 ${list.length} 个）` });
+    const dropped = now.filter((g) => !used.has(g));
+    if (dropped.length) notes.push({ row: 0, name: '', message: `${DINING_OUTLET_LABELS[o]}没有在售的菜用的分类从名单里去掉：${dropped.join('、')}（停售的菜再上架时加回来）` });
     if (list.join('|') !== now.join('|')) groups[o] = list;
   }
   // 点单页的先后 = 表里的先后（同一个分类里排）

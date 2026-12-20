@@ -2,7 +2,7 @@
 // ① 收、退押金之前的说明（depositBlock）：没有「前台挂账」权限、要求先开班而没开班（或还在查）时说清楚，能办是 null；
 // ② 单项操作能不能做（lineOpBlock）：退项要「前台更正」或自己在规定分钟内挂的（餐饮另走退菜，不在这里拦），
 //    赠送、打折、改价、恢复原价要结账权限；和 lineFixable 连起来按四种人核对；
-// ③ 补录纸质单、价目试算、自检在命令里，不占 F 键，「/」敲拼音首字母对得上。秒级，不连数据库。
+// ③ 断网补录（原「补录纸质单」，店主 2026-12-20 整理命令表改名）、价目试算、自检在命令里，不占 F 键，「/」敲拼音首字母对得上。秒级，不连数据库。
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
@@ -65,9 +65,9 @@ test('lineOpBlock：单项操作这一项此刻能不能做（同旧版灰着的
 });
 
 describe('补的命令不改 demo 的 F 键位（第三批）', () => {
-  it('补录纸质单、价目试算、自检在命令里，没有 F 键；「/」敲 blzzd、jmss、zj 对得上', () => {
+  it('断网补录、价目试算、自检在命令里，没有 F 键；「/」敲 dwbl、jmss、zj 对得上', () => {
     for (const [id, name, word] of [
-      ['backfill', '补录纸质单', 'blzzd'],
+      ['backfill', '断网补录', 'dwbl'],
       ['trial', '价目试算', 'jmss'],
       ['checks', '自检', 'zj'],
     ] as const) {

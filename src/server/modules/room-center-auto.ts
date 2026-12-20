@@ -15,7 +15,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { roomKindOf } from '@shared/room-center';
-import { autoDirtyDue } from '@shared/room-center-rules';
+import { autoDirtyDue, newRoomFeeUsed } from '@shared/room-center-rules';
 import type { Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
@@ -27,6 +27,7 @@ import { lockVisits } from './frontdesk';
 import { autoDirtyLastEnd, bumpRoomVersion, loadRoomFacts, logRoomEvent, statusOfFacts, type RoomFacts } from './room-center-core';
 import { openRooms, roomOf } from './room-center-ops';
 import { chargeRoomEndFeeTx, loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
+import { massageConfirmRooms } from './room-fee-confirm';
 import { endIdleFeeRunsTx, runningFeeRun, runningFeeRuns } from './room-fee-runs-core';
 import { systemStaffId } from './system-staff';
 import { loadUsageRules } from './usages';
@@ -57,13 +58,15 @@ export async function settleAutoDirty(deps: Pick<Deps, 'sql' | 'config'>, at = n
   const queued = await queuedVisits(db, [...facts.values()].flatMap(visitIdsOf));
   // 第 3 批 3b（FJ5）：计费中的房不自动转待清（客人续着房，前台退房时结房费）
   const billing = await runningFeeRuns(db, [...facts.keys()]);
+  // 5e-2a（JG3）：「新房费计价」打开以后开的、按摩后计时的房到点不自动转待清，进右栏「待确认」由前台点「还在」或「已走」
+  const confirm = newRoomFeeUsed(rules) ? await massageConfirmRooms(db, rules, facts) : new Map();
   let n = 0;
   // 一间退不了房（整笔回滚、下一分钟重来）不耽误后面的
   await eachIsolated(
     facts,
     async ([id, f]) => {
       const service = roomKindOf(f.space.businessType, usage.businessTypes) === 'service';
-      const lastEnd = statusOfFacts(f).inUse && !billing.has(id) && !visitIdsOf(f).some((v) => queued.has(v)) ? autoDirtyLastEnd(f, service) : null;
+      const lastEnd = statusOfFacts(f).inUse && !billing.has(id) && !confirm.has(id) && !visitIdsOf(f).some((v) => queued.has(v)) ? autoDirtyLastEnd(f, service) : null;
       const stamped = { from: f.state?.autoDirtyFrom ?? null, at: f.state?.autoDirtyAt ?? null };
       if (lastEnd === null) {
         if (stamped.from) await db`UPDATE space_room_states SET auto_dirty_from = NULL, auto_dirty_at = NULL WHERE space_id = ${id} AND auto_dirty_from = ${stamped.from}`;
@@ -91,6 +94,9 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
     if (!lastEnd || (await queuedVisits(tx, visitIdsOf(x.room))).size > 0) return 0;
     // 第 3 批 3b：这一分钟里前台点了开始计费的不转（房态行已锁，开始计费也先锁它）
     if (await runningFeeRun(tx, spaceId)) return 0;
+    // 5e-2a：锁里再看一遍是不是走「待确认」的房（这一分钟里开关刚打开、或房型刚改成按摩后计时）
+    const rules = await loadRoomCenterRules(tx);
+    if (newRoomFeeUsed(rules) && (await massageConfirmRooms(tx, rules, new Map([[spaceId, x.room]]))).has(spaceId)) return 0;
     const [state] = await tx<{ autoDirtyFrom: string | null; autoDirtyAt: string | null }[]>`
       SELECT auto_dirty_from, auto_dirty_at FROM space_room_states WHERE space_id = ${spaceId}`;
     const due = autoDirtyDue(lastEnd, minutes, { from: state?.autoDirtyFrom ?? null, at: state?.autoDirtyAt ?? null });

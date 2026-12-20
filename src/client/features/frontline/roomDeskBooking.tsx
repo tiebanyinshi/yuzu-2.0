@@ -37,7 +37,7 @@ export function openTechBookingInDesk(a: {
   if (guest.registeredIn) {
     const at = a.rooms.find((r) => r.guests.some((x) => x.visitId === guest.visitId));
     if (at) a.setSelKey(at.key);
-    return a.no(`手牌 ${guest.tagCode} 已在 ${guest.registeredIn}`, '已选中该房间：可按 F3 加项目或先退房再开单');
+    return a.no(`手牌 ${guest.tagCode} 已在 ${guest.registeredIn}`, '已选中该房间：可点「安排项目」或按 F3 加项目，或先退房再开单');
   }
   a.apply(toGuestBooking(bk), guest, a.sel && a.canHost(a.sel) ? a.sel.key : null);
   a.refetchClock();

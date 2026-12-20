@@ -42,6 +42,9 @@ import {
   MIN_EXTENSION_MINUTES,
   rateText,
   MAX_BENEFIT_COUPONS,
+  DEFAULT_ROOM_DISCOUNT_GROUPS,
+  MAX_ROOM_DISCOUNT_GROUPS,
+  MAX_ROOM_GROUP_NAME,
   MAX_BENEFIT_LIMIT,
   MAX_FESTIVAL_DATES,
   MAX_PARKING_HOURS,
@@ -108,6 +111,7 @@ interface BenefitDef {
   events: BenefitEvent[];
   festivalDates: string[];
   discountTarget: DiscountTarget | null;
+  discountRoomGroups: string[];
   companionCount: number | null;
   companionCounts: TierQuantity[];
   weekdays: number[];
@@ -125,7 +129,7 @@ interface BenefitDef {
 
 const DEF_COLUMNS = (db: Db) => db`
   b.id, b.code, b.name, b.category, b.start_grade, b.start_tier, b.period, b.quantity, b.tier_quantities, b.template_id, b.events,
-  b.festival_dates::text[] AS festival_dates, b.discount_target, b.companion_count, b.companion_counts,
+  b.festival_dates::text[] AS festival_dates, b.discount_target, b.discount_room_groups, b.companion_count, b.companion_counts,
   b.weekdays::int[] AS weekdays, b.month_days::int[] AS month_days, b.visit_target,
   b.is_parking AS parking, b.parking_hours, b.parking_hours_by_tier, b.content, b.conditions, b.status, b.version, b.sort_order`;
 
@@ -544,10 +548,11 @@ export async function importCatalog(sql: Sql, staffId: number | null, ip?: strin
       const start = parseStart(e.startDefault ?? e.start);
       // 按默认做法预填的（仍是草稿）：折扣类的折扣（v0.7.25，M44）、浴票延迟的起点与分钟数（v0.7.26，M50）
       const rows = await tx`
-        INSERT INTO benefits (code, name, category, start_grade, start_tier, period, quantity, tier_quantities, discount_target,
+        INSERT INTO benefits (code, name, category, start_grade, start_tier, period, quantity, tier_quantities, discount_target, discount_room_groups,
                               companion_count, companion_counts, events, is_parking, content, conditions, status, sort_order, created_by, updated_by)
         VALUES (${e.code}, ${e.name}, ${e.category}, ${start?.grade ?? null}, ${start?.tier ?? null}, ${e.period}, ${e.quantity},
                 ${tx.json((e.tierQuantities ?? []) as unknown as Parameters<typeof tx.json>[0])}, ${e.discountTarget ?? null},
+                ${e.discountTarget === 'room' ? [...DEFAULT_ROOM_DISCOUNT_GROUPS] : []}::text[],
                 ${e.companionCount ?? null}, ${tx.json((e.companionCounts ?? []) as unknown as Parameters<typeof tx.json>[0])},
                 ${e.events}::text[], ${e.parking ?? false}, ${e.content}, ${e.conditions}, ${e.status}, ${(i + 1) * 10}, ${staffId}, ${staffId})
         ON CONFLICT (code) DO NOTHING RETURNING id`;
@@ -579,6 +584,11 @@ const BenefitInput = z.object({
   festivalDates: z.array(z.string().regex(ISO_DATE, '节日日期格式应为 YYYY-MM-DD')).max(MAX_FESTIVAL_DATES, `节日最多 ${MAX_FESTIVAL_DATES} 个`).default([]),
   // 折扣类（v0.7.25）：打哪些明细、每周几（1 = 周一）、每月几号；空 = 每天
   discountTarget: z.enum(DISCOUNT_TARGETS, '请选择打哪些明细').nullable().default(null),
+  // 包房房费折扣打哪几个房间类型（5e-1，JG20）：价格表的组名
+  discountRoomGroups: z
+    .array(z.string('房间类型不正确').trim().min(1, '房间类型不能为空').max(MAX_ROOM_GROUP_NAME, `房间类型名最多 ${MAX_ROOM_GROUP_NAME} 个字`))
+    .max(MAX_ROOM_DISCOUNT_GROUPS, `最多 ${MAX_ROOM_DISCOUNT_GROUPS} 个房间类型`)
+    .default([]),
   // 同行优惠（v0.7.26，M80）：起点能带几位、各档阶表（1–9 位）
   companionCount: z.number('同行几位要是整数').int('同行几位要是整数').min(1, '同行至少 1 位').max(MAX_COMPANIONS, `同行最多 ${MAX_COMPANIONS} 位`).nullable().default(null),
   companionCounts: z
@@ -678,8 +688,10 @@ function normalize(input: BenefitInputData): Normalized {
     if (b.tierQuantities.some((q) => bad(q.quantity))) throw issue(`各档阶的折扣填「付几成」：${MIN_DISCOUNT_RATE}–${MAX_DISCOUNT_RATE}（75 = 7.5 折）`, 'tierQuantities');
     out.weekdays = [...new Set(b.weekdays)].sort((x, y) => x - y);
     out.monthDays = [...new Set(b.monthDays)].sort((x, y) => x - y);
+    out.discountRoomGroups = b.discountTarget === 'room' ? [...new Set(b.discountRoomGroups)] : [];
   } else {
     out.discountTarget = null;
+    out.discountRoomGroups = [];
     out.weekdays = [];
     out.monthDays = [];
   }
@@ -782,6 +794,7 @@ function toBenefit(r: CatalogRow, summaries: Map<number, string>): Benefit {
     events: r.events,
     festivalDates: r.festivalDates,
     discountTarget: r.discountTarget,
+    discountRoomGroups: r.discountRoomGroups ?? [],
     companionCount: r.companionCount,
     companionCounts: r.companionCounts,
     weekdays: r.weekdays,
@@ -875,6 +888,7 @@ const FIELDS = [
   'events',
   'festivalDates',
   'discountTarget',
+  'discountRoomGroups',
   'companionCount',
   'companionCounts',
   'weekdays',
@@ -923,7 +937,8 @@ export async function updateBenefit(deps: Deps, id: number, raw: unknown, ctx: O
     await tx`
       UPDATE benefits SET name = ${b.name}, category = ${b.category}, start_grade = ${b.startGrade}, start_tier = ${b.startTier}, period = ${b.period},
              quantity = ${b.quantity}, tier_quantities = ${tx.json(b.tierQuantities)}, template_id = ${b.templateId}, events = ${b.events}::text[],
-             festival_dates = ${b.festivalDates}::date[], discount_target = ${b.discountTarget}, companion_count = ${b.companionCount},
+             festival_dates = ${b.festivalDates}::date[], discount_target = ${b.discountTarget},
+             discount_room_groups = ${b.discountRoomGroups}::text[], companion_count = ${b.companionCount},
              companion_counts = ${tx.json(b.companionCounts)}, weekdays = ${b.weekdays}::smallint[],
              month_days = ${b.monthDays}::smallint[], visit_target = ${b.visitTarget}, is_parking = ${b.parking},
              parking_hours = ${b.parkingHours}, parking_hours_by_tier = ${tx.json(b.parkingHoursByTier)}, content = ${b.content}, conditions = ${b.conditions},

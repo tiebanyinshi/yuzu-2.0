@@ -46,26 +46,26 @@ const PortalUrl = z
   }, '员工入口地址要以 https:// 开头，例如 https://staff.example.com；店里局域网的地址可以用 http://，例如 http://192.168.1.20:8090')
   .transform((s) => s.replace(/\/+$/, ''));
 
+const MealsInput = z
+  .array(
+    z.object({
+      meal: z.enum(MEALS, '餐次不正确'),
+      enabled: z.boolean(),
+      start: z.string().regex(HHMM, '开饭时间写成 HH:MM'),
+      end: z.string().regex(HHMM, '开饭时间写成 HH:MM'),
+    }),
+  )
+  .length(MEALS.length, '四个餐次都要给');
+
 const SettingsInput = z.object({
   departmentId: z.number().int().positive('部门不正确').nullable(),
-  meals: z
-    .array(
-      z.object({
-        meal: z.enum(MEALS, '餐次不正确'),
-        enabled: z.boolean(),
-        start: z.string().regex(HHMM, '开饭时间写成 HH:MM'),
-        end: z.string().regex(HHMM, '开饭时间写成 HH:MM'),
-      }),
-    )
-    .length(MEALS.length, '四个餐次都要给'),
+  meals: MealsInput,
   portalUrl: PortalUrl,
 });
 
-/** 保存设置：开饭时间不能重叠 */
-export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext): Promise<CanteenSettings> {
-  const input = parse(SettingsInput, raw);
+function validateMeals(rawMeals: z.infer<typeof MealsInput>): MealWindow[] {
   const meals = MEALS.map((meal) => {
-    const m = input.meals.find((x) => x.meal === meal);
+    const m = rawMeals.find((x) => x.meal === meal);
     if (!m) throw badRequest(`缺少${MEAL_LABELS[meal]}的开饭时间`);
     if (m.start === m.end) throw badRequest(`${MEAL_LABELS[meal]}的开始和结束不能一样`);
     return { meal, enabled: m.enabled, start: m.start, end: m.end };
@@ -76,6 +76,21 @@ export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext
       if (mealWindowsOverlap(on[i]!, on[j]!)) throw badRequest(`${MEAL_LABELS[on[i]!.meal]}和${MEAL_LABELS[on[j]!.meal]}的时间重叠了，一个时刻只能对上一餐`);
     }
   }
+  return meals;
+}
+
+/** 保存开饭时间（不动员工入口地址与部门；供仅持有 canteen.menu 的出品部负责人使用） */
+export async function saveCanteenMeals(sql: Sql, raw: unknown, ctx: OpContext): Promise<MealWindow[]> {
+  const input = parse(z.object({ meals: MealsInput }), raw);
+  const meals = validateMeals(input.meals);
+  const saved = await saveRuleSetting(sql, 'canteen', loadCanteenSettings, async (before) => ({ ...before, meals }), ctx);
+  return saved.meals;
+}
+
+/** 保存设置：开饭时间不能重叠 */
+export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext): Promise<CanteenSettings> {
+  const input = parse(SettingsInput, raw);
+  const meals = validateMeals(input.meals);
   return saveRuleSetting(
     sql,
     'canteen',

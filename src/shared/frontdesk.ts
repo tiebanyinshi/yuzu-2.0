@@ -65,11 +65,6 @@ export interface FrontdeskRules {
    */
   overtimeSurchargeHourlyCents: number;
   /**
-   * 买角（8.1.44《前台系统开发》第 9 条）：收银台敲数字代号挂项目——代号 → 价目项目与价格档。编码规则与清单待业务提供，
-   * 默认一条都没有（收银台「买角」写明还没配置）；在后台「手牌与前台」维护
-   */
-  buyCodes: BuyCode[];
-  /**
    * 单项打折（8.2.1，docs/V8221_CASHIER.md 第 1 节）：每一档最低能打到收原价的百分之几（待店主确认，默认前台收银 90、值班经理 70、
    * 部门负责人 50、店主 0 = 能免单）；在后台「手牌与前台」改
    */
@@ -155,15 +150,6 @@ export function idleMinutesOf(t: { visit: unknown; lastReleasedAt: string | null
   return Math.max(0, Math.floor((nowMs - new Date(t.lastReleasedAt).getTime()) / 60_000));
 }
 
-/** 买角的一条数字代号：1–4 位数字 → 价目项目（与价格档）；价格照挂账时项目的当前价 */
-export interface BuyCode {
-  code: string;
-  itemId: number;
-  tier: import('./catalog').PriceTier;
-}
-export const BUY_CODE_PATTERN = /^[0-9]{1,4}$/;
-export const MAX_BUY_CODES = 200;
-
 /**
  * 前台看板带给页面的规则：前台规则加上 VIP 柜的当场授权开关（8.0.4 起这个开关存在「会员权益 → VIP 柜」，
  * 看板只读带出来，发牌、换牌时页面据此决定能不能请人授权）
@@ -179,7 +165,6 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   lostTagFeeCents: 20000,
   overtimeGraceMinutes: 15,
   overtimeSurchargeHourlyCents: 0,
-  buyCodes: [],
   lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
   compLimits: { duty: 20_000, lead: 100_000 },
   tagDepositDefaultCents: 10000,
@@ -206,6 +191,25 @@ export const MAX_MOVE_LINES = 20;
  * 500 = 团队预订的人数上限（group-reception.ts 的 MAX_GROUP_SIZE），一个团一批就发得完；只为挡住异常的大请求
  */
 export const MAX_CHECKIN_GUESTS = 500;
+
+/**
+ * 1 米以下儿童（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发手牌，只登记人数、分男童女童，
+ * 记在带孩子的那位大人的牌上、跟着这张牌结账离店。一张牌上男童、女童各最多几位（只挡敲错，平时碰不到）
+ */
+export const MAX_KIDS_PER_VISIT = 9;
+/** 记在一张牌上的 1 米以下儿童：男童、女童现在各几位 */
+export interface VisitKids {
+  boys: number;
+  girls: number;
+}
+export const NO_KIDS: VisitKids = { boys: 0, girls: 0 };
+/** 「男童 1 · 女童 2」；没有的那一项不写，都没有为空串 */
+export const kidsLabel = (k: VisitKids | null | undefined): string => (k ? [k.boys ? `男童 ${k.boys}` : '', k.girls ? `女童 ${k.girls}` : ''].filter(Boolean).join(' · ') : '');
+export const kidsCount = (k: VisitKids | null | undefined): number => (k ? k.boys + k.girls : 0);
+/** 在店里减人数要说明的原因：敲错了、孩子先走了 */
+export const KID_DROP_REASONS = ['mistake', 'left'] as const;
+export type KidDropReason = (typeof KID_DROP_REASONS)[number];
+export const KID_DROP_REASON_LABELS: Record<KidDropReason, string> = { mistake: '敲错了', left: '孩子先走了' };
 
 /** 牌号：0–2 位大写字母前缀 + 1–5 位数字 */
 
@@ -428,6 +432,8 @@ export interface BoardVisit {
   remarkTags: string[];
   /** 客人类别（8.2.3，docs/V8223_FRONTDESK.md）：普通、港客、外宾、儿童……（默认类别手牌上不标） */
   guestCategory: string;
+  /** 记在这张牌上的 1 米以下儿童（店主 2026-12-17）；升级前的服务端没有这一项 */
+  kids?: VisitKids;
 }
 
 export interface FrontdeskBoard {
@@ -441,6 +447,8 @@ export interface FrontdeskBoard {
     outOfService: number;
     unsettledCents: number;
     groups: number;
+    /** 在店的 1 米以下儿童（记在在店的牌上，不占牌、不算在 inStore 里；店主 2026-12-17）；升级前的服务端没有这一项 */
+    kids?: VisitKids;
   };
   rules: FrontdeskBoardRules;
   /** 发牌前风控开没开（8.1.15；关着时发牌与以前一样）、全店没处理完的异常待办几条（发卡台顶上的「异常待办」） */
@@ -532,7 +540,7 @@ export interface GroupMate {
 export interface VisitHistoryEvent {
   at: string;
   /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单）；8.3.30 加 adjust（整单调整） */
-  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock' | 'adjust';
+  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock' | 'adjust' | 'kids';
   text: string;
   operatorName: string;
   /**
@@ -662,6 +670,8 @@ export interface VisitDetail {
   payBy?: { visitId: number; tagCode: string } | null;
   /** 收银台改版 CX49：这张替哪几张代付（在店的）；left：已代付离场（店主 2026-12-16），这张结账时一定一起结 */
   paysFor?: { visitId: number; tagCode: string; left?: boolean }[];
+  /** 记在这张牌上的 1 米以下儿童（店主 2026-12-17）：免票、不发牌，跟着这张牌离店；升级前的服务端没有这一项 */
+  kids?: VisitKids;
   history: VisitHistoryEvent[];
   serverTime: string;
 }
@@ -723,13 +733,14 @@ export type FrontdeskOpLookup =
         | 'visit_pay_by'
         | 'visit_pay_by_leave'
         | 'team_preauth'
-        | 'overtime_dismiss';
+        | 'overtime_dismiss'
+        | 'visit_kids';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }
   | { found: true; type: 'table_open' | 'table_post' | 'table_return'; session: import('./dining').TableSessionDetail }
   | { found: true; type: 'room_checkin' | 'room_extend' | 'room_deposit' | 'room_refund' | 'room_close'; stay: import('./rooms').StayDetail }
-  | { found: true; type: 'usage_open' | 'usage_end' | 'usage_cancel'; usage: import('./usages').UsageDetail }
+  | { found: true; type: 'usage_open' | 'usage_end' | 'usage_cancel' | 'usage_guest'; usage: import('./usages').UsageDetail }
   | { found: true; type: 'checkout_refund'; refund: import('./checkout').RefundDetail }
   /** 收银申请（8.2.30）：提交、批准反结账申请的编号都查回这张申请 */
   | { found: true; type: 'cashier_request' | 'cashier_void_approve'; request: import('./cashier-v8230').CashierRequestView }
@@ -749,6 +760,8 @@ export type FrontdeskOpLookup =
   | { found: true; type: 'meal_entered'; visitId: number }
   /** 房态点单（回测整改 P07，`/api/room-center/order-ops`）：生效了、记在哪次来访上 */
   | { found: true; type: 'room_order'; visitId: number }
+  /** 房态与项目安排挂账（`/api/room-center/bill-ops`，迁移 1033）：生效了、记在哪次来访上，不暴露整张前台账单 */
+  | { found: true; type: 'room_bill'; visitId: number }
   /** 排队等房（1206-05，`/api/room-center/wait-ops`）：排上了、是哪次来访（排着、留了房还是已经结束看房态中心看板） */
   | { found: true; type: 'room_wait'; visitId: number };
 

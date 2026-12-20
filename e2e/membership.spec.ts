@@ -6,6 +6,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ensureShift } from './shift';
 import { passPortal } from './portal';
+import { logoutByApi } from './session';
 
 const PASSWORD = 'yuzu2026';
 
@@ -148,7 +149,7 @@ test.describe('会员体系 v2', () => {
     const password = 'Fukuda-2026x';
     const staff = await page.request.post('/api/staff', { data: { username, displayName: '福田前台', role: 'other_store', password } });
     expect(staff.status(), await staff.text()).toBe(201);
-    await page.request.post('/api/auth/logout');
+    await logoutByApi(page);
 
     // 新账号第一次登录先改密码（接口登录与浏览器同一会话）
     expect((await page.request.post('/api/auth/login', { data: { username, password } })).ok()).toBe(true);

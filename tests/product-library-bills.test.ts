@@ -39,21 +39,22 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 describe('账单、报表带 SKU 编码（店主 2026-12-11）', () => {
-  it('明细对到商品库的哪一样：项目、门票、结账自动记的几种钱、手牌赔偿、超时加收、手动金额；服务费、房费不对', async () => {
+  it('明细对到商品库的哪一样：项目、门票、结账自动记的几种钱、手牌赔偿、超时加收、手动金额、按价格表收的房费（5e-1）；服务费、旧房费不对', async () => {
     const ref = lineSkuRefSql(ctx.sql, 'l');
     const rows = await ctx.sql<{ name: string; kind: string | null; key: string | null }[]>`
       SELECT l.name, ${ref.kind} AS kind, ${ref.key} AS key
       FROM (VALUES
-        (0::bigint, 7::bigint, NULL::bigint, NULL::text, 'bath'::text, '搓澡'::text),
-        (0, NULL, 3, NULL, 'bath', '门票 · 白天票'),
-        (0, NULL, NULL, 'min_spend', 'dining', '低消补差'),
-        (0, NULL, NULL, 'leisure_extra', 'bath', '随票娱乐费'),
-        (0, NULL, NULL, 'service_fee', 'dining', '服务费'),
-        (0, NULL, NULL, NULL, 'room', '房费'),
-        (0, NULL, NULL, NULL, 'other', '手牌丢失赔偿（K001）'),
-        (0, NULL, NULL, NULL, 'other', '超时加收'),
-        (0, NULL, NULL, NULL, 'dining', '临时果盘')
-      ) AS l (id, item_id, ticket_type_id, charge_kind, source, name)`;
+        (0::bigint, 7::bigint, NULL::bigint, NULL::text, 'bath'::text, '搓澡'::text, NULL::bigint),
+        (0, NULL, 3, NULL, 'bath', '门票 · 白天票', NULL),
+        (0, NULL, NULL, 'min_spend', 'dining', '低消补差', NULL),
+        (0, NULL, NULL, 'leisure_extra', 'bath', '随票娱乐费', NULL),
+        (0, NULL, NULL, 'service_fee', 'dining', '服务费', NULL),
+        (0, NULL, NULL, NULL, 'room', '房费', NULL),
+        (0, NULL, NULL, NULL, 'room', '价格表房费', 12),
+        (0, NULL, NULL, NULL, 'other', '手牌丢失赔偿（K001）', NULL),
+        (0, NULL, NULL, NULL, 'other', '超时加收', NULL),
+        (0, NULL, NULL, NULL, 'dining', '临时果盘', NULL)
+      ) AS l (id, item_id, ticket_type_id, charge_kind, source, name, room_category_id)`;
     expect(rows.map((r) => [r.name, r.kind, r.key])).toEqual([
       ['搓澡', 'service_item', '7'],
       ['门票 · 白天票', 'ticket_type', '3'],
@@ -61,6 +62,7 @@ describe('账单、报表带 SKU 编码（店主 2026-12-11）', () => {
       ['随票娱乐费', 'builtin', 'charge:leisure_extra'],
       ['服务费', null, null],
       ['房费', null, null],
+      ['价格表房费', 'room_category', '12'],
       ['手牌丢失赔偿（K001）', 'builtin', 'fee:lost_tag'],
       ['超时加收', 'builtin', 'fee:overtime'],
       ['临时果盘', 'builtin', 'fee:manual'],

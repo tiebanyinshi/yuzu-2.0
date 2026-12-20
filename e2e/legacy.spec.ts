@@ -38,6 +38,9 @@ test.describe('旧账对照（8–10 月）', () => {
     const root = page.getByTestId('legacy-page');
     await expect(root).toContainText('不进正式账');
     await expect(page.getByTestId('legacy-daily')).toContainText(`${expected.daily.unbalanced} 天不平`);
+    // 2026-12-20：核验每条后面读屏用的隐藏条数（sr-only）以整页为准，把整页撑高约 2000 像素，内容区滚到底以后外壳被推走；
+    // ERP 内容区 main 做定位参照以后关在内容区里（docs/VERIFICATION.md 第 6 节）
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
     for (const [date, diff] of Object.entries(expected.daily.diffs)) {
       const day = page.getByTestId(`legacy-day-${date}`);
       await expect(day).toBeVisible();

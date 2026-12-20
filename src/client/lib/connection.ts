@@ -27,7 +27,7 @@ export interface ConnectionSnapshot {
   rttMs: number | null;
   /** 服务器的版本（最近一次问到的） */
   server: { version: string; commit: string; client: string | null } | null;
-  /** 系统更新过：服务器上这一版页面的入口和这一页的不一样（提示条请员工方便时刷新） */
+  /** 系统更新过：服务器上这一版页面的入口和这一页的不一样（提示条告诉员工；页面空闲时自己刷新，lib/autoRefresh.ts） */
   updated: boolean;
   /** 刚恢复的时间（提示条显示几秒「网络恢复了」） */
   recoveredAt: number | null;
@@ -190,14 +190,14 @@ export async function ensureReachable(): Promise<boolean> {
 
 export const connectionSnapshot = (): ConnectionSnapshot => snap;
 
+/** 连接状态变了叫一下（React 外面用，例如系统更新后空闲自动刷新 lib/autoRefresh.ts） */
+export function subscribeConnection(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
 export function useConnection(): ConnectionSnapshot {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => snap,
-  );
+  return useSyncExternalStore(subscribeConnection, () => snap);
 }
 
 /** 网络恢复（页面开始重新取数据）时叫一下 */

@@ -202,7 +202,7 @@ export interface DishSheetUpload {
 
 /**
  * 点单分类名单跟表走：表里分类的先后和名单一致，只把新分类插在表里它前一个分类的后面；
- * 先后不一致，表里的在前、名单里其余的照原先后接在后面。名单里的分类不删（没菜的也留着，第 3 批随名单一起去掉）。
+ * 先后不一致，表里的在前、名单里其余的照原先后接在后面。这里只排先后、不删；上传时再去掉没有在售的菜用的（planSheet，第 4.2 节）。
  */
 export function mergeGroups(now: readonly string[], fromSheet: readonly string[]): string[] {
   const known = fromSheet.filter((g) => now.includes(g));

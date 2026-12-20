@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 import { DEFAULT_EMENU_RULES, emenuFooterEn, type EmenuCategoryView, type EmenuMenu, type EmenuPageView } from '@shared/emenu';
-import { coverNodeFor, EMENU_HEADER_H, pageKeyOf, resolveStartCover, type StudioBlockNode, type StudioDoc, type StudioNode } from '@shared/studio';
+import { coverNodeFor, EMENU_HEADER_H, pageKeyOf, pagePinOf, resolveStartCover, type StudioBlockNode, type StudioDoc, type StudioNode } from '@shared/studio';
 import { Header } from '../emenu/header';
 import type { Lang } from '../emenu/i18n';
 import { PageCanvas } from '../emenu/pages';
@@ -73,7 +73,13 @@ export function emenuEditorBlocks(
     'menu.pages': (n) =>
       at ? (
         <EmenuTemplatesProvider templates={opts.templates} dishStates={opts.dishStates} pages={opts.pages} layouts={opts.layouts}>
-          <PageWithImages screenNodes={opts.menuNodes ?? []} pageKey={pageKeyOf(at.category.id, at.pageNo)} lang={opts.lang} editor>
+          <PageWithImages
+            screenNodes={opts.menuNodes ?? []}
+            pageKey={pageKeyOf(at.category.id, at.pageNo)}
+            layoutPin={pagePinOf({ pages: opts.pages, layouts: opts.layouts }, pageKeyOf(at.category.id, at.pageNo), at.page.layout)}
+            lang={opts.lang}
+            editor
+          >
             <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true, pageKey: pageKeyOf(at.category.id, at.pageNo) }} />
           </PageWithImages>
         </EmenuTemplatesProvider>

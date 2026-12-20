@@ -181,7 +181,7 @@ export function WorkbenchPage() {
         )}
 
         {showDetail && (
-          <main className="scroll-thin min-h-0 overflow-y-auto">
+          <main className="scroll-thin relative min-h-0 overflow-y-auto">
             {!selectedId ? (
               <div className="flex h-full items-center justify-center">
                 <EmptyState art="pool" title="先找到会员" description="在左侧输入手机号、后四位或姓名；新顾客可直接新建会员。" />

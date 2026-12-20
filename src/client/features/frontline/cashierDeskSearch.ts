@@ -115,6 +115,12 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
   /** 输入框里的按键 */
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (/^F\d+$/.test(e.key) || composing(e.nativeEvent)) return;
+    // 按住回车不放的连发不算（SY1）：核对清单停够了也不会被按住的那一下结掉；读卡器、扫码枪的回车不是连发
+    if (e.key === 'Enter' && e.nativeEvent.repeat) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (ask) {
       if (e.key === 'Enter') {
         if (!askPick.current!.flush()) askEnter();

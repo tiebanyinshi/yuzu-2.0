@@ -10,12 +10,14 @@
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
-import { QUEUE_MODE_LABELS, QUEUE_MODES, type QueueMode, type RoomQueuedClock } from '@shared/room-center';
+import { can } from '@shared/permissions';
+import { MAX_SELLER_NO, QUEUE_MODE_LABELS, QUEUE_MODES, type QueueMode, type RoomQueuedClock } from '@shared/room-center';
 import { technicianText } from '@shared/technicians';
 import type { Db, Sql, Tx } from '../db';
+import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound, unprocessable } from '../lib/errors';
+import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
@@ -23,7 +25,8 @@ import { attachSessions, checkTechnicianForLine } from './clockroom';
 import { assertCanVoidSession } from './clockroom-change';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
-import { HOTEL_ELSEWHERE, openRooms, roomOf } from './room-center-ops';
+import { HOTEL_ELSEWHERE, openRooms, recordBillLineSellerTx, roomOf } from './room-center-ops';
+import { assertRoomSessionSpace } from './room-session-actions';
 import { assertItemsFitSpace } from './room-waits';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -38,6 +41,8 @@ export const QueueItemInput = z.object({
   quantity: z.number().int().min(1).max(9).default(1),
   mode: z.enum(QUEUE_MODES, '请选择同一位技师接着做，还是到时候按轮钟派'),
   expectedTotal: positiveCents('本次合计'),
+  /** 店主 2026-12-19：房内排队加项目时独立指定的出单员工号（选填，留空默认继承首单开单员） */
+  sellerNo: z.string('出单员的工号不正确').trim().max(MAX_SELLER_NO, `工号最多 ${MAX_SELLER_NO} 位`).optional(),
 });
 
 /** 同一位技师接着做的记点钟（与「加钟照旧记点钟」一样，T222；待确认）；按轮钟的交给钟房时由钟房选上钟方式 */
@@ -94,6 +99,7 @@ export async function queueRoomItem(deps: Deps, spaceId: number, raw: unknown, c
       INSERT INTO queued_clocks (visit_id, line_id, space_id, after_session_id, mode, technician_id, call_type, created_by, created_at)
       VALUES (${input.visitId}, ${line.lineId}, ${regSpace}, ${input.afterSessionId}, ${input.mode}, ${technicianId},
               ${input.mode === 'same' ? SAME_CALL_TYPE : 'rotation'}, ${ctx.actor.id}, ${at})`;
+    const customSeller = await recordBillLineSellerTx(tx, { billLineId: line.lineId, sellerNo: input.sellerNo, actorId: ctx.actor.id, at });
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = {
       action: 'queued',
@@ -103,6 +109,7 @@ export async function queueRoomItem(deps: Deps, spaceId: number, raw: unknown, c
       mode: input.mode,
       after: after.sessionNo,
       technician: technicianId !== null ? `${after.techNo} 号 ${after.techName}` : '',
+      ...(customSeller ? { seller: `${customSeller.no} ${customSeller.name}` } : {}),
       amount: posted.total,
     };
     await logRoomEvent(tx, { spaceId, kind: 'queue', registrationId: Number(guest.registration!.id), detail, staffId: ctx.actor.id, at });
@@ -357,14 +364,26 @@ export function queueEventText(d: Record<string, unknown>, s: (k: string) => str
 export function registerQueueRoutes(
   app: FastifyInstance,
   deps: Deps,
-  h: { post: preHandlerAsyncHookHandler; board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> },
+  h: { post: preHandlerAsyncHookHandler; roomAction: preHandlerAsyncHookHandler[]; board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> },
 ) {
-  app.post('/api/room-center/rooms/:id/queue-item', { preHandler: h.post }, async (req) => {
+  app.post('/api/room-center/rooms/:id/queue-item', { preHandler: h.roomAction }, async (req) => {
     await queueRoomItem(deps, await h.space(req), req.body, ctxOf(req));
     return h.board(req);
   });
+  const queuedActionGuard: preHandlerAsyncHookHandler[] = [
+    guardAny('technician.dispatch', 'room.session'),
+    async (req) => {
+      if (can(req.actor, 'technician.dispatch') && can(req.actor, 'frontdesk.operate')) return;
+      if (!can(req.actor, 'room.session')) throw forbidden();
+      const { id } = parse(idParam, req.params);
+      const [row] = await deps.sql<{ spaceId: number | null }[]>`SELECT space_id FROM queued_clocks WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+      if (!row) throw notFound('这个排队的钟不存在，请刷新');
+      if (row.spaceId === null) throw forbidden('请在技师房、休息床位或已开的轰趴房里操作排队项目');
+      await assertRoomSessionSpace(deps, Number(row.spaceId));
+    },
+  ];
   for (const action of ['cancel', 'dispatch'] as const) {
-    app.post(`/api/room-center/queued/:id/${action}`, { preHandler: h.post }, async (req) => {
+    app.post(`/api/room-center/queued/:id/${action}`, { preHandler: queuedActionGuard }, async (req) => {
       await actOnQueued(deps, parse(idParam, req.params).id, action, req.body, ctxOf(req));
       return h.board(req);
     });

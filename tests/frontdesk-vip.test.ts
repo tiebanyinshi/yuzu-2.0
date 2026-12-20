@@ -129,7 +129,7 @@ test('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', async ({ step }) 
       lostTagFeeCents: 20000,
       overtimeGraceMinutes: 15,
       overtimeSurchargeHourlyCents: 0,
-      buyCodes: [],
+      // 店主 2026-12-16 去掉收银台「买角」：前台规则里不再有 buyCodes
       // 8.2.1：单项折扣按岗位的下限（几折，×10）与手牌押金的预填金额
       lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
       // QY1：赠送与减免的单笔限额（分）

@@ -23,7 +23,7 @@ import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { loadSettings } from '../settings';
 import { rechargeOnline } from '../wallet-online';
-import { activePay, payProblem } from './pay';
+import { activePay, channelOf, payProblem } from './pay';
 import { refundAdminList } from './refund';
 import { labelNow, loadRechargeRules, lockOrder, orderById, recordEvent } from './recharge';
 import { reconcileDay, recentRecons } from './recharge-recon';
@@ -43,7 +43,7 @@ const adminOrders = (db: Db, where: 'held' | 'recent' | number) => db<MpRecharge
   LIMIT ${where === 'recent' ? 50 : 500}`;
 
 export async function rechargeAdminData(db: Db): Promise<MpRechargeAdminData> {
-  const [rules, settings, plans, held, recent, orphans] = await Promise.all([
+  const [rules, settings, plans, held, recent, orphans, payAlerts] = await Promise.all([
     loadRechargeRules(db),
     loadSettings(db),
     db<{ id: number; name: string; payAmount: number }[]>`SELECT id, name, pay_amount FROM recharge_plans WHERE active ORDER BY sort_order, pay_amount, id`,
@@ -52,11 +52,19 @@ export async function rechargeAdminData(db: Db): Promise<MpRechargeAdminData> {
     db<MpRechargeAdminData['orphans']>`
       SELECT id, created_at, detail->>'outTradeNo' AS out_trade_no, detail->>'transactionId' AS transaction_id, (detail->>'amount')::bigint AS amount
       FROM mp_recharge_events WHERE order_id IS NULL AND code = 'UNKNOWN_ORDER' ORDER BY id DESC LIMIT 50`,
+    // 通联的差错借贷记调整、不是本店申请的退款（例如微信平台强制退款）：只记下来给店主核对，不动余额
+    db<NonNullable<MpRechargeAdminData['payAlerts']>>`
+      SELECT e.id, e.created_at, e.code, e.detail->>'trxcode' AS trxcode, e.detail->>'transactionId' AS transaction_id,
+             coalesce(o.order_no, e.detail->>'outTradeNo') AS out_trade_no, (e.detail->>'amount')::bigint AS amount
+      FROM mp_recharge_events e LEFT JOIN mp_recharge_orders o ON o.id = e.order_id
+      WHERE e.code IN ('ALLINPAY_ADJUST', 'ALLINPAY_REFUND') AND e.created_at > now() - interval '60 days' ORDER BY e.id DESC LIMIT 50`,
   ]);
   return {
     rules,
     payMode: activePay()?.mode ?? null,
     payProblem: payProblem(),
+    payChannel: activePay() ? channelOf(activePay()!) : null,
+    payAlerts,
     plans,
     counterMaxCents: settings.maxRechargeCents,
     held,

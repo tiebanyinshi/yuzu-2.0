@@ -36,18 +36,20 @@ import { consumeDiscountGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
-import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
+import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { can } from '@shared/permissions';
 import { parse } from '../../lib/validate';
 import { expireMemberBonus } from '../bonus';
 import { settleSessionsAtCheckout } from '../clockroom';
 import { assertDealSettlable, dealAmountsOf, dealPlanOf, lockTeamBookings, passAmountsOf } from '../group-deal';
 import { locateGone, locateSessionEnd } from '../locations';
 import { settleMemberDiscount } from '../member-discounts';
-import { cashierRoomFees, chargeCashierRoomFeesTx, lockRoomFeeRoomsTx } from '../room-center-fees';
+import { cashierRoomFees, chargeCashierRoomFeesTx, loadRoomCenterRules, lockRoomFeeRoomsTx } from '../room-center-fees';
+import { closeStaysAtCheckoutTx, lockStaysForCheckoutTx, planStayCheckoutsTx } from '../rooms';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { recordSaleUsage } from '../stock-usage';
 import { memberTicketExtensions } from '../ticket-extensions';
-import { closeUsagesOfVisits } from '../usages';
+import { closeUsagesOfVisits, endUsagesAtCheckoutTx, planUsageCheckoutsTx } from '../usages';
 import { releaseAwayLocksAtCheckout } from './away-lock';
 import { assertAfterVisits, assertNotReused, backfillDetail, recordBackfill, resolveBackfill } from './backfill';
 import { markAdjustmentApplied, takeAdjustment } from './bill-adjustments';
@@ -189,14 +191,19 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   if (ids.length !== input.visitIds.length) throw badRequest('同一张手牌不能重复结账');
   const { wallets, discounts, storeCoupons, memberDiscounts, countCards } = splitPayments(input.payments, ctx.actor);
   for (const t of input.tickets) if (!ids.includes(t.visitId)) throw badRequest('补选票种的客人不在本次结账里');
-  // 收银台改版 CX12：留下 · 先付到现在的几张（不在这次结账里、各写一次）
+  // 收银台改版 CX12：买单不离场（原「留下 · 先付到现在」）的几张（不在这次结账里、各写一次）；报错照页面的说法写「买单不离场」（#482）
   const stays = input.stays ?? [];
   const stayIds = stays.map((x) => x.visitId);
-  if (new Set(stayIds).size !== stayIds.length) throw badRequest('同一张手牌只能先付一次');
-  if (stayIds.some((id) => ids.includes(id))) throw badRequest('结账离场的手牌不能同时「留下 · 先付到现在」');
+  if (new Set(stayIds).size !== stayIds.length) throw badRequest('同一张手牌只能买单不离场一次');
+  if (stayIds.some((id) => ids.includes(id))) throw badRequest('结账离场的手牌不能同时「买单不离场」');
   // 补录纸质单：按纸质单上的实际离店时间结账；储值流水按发生顺序连续记账，不能插到过去，补录的结账不能用储值
   const backfill = resolveBackfill(input.backfill, ctx.actor);
-  if (backfill && stays.length) throw badRequest('补录的结账不能替留下的手牌先付');
+  if (backfill && stays.length) throw badRequest('补录的结账不能带买单不离场的手牌');
+  if (backfill && input.roomCheckouts?.length) throw badRequest('补录的结账不能同时退房：请先到前台退房，再补录结账');
+  if (backfill && input.usageCheckouts?.length) throw badRequest('补录的结账不能同时结束使用：请先「结束使用」，再补录结账');
+  // 5e-4a：一步退房要同时有客房操作的权限（与前台退房同一个，不放宽）
+  if (input.usageCheckouts?.length && !can(ctx.actor, 'room.operate')) throw forbidden('结束使用要客房操作的权限：请有权限的同事结束，或先「结束使用」再结账');
+  if (input.roomCheckouts?.length && !can(ctx.actor, 'room.operate')) throw forbidden('退房要客房操作的权限：请有客房权限的同事退房，或先到前台退房再结账');
   if (backfill && wallets.length) {
     throw unprocessable('BACKFILL_NO_WALLET', '补录的结账不能用会员储值（储值流水不能补记到过去）；请按纸质单上的实际收款方式登记，储值支付的单请联系店主处理');
   }
@@ -233,6 +240,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       tx,
       peek.map((p) => p.groupId),
     );
+    // 5e-4a（JG45）：收银台「退房并结账」的入住单先锁（房间 → 入住单，与前台退房同一个顺序），再锁来访 → 账单
+    const roomCheckouts = input.roomCheckouts ?? [];
+    const lockedStays = await lockStaysForCheckoutTx(tx, roomCheckouts, roomCheckouts.length > 0 && (await loadRoomCenterRules(tx)).newRoomFee.enabled);
     const lockedAll = await lockVisits(tx, allIds);
     for (const p of peek) {
       const v = lockedAll.get(p.id)!;
@@ -246,7 +256,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     for (const st of stays) {
       const q = await prepayQuote(deps, st.visitId, ctx.at ?? new Date(), tx);
       if (q.currentDueCents !== st.amount) {
-        throw conflict('STAY_AMOUNT_CHANGED', `手牌 ${q.tagCode} 现在要先付 ${formatYuan(q.currentDueCents)}（刚才是 ${formatYuan(st.amount)}），请核对后重新确认`, {
+        throw conflict('STAY_AMOUNT_CHANGED', `手牌 ${q.tagCode} 买单不离场现在要付 ${formatYuan(q.currentDueCents)}（刚才是 ${formatYuan(st.amount)}），请核对后重新确认`, {
           visitId: st.visitId,
           amount: q.currentDueCents,
         });
@@ -261,9 +271,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ids,
       [...locked.values()].map((v) => v.groupId),
     );
-    // 客房（S7）：还住着客房的先退房（补齐房费、退押金）；客房入住、退房也先锁这位客人的来访，两边不会交错
-    const [room] = await openRoomsOf(tx, ids);
-    if (room) throw conflict('ROOM_OPEN', `手牌 ${room.tagCode} 还住着客房 ${room.roomNo}，请先退房（补齐房费、退押金），再结账`);
+    // 客房（S7）：还住着客房的先退房（补齐房费、退押金）；客房入住、退房也先锁这位客人的来访，两边不会交错。
+    // 5e-4a（JG45）：收银员确认了「退房并结账」的，按此刻与前台退房同一个算法重算要补的房费，算进应收、结账时一起退房；别的照旧拒
+    const stayPlans = await planStayCheckoutsTx(tx, deps, { visitIds: ids, open: await openRoomsOf(tx, ids), requests: roomCheckouts, locked: lockedStays, at });
     // 储值只能由本次结账的客人里的会员支付，不能扣不在这张结账单上的会员（串单）；会员替朋友付，把朋友的手牌合并进来一起结
     const guests = new Set([...locked.values()].map((v) => v.memberId));
     const outsider = wallets.find((w) => !guests.has(w.memberId));
@@ -353,6 +363,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     await lockRoomFeeRoomsTx(tx, ids);
     const roomFees = await cashierRoomFees(tx, ids, at);
     for (const r of priced) r.amount += roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
+    // 5e-4a：退房要补的客房房费与收银台算的房态房费一样算进应收、服务费基数（不打会员折扣、不进券的抵扣，与预览同一个算法）
+    // 5e-4a：轰趴房「结束并结账」——结束要收的房费同样算进付费那位的应收与服务费基数（使用单在入账时才锁，锁住以后再算一次）
+    const usagePlans = await planUsageCheckoutsTx(tx, { visitIds: ids, requests: input.usageCheckouts ?? [], at });
+    const stayFees = [...stayPlans.map((sp) => ({ visitId: sp.visitId, quote: { amount: sp.dueAmount } })), ...usagePlans.map((up) => ({ visitId: up.visitId, quote: { amount: up.amount } }))];
+    for (const r of priced) r.amount += stayFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
     // 8.3.32 门票打折（改价失效的整笔拒绝）；门店需求 1205-00 服务费：店主 2026-12-07 CX03 一律折后——每位客人的计费基数（门票打折以后），
     // 再扣掉收款里的会员折扣、券、次卡、团购券、优惠（各自的金额在下面按自己的算法核对，对不上整笔拒绝），乘比例、按基数分到各人，
     // 算进各自的应收（checkout-charges.ts，与结账核对、页面同一个算法）
@@ -404,7 +419,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const ticketCuts = new Map<number, { discount: number }>([...ticketDiscounts].map(([id, d]) => [id, { discount: d.discount }]));
     for (const g of gift.plan.visits) if (g.amount > 0) ticketCuts.set(g.visitId, { discount: g.amount });
     const preFeeTotal = priced.reduce((s, r) => s + r.amount, 0);
-    const feePlan = await checkoutServiceFeePlan(tx, rules.serviceFeeBp, priced, ticketCuts, roomFees, (id) => dealPlan.visits.get(id)?.covered ?? []);
+    const feePlan = await checkoutServiceFeePlan(tx, rules.serviceFeeBp, priced, ticketCuts, [...roomFees, ...stayFees], (id) => dealPlan.visits.get(id)?.covered ?? []);
     const fee = checkoutServiceFee(feePlan, input.payments);
     const serviceFees = fee.byVisit;
     for (const r of priced) r.amount += serviceFees.get(Number(r.id)) ?? 0;
@@ -451,7 +466,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       lineNet: holdLines,
       ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketCuts.get(Number(r.id))?.discount ?? 0)])),
       // 团队套餐的成交价、保底差额不用团购券（TD10）
-      due: preFeeTotal - lineDiscountTotal - dealAddTotal,
+      // 5e-4a（JG52 待确认）：一步退房、一步结束挂的房费不进券、团购券的抵扣——通用团购券能抵的上限不含它们（与核对同一个口径，Codex #808 P1）
+      due: preFeeTotal - lineDiscountTotal - dealAddTotal - stayFees.reduce((n, f) => n + f.quote.amount, 0),
       // 会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）：按收款里的算；这几样各自的金额在下面按自己的算法核对，对不上整笔拒绝
       benefit: payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
     });
@@ -593,10 +609,6 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     overScanRefunds.push(...settled.payRefunds);
     // 锁牌外出（8.2.7）：结了账的客人不再锁着（预售已经作为押金在上面一起抵扣）
     await releaseAwayLocksAtCheckout(tx, ids, ctx.actor.id, at);
-    // 房费挂到账单上（在会员折扣之后：房费不打会员折扣，与预览一致），记哪张登记单收过、房间事件
-    if (roomFees.length) {
-      await chargeCashierRoomFeesTx(tx, roomFees, { billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId, key, at, today: date, staffId: ctx.actor.id });
-    }
     await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
@@ -618,6 +630,24 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       stayVisitIds: stayIds,
       pinProofs,
       giftLines: giftMassageLines(gift),
+    });
+    // 房费挂到账单上，记哪张登记单收过、房间事件。挂在会员折扣与记收款以后：房费不打会员折扣、不进券的抵扣（与核对、预览一致）——
+    // 先挂再记收款时，券、次卡按挂上以后的明细重算（redeemCoupon 重读 couponLines），限部门的折扣券多算房费那一行，整笔报「券额变了」（与 #803 客房同一个缺陷）
+    if (roomFees.length) {
+      await chargeCashierRoomFeesTx(tx, roomFees, { billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId, key, at, today: date, staffId: ctx.actor.id });
+    }
+    // 5e-4a（JG45）：退房并结账——要补的客房房费挂上、入住单退房、房间待打扫（与前台退房一样）。挂在记收款以后：券、次卡按核对时的明细
+    // 重新核对与计算（redeemCoupon 重读 couponLines），补的这一行不进券的抵扣（与核对、预览一致，Codex #803 P1）；在部门快照之前，快照照样算进它
+    if (stayPlans.length) await closeStaysAtCheckoutTx(tx, stayPlans, { key, actorId: ctx.actor.id, at, date, ip: ctx.ip });
+    // 5e-4a：结束并结账——登记单 → 使用单（与结账收尾同一个顺序），挂房费、结束使用单；同样挂在记收款以后（不进券、次卡的抵扣）、部门快照以前
+    await endUsagesAtCheckoutTx(tx, usagePlans, {
+      visitIds: ids,
+      billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId,
+      at,
+      date,
+      key,
+      actor: ctx.actor,
+      ip: ctx.ip,
     });
     // CX12：留下的每张各记一笔「预付当前消费」，写付款人；扫码的那几笔记下是哪笔扫码的钱、在这张结账单里收的（CX13 退钱原路退回付款人）
     const stayRecords: { tagCode: string; amount: number; depositIds: number[] }[] = [];

@@ -32,7 +32,12 @@ const STATUS_TONE = { requested: 'lake', issued: 'pine', rejected: 'clay', voide
 export function SalesInvoiceStatus({ inv }: { inv: SalesInvoice }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <Badge tone={STATUS_TONE[inv.status]}>{inv.issuedVia === 'sending' && inv.status === 'requested' ? '服务商开票中' : SALES_INVOICE_STATUS_LABELS[inv.status]}</Badge>
+      <Badge tone={STATUS_TONE[inv.status]}>
+        {inv.issuedVia === 'sending' && inv.status === 'requested' ? (inv.allinpay ? inv.allinpay.label : '服务商开票中') : SALES_INVOICE_STATUS_LABELS[inv.status]}
+      </Badge>
+      {inv.allinpay && inv.issuedVia !== 'sending' && inv.allinpay.label !== '没交通联' && (
+        <Badge tone={/失败|没收到/.test(inv.allinpay.label) ? 'clay' : inv.allinpay.reversing ? 'yuzu' : 'lake'}>{inv.allinpay.label}</Badge>
+      )}
       {inv.status === 'issued' && inv.sourceVoided && <Badge tone="clay">来源已作废，要红冲</Badge>}
       {inv.status === 'issued' && !inv.sourceVoided && inv.sourceReduced && <Badge tone="clay">开票后退了款，要红冲</Badge>}
       {inv.status === 'requested' && (inv.sourceVoided || inv.sourceReduced) && <Badge tone="clay">金额超过现在可开的，要驳回重申</Badge>}

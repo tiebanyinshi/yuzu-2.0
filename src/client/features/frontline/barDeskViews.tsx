@@ -277,6 +277,108 @@ export function StationChips({ stations, cur, onPick }: { stations: readonly Kit
   );
 }
 
+// ───────────── 已取：横条列表（水吧功能变更需求第 4 条） ─────────────
+
+/** 已取一行一单的几列：号、给谁、饮品、备注、下单、已取、动作（宽屏一行排开；窄的横着滚，不挤成卡片） */
+const SERVED_COLS = 'grid-cols-[minmax(4.5em,auto)_minmax(6em,1fr)_minmax(8em,2fr)_minmax(5em,1.2fr)_3.5em_3.5em_auto]';
+
+/** 已取的表头 */
+function ServedHead() {
+  return (
+    <div className={cn('grid items-center gap-x-3 border-b border-line px-4 py-2 text-[12.5px] font-semibold text-ink-3', SERVED_COLS)} data-testid="bar-served-head">
+      <span className="pl-4">号</span>
+      <span>给谁</span>
+      <span>饮品</span>
+      <span>备注</span>
+      <span>下单</span>
+      <span>已取</span>
+      <span className="text-right">操作</span>
+    </div>
+  );
+}
+
+const Dash = () => <span className="text-ink-4">—</span>;
+
+/**
+ * 已取的一单一行（字段照原来卡片上的：号、给谁、送到哪、一杯一杯、口味备注、整单备注、已结账、几点取的、F4 撤回一步 / Del 撤单）；
+ * 点一下选中（右栏「选中这一单」照旧）
+ */
+export function ServedRow({ t, label, sel, station, onPick, acts }: { t: BarTicket; label: string; sel: boolean; station: boolean; onPick: () => void; acts: BarAct[] }) {
+  const notes = [...new Set(t.items.map((k) => k.note).filter(Boolean))];
+  const cancelled = t.items.filter((k) => k.status === 'cancelled').length;
+  const calls = Math.max(0, ...t.items.map((k) => k.pickupCalls ?? 0));
+  return (
+    <div
+      role="button"
+      tabIndex={-1}
+      onClick={onPick}
+      data-sel-key={t.key}
+      data-selected={sel ? 'true' : undefined}
+      data-testid={`bar-served-row-${label}`}
+      className={cn(
+        'grid min-h-12 cursor-pointer items-center gap-x-3 border-b border-line px-4 py-2.5 text-left text-[13.5px] last:border-b-0',
+        SERVED_COLS,
+        sel ? 'bg-yuzu-tint' : 'hover:bg-paper-2',
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span className={cn('size-2 shrink-0 rounded-full', t.visitClosed ? 'bg-ink-4' : 'bg-moss')} aria-hidden />
+        <span className="num truncate text-[15px] font-bold" data-testid="bar-served-no">
+          {label}
+        </span>
+      </span>
+      <span className="min-w-0 truncate text-ink-2">
+        {t.where}
+        {station && ` · ${t.items[0]?.stationName ?? ''}`}
+        {t.deliver && <span className="block truncate text-[12.5px] font-semibold text-pine">{t.deliver}</span>}
+      </span>
+      <span className="min-w-0 truncate" title={t.items.map((k) => `${k.name}${k.quantity > 1 ? ` ×${k.quantity}` : ''}`).join('、')}>
+        {t.items.map((k, i) => (
+          <span key={k.id} className={cn(k.status === 'cancelled' && 'text-ink-4 line-through')}>
+            {i > 0 && '、'}
+            <span className="font-semibold">{k.name}</span>
+            {k.quantity > 1 && <span className="num text-ink-2"> ×{k.quantity}</span>}
+            {k.urgent && <span className="text-clay">（加急）</span>}
+            {k.takeaway && <span className="text-ember">（打包）</span>}
+          </span>
+        ))}
+        <span className="num ml-1.5 text-[12px] text-ink-3">
+          {t.live.reduce((n, k) => n + k.quantity, 0)} 杯{cancelled ? ` · 撤 ${cancelled}` : ''}
+        </span>
+      </span>
+      <span className="min-w-0 truncate text-[12.5px]">
+        {t.visitClosed ? (
+          <span className="font-semibold text-yuzu-deep">{t.tableName !== null ? '这桌已结账' : '客人已结账'}</span>
+        ) : notes.length || t.orderNote ? (
+          <span className="text-ink-2" title={[...notes, t.orderNote && `整单：${t.orderNote}`].filter(Boolean).join('；')}>
+            {[...notes, t.orderNote && `整单：${t.orderNote}`].filter(Boolean).join('；')}
+          </span>
+        ) : (
+          <Dash />
+        )}
+      </span>
+      <span className="num text-ink-2">{formatTime(t.createdAt)}</span>
+      <span className="num font-semibold text-moss" data-testid="bar-served-at">
+        {t.servedAt ? formatTime(t.servedAt) : <Dash />}
+        {calls > 0 && <span className="block text-[12px] font-normal text-ink-3">叫号 {calls} 次</span>}
+      </span>
+      <span className="flex justify-end">{acts.length > 0 ? <ActRow acts={acts} where="row" small /> : <Dash />}</span>
+    </div>
+  );
+}
+
+/** 已取的横条列表（宽度不够时整张横着滚，一行不折） */
+export function ServedList({ children, empty, testId }: { children: ReactNode[]; empty: string; testId: string }) {
+  return (
+    <div className="overflow-x-auto rounded-[12px] border border-line bg-card" data-testid={testId}>
+      <div className="min-w-[640px]">
+        <ServedHead />
+        {children.length ? children : <p className="px-2 py-8 text-center text-[13px] text-ink-3">{empty}</p>}
+      </div>
+    </div>
+  );
+}
+
 /** 一栏卡片（制作、待取餐、已取、已撤）；空的写一句 */
 export function TicketGrid({ children, empty, testId }: { children: ReactNode[]; empty: string; testId: string }) {
   return (

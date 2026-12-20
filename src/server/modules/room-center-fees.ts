@@ -7,7 +7,7 @@
 // 开始计费时已经挂了起开费，房间结束时挂余下的或差额；门店开关「新房费计价」打开以后开的房没点开始计费的不收房费；打开以前开的照旧。
 
 import { defaultTier, tierPrice } from '@shared/catalog';
-import { isPartyHostType } from '@shared/room-center';
+import { FEE_REGISTRATION_KINDS, isPartyHostType } from '@shared/room-center';
 import {
   DEFAULT_ROOM_CENTER_RULES,
   newRoomFeeApplies,
@@ -20,7 +20,6 @@ import {
   type RoomCenterRules,
 } from '@shared/room-center-rules';
 import { catalogPriceText, catalogRoomFee, type CatalogRoomPrice } from '@shared/room-center-1211';
-import { feeQuoteText } from '@shared/room-fee-calc';
 import { feePlanText } from '@shared/room-fees';
 import type { Db, Tx } from '../db';
 import { conflict } from '../lib/errors';
@@ -29,7 +28,8 @@ import { currentStoreId } from '../lib/store-context';
 import { logRoomEvent, roomLabel, type RoomFacts } from './room-center-core';
 import { loadPricedItems } from './pricing';
 import { catalogRoomPrices } from './room-price';
-import { chargedOfRun, feeRunQuote, moveFeeRunTx, runningFeeRun, runningFeeRuns, segmentFeeRun, type FeeRun } from './room-fee-runs-core';
+import { chargedOfRun, feeRunFacts, feeRunQuote, moveFeeRunTx, runningFeeRun, runningFeeRuns, segmentFeeRun, type FeeRun, type FeeRunSegment } from './room-fee-runs-core';
+import { feePlansByCategory, feeSourceOf, pricePlansByCategory } from './room-fee-plans';
 
 /** 存着的房态中心规则（后台改规则时在锁里读它、改完写回；不带从房型算出来的几样） */
 export async function loadStoredRoomCenterRules(db: Db): Promise<RoomCenterRules> {
@@ -84,6 +84,9 @@ export interface RoomFeeQuote {
   /** 照计费单算的：怎么算的（「12 小时套餐 ¥699 + 1 小时 ¥88 = ¥787」）与哪一张计费单；别的没有 */
   planText?: string;
   runId?: number;
+  /** 按价格表收的（5e-1）：哪个房型、记哪项营业额（明细带房型的 SKU 编码，JG21、JG27） */
+  roomCategoryId?: number;
+  department?: string;
 }
 
 /**
@@ -91,15 +94,16 @@ export interface RoomFeeQuote {
  * 算不了（超过 90 天等）拒绝，前台核对开始计费的时刻
  */
 export async function planRoomFeeQuote(db: Db, run: FeeRun, at: Date, guest: { visitId: number; tagCode: string }, label: string): Promise<RoomFeeQuote> {
-  const q = feeRunQuote(run, at);
+  const q = feeRunQuote(run, at, await feeRunFacts(db, [run]));
   if (typeof q === 'string') throw conflict('ROOM_FEE_PLAN', `${label} 的房费算不出来：${q}`);
   const charged = await chargedOfRun(db, run.id);
+  const last = run.segments[run.segments.length - 1]!;
   return {
     mode: 'plan',
     itemId: null,
     tier: null,
     itemName: '房费',
-    priceText: feePlanText(run.segments[run.segments.length - 1]!.plan),
+    priceText: last.plan ? feePlanText(last.plan) : q.text,
     hourPrice: 0,
     stepMinutes: 60,
     minutes: q.usedMinutes,
@@ -112,8 +116,9 @@ export async function planRoomFeeQuote(db: Db, run: FeeRun, at: Date, guest: { v
     overMinutes: 0,
     alreadyCharged: charged,
     ...guest,
-    planText: feeQuoteText(q),
+    planText: q.text,
     runId: run.id,
+    ...(last.price ? { roomCategoryId: last.categoryId, department: last.price.department } : {}),
   };
 }
 
@@ -154,7 +159,7 @@ export async function roomSegmentOf(db: Db, spaceId: number, openIds: number[]):
       SELECT id, opened_at, closed_at FROM room_registrations WHERE id IN ${db(openIds)}
       UNION
       SELECT o.id, o.opened_at, o.closed_at FROM seg s JOIN room_registrations o
-        ON o.space_id = ${spaceId} AND o.kind IN ('normal', 'bracket')
+        ON o.space_id = ${spaceId} AND o.kind IN ${db([...FEE_REGISTRATION_KINDS])}
        AND (o.close_kind IS NULL OR o.close_kind NOT IN ('revoked', 'visit_cancel', 'backfill'))
        AND o.opened_at < coalesce(s.closed_at, 'infinity'::timestamptz) AND coalesce(o.closed_at, 'infinity'::timestamptz) > s.opened_at
     )
@@ -252,8 +257,9 @@ export async function chargeRoomFeeTx(
   const planNote = `（${q.planText ?? q.priceText}${topUp}）`;
   const name = (q.mode === 'plan' ? `${a.code} 房费${planNote}` : q.mode === 'catalog' ? `${q.itemName} ${a.code} 房费${catalogNote}` : `${a.businessType} ${a.code} 房费${ruleNote}`).slice(0, 48);
   const [line] = await tx<{ id: number }[]>`
-    INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)
-    VALUES (${a.billId}, 'room', ${q.itemId}, ${q.tier}, ${name}, ${unitPrice}, ${quantity}, ${unitPrice * quantity}, ${a.key}, ${a.today}, ${a.staffId}, ${a.at})
+    INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, room_category_id, room_department)
+    VALUES (${a.billId}, 'room', ${q.itemId}, ${q.tier}, ${name}, ${unitPrice}, ${quantity}, ${unitPrice * quantity}, ${a.key}, ${a.today}, ${a.staffId}, ${a.at},
+            ${q.roomCategoryId ?? null}, ${q.department ?? null})
     RETURNING id`;
   await tx`UPDATE bills SET amount_cents = amount_cents + ${unitPrice * quantity}, line_count = line_count + 1 WHERE id = ${a.billId}`;
   await logRoomEvent(tx, {
@@ -325,14 +331,14 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
   >`
     SELECT r.id, r.space_id, r.visit_id, r.opened_at, r.closed_at, r.status, sp.code, sp.display_name, sp.business_type, h.code AS tag_code,
       EXISTS (
-        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
+        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ${db([...FEE_REGISTRATION_KINDS])}
           AND (o.close_kind IS NULL OR o.close_kind NOT IN ('revoked', 'visit_cancel', 'backfill'))
           AND o.opened_at < r.opened_at AND (o.closed_at IS NULL OR o.closed_at > r.opened_at)) AS later,
       EXISTS (
-        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
+        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ${db([...FEE_REGISTRATION_KINDS])}
           AND o.status = 'open' AND NOT (o.visit_id IN ${db(visitIds)})) AS others_open
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN hand_tags h ON h.id = v.tag_id
-    WHERE r.visit_id IN ${db(visitIds)} AND r.kind IN ('normal', 'bracket') AND (r.status = 'open' OR r.close_kind = 'checkout')
+    WHERE r.visit_id IN ${db(visitIds)} AND r.kind IN ${db([...FEE_REGISTRATION_KINDS])} AND (r.status = 'open' OR r.close_kind = 'checkout')
       AND NOT EXISTS (SELECT 1 FROM room_fee_charges c JOIN bill_lines l ON l.id = c.bill_line_id WHERE c.registration_id = r.id AND l.status = 'active')
     ORDER BY r.id`;
   // 店主 2026-12-16（docs/CRM_ROOM_FLOW.md 第 59 节）：轰趴房里的登记只是给客人派技师，房费照使用单收（结束计费、收银台结束使用），这里不另算
@@ -426,10 +432,10 @@ async function cashierPlanFees(db: Db, visitIds: number[], at: Date): Promise<Ca
   const regs = await db<{ id: number; spaceId: number; visitId: number; code: string; displayName: string; businessType: string; tagCode: string; othersOpen: boolean }[]>`
     SELECT r.id, r.space_id, r.visit_id, sp.code, sp.display_name, sp.business_type, h.code AS tag_code,
       EXISTS (
-        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ('normal', 'bracket')
+        SELECT 1 FROM room_registrations o WHERE o.space_id = r.space_id AND o.id <> r.id AND o.kind IN ${db([...FEE_REGISTRATION_KINDS])}
           AND o.status = 'open' AND NOT (o.visit_id IN ${db(visitIds)})) AS others_open
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN hand_tags h ON h.id = v.tag_id
-    WHERE r.visit_id IN ${db(visitIds)} AND r.kind IN ('normal', 'bracket') AND r.status = 'open'
+    WHERE r.visit_id IN ${db(visitIds)} AND r.kind IN ${db([...FEE_REGISTRATION_KINDS])} AND r.status = 'open'
     ORDER BY r.opened_at, r.id`;
   if (regs.length === 0) return [];
   const out: CashierRoomFee[] = [];
@@ -496,12 +502,39 @@ export async function chargeRoomEndFeeTx(
 
 /**
  * 换房（第 3 批 3b，FJ36）：原来那间房在计费的计费单跟着换过去、接一段（事务里，两间房的房态行已锁、这几张登记单已经改到新房间）。
- * 在计费的单就是这一段的（runningFeeRun），整张带过去。返回带过去了没有
+ * 在计费的单就是这一段的（runningFeeRun），整张带过去。换到同一个房间类型里别的房型（5e-2c）：新的一段记换去那个房型这一刻的价，
+ * 从换的那刻按新房型算；收法不一样（按小时、只卖套餐、按摩后计时之间，或一边按价格表、一边按旧方案）的接不上，先退房结房费再换。
+ * 返回带过去了没有
  */
-export async function carryFeeRunTx(tx: Tx, a: { fromSpaceId: number; to: { spaceId: number; room: string }; at: Date; staffId: number }): Promise<boolean> {
+export async function carryFeeRunTx(tx: Tx, a: { fromSpaceId: number; to: { spaceId: number; room: string; label: string; categoryId: number | null }; at: Date; staffId: number }): Promise<boolean> {
   const run = await runningFeeRun(tx, a.fromSpaceId, true);
   if (!run) return false;
-  await moveFeeRunTx(tx, run, a.to, a.at, a.staffId);
+  const last = run.segments[run.segments.length - 1]!;
+  let price: FeeRunSegment['price'];
+  let plan: FeeRunSegment['plan'];
+  if (a.to.categoryId !== null && a.to.categoryId !== last.categoryId) {
+    const source = feeSourceOf(a.to.categoryId, await pricePlansByCategory(tx), await feePlansByCategory(tx));
+    if (last.price && source?.kind === 'price' && source.price.plan.mode === last.price.plan.mode) {
+      price = { plan: source.price.plan, department: source.price.department };
+    } else if (last.plan && source?.kind === 'legacy' && source.plan.mode === last.plan.mode) {
+      plan = source.plan;
+    } else {
+      throw conflict('FEE_RUN_MOVE_MODE', `这间房在计费，${a.to.label} 的房型收法不一样，房费接不上：先退房结房费，再在 ${a.to.label} 开房`);
+    }
+    // 只卖套餐：换去的房型要有开房时选的那一档（FJ43 同一档补差价），没有的接不上（Codex #775）
+    const hours = run.choice?.kind === 'package' ? run.choice.hours : null;
+    const tiers = price ? price.plan.tiers.map((x) => x.hours) : (plan?.packages ?? []).map((x) => x.hours);
+    if (hours !== null && !tiers.includes(hours)) {
+      throw conflict('FEE_RUN_MOVE_TIER', `这间房选的是 ${hours} 小时档，${a.to.label} 的房型没有这一档，房费接不上：换一间有 ${hours} 小时档的房，或先退房结房费`);
+    }
+  }
+  await moveFeeRunTx(
+    tx,
+    run,
+    { spaceId: a.to.spaceId, room: a.to.room, ...(a.to.categoryId !== null && a.to.categoryId !== last.categoryId ? { categoryId: a.to.categoryId, price, plan } : {}) },
+    a.at,
+    a.staffId,
+  );
   return true;
 }
 
@@ -519,8 +552,8 @@ export async function lockRoomFeeRoomsTx(tx: Tx, visitIds: number[]): Promise<vo
   if (!used && !rules.roomFees.some((f) => f.enabled && f.feeItemId) && !rules.roomPrice.enabled) return;
   const rows = await tx<{ spaceId: number }[]>`
     SELECT r.space_id FROM room_registrations r
-    WHERE r.status = 'open' AND r.kind IN ('normal', 'bracket')
-      AND r.space_id IN (SELECT m.space_id FROM room_registrations m WHERE m.visit_id IN ${tx(visitIds)} AND m.status = 'open' AND m.kind IN ('normal', 'bracket'))
+    WHERE r.status = 'open' AND r.kind IN ${tx([...FEE_REGISTRATION_KINDS])}
+      AND r.space_id IN (SELECT m.space_id FROM room_registrations m WHERE m.visit_id IN ${tx(visitIds)} AND m.status = 'open' AND m.kind IN ${tx([...FEE_REGISTRATION_KINDS])})
     ORDER BY r.id FOR UPDATE OF r`;
   if (rows.length === 0 || !used) return;
   await tx`

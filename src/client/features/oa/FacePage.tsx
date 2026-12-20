@@ -13,7 +13,7 @@ import { FACE_CONSENT_KIND_LABELS, type FaceConsentKind, type FaceConsentState }
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
-import { uuid } from '../../lib/utils';
+import { formatDate, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -167,9 +167,7 @@ function ConsentCard({ state, onChanged }: { state: FaceConsentState; onChanged:
   if (state.agreed) {
     return (
       <Card className="space-y-2 p-5" data-testid="face-consent">
-        <p className="text-[13px] text-ink-2">
-          你已同意《人脸信息处理说明》（{state.latest ? new Date(state.latest.at).toLocaleDateString('zh-CN') : ''}）。照片只在门店自己的服务器上处理，不交给第三方。
-        </p>
+        <p className="text-[13px] text-ink-2">你已同意《人脸信息处理说明》（{state.latest ? formatDate(state.latest.at) : ''}）。照片只在门店自己的服务器上处理，不交给第三方。</p>
         {confirmRevoke ? (
           <Notice tone="warning" title="撤回同意">
             撤回后马上停用你的人脸录入、删掉人脸特征与录入照片；要人脸的考勤组打卡改拍一张自拍，由人事核对。

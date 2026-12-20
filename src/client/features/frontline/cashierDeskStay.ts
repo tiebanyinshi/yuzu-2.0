@@ -121,7 +121,7 @@ export function payScopeLabel(o: { mates: number; leaveCodes: readonly string[];
 }
 
 /** 结账核对里押着的、别人付的现金预付：多出来的当面退，要写一句退给谁（CX13）。offsets = 收款里各押金抵了多少 */
-function cashReturnsOf(deposits: readonly TagDeposit[] | undefined, offsets: ReadonlyMap<string, number>): { depositNo: string; payerNote: string; surplus: number }[] {
+export function cashReturnsOf(deposits: readonly TagDeposit[] | undefined, offsets: ReadonlyMap<string, number>): { depositNo: string; payerNote: string; surplus: number }[] {
   return (deposits ?? []).flatMap((d) => {
     if (d.status !== 'held' || d.method !== 'cash' || !d.payerNote) return [];
     const surplus = d.amount - (offsets.get(d.depositNo) ?? 0);
@@ -181,6 +181,7 @@ export async function askRefundRef(askFor: AskFor, toast: ReturnType<typeof useT
       ? `${what}：这一笔填过参考号 ${kept.ref}（按 ${formatYuan(kept.amount)} 退的）。已经在 POS 机或商户后台退过的不要再退，空着回车沿用；没退成的照常退，填新的参考号`
       : `${what}：在 POS 机或商户后台原路退回，填退款小票上的参考号或退款单号`,
     placeholder: kept ? `空着回车沿用 ${kept.ref}` : '4–32 位字母或数字',
+    swipe: 'off', // 手敲的参考号：敲得快的一长串别当成刷卡吞掉（同 POS 预授权参考号那一问）
     ...(kept ? { fallback: kept.ref } : {}),
   });
   if (t === null) return null;

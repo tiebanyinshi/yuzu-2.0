@@ -138,7 +138,7 @@ export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine;
         <p className="text-ink-2" data-testid="reissue-summary">
           申请 {qtyText(line.appliedMilli, line.unit)}
           {line.stockLegMilli > 0 && `（核库先领了 ${qtyText(line.stockLegMilli, line.unit)}）`}，到货 {qtyText(line.arrivedMilli, line.unit)}，已补发 {qtyText(line.reissuedMilli, line.unit)}，还能补{' '}
-          <b>{qtyText(line.pendingMilli, line.unit)}</b>；总仓现有 {line.stockMilli === null ? '—' : qtyText(line.stockMilli, line.inventoryUnit)}。
+          <b className="whitespace-nowrap">{qtyText(line.pendingMilli, line.unit)}</b>；总仓现有 {line.stockMilli === null ? '—' : qtyText(line.stockMilli, line.inventoryUnit)}。
         </p>
         <Field label={`这次补发多少（${line.unit}，只能改小）`} htmlFor="reissue-qty">
           <Input id="reissue-qty" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} invalid={!q || tooMany} data-testid="reissue-qty" />

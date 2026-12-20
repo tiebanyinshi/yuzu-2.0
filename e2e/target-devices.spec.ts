@@ -1010,6 +1010,7 @@ const rcCounts = (list: RoomCard[]) => ({
   dirty: list.filter((r) => r.status === 'dirty').length,
   inspect: list.filter((r) => r.status === 'inspect').length,
   maintenance: list.filter((r) => r.status === 'maintenance').length,
+  blocked: list.filter((r) => r.status === 'blocked').length,
   booked: list.filter((r) => r.status === 'booked').length,
 });
 const RC_BOARD: RoomCenterBoard = {

@@ -80,7 +80,7 @@ export function onAuthError(fn: Listener): () => void {
   };
 }
 
-type RequestOptions = { timeoutMs?: number; keepalive?: boolean };
+type RequestOptions = { timeoutMs?: number; keepalive?: boolean; cache?: RequestCache };
 
 /**
  * 发一个请求。服务器明确没处理的三种（系统忙、请求太频繁、系统正忙）原样自动重发：照 Retry-After，没有就 0.5、1、2 秒左右，
@@ -107,9 +107,23 @@ export async function request<T>(
   }
 }
 
+/** 正在发出去、还没回来的写请求有几个（系统更新后空闲自动刷新要等它们回来，lib/autoRefresh.ts） */
+let writesInFlight = 0;
+export const pendingWrites = (): number => writesInFlight;
+
 async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
   // 已经判定连不上：当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
   if (!(await ensureReachable())) throw new OfflineError();
+  if (method === 'GET') return sendOnce<T>(method, url, body, options);
+  writesInFlight += 1;
+  try {
+    return await sendOnce<T>(method, url, body, options);
+  } finally {
+    writesInFlight -= 1;
+  }
+}
+
+async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   // 发出去时的断网信号序号：回来时又有过断网信号的，回应不算连上的证据（connection.ts 的 signalSeq）
@@ -125,6 +139,7 @@ async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body:
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
       ...(options.keepalive ? { keepalive: true } : {}),
+      ...(options.cache ? { cache: options.cache } : {}),
     });
     // fetch 在收到响应头时就会完成。读完正文才算成功，半截的成功回包不能丢掉原操作编号。
     receivedAt = Date.now();
@@ -178,7 +193,7 @@ async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body:
 
 export const api = {
   /** timeoutMs：长轮询（康美养生页的呼叫弹窗，服务端最多等 20 秒）要比默认的 15 秒长 */
-  get: <T>(url: string, options?: { timeoutMs?: number }) => request<T>('GET', url, undefined, options),
+  get: <T>(url: string, options?: { timeoutMs?: number; cache?: RequestCache }) => request<T>('GET', url, undefined, options),
   post: <T>(url: string, body?: unknown, options?: { timeoutMs?: number }) => request<T>('POST', url, body ?? {}, options),
   put: <T>(url: string, body: unknown, options?: { timeoutMs?: number; keepalive?: boolean }) => request<T>('PUT', url, body, options),
 };

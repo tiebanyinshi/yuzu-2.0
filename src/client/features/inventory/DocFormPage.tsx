@@ -84,6 +84,8 @@ interface LineDraft {
   /** 每采购单位价格（元）：只有急采（采购登记）填；库管登记的收货不填、不显示（2026-12-13） */
   price: string;
   sourceLineId: number | null;
+  /** 改单时这一行原来的明细编号（#549）：收货没有采购单的行由服务端按它沿用原来那一行的单价；新加的行、新建的单没有 */
+  lineId?: number | null;
   /** 按采购单收货：对应的采购单行（按采购单收货时另加的物料为空，2026-12-07 IB7） */
   poLineId: number | null;
   /** 那一行采购单行属于哪张采购单（几张一起收，2026-12-12）；升级前的草稿没有，按取回的采购单查 */
@@ -402,6 +404,7 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
         expiresOn: l.expiresOn ?? '',
         price: l.priceCents === null ? '' : centsToInput(l.priceCents),
         sourceLineId: l.sourceLineId,
+        lineId: l.id,
         poLineId: l.poLineId,
         shelf: l.shelf ?? '',
         bookMilli: l.bookMilli,
@@ -1146,6 +1149,8 @@ function DocForm({
             holdMilli: r.gap && r.gap > 0 && r.line.hold?.trim() ? (parseQty(r.line.hold) ?? 0) : 0,
             // 单价只有急采带；别的收货由服务端取（采购单价 / 物料参考价 / 改单时原来的单价）
             priceCents: urgent ? (r.price ?? null) : null,
+            // 改单时带上原明细编号（#549）：服务端按它对上原来那一行的单价；新建的单没有、不带（与升级前的请求一样）
+            ...(editing && r.line.lineId ? { lineId: r.line.lineId } : {}),
             batchNo: r.line.batchNo?.trim() || null,
             producedOn: r.line.producedOn || null,
             expiresOn: r.line.expiresOn || null,

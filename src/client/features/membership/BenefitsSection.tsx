@@ -281,7 +281,7 @@ function BenefitsEditor({ view }: { view: 'tiers' | 'list' }) {
                           {cat === 'discount' && (
                             <span className="block text-[12px] text-ink-3" data-testid={`benefit-discount-${b.code}`}>
                               {b.discountTarget
-                                ? `${DISCOUNT_TARGET_LABELS[b.discountTarget]}${isCompanionTarget(b.discountTarget) ? `（${companionText(b)}）` : ''} · ${discountDaysText(b.weekdays, b.monthDays)}`
+                                ? `${DISCOUNT_TARGET_LABELS[b.discountTarget]}${isCompanionTarget(b.discountTarget) ? `（${companionText(b)}）` : ''}${b.discountRoomGroups.length ? `（价格表：${b.discountRoomGroups.join('、')}）` : ''} · ${discountDaysText(b.weekdays, b.monthDays)}`
                                 : '还没选打哪些明细'}
                             </span>
                           )}
@@ -351,6 +351,8 @@ interface Draft {
   festivals: string;
   /** 折扣类（v0.7.25）：打哪些明细、每周几、每月几号（顿号隔开） */
   discountTarget: DiscountTarget | '';
+  /** 包房房费折扣打哪几个房间类型（价格表的组名，顿号隔开；JG20） */
+  roomGroups: string;
   /** 同行优惠（v0.7.26）：起点能带几位、各档阶表 */
   companionCount: string;
   companionTiers: { state: string; quantity: string }[];
@@ -377,6 +379,7 @@ const toDraft = (b: Benefit): Draft => ({
   events: b.events,
   festivals: b.festivalDates.join('、'),
   discountTarget: b.discountTarget ?? '',
+  roomGroups: b.discountRoomGroups.join('、'),
   companionCount: b.companionCount === null ? '' : String(b.companionCount),
   companionTiers: b.companionCounts.map((t) => ({ state: stateValue(t.grade, t.tier), quantity: String(t.quantity) })),
   weekdays: b.weekdays,
@@ -503,6 +506,13 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
         events: draft.category === 'event' ? draft.events : [],
         festivalDates,
         discountTarget: isDiscount && draft.discountTarget ? draft.discountTarget : null,
+        discountRoomGroups:
+          isDiscount && draft.discountTarget === 'room'
+            ? draft.roomGroups
+                .split(/[\s,，、;；]+/)
+                .map((x) => x.trim())
+                .filter(Boolean)
+            : [],
         companionCount,
         companionCounts,
         weekdays: isDiscount ? draft.weekdays : [],
@@ -820,6 +830,16 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
                 })}
               </div>
             </Field>
+            {draft.discountTarget === 'room' && (
+              <Field
+                label="按价格表收的房费打哪几个房间类型"
+                htmlFor="benefit-room-groups"
+                hint="写价格表的组名，几个用顿号隔开（如 足浴包房、棋牌房）；不写 = 按价格表收的房费都不打。原来的客房房费、派对房房费照旧"
+                className="sm:col-span-2"
+              >
+                <Input id="benefit-room-groups" value={draft.roomGroups} placeholder="足浴包房、棋牌房" onChange={(e) => set({ roomGroups: e.target.value })} data-testid="benefit-room-groups" />
+              </Field>
+            )}
             <Field label="每月几号（不填 = 每天）" htmlFor="benefit-month-days" hint="例如会员日每月 8 日；几个日期用顿号隔开；每周几也选了时两样都要满足" className="sm:col-span-2">
               <Input id="benefit-month-days" value={draft.monthDays} placeholder="8" onChange={(e) => set({ monthDays: e.target.value })} data-testid="benefit-month-days" />
             </Field>

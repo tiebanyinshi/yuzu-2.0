@@ -433,9 +433,23 @@ function DocDialog({
         <ul className="space-y-2">
           {lines.map((l, index) => {
             const it = items.find((x) => x.id === l.itemId);
+            // 栏名只在第一行写（像表头）；收回单在手机上一行拆成两行，每行都写，宽屏照旧只写第一行
+            const colLabel = (text: string) => (index === 0 ? text : kind === 'return' ? <span className="sm:hidden">{text}</span> : '');
             return (
-              <li key={l.key} className={cn('grid items-end gap-2', kind === 'return' ? 'grid-cols-[minmax(0,1fr)_84px_84px_84px_auto]' : 'grid-cols-[minmax(0,1fr)_110px_auto]')}>
-                <Field label={index === 0 ? '品类' : ''} htmlFor={`linen-l-${l.key}`} hint={it ? `在店 ${it.inHouseQty} · 在洗 ${it.atLaundryQty}` : undefined}>
+              // 收回单一行有完好、破损、丢失三个数：手机上品类单独占一行、三个数在下一行（#555：原来四栏挤在一行，品类被挤没、下拉点不到）
+              <li
+                key={l.key}
+                className={cn(
+                  'grid items-end gap-2',
+                  kind === 'return' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_84px_84px_84px_auto]' : 'grid-cols-[minmax(0,1fr)_110px_auto]',
+                )}
+              >
+                <Field
+                  label={colLabel('品类')}
+                  htmlFor={`linen-l-${l.key}`}
+                  hint={it ? `在店 ${it.inHouseQty} · 在洗 ${it.atLaundryQty}` : undefined}
+                  className={cn(kind === 'return' && 'col-span-4 sm:col-span-1')}
+                >
                   <Select
                     id={`linen-l-${l.key}`}
                     value={l.itemId}
@@ -451,12 +465,12 @@ function DocDialog({
                     ))}
                   </Select>
                 </Field>
-                <Field label={index === 0 ? (kind === 'return' ? '完好' : '件数') : ''} htmlFor={`linen-q-${l.key}`}>
+                <Field label={colLabel(kind === 'return' ? '完好' : '件数')} htmlFor={`linen-q-${l.key}`}>
                   <Input id={`linen-q-${l.key}`} inputMode="numeric" value={l.qty} disabled={uncertain} onChange={(e) => set(l.key, { qty: e.target.value })} data-testid={`linen-doc-qty-${index}`} />
                 </Field>
                 {kind === 'return' && (
                   <>
-                    <Field label={index === 0 ? '破损' : ''} htmlFor={`linen-d-${l.key}`}>
+                    <Field label={colLabel('破损')} htmlFor={`linen-d-${l.key}`}>
                       <Input
                         id={`linen-d-${l.key}`}
                         inputMode="numeric"
@@ -466,7 +480,7 @@ function DocDialog({
                         data-testid={`linen-doc-damaged-${index}`}
                       />
                     </Field>
-                    <Field label={index === 0 ? '丢失' : ''} htmlFor={`linen-x-${l.key}`}>
+                    <Field label={colLabel('丢失')} htmlFor={`linen-x-${l.key}`}>
                       <Input
                         id={`linen-x-${l.key}`}
                         inputMode="numeric"

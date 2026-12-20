@@ -63,6 +63,9 @@ export interface ArrangeColumnProps {
   /** 这一位不填开单员时记谁：最下面填的工号，那个也没填是登录账号（框里的提示照它写） */
   sellerFallback: string;
   onNight: (on: boolean) => void;
+  /** 康美养生 VIP 优先服务（迁移 1027）：可选加入 VIP 队列 */
+  vipEnabled?: boolean;
+  onVip?: (on: boolean) => void;
   /**
    * 能不能在这里拍留夜确认单：康美部的账户（FT-13，店主 2026-12-15 能用项目安排）看板上没有登记单、也传不了，
    * 选了过夜只写一句由前台或钟房在康美养生房间详情里补传（72 小时内）
@@ -212,6 +215,11 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                       {capacityText(room) ? ` · ${capacityText(room)}` : ''}
                       {r.join ? ' · 同房加人' : ''}
                     </span>
+                    {r.overrideRoomFit && (
+                      <span className="block truncate text-[12px] font-medium text-yuzu-deep" data-testid={`arrange-room-override-badge-${n}`}>
+                        特殊跨房型（已确认）
+                      </span>
+                    )}
                   </span>
                 ) : (
                   '敲房号或按分类选'
@@ -362,7 +370,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
           </div>
 
           {/* 店主 2026-12-10：两个按钮本身写着「不过夜 / 过夜」，左边不再另写「过夜」，按钮靠左与上面几项对齐 */}
-          <div className="flex">
+          <div className="flex flex-wrap items-center gap-2">
             <NightPick
               value={night && r.overnight}
               onChange={p.onNight}
@@ -371,6 +379,21 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
               title={night ? undefined : room ? '休息大厅的床位不过夜' : '选了房间再定'}
               testId={`arrange-overnight-${n}`}
             />
+            {p.vipEnabled && p.onVip && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!!r.vip}
+                onClick={() => p.onVip!(!r.vip)}
+                className={cn(
+                  'tap relative inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-semibold transition-colors',
+                  r.vip ? 'border-ember bg-ember-soft text-ember' : 'border-line bg-paper text-ink-3 hover:border-line-strong hover:text-ink',
+                )}
+                data-testid={`arrange-vip-${n}`}
+              >
+                VIP 队列{r.vip ? ' · 已加入' : ''}
+              </button>
+            )}
           </div>
           {night && r.overnight && p.canSlip && <NightSlipDraft photos={r.photos} onChange={p.onPhotos} onBusyChange={p.onSlipBusy} testId={`arrange-slip-${n}`} />}
           {night && r.overnight && !p.canSlip && (

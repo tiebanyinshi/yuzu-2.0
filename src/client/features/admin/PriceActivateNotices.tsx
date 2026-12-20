@@ -3,6 +3,7 @@
 
 import type { ReactNode } from 'react';
 import type { LeisureSyncResult } from '@shared/leisure';
+import type { PriceRoomSyncResult } from '@shared/price-room-sync';
 import { Button, Notice } from '../../components/ui';
 
 function SyncNotice({
@@ -61,6 +62,26 @@ export function LeisureSyncNotice({ r, onClose }: { r: LeisureSyncResult; onClos
     >
       {r.types.length > 0 && <p>设成台位、计费跟着价目表：{r.types.join('、')}</p>}
       {r.created.length > 0 && <p className="num">新建的台位：{r.created.join('、')}（房态「休闲娱乐 → 台位」里开台；楼层、显示名在空间台账「房态房型 → 台位」里改）</p>}
+    </SyncNotice>
+  );
+}
+
+/** 按摩及助浴生效后同步「按摩项目分类」与「房间 → 项目与房间」面板的结果 */
+export function RoomSyncNotice({ r, onClose }: { r: PriceRoomSyncResult; onClose: () => void }) {
+  if (r.skippedAll) return <SyncNotice testId="price-catalog-room-sync" warn title={r.skippedAll} onClose={onClose} blocked={[]} />;
+  const done = r.createdGroups.length > 0 || r.assignedItems > 0 || r.syncedColumns.length > 0;
+  if (!done) return null;
+  return (
+    <SyncNotice
+      testId="price-catalog-room-sync"
+      warn={false}
+      title={`按摩项目分类与「房间 → 项目与房间」已同步：归类 ${r.assignedItems} 项、同步 ${r.syncedColumns.length} 个房间类型${r.preservedPreferred ? `（保留 ${r.preservedPreferred} 项首选）` : ''}`}
+      onClose={onClose}
+      blocked={[]}
+    >
+      {r.createdGroups.length > 0 && <p>新建按摩项目分类：{r.createdGroups.join('、')}</p>}
+      {r.syncedColumns.length > 0 && <p>已同步房间类型：{r.syncedColumns.join('、')}（可在「房间 → 项目与房间」继续按需调「首选 / 能做 / 不能做」，改动会实时双向同步）</p>}
+      {r.exceptionItems.length > 0 && <p>同分类内支持房型不同的项目已自动设为单项例外：{r.exceptionItems.join('、')}</p>}
     </SyncNotice>
   );
 }

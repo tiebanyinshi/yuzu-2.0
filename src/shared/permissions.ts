@@ -429,10 +429,16 @@ export const PERMISSIONS = {
    * 同日店主「关于房间的行为都要拥有这些操作权限」（第 61 节）：再加撤房、并房、拆并，与技师房、床位的改房态（标待清、清洁完成、查房完成、维修、恢复）、
    * 设清房员 / 查房员与指派（同「客房打扫、维修」在这些房间上能做的；客房的房态照旧要「客房打扫、维修」）。
    * 同日店主「计费也给康美部」（第 64 节）：再加开始计费、撤销计费（撤销超过 15 分钟照旧要值班经理），康美部的卡片上跟着给房费。
-   * 上钟下钟、加钟、换技师、退项目、提醒、提成人照旧要「钟房派钟」（RF119）。
+   * 房内项目操作另设 room.session（RF125）。退项目、提醒、提成人照旧要「钟房派钟」。
    * 旧岗位默认店主、店总与带「康美部」职责的；新岗位进康美部负责人、员工与总经办（迁移 762）
    */
   'room.dispatch': { roles: ['owner', 'store_manager'], duties: ['kangmei'] },
+  /**
+   * 房内项目操作（迁移 1019，店主 2026-12-19 迁移 1033 扩展）：按房间作用域授权，不授予通用钟房权限或前台发卡台权限。
+   * 涵盖：查看完整房内明细、加钟、换技师、加项目、换项目、上钟、下钟、退项目、房态补单、切换过夜与补传留夜确认单，
+   * 以及在房态页内查房内消费明细、打消费单、挂零售/杂项/开瓶费、安排休息/虫洞与查房态记录。
+   */
+  'room.session': { roles: ['owner', 'store_manager'], duties: ['kangmei'] },
   /** 实时位置（v0.7.17，待确认：前台岗位）：平面图上的在场人员、区域人数、轨迹；只显示手牌号与技师，不显示会员姓名、手机号 */
   'location.view': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
   /** 上报位置（v0.7.17，待确认：店主、店总）：后台模拟刷卡；RQ-001 的设备桥用只有这项权限的账号登录上报 */
@@ -484,6 +490,13 @@ export const PERMISSIONS = {
   'report.technicians': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['payable', 'cost'] },
   /** 技师提成：按提成规则算出的每位技师提成与明细导出（v0.7.1，待确认：默认店主与店总） */
   'report.commission': { roles: ['owner', 'store_manager'], duties: ['payable', 'cost'] },
+  /**
+   * 康美部员工出单统计与导出（店主 2026-12-19）：按开单员归集康美部员工出单项目数、金额与多场景提成，支持查看明细与导出。
+   * 仅部门负责人及以上管理层可见：旧岗位默认店主、店总（不挂 kangmei 职责，防普通员工看到）；新岗位默认进康美部负责人（kangmei.lead）与总经办（迁移 1026）
+   */
+  'kangmeiSales.read': { roles: ['owner', 'store_manager'] },
+  /** 康美部员工出单提成规则配置（店主 2026-12-19）：编辑与发布按门店版本化的多场景提成规则；默认仅店主 */
+  'kangmeiSales.config': { roles: ['owner'] },
   /** 营销成本测算（8.0.4，HY14）：券、赠金、会员折扣、服务类权益的实核成本；有财务职责的账号一律没有（见 FINANCE_EXCLUDED） */
   'marketing.cost': { roles: ['owner', 'store_manager'] },
   // ── 前台风控（8.1.15《浴族系统需求汇总》块 A，docs/FRONTDESK_RISK_V8115.md，FK1 待确认：值班经理及以上）──
@@ -497,9 +510,10 @@ export const PERMISSIONS = {
   // 8.2.4 餐饮（docs/V8224_DINING.md）：返台补低消（已结账的还要「反结账」）、当场授权「公司承担」（待店主确认：默认值班经理及以上）
   'dining.returnTable': { roles: ['owner', 'store_manager', 'duty_manager'] },
   'auth.companyCharge': { roles: ['owner', 'store_manager', 'duty_manager'] },
-  // 8.1.15 块 B（docs/DINING_V8115.md 第 4 节）：按出品口下单，点单页只显示有权限的出品口，服务端逐行核对；默认与「餐饮点单」同一批岗位，康美部没有餐厅。
+  // 8.1.15 块 B（docs/DINING_V8115.md 第 4 节）：按出品口下单，点单页只显示有权限的出品口，服务端逐行核对；
+  // 店主 2026-12-19（迁移 1033）：康美部同步支持餐厅点单（房间点单默认仅足浴房、客房、轰趴房开放）。
   // 8.1.17（BW3，docs/DISHES_V8117.md 第 5 节）：平板电子菜单也按出品口核对，「点餐平板」默认三处都有；店里去掉哪一处，平板上那一处的菜就点不了
-  'dining.orderRestaurant': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'] },
+  'dining.orderRestaurant': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'], duties: ['kangmei'] },
   'dining.orderWater': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'], duties: ['kangmei'] },
   'dining.orderFruit': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'], duties: ['kangmei'] },
   /**
@@ -517,8 +531,8 @@ export const PERMISSIONS = {
    * 新岗位默认出品部负责人、总经办（总裁全有）；旧岗位默认店主、店总；给某一个人用个人微调
    */
   'dish.import': { roles: ['owner', 'store_manager'] },
-  // 8.1.17 退菜按出品口（BW-4）：餐饮的菜退菜时按这道菜所在的出品口核对；默认与「前台挂账」同一批岗位，康美部有水吧、果吧
-  'dining.voidRestaurant': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
+  // 8.1.17 退菜按出品口（BW-4）：餐饮的菜退菜时按这道菜所在的出品口核对；店主 2026-12-19（迁移 1033）起康美部支持餐厅/水吧/果吧退菜
+  'dining.voidRestaurant': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   'dining.voidWater': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   'dining.voidFruit': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
 } as const satisfies Record<string, Rule>;
@@ -717,7 +731,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'patrol.read': '安保巡场：看巡场清单、记录与导出',
   'patrol.manage': '安保巡场：场所与二维码、设置、作废记录',
   'csReview.manage': '差评公示：登记差评、评查、转发抄送、批量闭环、导出、抄送记录与应用设置',
-  'canteen.menu': '柚子饭堂：改菜单（员工小程序）',
+  'canteen.menu': '柚子饭堂：改菜单、导入一周菜单与调整开饭时间',
   'canteen.checkin': '柚子饭堂：核餐（扫饭卡码、手动登记、撤销）',
   'canteen.mailbox': '柚子饭堂：柚子信箱（看、回员工留言）',
   'techMobile.use': '技师手机端：本人钟单、收派钟提醒、预约接钟确认与发起换机',
@@ -796,9 +810,11 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'booking.manage': '预约派对房、客房：新建、确认、改时间、到店、取消、记爽约',
   'booking.technician': '预约技师：新建、确认、改时间、到店、取消、记爽约',
   'room.housekeep': '客房打扫、维修（房态）',
-  'room.arrange': '项目安排：几位客人一张表一次出单（给没有「钟房派钟」的岗位用，如康美部；还要有「前台操作」）',
+  'room.arrange': '项目安排：几位客人一张表一次出单、单房开房、排队等房（给没有「钟房派钟」的岗位用，如康美部；无需前台挂账权限）',
   'room.map': '看平面图（康美养生、休闲娱乐的房间平面图，只看）',
-  'room.dispatch': '房间调度：康美养生的退房、换房、撤房、并房、开始与撤销计费、改房态、派清房查房（给没有「钟房派钟」的岗位用，如康美部；看不到客人的账，免房费在前厅收银台办）',
+  'room.session':
+    '房内项目操作：查看完整房内明细，加钟、换技师、加项目、换项目、上钟、下钟、退项目、房态补单、切换过夜及补传留夜确认单，以及房内消费明细、打消费单、零售杂项与开瓶费（限房态页，不含发卡台与通用钟房）',
+  'room.dispatch': '房间调度：康美养生的退房、换房、撤房、并房、开始与撤销计费、改房态、派清房查房、房态记录与安排休息/虫洞（给没有「钟房派钟」的岗位用，如康美部；免房费在前厅收银台办）',
   'location.view': '看实时位置（平面图上的在场人员与轨迹）',
   'location.report': '上报位置（模拟刷卡、设备桥）',
   'guide.view': '看对客导览（区域导览图、门店大屏轮播）',
@@ -821,6 +837,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'report.members': '看会员总览（储值、新增、活跃、等级）',
   'report.technicians': '看技师业绩（钟数、点钟 / 轮钟、金额）',
   'report.commission': '看技师提成与导出提成明细',
+  'kangmeiSales.read': '康美出单统计：看康美部员工出单项目数、金额、提成明细并导出（仅部门负责人及以上）',
+  'kangmeiSales.config': '康美出单提成规则：配置与发布指定项目、价格区间、出单量阶梯及组合提成比例',
   'marketing.cost': '营销成本测算（券、赠金、会员折扣的实核成本；有财务职责的账号不生效）',
   'studio.edit': 'UI 工作台：改版面草稿、传素材、预览',
   'studio.publish': 'UI 工作台：发布、回滚版面（平板马上换成新样子）',
@@ -895,6 +913,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'room.arrange',
       'room.map',
       'room.dispatch',
+      'room.session',
       'booking.manage',
       'booking.technician',
       'platform.redeem',
@@ -1000,7 +1019,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   },
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
-  { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'marketing.cost'] },
+  { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'kangmeiSales.read', 'kangmeiSales.config', 'marketing.cost'] },
   { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'dining.settings', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
   { title: 'UI 工作台', items: ['studio.edit', 'studio.publish'] },
   { title: '前台风控', items: ['frontdesk.blacklist', 'auth.checkinRisk'] },

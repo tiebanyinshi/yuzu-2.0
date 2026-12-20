@@ -2,7 +2,7 @@
 // 空格推进一步要动哪几杯、撤一杯按什么规矩、敲的字对不对得上；餐饮第 1 步（docs/FRONTLINE_MERGE.md 第 3 节）照旧版补的：
 // F4 撤回一步、新单高亮、F5 待做直接做好、全店今日、套餐在水吧果吧做的子项单、按档口看、送到哪张桌。
 // 不发请求、不依赖 React，单元用例 tests/frontline-bar.test.ts。
-import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus } from '@shared/dining';
+import { kitchenElapsed, servedTrackedFor, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
@@ -19,10 +19,10 @@ export type TicketState = 'queued' | 'cooking' | 'done' | 'served' | 'gone';
 export const STATE_LABELS: Record<TicketState, string> = { queued: '待制作', cooking: '制作中', done: '待取餐', served: '已取', gone: '已撤' };
 export const CUP_STATE_LABELS: Record<KitchenStatus, string> = { queued: '待制作', cooking: '制作中', done: '做好了', served: '已取', cancelled: '已撤' };
 
-/** 栏：制作（待制作 + 制作中）、待取餐两栏并排，已取、已撤收在页签（需求方第 1 条 B） */
+/** 栏：制作中（待制作 + 制作中）、待取餐、已取、已撤各是一页，点一下或 ← → 切换（水吧功能变更需求第 3 条：制作中、待取餐不再并排） */
 export type BarTab = 'make' | 'ready' | 'served' | 'gone';
 export const BAR_TABS: readonly BarTab[] = ['make', 'ready', 'served', 'gone'];
-export const TAB_LABELS: Record<BarTab, string> = { make: '制作', ready: '待取餐', served: '已取', gone: '已撤' };
+export const TAB_LABELS: Record<BarTab, string> = { make: '制作中', ready: '待取餐', served: '已取', gone: '已撤' };
 export const TAB_OF: Record<TicketState, BarTab> = { queued: 'make', cooking: 'make', done: 'ready', served: 'served', gone: 'gone' };
 
 /** 一张卡：同一单（出品单号）里同一个出品口的饮品 */
@@ -286,7 +286,9 @@ export const undoReached = (c: Pick<UndoCup, 'to'>, now: { status: KitchenStatus
  * F4 撤回这一单一步（照旧版每道菜的「撤回」「撤回上菜」）：能撤的是没撤的、在做的、做好的；已取的只有后台要划菜时
  * （没开「出餐即算上菜」）能撤——开着时已取是做好时自动记的，旧版也不给撤。group 是这一单自己那一步的几杯（默认一起撤），all 是能撤的每一杯
  */
-export function undoPlanOf(t: BarTicket, trackServed: boolean): { group: UndoCup[]; all: UndoCup[] } | { reason: string } {
+export function undoPlanOf(t: BarTicket, trackServedRule: boolean): { group: UndoCup[]; all: UndoCup[] } | { reason: string } {
+  // 水吧、果吧的已取是客人取走（送到）时按的（水吧功能变更需求第 2 条），不管后台「出餐即算上菜」都能撤回
+  const trackServed = servedTrackedFor(t.outlet, trackServedRule);
   if (t.state === 'gone') return { reason: '已经撤了' };
   if (t.state === 'served' && !trackServed) return { reason: '后台开着「出餐即算上菜」：已取是做好时自动记的，不在这里撤' };
   const all: UndoCup[] = [];

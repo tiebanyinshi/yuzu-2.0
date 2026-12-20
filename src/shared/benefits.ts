@@ -235,13 +235,29 @@ export function discountDayMatches(d: { weekdays: readonly number[]; monthDays: 
   return true;
 }
 
-/** 适用的明细：客房房费按部门「客房」、门票按「门票」（与部门营业额快照同一口径），整张账单是全部明细 */
-export function discountLines<L extends { category: string; partyRoomDay?: boolean; usageCharge?: 'fee' | 'open_fee' | null }>(target: DiscountTarget, lines: readonly L[]): L[] {
+/** 包房房费折扣默认打的房间类型（JG20：足浴包房、棋牌房每天打；客房、按摩类房、电竞拼豆、台位不打）；导入权益清单与迁移 1004 用 */
+export const DEFAULT_ROOM_DISCOUNT_GROUPS: readonly string[] = ['足浴包房', '棋牌房'];
+/** 包房房费折扣最多勾几个房间类型、一个名字最长几个字（与迁移 1004、价格表组名一样） */
+export const MAX_ROOM_DISCOUNT_GROUPS = 40;
+export const MAX_ROOM_GROUP_NAME = 12;
+
+/**
+ * 适用的明细：客房房费按部门「客房」、门票按「门票」（与部门营业额快照同一口径），整张账单是全部明细。
+ * 按价格表收的房费明细（5e-1，带房间类型 roomGroup）不看部门：包房房费折扣勾了这个房间类型才打（JG20，roomGroups）
+ */
+export function discountLines<L extends { category: string; partyRoomDay?: boolean; usageCharge?: 'fee' | 'open_fee' | null; roomGroup?: string | null }>(
+  target: DiscountTarget,
+  lines: readonly L[],
+  roomGroups: readonly string[] = [],
+): L[] {
   // 同行优惠按同行客人的明细，口径与本人的门票、整张账单一样
   if (target === 'bill' || target === 'companion_bill') return [...lines];
   // 包房房费折扣：客房房费，加上派对房等的房费（营业日是周一至周四的，M44；v0.7.28）。
   // 派对房等的使用单费用只看「房费、周一至周四」，开台费不打——与明细在价目里的分类无关（测试会话 18d4344 的 P2）
-  if (target === 'room') return lines.filter((l) => (l.usageCharge ? l.usageCharge === 'fee' && l.partyRoomDay === true : l.partyRoomDay === true || l.category === '客房'));
+  if (target === 'room')
+    return lines.filter((l) =>
+      l.roomGroup ? roomGroups.includes(l.roomGroup) : l.usageCharge ? l.usageCharge === 'fee' && l.partyRoomDay === true : l.partyRoomDay === true || l.category === '客房',
+    );
   return lines.filter((l) => l.category === '门票');
 }
 
@@ -468,6 +484,8 @@ export interface Benefit {
   festivalDates: string[];
   /** 折扣类（v0.7.25）：打哪些明细、每周几、每月几号（空 = 每天）；「付几成」在 quantity 与各档阶表里 */
   discountTarget: DiscountTarget | null;
+  /** 包房房费折扣打哪几个房间类型（价格表的组名，JG20）：只管按价格表收的房费明细；别的折扣为空 */
+  discountRoomGroups: string[];
   /** 同行优惠（v0.7.26）：起点能带几位与各档阶表（只有「同行的」明细才有） */
   companionCount: number | null;
   companionCounts: TierQuantity[];

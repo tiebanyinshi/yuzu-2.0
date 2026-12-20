@@ -17,7 +17,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Download, FileUp, History, Plus, Undo2 } from 'lucide-react';
 import {
   PRICE_CHANGE_LABELS,
-  MASSAGE_SECTIONS,
+  MASSAGE_ALL_SECTIONS,
   PRICE_KIND_LABELS,
   PRICE_SHEET_NAMES,
   PRICE_SHEETS,
@@ -38,6 +38,7 @@ import {
   type PriceSheet,
 } from '@shared/price-catalog';
 import type { LeisureSyncResult } from '@shared/leisure';
+import { normalizeGroupName, type PriceRoomSyncResult } from '@shared/price-room-sync';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -56,7 +57,8 @@ import { PriceCategoryChecks } from './PriceCategoryChecks';
 import { PriceLinksCard } from './PriceLinksCard';
 import { StoreLinkedPrices } from './StoreLinkedPrices';
 import { invalidatePriceCaches, PENDING_TYPES } from './priceOps';
-import { LeisureSyncNotice } from './PriceActivateNotices';
+import { LeisureSyncNotice, RoomSyncNotice } from './PriceActivateNotices';
+import { PriceImportRoomSyncPanel } from './PriceImportRoomSyncPanel';
 
 /** 价目表的查询都在这个前缀下：改了任何一处整体刷新（概要、条目、改动记录） */
 const overviewKey = ['admin', 'price-catalog'] as const;
@@ -270,7 +272,7 @@ function EntryList({ setId, entries, initialSheet }: { setId: number; entries: P
   const [section, setSection] = useState('');
   const [q, setQ] = useState('');
   const [only, setOnly] = useState<Only>('active');
-  const sections: readonly string[] = sheet === 'massage' ? MASSAGE_SECTIONS : [];
+  const sections: readonly string[] = sheet === 'massage' ? MASSAGE_ALL_SECTIONS : [];
   const rows = useMemo(
     () =>
       entries.filter(
@@ -478,11 +480,13 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
   const [error, setError] = useState<string | null>(null);
   // 切换生效以后台位计费跟着「娱乐价格」改的结果（店主 2026-12-13，TZ12）：写在按钮下面，关掉或下一次操作才消失
   const [leisure, setLeisure] = useState<LeisureSyncResult | null>(null);
+  const [roomSync, setRoomSync] = useState<PriceRoomSyncResult | null>(null);
   const mismatches = countMismatches(shown.counts);
   const run = async (path: string, body: unknown, which: Which) => {
     setBusy(true);
     setError(null);
     setLeisure(null);
+    setRoomSync(null);
     try {
       // 每次带新的操作编号：先把编号和原请求记在本机并读回核对，记不下就不发；结果不确定的在页面上方查回、重提或作废
       const key = uuid();
@@ -498,6 +502,7 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       setOpen(null);
       onDone(which);
       if (r.leisure) setLeisure(r.leisure);
+      if (r.roomSync) setRoomSync(r.roomSync);
       if (r.leisure?.created.length || r.leisure?.types.length) {
         // 台位、计费变了：房态、休闲娱乐、空间台账跟着刷新
         for (const queryKey of [['usages'], ['room-center'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
@@ -540,6 +545,7 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
       {leisure && <LeisureSyncNotice r={leisure} onClose={() => setLeisure(null)} />}
+      {roomSync && <RoomSyncNotice r={roomSync} onClose={() => setRoomSync(null)} />}
       {mismatches.length > 0 ? (
         <ReasonDialog
           open={open === 'activate'}
@@ -716,11 +722,18 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
   const session = useSession();
   const pending = useErpRecorded(PENDING_TYPES);
   const [preview, setPreview] = useState<(PriceImportPreview & { digest: string }) | null>(null);
+  const [roomAssignments, setRoomAssignments] = useState<Record<string, string>>({});
+  const [confirmedGroups, setConfirmedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<'preview' | 'import' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const choose = async (f: File | undefined) => {
+  const resetPreview = () => {
     setPreview(null);
+    setRoomAssignments({});
+    setConfirmedGroups(new Set());
+  };
+  const choose = async (f: File | undefined) => {
+    resetPreview();
     setError(null);
     setDone(null);
     setDropped(null);
@@ -749,27 +762,45 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     setError(null);
     try {
       const body = { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, mode };
-      setPreview(await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', body));
+      const res = await api.post<PriceImportPreview & { digest: string }>('/api/admin/price-catalog/import/preview', body);
+      setPreview(res);
+      if (res.roomSync) {
+        setRoomAssignments(Object.fromEntries(res.roomSync.items.map((i) => [i.entryKey, i.suggestedGroup])));
+        setConfirmedGroups(new Set(res.roomSync.items.filter((i) => !i.ambiguous).map((i) => i.entryKey)));
+      } else {
+        setRoomAssignments({});
+        setConfirmedGroups(new Set());
+      }
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setBusy(null);
     }
   };
+  const unconfirmedGroupCount = preview?.roomSync ? preview.roomSync.items.filter((i) => i.ambiguous && !confirmedGroups.has(i.entryKey)).length : 0;
+  const invalidGroupCount = preview?.roomSync ? preview.roomSync.items.filter((i) => !normalizeGroupName(roomAssignments[i.entryKey] ?? i.suggestedGroup)).length : 0;
   // 每次导入用新的操作编号：先把编号和原请求（含文件内容）记在本机并读回核对，记不下就不发请求（AGENTS.md「结果待确认」）
   const runImport = async () => {
     if (!file || !preview) return;
     if (pending.length > 0) return setError('有一笔价目表操作结果待确认：请先在页面上方查回、按原内容重新提交或作废，再导入');
+    if (unconfirmedGroupCount > 0) return setError(`还有 ${unconfirmedGroupCount} 项存疑的按摩项目分类未确认，请先在下方核对并确认`);
+    if (invalidGroupCount > 0) return setError('有项目的按摩项目分类名称为空，请先补填');
     setBusy('import');
     setError(null);
     try {
       const key = uuid();
       const append = mode === 'append' ? preview.append : undefined;
+      const roomPayload = preview.roomSync
+        ? {
+            roomGroupAssignments: Object.fromEntries(preview.roomSync.items.map((i) => [i.entryKey, normalizeGroupName(roomAssignments[i.entryKey] ?? i.suggestedGroup)])),
+            roomSyncConfirmed: true,
+          }
+        : {};
       const set = await sendErpOp<PriceCatalogSet>({
         key,
         type: 'price_import',
         url: '/api/admin/price-catalog/import',
-        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, mode, previewDigest: preview.digest, opKey: key },
+        body: { fileName: file.fileName, xlsxBase64: file.xlsxBase64, ...sheetOf, mode, previewDigest: preview.digest, opKey: key, ...roomPayload },
         summary: `价目表${append ? '追加' : '导入'}${target === 'all' ? '' : `（${PRICE_SHEET_NAMES[target]}）`} · ${file.fileName} · ${append ? `新加 ${append.added} 项` : `${preview.total.actual} 项`}`,
         staffName: session.staff.displayName,
       });
@@ -780,7 +811,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
             ? `已存成草稿「${set.title}」：${set.total.actual} 项。核对下面的条数与价格，确认后再切换生效。`
             : `${PRICE_SHEET_NAMES[target]}已导入草稿「${set.title}」（${preview.total.actual} 项，别的表照原样）。核对后再切换生效。`,
       );
-      setPreview(null);
+      resetPreview();
       setFile(null);
       setDropped(null);
       onImported();
@@ -788,7 +819,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
     } catch (e) {
       if (e instanceof UncertainError) {
         setError('导入结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要换了文件再导入');
-        setPreview(null);
+        resetPreview();
         setFile(null);
         setDropped(null);
       } else if (e instanceof ErpPendingStoreError) setError(e.message);
@@ -826,7 +857,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
             disabled={busy !== null}
             onChange={(e) => {
               setTarget(e.target.value as 'all' | PriceSheet);
-              setPreview(null);
+              resetPreview();
               setDone(null);
               setError(null);
             }}
@@ -850,7 +881,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
           value={mode}
           onChange={(v) => {
             setMode(v);
-            setPreview(null);
+            resetPreview();
             setDone(null);
             setError(null);
           }}
@@ -862,14 +893,20 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
       </div>
       <p className="mt-1 text-[12.5px] text-ink-3" data-testid="price-catalog-mode-hint">
         {mode === 'replace'
-          ? `${target === 'all' ? '整份' : '这张表'}换成新表：价格按新表改，新表里没有的项目切换生效以后就不在了。${target === 'all' || target === 'room' ? '房间、桌台、台位不跟着价目表建或停用：房间、台位在「房间 → 导入导出」导，桌台在「餐饮 → 桌台」导。' : ''}`
+          ? `${target === 'all' ? '整份' : '这张表'}换成新表：价格按新表改，新表里没有的项目切换生效以后就不在了。${target === 'all' ? '房间价格与房间列表已整合到「CRM 设置 → 房间 → 价格表」；桌台在「餐饮 → 桌台」导。' : ''}`
           : `原来的项目都留着、价格不动，只加新表里原来没有的（同一张表、同一个分类里同名的算原来就有）。要改价选「以新表为准」。`}
       </p>
       <p className="mt-2 text-[12.5px] text-ink-3">
         {target === 'all'
-          ? '选《汤崎宝安全品类价目表》（几张工作表在一个 Excel 里）→ 预览逐行核对 → 没有问题再导入。导入先存成草稿（替换原来的草稿），不影响正在用的价格；核对条数后再切换生效。零点菜品不在这里导：菜在「餐饮 → 菜品管理」上传《菜品SKU》表。'
+          ? '选《汤崎宝安全品类价目表》（几张工作表在一个 Excel 里）→ 预览逐行核对 → 没有问题再导入。导入先存成草稿（替换原来的草稿），不影响正在用的价格；核对条数后再切换生效。房间价格在「CRM 设置 → 房间 → 价格表」导入；零点菜品在「餐饮 → 菜品管理」上传《菜品SKU》表。'
           : `选「${PRICE_SHEET_NAMES[target]}」表格（门店单独的一张，或在这里下载的模板 / 导出的文件）→ 预览逐行核对 → 导入。草稿里只换这一张表，别的表照现在的草稿（没有草稿就照生效中的）原样带过来；核对后再切换生效。`}
       </p>
+      {(target === 'massage' || target === 'all') && (
+        <p className="mt-2 text-[13px] text-ink-2">
+          按摩及助浴的「支持房型」选填。可填
+          SPA房、按摩房、踩背房、头疗房、足浴房、投影足浴房、中医房或大堂，多种用空格、顿号或斜杠分开。留空先读「类型」里的具体房型，再按板块匹配。大堂项目所有非客房房间都支持，客房除外，轰趴房须先开房。
+        </p>
+      )}
       <label className="mt-3 flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
         <FileUp className="size-5 text-ink-3" />
         <span className="min-w-0 font-semibold break-all">{file ? file.fileName : '选择 Excel 文件（.xlsx）'}</span>
@@ -881,12 +918,18 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
         </Button>
         <Button
           variant="primary"
-          disabled={!preview || errors.length > 0 || busy !== null || pending.length > 0 || preview.append?.added === 0}
+          disabled={!preview || errors.length > 0 || busy !== null || pending.length > 0 || preview.append?.added === 0 || unconfirmedGroupCount > 0 || invalidGroupCount > 0}
           loading={busy === 'import'}
           onClick={() => void runImport()}
           data-testid="price-catalog-apply"
         >
-          {preview && errors.length === 0 ? (preview.append ? `追加到草稿（${preview.append.added} 项）` : `导入成草稿（${preview.total.actual} 项）`) : '导入成草稿'}
+          {preview && errors.length === 0
+            ? unconfirmedGroupCount > 0
+              ? `请先确认 ${unconfirmedGroupCount} 项存疑分类`
+              : preview.append
+                ? `追加到草稿（${preview.append.added} 项）`
+                : `导入成草稿（${preview.total.actual} 项）`
+            : '导入成草稿'}
         </Button>
       </div>
       {dropped !== null && (
@@ -917,6 +960,31 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
             </Notice>
           )}
           <CountTable counts={preview.counts} total={preview.total} />
+          {errors.length === 0 && preview.roomSync && preview.roomSync.items.length > 0 && (
+            <PriceImportRoomSyncPanel
+              sync={preview.roomSync}
+              assignments={roomAssignments}
+              confirmed={confirmedGroups}
+              onChangeAssignment={(entryKey, groupName) => {
+                setRoomAssignments((prev) => ({ ...prev, [entryKey]: groupName }));
+                if (normalizeGroupName(groupName)) {
+                  setConfirmedGroups((prev) => {
+                    const next = new Set(prev);
+                    next.add(entryKey);
+                    return next;
+                  });
+                }
+              }}
+              onConfirmItem={(entryKey) =>
+                setConfirmedGroups((prev) => {
+                  const next = new Set(prev);
+                  next.add(entryKey);
+                  return next;
+                })
+              }
+              onConfirmAll={() => setConfirmedGroups(new Set(preview.roomSync!.items.map((i) => i.entryKey)))}
+            />
+          )}
           {preview.issues.length > 0 && (
             <ul className="max-h-72 divide-y divide-line/70 overflow-y-auto rounded-lg border border-line text-[12.5px]" data-testid="price-catalog-issues">
               {preview.issues.map((i, n) => (

@@ -1,17 +1,21 @@
 // 店主 2026-12-15（docs/CRM_ROOM_FLOW.md 第 57 节，RF95–RF99）：康美部账号（店主在 iPad 上碰到「没有找到手牌」，原因是权限、不是设备）——
 //   ① 侧栏只有康美养生、项目安排（餐饮、休闲娱乐不显示），餐饮的地址照旧进得去；
-//   ② 店主 2026-12-16（第 58 节）：康美养生里就地开这一单，不跳项目安排——选中空房敲手牌，这一单就在右边打开、房间是这间（没有 VIP 队列）；
+//   ② 店主 2026-12-16（第 58 节）& 2026-12-19（VIP 优先服务）：康美养生里就地开这一单，不跳项目安排——选中空房敲手牌，这一单就在右边打开、房间是这间（支持加入 VIP 队列）；
 //      Esc 退掉；再点这间房的「开房」问手牌，项目 → #工号点钟 → 回车出单（照项目安排一位出），开单员记这个康美部账号；
 //   ③ 有客人的房间点「点单」：到点单页，桌号默认这间房；点水吧的饮品下单，记成这间房的点单，回到康美养生，卡片的点单数加一；
 //   ④ 店主 2026-12-16（第 60 节）：钟做完了，康美部在康美养生点「退房」——预览只写手牌与房费（没有账上多少），确认以后房间转待清；
 //   ⑤ 同日（第 61 节）：康美部自己点「清洁完成」（先待查的再点「查房完成」），房间回到空闲。
+// ⑥ #635（店主 2026-12-15，第 55 节，FT-13）：康美部看平面图只有房态与手牌号——技师、项目、钟单号不出现；娱乐室开着的使用单只写在用与手牌，
+//    开单人、开单备注、使用单号、开单时刻不出现。在康美养生敲一位会员的手牌：「这一单」上没有手机号、消费金额与前台备注。
+//    演示库没有启用的底图：平面图的底图（只画 Q398、Q397 两间）由用例给，房态、钟单、使用单照服务端给康美部的（裁剪过的）。
 // 店主（接口）准备专用的技师房（三层 Q398，SPA）、项目、技师、水吧饮品，发一张牌、派一个钟把客人放进这间房；新建一个康美部员工账号（每次一个新手机号）。
 // 依赖演示数据（店主 linlan，密码 yuzu2026；仅独立演示库）。会写数据，只在门店电脑跑一次；走完撤掉钟、点单与来访，房间收拾成空闲。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { BoardTag } from '../src/shared/frontdesk';
-import type { RoomCenterBoard } from '../src/shared/room-center';
+import type { ActiveFloorplan } from '../src/shared/floorplans';
+import type { RoomCenterBoard, RoomGuestLookup } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { ensureDish } from './dish-fixture';
 import { clickNav, navItem } from './nav';
@@ -60,11 +64,15 @@ async function ensureItem(page: Page, def: { name: string }): Promise<number> {
 async function prepare(owner: Page) {
   let ledger = await getJson<SpaceLedger>(owner, '/api/admin/spaces');
   if (!ledger.spaces.some((s) => s.code === ROOM)) {
-    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${ROOM},SPA,1,E2E 康美部开房,,E2E 康美部开房,E2E`].join('\r\n');
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${ROOM},足浴,1,E2E 康美部开房,,E2E 康美部开房,E2E`].join('\r\n');
     await send(owner, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-kangmei-room.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
     ledger = await getJson<SpaceLedger>(owner, '/api/admin/spaces');
   }
   const spaceId = ledger.spaces.find((s) => s.code === ROOM)!.id;
+  // 2026-12-19 起仅足浴房、客房与轰趴房默认开放点单；若旧演示库里 Q398 已建为 SPA，显式打开其水吧开关以便重复执行
+  if (!(await cardOf(owner, spaceId)).orderOutlets.includes('water')) {
+    await send(owner, 'put', `/api/admin/room-categories/spaces/${spaceId}/order-outlets`, { outlets: ['restaurant', 'water', 'fruit'] });
+  }
   const itemId = await ensureItem(owner, ITEM);
   type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(owner, '/api/admin/technicians');
@@ -112,11 +120,11 @@ async function finishRoom(owner: Page, spaceId: number, tag: string) {
   }
 }
 
-/** 发一张男宾牌（不结账） */
-async function checkin(owner: Page, label: string) {
+/** 发一张男宾牌（不结账）；带会员的记到这位会员名下 */
+async function checkin(owner: Page, label: string, memberId?: number) {
   const board = await getJson<{ tags: BoardTag[] }>(owner, '/api/frontdesk/board');
   const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
-  await send(owner, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: label }] });
+  await send(owner, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: label, ...(memberId ? { memberId } : {}) }] });
   return tag.code;
 }
 
@@ -151,6 +159,76 @@ async function typeEnter(page: Page, text: string) {
   await page.keyboard.press('Enter');
 }
 
+/** 娱乐室（开单即占用的业态，默认就有）：专用的一间 Q397，上次中断留下的使用单撤掉 */
+const PLAY = { code: 'Q397', type: '娱乐室' };
+async function preparePlay(owner: Page) {
+  const rules = await getJson<{ businessTypes: string[] }>(owner, '/api/admin/usage-rules');
+  expect(rules.businessTypes, `「${PLAY.type}」要是开单即占用的业态`).toContain(PLAY.type);
+  let ledger = await getJson<SpaceLedger>(owner, '/api/admin/spaces');
+  if (!ledger.spaces.some((s) => s.code === PLAY.code)) {
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${PLAY.code},${PLAY.type},6,E2E 康美部看平面图,,E2E 康美部看平面图,E2E`].join('\r\n');
+    await send(owner, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-kangmei-play.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+    ledger = await getJson<SpaceLedger>(owner, '/api/admin/spaces');
+  }
+  const playId = ledger.spaces.find((s) => s.code === PLAY.code)!.id;
+  await closePlay(owner, playId);
+  return playId;
+}
+
+/** 撤掉娱乐室开着的使用单；撤单以后记的待清点清洁完成（待查的再查房完成） */
+async function closePlay(owner: Page, playId: number) {
+  const fm = await getJson<{ usages: { id: number; spaceId: number }[] }>(owner, '/api/floormap');
+  for (const u of fm.usages.filter((x) => x.spaceId === playId)) await send(owner, 'post', `/api/usages/${u.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E：收掉' });
+  const board = await boardOf(owner);
+  let r = [...board.tables, ...board.rooms].find((x) => x.spaceId === playId);
+  if (r?.status === 'dirty') await send(owner, 'post', `/api/room-center/rooms/${playId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
+  r = [...(await boardOf(owner)).tables, ...(await boardOf(owner)).rooms].find((x) => x.spaceId === playId);
+  if (r?.status === 'inspect') await send(owner, 'post', `/api/room-center/rooms/${playId}/inspected`, { clientKey: randomUUID(), expectedVersion: r.version });
+}
+
+/**
+ * 平面图的底图：演示库没有启用的底图，用例只给一层、画两间（服务端的空间编号对上）；
+ * 平面图的数据（房态、钟单、使用单）照服务端给这个账户的，只把底图的批次号对上
+ */
+async function mockPlan(page: Page, rooms: { code: string; spaceId: number }[]) {
+  const BATCH = 900_635;
+  const [W, H] = [1500, 700];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"><rect x="20" y="20" width="${W - 40}" height="${H - 40}" fill="none" stroke="#333" stroke-width="10"/></svg>`;
+  const plan: ActiveFloorplan = {
+    batchId: BATCH,
+    activatedAt: new Date().toISOString(),
+    outlineRev: 0,
+    floors: [{ code: 'L3', title: '三层', width: W, height: H, svgBytes: svg.length, pathCount: 1, svgUrl: `/api/floorplans/${BATCH}/floors/L3/svg` }],
+    rooms: rooms.map((r, i) => {
+      const x = 100 + i * 700;
+      return {
+        floorCode: 'L3',
+        code: r.code,
+        label: r.code,
+        status: 'ok',
+        mergedWith: [],
+        closeMm: 600,
+        polygon: [
+          [x, 100],
+          [x + 600, 100],
+          [x + 600, 600],
+          [x, 600],
+        ],
+        labelAt: [x + 300, 350],
+        areaM2: 24,
+        spaceId: r.spaceId,
+        displayName: null,
+      };
+    }),
+  };
+  await page.route('**/api/floormap', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...((await res.json()) as object), floorplanBatchId: BATCH, floorplanRev: 0 } });
+  });
+  await page.route('**/api/floorplans/active', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(plan) }));
+  await page.route(`**/api/floorplans/${BATCH}/floors/L3/svg`, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg }));
+}
+
 test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () => {
   test.setTimeout(180_000);
 
@@ -165,15 +243,16 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     const km = await kangmeiPage(owner, browser);
     const page = km.page;
     try {
-      // ① 侧栏：康美养生、项目安排在；餐饮、休闲娱乐不在；餐饮的地址照旧进得去
+      // ① 侧栏：康美养生、项目安排在；发卡台、餐饮、休闲娱乐不在；餐饮的地址照旧进得去
       await expect(navItem(page, '康美养生')).toHaveCount(1, { timeout: 30_000 });
       await expect(navItem(page, '项目安排')).toHaveCount(1);
+      await expect(navItem(page, '发卡台')).toHaveCount(0);
       await expect(navItem(page, '餐饮')).toHaveCount(0);
       await expect(navItem(page, '休闲娱乐')).toHaveCount(0);
       await page.goto('/crm/dining/order');
       await expect(page.getByTestId('order-desk')).toBeVisible({ timeout: 30_000 });
 
-      // ② 侧栏点康美养生，选中空房敲手牌：这一单就在这一页打开（店主 2026-12-16：不跳项目安排），房间是这间；没有 VIP 队列
+      // ② 侧栏点康美养生，选中空房敲手牌：这一单就在这一页打开（店主 2026-12-16：不跳项目安排；2026-12-19 开放 VIP 优先服务），房间是这间
       await clickNav(page, '康美养生');
       await expect(page).toHaveURL(/\/crm\/room-center/);
       await page.getByTestId(`room-${ROOM}`).click();
@@ -182,8 +261,8 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
       await expect(order).toContainText(tag, { timeout: 30_000 });
       await expect(page).toHaveURL(/\/crm\/room-center/);
       await expect(page.getByTestId('room-order-房间')).toContainText(ROOM);
-      await expect(page.getByTestId('room-order-VIP')).toHaveCount(0);
-      await expect(page.getByTestId('room-order-acts')).not.toContainText('VIP');
+      await expect(page.getByTestId('room-order-VIP')).toBeVisible();
+      await expect(page.getByTestId('room-order-acts')).toContainText('VIP');
       // Esc 退掉（还没定项目）；再点这间房的「开房」：问手牌（iPad 上不用刷卡器也能开），这一单照样就地打开
       await page.keyboard.press('Escape');
       await expect(order).toHaveCount(0);
@@ -252,6 +331,88 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
       await expect.poll(async () => (await cardOf(owner, spaceId)).status).toBe('free');
     } finally {
       await km.ctx.close();
+      await clearRoom(owner, spaceId);
+      await releaseGuest(owner, tag);
+    }
+  });
+
+  test('#635 康美部只看房态与手牌号：平面图上没有技师、项目、钟单号，使用单没有开单人与备注；「这一单」没有手机号、消费金额与前台备注', async ({ page: owner, browser }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建账号、会员，派钟、开单，只在门店电脑跑一次');
+    await login(owner, 'linlan');
+    const { spaceId, itemId, techId } = await prepare(owner);
+    const playId = await preparePlay(owner);
+    const ownerName = (await getJson<{ staff: { displayName: string } }>(owner, '/api/auth/me')).staff.displayName;
+    const phone = `196${String(Date.now()).slice(-8)}`;
+    const member = await send<{ id: number }>(owner, 'post', '/api/members', { name: 'E2E 康美部看会员', phone });
+    const tag = await checkin(owner, 'E2E 康美部看会员', member.id);
+    const visitId = (await getJson<{ tags: BoardTag[] }>(owner, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
+    const REMARK = 'E2E康美部不该看到的前台备注';
+    const USAGE_NOTE = 'E2E康美部不该看到的开单备注';
+    await send(owner, 'post', `/api/frontdesk/visits/${visitId}/remarks`, { clientKey: randomUUID(), scope: 'single', tag: '偏好', note: REMARK });
+    // 店主看得到的：手机号（打码）、前台备注都在（不然下面「看不到」不算数）；新会员还没有档阶，档阶由集成测试核对
+    const full = await getJson<RoomGuestLookup>(owner, `/api/room-center/guest?tag=${tag}`);
+    expect(full.profile.phone).toContain('****');
+    expect(full.profile.remark).toContain(REMARK);
+    const km = await kangmeiPage(owner, browser);
+    const page = km.page;
+    try {
+      // 「这一单」：康美养生选中空房敲手牌，客人那一块只有手牌、姓名、性别；联系方式写「没有联系方式」，没有金额、备注
+      await clickNav(page, '康美养生');
+      await page.getByTestId(`room-${ROOM}`).click();
+      await typeEnter(page, tag);
+      const head = page.getByTestId('room-order-guest');
+      await expect(page.getByTestId('room-order-手牌')).toContainText(tag, { timeout: 30_000 });
+      await expect(page.getByTestId('room-order-手牌')).toContainText('没有联系方式');
+      await expect(head).not.toContainText('****');
+      await expect(head).not.toContainText(REMARK);
+      await expect(head).not.toContainText('¥');
+      await expect(page.getByTestId('room-guest-remark')).toHaveText('无');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('room-order')).toHaveCount(0);
+
+      // 店主派钟进 Q398（指定 R98，还没上钟），在娱乐室 Q397 开一张使用单（2 人、带备注）
+      await send(owner, 'post', '/api/clockroom/dispatch', {
+        clientKey: randomUUID(),
+        visitId,
+        itemId,
+        quantity: 1,
+        technicianId: techId,
+        callType: 'designated',
+        startNow: false,
+        expectedTotal: ITEM.price,
+        spaceId,
+      });
+      const session = (await getJson<{ sessions: { visitId: number; sessionNo: string }[] }>(owner, '/api/clockroom')).sessions.find((x) => x.visitId === visitId)!;
+      const usage = await send<{ usageNo: string }>(owner, 'post', '/api/usages', { clientKey: randomUUID(), spaceId: playId, tagCode: tag, guests: 2, note: USAGE_NOTE });
+
+      // 平面图：Q398 只写「手牌 X · 待上钟」；技师工号、名字，项目，钟单号都没有
+      await mockPlan(page, [
+        { code: ROOM, spaceId },
+        { code: PLAY.code, spaceId: playId },
+      ]);
+      await page.goto('/crm/room-center');
+      await page.getByTestId('room-view-map').click();
+      await expect(page.getByTestId('floormap')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId(`map-space-${ROOM}`)).toHaveAttribute('data-state', 'waiting', { timeout: 30_000 });
+      await page.getByTestId(`map-space-${ROOM}`).click();
+      const panel = page.getByTestId('floormap-panel');
+      await expect(panel).toHaveAttribute('data-code', ROOM);
+      await expect(panel.getByTestId('floormap-sessions')).toContainText(`手牌 ${tag}`);
+      await expect(panel.getByTestId('floormap-sessions')).toContainText('待上钟');
+      for (const hidden of [TECH.techNo, TECH.name, ITEM.name, session.sessionNo, '派钟']) await expect(panel).not.toContainText(hidden);
+
+      // Q397 娱乐室：只写「使用中 · 手牌 X」；开单人、开单备注、使用单号、开单时刻与人数、结束和撤单的按钮都没有
+      await expect(page.getByTestId(`map-space-${PLAY.code}`)).toHaveAttribute('data-state', 'in_use');
+      await page.getByTestId(`map-space-${PLAY.code}`).click();
+      await expect(panel).toHaveAttribute('data-code', PLAY.code);
+      await expect(panel.getByTestId('floormap-usage-info')).toContainText('使用中');
+      await expect(panel.getByTestId('floormap-usage-info')).toContainText(`手牌 ${tag}`);
+      for (const hidden of [ownerName, USAGE_NOTE, usage.usageNo, '开单 ·', '2 人', '房费']) await expect(panel).not.toContainText(hidden);
+      await expect(panel.getByTestId('floormap-usage-end')).toHaveCount(0);
+      await expect(panel.getByTestId('floormap-usage-cancel')).toHaveCount(0);
+    } finally {
+      await km.ctx.close();
+      await closePlay(owner, playId);
       await clearRoom(owner, spaceId);
       await releaseGuest(owner, tag);
     }

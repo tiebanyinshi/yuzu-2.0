@@ -4,23 +4,30 @@
 
 import type { FastifyInstance } from 'fastify';
 import { formatYuan } from '@shared/money';
-import { OTHER_CATEGORY_KEY, type RoomFeeCard, type RoomSource } from '@shared/room-center';
+import { OTHER_CATEGORY_KEY, type RoomFeeCard, type RoomSource, isFeeRegistration } from '@shared/room-center';
 import { newRoomFeeApplies, newRoomFeeUsed, type RoomCenterRules } from '@shared/room-center-rules';
-import { feeChoicesOf, feeQuoteText, feeRoundText, roomFeeQuote } from '@shared/room-fee-calc';
+import { feeStartPreview, priceStartProblem } from '@shared/room-fee-run-quote';
 import type { RoomFeePlan } from '@shared/room-fees';
 import { guard, guardAny } from '../auth/guard';
 import type { Db } from '../db';
 import { ctxOf, type Actor, type Deps } from '../lib/context';
+import { currentStoreId } from '../lib/store-context';
 import type { RoomFacts } from './room-center-core';
-import { feePlansByCategory } from './room-fee-plans';
+import { freeUntilOf, massageConfirmRooms, stillHere, type MassageConfirm } from './room-fee-confirm';
+import { feePlansByCategory, feeSourceOf, pricePlansByCategory, type CategoryPrice } from './room-fee-plans';
+import { openRoomOnly } from './room-center-open';
 import { changeRoomFeePayer, revokeRoomFee, startRoomFee } from './room-fee-runs';
-import { feeRunQuote, runningFeeRuns } from './room-fee-runs-core';
+import { feeClock, feeRunFacts, feeRunQuote, runningFeeRuns } from './room-fee-runs-core';
 
 export interface RoomFeeCards {
-  /** 这间房在计费（下钟后不自动转待清，FJ5） */
+  /** 这间房在计费（下钟后不自动转待清，FJ5）；或是按摩类房走「待确认」（5e-2a，JG3：到点不自动转待清） */
   billing: (spaceId: number) => boolean;
   /** 卡片上的房费：在计费的照计费单算到这一刻；没计费的、这一段在「新房费计价」打开着的时候开的（关掉以前开的也算）写「未计费」；别的为 null */
   cardOf: (f: RoomFacts, kind: RoomSource, categoryKey: string) => RoomFeeCard | null;
+  /** 5e-2b：这个房型能「只开房」（「新房费计价」开着、价格表或旧方案是按小时 / 只卖套餐） */
+  openOnly: (categoryKey: string) => boolean;
+  /** 5e-2c：换房能换到哪些房（卡片 moveKey 一样的）：「新房费计价」开着时同一个房间类型（价格表的组）一样，否则同一个房型 */
+  moveKey: (categoryKey: string) => string;
   /** 3d-3（FJ26）：房型「能挂开瓶费」（不看「新房费计价」开没开）；看不到客人信息的岗位为 false */
   corkage: (categoryKey: string) => boolean;
 }
@@ -29,27 +36,65 @@ export interface RoomFeeCards {
  * 看板这一刻各间房的房费；看不到客人信息的岗位不给卡片（金额跟着客人走）。康美部的账户（FT-13）有「房间调度」的照给
  * （店主 2026-12-16「计费也给康美部」：要看得到在不在计费才能开始、撤销；房费在退房预览里本来就给康美部看，第 60、62 节）
  */
-export async function roomFeeCards(db: Db, rules: RoomCenterRules, spaceIds: number[], at: Date, show: boolean): Promise<RoomFeeCards> {
+export async function roomFeeCards(db: Db, rules: RoomCenterRules, rooms: ReadonlyMap<number, RoomFacts>, at: Date, show: boolean): Promise<RoomFeeCards> {
+  const spaceIds = [...rooms.keys()];
   const runs = await runningFeeRuns(db, spaceIds);
+  // 5e-2a：按摩类房走「待确认」的（不看岗位：自动转待清的倒计时对谁都一样）
+  const confirm = newRoomFeeUsed(rules) ? await massageConfirmRooms(db, rules, rooms) : new Map<number, MassageConfirm>();
   // 开瓶费（3d-3）不看「新房费计价」，看得到客人的都读收费方案
   const plans = show ? await feePlansByCategory(db) : new Map<number, RoomFeePlan>();
+  // 5e-1：价格表设了收法的房型照价格表（开始计费以前的卡片、在计费的单都按它）；门店时区照 APP_TIMEZONE
+  const prices = show && newRoomFeeUsed(rules) ? await pricePlansByCategory(db) : new Map<number, CategoryPrice>();
+  const facts = show && runs.size ? await feeRunFacts(db, [...runs.values()]) : { clock: await feeClock(db), later: new Map() };
   const cardOf = (f: RoomFacts, kind: RoomSource, categoryKey: string): RoomFeeCard | null => {
     if (!show) return null;
     const run = runs.get(Number(f.space.id));
     if (run) {
-      const q = feeRunQuote(run, at);
+      const q = feeRunQuote(run, at, facts);
       const payerVisitId = run.visitId;
-      if (typeof q === 'string') return { status: 'running', runId: run.id, startedAt: run.startedAt, amount: 0, text: q, until: null, round: null, choices: [], startText: null, payerVisitId };
+      if (typeof q === 'string')
+        return {
+          status: 'running',
+          runId: run.id,
+          startedAt: run.startedAt,
+          amount: 0,
+          text: q,
+          until: null,
+          round: null,
+          choices: [],
+          startText: null,
+          payerVisitId,
+          pending: false,
+          freeUntil: null,
+        };
       const until = q.untilMs === null ? null : new Date(q.untilMs).toISOString();
-      return { status: 'running', runId: run.id, startedAt: run.startedAt, amount: q.amount, text: feeQuoteText(q), until, round: feeRoundText(q), choices: [], startText: null, payerVisitId };
+      // 计费中又上钟（JG18）：下钟后免费里写到几点，免费到点没确认的待确认
+      const free = q.pending || q.round === '下钟后免费';
+      return {
+        status: 'running',
+        runId: run.id,
+        startedAt: run.startedAt,
+        amount: q.amount,
+        text: q.text,
+        until,
+        round: q.round,
+        choices: [],
+        startText: null,
+        payerVisitId,
+        pending: q.pending,
+        freeUntil: free ? until : null,
+      };
     }
-    const regs = f.guests.flatMap((g) => (g.registration && (g.registration.kind === 'normal' || g.registration.kind === 'bracket') ? [g.registration] : []));
+    const regs = f.guests.flatMap((g) => (g.registration && isFeeRegistration(g.registration.kind) ? [g.registration] : []));
     if (kind !== 'service' || !newRoomFeeUsed(rules) || regs.length === 0 || categoryKey === OTHER_CATEGORY_KEY) return null;
     const opened = Math.min(...regs.map((r) => new Date(r.openedAt).getTime()));
-    const plan = plans.get(Number(categoryKey.slice(1)));
-    if (!plan || plan.mode === 'none' || plan.mode === 'hotel' || !newRoomFeeApplies(rules, new Date(opened))) return null;
-    const choices = feeChoicesOf(plan).map((o) => ({ value: o.value, label: o.label }));
-    const q0 = choices.length ? null : roomFeeQuote([{ startMs: at.getTime(), plan, room: f.space.code }], at.getTime());
+    if (!newRoomFeeApplies(rules, new Date(opened))) return null;
+    const source = feeSourceOf(Number(categoryKey.slice(1)), prices, plans);
+    if (!source) return null;
+    if (source.kind === 'price' ? source.price.plan.mode === 'free' || priceStartProblem(source.price.plan) !== null : source.plan.mode === 'none' || source.plan.mode === 'hotel') return null;
+    const { choices, startText } = feeStartPreview(source.kind === 'price' ? { price: source.price.plan } : { plan: source.plan }, at.getTime(), facts.clock);
+    const c = confirm.get(Number(f.space.id));
+    const freeUntil = c ? freeUntilOf(f, c) : null;
     return {
       status: 'off',
       runId: null,
@@ -59,12 +104,31 @@ export async function roomFeeCards(db: Db, rules: RoomCenterRules, spaceIds: num
       until: null,
       round: null,
       choices,
-      startText: q0 && typeof q0 !== 'string' ? feeQuoteText(q0) : null,
+      startText,
       payerVisitId: null,
+      pending: freeUntil !== null && freeUntil <= at.getTime(),
+      freeUntil: freeUntil === null ? null : new Date(freeUntil).toISOString(),
     };
   };
   const corkage = (categoryKey: string) => categoryKey !== OTHER_CATEGORY_KEY && plans.get(Number(categoryKey.slice(1)))?.corkage === true;
-  return { billing: (id) => runs.has(id), cardOf, corkage };
+  const openOnly = (categoryKey: string) => {
+    if (!rules.newRoomFee.enabled || categoryKey === OTHER_CATEGORY_KEY) return false;
+    const source = feeSourceOf(Number(categoryKey.slice(1)), prices, plans);
+    const mode = source?.kind === 'price' ? source.price.plan.mode : source?.kind === 'legacy' ? source.plan.mode : null;
+    return mode === 'hourly' || mode === 'package';
+  };
+  // 5e-2c（第 8 节第 8 条）：与换房的核对（assertMoveRoomType）同一个口径
+  const grouped =
+    rules.newRoomFee.enabled && newRoomFeeApplies(rules, at)
+      ? new Map(
+          (await db<{ id: number; groupId: number }[]>`SELECT id, group_id FROM room_categories WHERE store_id = ${currentStoreId()} AND group_id IS NOT NULL`).map((c) => [
+            `c${c.id}`,
+            `g${c.groupId}`,
+          ]),
+        )
+      : new Map<string, string>();
+  const moveKey = (categoryKey: string) => grouped.get(categoryKey) ?? categoryKey;
+  return { billing: (id) => runs.has(id) || confirm.has(id), cardOf, corkage, openOnly, moveKey };
 }
 
 /**
@@ -85,6 +149,9 @@ export function feeEventText(d: Record<string, unknown>): string | null {
       `原因：${s('reason')}`,
       s('approverName') ? `${s('approverName')}当场授权` : '',
     ]);
+  }
+  if (d.feeAction === 'still_here') {
+    return parts(['还在（下钟后免费到点，接着按小时）', s('plan'), n('amount') > 0 ? `到这一刻 ${formatYuan(n('amount'))}` : '']);
   }
   if (d.feeAction === 'payer') {
     return parts([
@@ -108,6 +175,16 @@ export function registerRoomFeeRoutes(app: FastifyInstance, deps: Deps, h: { boa
   const dispatch = guardAny('technician.dispatch', 'room.dispatch');
   app.post('/api/room-center/rooms/:id/fee-start', { preHandler: dispatch }, async (req) => {
     await startRoomFee(deps, await h.space(req), req.body, ctxOf(req));
+    return h.board(req);
+  });
+  // 5e-2b（JG6、FJ6）：足浴包房、棋牌房只开房（不做项目），与开始计费同一个权限
+  app.post('/api/room-center/rooms/:id/open-room', { preHandler: dispatch }, async (req) => {
+    await openRoomOnly(deps, await h.space(req), req.body, ctxOf(req));
+    return h.board(req);
+  });
+  // 5e-2a（JG18）：计费中又上钟、下钟后免费到点，前台点「还在」接着算；与开始计费同一个权限
+  app.post('/api/room-center/rooms/:id/fee-still-here', { preHandler: dispatch }, async (req) => {
+    await stillHere(deps, await h.space(req), req.body, ctxOf(req));
     return h.board(req);
   });
   app.post('/api/room-center/rooms/:id/fee-revoke', { preHandler: dispatch }, async (req) => {

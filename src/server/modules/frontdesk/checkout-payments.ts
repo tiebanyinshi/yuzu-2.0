@@ -64,10 +64,10 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   const companies = payments.filter((p) => p.method === 'company');
   if (companies.length > 1) throw badRequest('公司承担一张结账单只能登记一笔，请合并金额后重新授权');
   if (companies.some((p) => p.reason === 'other' && p.note.length < 2)) throw badRequest('公司承担选「其他」请写说明');
-  // 扫码收款（8.0.21）：只有微信、支付宝能带，同一笔不能登记两次
+  // 扫码收款（8.0.21）：微信、支付宝能带；POS 推单刷的卡（银行卡，docs/ALLINPAY.md 第 7 节）也能带。同一笔不能登记两次
   if (payments.some((p) => 'hkd' in p && p.hkd && (p.method !== 'cash' || p.payTxId))) throw badRequest('只有现金能收港元');
   const payTxIds = payments.flatMap((p) => ('payTxId' in p && p.payTxId ? [{ method: p.method, id: p.payTxId }] : []));
-  if (payTxIds.some((x) => x.method !== 'wechat' && x.method !== 'alipay')) throw badRequest('只有微信、支付宝能用扫码收款');
+  if (payTxIds.some((x) => x.method !== 'wechat' && x.method !== 'alipay' && x.method !== 'bank_card')) throw badRequest('只有微信、支付宝的扫码收款与 POS 推单刷的卡能这样登记');
   if (payments.some((p) => 'reuseGrantId' in p && p.reuseGrantId && !p.payTxId)) throw badRequest('挪用的授权只能跟扫码收款一起带');
   if (new Set(payTxIds.map((x) => x.id)).size !== payTxIds.length) throw badRequest('同一笔扫码收款不能登记两次');
   if (wallets.length && !can(actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收款');
@@ -93,13 +93,14 @@ export function absorbOverScan<P extends CheckoutPaymentInput>(payments: P[], du
   const out = [...payments];
   for (let i = out.length - 1; i >= 0 && left > 0; i--) {
     const p = out[i]!;
-    if (!('payTxId' in p) || !p.payTxId) continue;
+    // POS 刷的卡不自动原路退（云MIS 不退款，TL15）：多出来的要收银员核对
+    if (!('payTxId' in p) || !p.payTxId || p.method === 'bank_card') continue;
     const take = Math.min(left, p.amount);
     scanOver.set(p.payTxId, take);
     out[i] = { ...p, amount: p.amount - take };
     left -= take;
   }
-  if (left > 0) throw unprocessable('NOT_SETTLED', `多出的 ${formatYuan(left)} 不是扫码收的，不能自动原路退：请核对现金、刷卡这几笔`, { total: due, paid: due + over });
+  if (left > 0) throw unprocessable('NOT_SETTLED', `多出的 ${formatYuan(left)} 不是扫码收的，不能自动原路退：请核对现金、刷卡这几笔（POS 刷多了在 POS 上退）`, { total: due, paid: due + over });
   return { payments: out, scanOver };
 }
 
@@ -137,7 +138,9 @@ export function peelStays<P extends CheckoutPaymentInput>(
     const mine: StayPart[] = [];
     while (left > 0 && i >= 0) {
       const p = out[i]!;
-      const ok = (STAY_METHODS as readonly string[]).includes(p.method) && !isDepositOffset(p) && !('hkd' in p && p.hkd);
+      // POS 推单刷的卡（带交易编号的银行卡）不替留下的先付：预付挂的交易只能是微信、支付宝扫的（tag_deposits_pay_tx_chk）
+      const posPush = p.method === 'bank_card' && 'payTxId' in p && !!p.payTxId;
+      const ok = (STAY_METHODS as readonly string[]).includes(p.method) && !isDepositOffset(p) && !('hkd' in p && p.hkd) && !posPush;
       if (!ok || p.amount <= 0) {
         i--;
         continue;
@@ -150,7 +153,8 @@ export function peelStays<P extends CheckoutPaymentInput>(
       left -= take;
     }
     if (left > 0) {
-      throw unprocessable('STAY_NOT_COVERED', `替留下的手牌先付还差 ${formatYuan(left)}：先付只能收现金、银行卡、微信、支付宝（储值、团购券、挂账不能替别人先付），请核对收款`, {
+      const pos = payments.some((p) => p.method === 'bank_card' && 'payTxId' in p && !!p.payTxId) ? '；POS 推单刷的卡也不能替别人先付，请手输小票参考号登记' : '';
+      throw unprocessable('STAY_NOT_COVERED', `买单不离场的手牌还差 ${formatYuan(left)} 没收到：买单不离场只能用现金、银行卡、微信、支付宝付（储值、团购券、挂账不能替别人付${pos}），请核对收款`, {
         visitId: s.visitId,
         short: left,
       });

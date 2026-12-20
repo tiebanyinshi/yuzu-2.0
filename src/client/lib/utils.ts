@@ -23,19 +23,31 @@ let timeFmt: Intl.DateTimeFormat;
 let dateTimeFmt: Intl.DateTimeFormat;
 let shortDateFmt: Intl.DateTimeFormat;
 let dateFmt: Intl.DateTimeFormat;
+let clockFmt: Intl.DateTimeFormat;
+let fullFmt: Intl.DateTimeFormat;
 export function setDisplayTimeZone(timeZone: string) {
   displayZone = timeZone;
   dateFmt = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone });
   timeFmt = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone });
   dateTimeFmt = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone });
   shortDateFmt = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', timeZone });
+  clockFmt = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone });
+  fullFmt = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone });
 }
 setDisplayTimeZone(DEFAULT_STORE_TIMEZONE);
 
-export const formatTime = (iso: string) => timeFmt.format(new Date(iso));
-export const formatDateTime = (iso: string) => dateTimeFmt.format(new Date(iso));
+/** 一个时刻：接口给的 ISO 字符串、毫秒数或 Date 都行 */
+type At = string | number | Date;
+/** 钟点，例如 14:05（门店时区） */
+export const formatTime = (at: At) => timeFmt.format(new Date(at));
+/** 月日和钟点，例如 12/17 14:05（门店时区） */
+export const formatDateTime = (at: At) => dateTimeFmt.format(new Date(at));
 /** 带年份的日期，例如 2026/10/30（门店时区） */
-export const formatDate = (iso: string) => dateFmt.format(new Date(iso));
+export const formatDate = (at: At) => dateFmt.format(new Date(at));
+/** 带秒的钟点，例如 14:05:33（门店时区；看日志、同步记录用） */
+export const formatClock = (at: At) => clockFmt.format(new Date(at));
+/** 年月日和带秒的钟点，例如 2026/12/17 14:05:33（门店时区；替原来不写 timeZone 的 toLocaleString） */
+export const formatFullDateTime = (at: At) => fullFmt.format(new Date(at));
 
 /** "刚刚" / "12 分钟前" / "3 小时前" / "10月21日" */
 export function relativeTime(iso: string | null): string {

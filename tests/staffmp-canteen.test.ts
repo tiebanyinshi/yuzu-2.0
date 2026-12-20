@@ -342,12 +342,14 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
   });
 
   it('1.10.0 员工食堂（店主 2026-12-04）：只有出品部与高级权限部门打得开；里面看一星期的用餐人数，改菜单、核餐照旧要各自的权限', async () => {
-    // 出品部员工：模块打得开，扫码核餐、改菜单都有
+    // 出品部员工：模块打得开，有扫码核餐，没有改菜单（仅出品部负责人可改菜单）
     const cookEmp = await canteenEmployee('A701', '出品小吴', { password: 'Fan-tang-2026' });
     const cook = await staffLogin('cook7', '出品小吴');
     await ctx.sql`UPDATE staff SET position = 'kitchen.staff' WHERE id = ${cook.id}`;
     await adminLink(cook.id, cookEmp);
-    expect((await s('GET', '/api/staffmp/me', cook.token)).body.entries).toEqual(expect.arrayContaining(['canteenHub', 'canteenScan', 'canteenMenuEdit', 'patrolHubLocked']));
+    const cookEntries = (await s('GET', '/api/staffmp/me', cook.token)).body.entries as string[];
+    expect(cookEntries).toEqual(expect.arrayContaining(['canteenHub', 'canteenScan', 'patrolHubLocked']));
+    expect(cookEntries).not.toContain('canteenMenuEdit');
     const counts = await s('GET', '/api/staffmp/canteen/counts', cook.token);
     expect(counts.status, JSON.stringify(counts.body)).toBe(200);
     expect(counts.body.today).toBe(today);

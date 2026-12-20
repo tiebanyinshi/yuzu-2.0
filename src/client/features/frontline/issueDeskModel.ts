@@ -3,7 +3,7 @@
  * 都不碰组件状态，要用的东西从参数传进来。
  */
 import { AREA_BUSY_WINDOW_MINUTES, AREA_STATE_LABELS, type AreaStatus } from '@shared/desk-areas';
-import { MAX_CHECKIN_GUESTS, tagArea, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone } from '@shared/frontdesk';
+import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { highRiskOf, type GuestRules } from '@shared/frontdesk-v8223';
 import type { Ask } from './deskKit';
@@ -75,15 +75,43 @@ export function planTags(tags: readonly BoardTag[], areas: readonly AreaStatus[]
 }
 
 /**
- * 一单超过 MAX_GUESTS 位分几次提交、只发出去一部分以后留在接待单里的：没发的牌照原顺序留作手点，男 / 女格只算大人，
- * 没发的儿童回到儿童格（儿童牌在那一边排最后，留下的还是最后几张）。不把儿童算进男 / 女格，免得再多分几张
+ * 一单超过 MAX_GUESTS 位分几次提交、只发出去一部分以后留在接待单里的：没发的牌照原顺序留作手点，男 / 女格是留下的张数。
+ * 1 米以下儿童不占牌（店主 2026-12-17），记在哪张牌上看 kidHosts，没记上的用 kidsLeftAfterPartial 留下
  */
-export function leftAfterPartial(plan: IssuePlan, got: ReadonlySet<string>, kids: ReadonlySet<string>, kidSex: Sex) {
+export function leftAfterPartial(plan: IssuePlan, got: ReadonlySet<string>) {
   const manual: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
-  const kidsLeft = manual[kidSex].filter((c) => kids.has(c)).length;
-  const adults = (s: Sex) => manual[s].length - (s === kidSex ? kidsLeft : 0);
   const str = (n: number) => (n ? String(n) : '');
-  return { manual, buf: { male: str(adults('male')), female: str(adults('female')) }, kidBuf: str(kidsLeft) };
+  return { manual, buf: { male: str(manual.male.length), female: str(manual.female.length) } };
+}
+
+/**
+ * 1 米以下儿童记在这一单的哪张牌上（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发牌，记在带孩子的大人的牌上。
+ * 男童记在这一单第一张男宾牌、女童记在第一张女宾牌；这一单没有那一边的大人，就记在第一张牌（提交顺序男宾在前）。
+ * 没有牌（只填了儿童）时什么都不记，页面拦住不发
+ */
+export function kidHosts(plan: IssuePlan, kids: VisitKids): Record<string, VisitKids> {
+  const first = plan.male.codes[0] ?? plan.female.codes[0];
+  const out: Record<string, VisitKids> = {};
+  const add = (code: string | undefined, boys: number, girls: number) => {
+    if (!code || (!boys && !girls)) return;
+    const had = out[code] ?? NO_KIDS;
+    out[code] = { boys: had.boys + boys, girls: had.girls + girls };
+  };
+  add(plan.male.codes[0] ?? first, kids.boys, 0);
+  add(plan.female.codes[0] ?? first, 0, kids.girls);
+  return out;
+}
+
+/** 只发出去一部分以后还没记上的儿童：记在没发出去的那几张牌上的（留在接待单里，接着发时再记） */
+export function kidsLeftAfterPartial(hosts: Record<string, VisitKids>, got: ReadonlySet<string>): VisitKids {
+  let boys = 0;
+  let girls = 0;
+  for (const [code, k] of Object.entries(hosts)) {
+    if (got.has(code)) continue;
+    boys += k.boys;
+    girls += k.girls;
+  }
+  return { boys, girls };
 }
 
 /** 在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） */

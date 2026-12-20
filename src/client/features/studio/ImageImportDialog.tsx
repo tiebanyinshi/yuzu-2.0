@@ -55,8 +55,8 @@ export function ImageImportDialog({
 }: {
   /** 版面的大小（设计稿坐标） */
   stage: { w: number; h: number };
-  /** 能嵌在画布上这一页时：这一页叫什么（「中式午餐 第 2 页」） */
-  page: { label: string } | null;
+  /** 能嵌在画布上这一页时：这一页叫什么（「中式午餐 第 2 页」）。「版式」里改整种版式时（2026-12-19）option、hint 换成「这种版式的每一页」的说法 */
+  page: { label: string; option?: string; hint?: string } | null;
   /** 能选「垫在菜下面」（平板菜单的菜单页） */
   menuLayers: boolean;
   /** 换一张图：只选图 */
@@ -273,12 +273,12 @@ export function ImageImportDialog({
                       onChange={setPlace}
                       ariaLabel="放在哪"
                       options={[
-                        { value: 'page', label: '只在这一页' },
+                        { value: 'page', label: page.option ?? '只在这一页' },
                         { value: 'every', label: '每一页都有' },
                       ]}
                     />
                     <p className="text-[12px] leading-snug text-ink-3" data-testid="studio-image-place-hint">
-                      {place === 'page' ? `嵌在「${page.label}」里，跟着这一页左右滑；别的页没有。` : '菜单的每一页都看得到，翻页时不动（像顶栏一样）。'}
+                      {place === 'page' ? (page.hint ?? `嵌在「${page.label}」里，跟着这一页左右滑；别的页没有。`) : '菜单的每一页都看得到，翻页时不动（像顶栏一样）。'}
                     </p>
                   </Choice>
                 )}

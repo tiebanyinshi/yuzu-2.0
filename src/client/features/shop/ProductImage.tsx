@@ -142,8 +142,8 @@ export function MaterialImagesEditor({
   return (
     <div className="space-y-2 rounded-xl border border-line bg-paper-2/40 p-3" data-testid="shop-mat-images">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] font-semibold text-ink">商品图</p>
-        <span className="text-[12px] text-ink-3">最多 {SHOP_MAX_MATERIAL_IMAGES} 张，第 1 张是封面；建议正方形、白底或干净的背景</span>
+        <p className="shrink-0 text-[13px] font-semibold text-ink">商品图</p>
+        <span className="min-w-0 text-right text-[12px] text-ink-3">最多 {SHOP_MAX_MATERIAL_IMAGES} 张，第 1 张是封面；建议正方形、白底或干净的背景</span>
       </div>
       {canEdit ? (
         <ImagePicker value={value} onChange={setValue} max={SHOP_MAX_MATERIAL_IMAGES} disabled={busy} onBusyChange={setUploading} testId="shop-mat-images-add" />

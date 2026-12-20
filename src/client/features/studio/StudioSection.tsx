@@ -7,12 +7,13 @@ import { useQuery } from '@tanstack/react-query';
 import { PenTool } from 'lucide-react';
 import type { StudioOverview } from '@shared/studio';
 import { api } from '../../lib/api';
+import { formatDateTime, formatFullDateTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Card, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { SHOWN_ON } from './shownOn';
 
-const short = (at: string) => new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const short = (at: string) => formatDateTime(at);
 
 export function StudioSection() {
   const q = useQuery({ queryKey: ['studio', 'overview'], queryFn: () => api.get<StudioOverview>('/api/studio') });
@@ -34,7 +35,7 @@ export function StudioSection() {
                   {SHOWN_ON[s.surface].where}现在用：
                   {s.published ? (
                     <>
-                      第 {s.published.version} 版（{s.published.publishedBy} · {new Date(s.published.publishedAt).toLocaleString('zh-CN')}）{s.inherited && '，这家店没发布过，用的是本店的'}
+                      第 {s.published.version} 版（{s.published.publishedBy} · {formatFullDateTime(s.published.publishedAt)}）{s.inherited && '，这家店没发布过，用的是本店的'}
                     </>
                   ) : (
                     '内置的默认版面（还没发布过）'
@@ -46,7 +47,7 @@ export function StudioSection() {
                   </p>
                 )}
                 <p className="mt-0.5 text-[12.5px] text-ink-3">
-                  {s.draftUpdatedAt ? `草稿：${s.draftUpdatedBy} ${new Date(s.draftUpdatedAt).toLocaleString('zh-CN')} 改过` : '草稿：还没改过'}
+                  {s.draftUpdatedAt ? `草稿：${s.draftUpdatedBy} ${formatFullDateTime(s.draftUpdatedAt)} 改过` : '草稿：还没改过'}
                   {s.openComments > 0 && <span className="ml-2 text-clay">{s.openComments} 条批注没解决</span>}
                 </p>
               </div>

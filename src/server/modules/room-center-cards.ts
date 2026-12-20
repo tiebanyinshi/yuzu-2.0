@@ -22,6 +22,8 @@ export function orderOnlyCard(r: RoomCard): RoomCard {
     usagePriced: false,
     hotel: null,
     maintenance: null,
+    // 占用（店主 2026-12-18）：状态照给，谁占的、为什么占不给（与维修原因一样）
+    blocked: null,
     dirtySince: null,
     dirtyNote: '',
     dirtyOvernight: false,
@@ -73,7 +75,8 @@ export function statusOnlyCard(r: RoomCard, fee = false): RoomCard {
       queued: [],
       vip: false,
       vipLevel: 0,
-      credits: [],
+      priorityProtected: false,
+      priorityProtectedAt: null,
     })),
     guestText: tags.length ? tags.map((t) => `手牌 ${t}`).join('、') : r.wormhole?.stay ? `手牌 ${r.wormhole.stay.tagCode}` : null,
     // 房内点单的单数与金额照给（店主 2026-11-26：康美部能看到）
@@ -134,15 +137,33 @@ export function statusOnlyCheckoutPreview(p: RoomCheckoutPreview): RoomCheckoutP
 const STATUS_ONLY_REFUSALS: Record<string, (label: string) => string> = {
   ROOM_IN_USE: (label) => `${label} 现在有客人，整间换房只能换到空房：请换一间；只换一位客人用「只换一位」`,
   ROOM_BOOKED: (label) => `${label} 这个时段已有预约，不能换过去：请换一间；是预约的客人到了，请前厅在「预约」里点到店`,
-  ROOM_MAINTENANCE: (label) => `${label} 在维修，恢复以后才能用，请换一间`,
+  ROOM_MAINTENANCE: (label) => `${label} 在维修，不参与自动派房：要用请手动选这间，或换一间`,
+  ROOM_BLOCKED: (label) => `${label} 占用中：取消占用以后才能用，请换一间`,
   ROOM_NOT_FOR_ITEM: (label) => `${label} 做不了房里客人的项目（项目配的可用房型、房间不含这间），请换一间`,
 };
 
-export function statusOnlyRefusal(e: unknown, label: string): unknown {
+/**
+ * 康美部就地开房、同房加人（「项目安排」出单，第 58 节）被拦时的说法（RF116，店主 2026-12-18 照默认定：照换房的写法改）：
+ * 照样拦，不写房里客人的钟单号与技师、预约的单号与客人和时段、维修原因，也不带 details.conflicts。项目是康美部自己选的，做不了的说法照原样
+ */
+const STATUS_ONLY_OPEN_REFUSALS: Record<string, (label: string) => string> = {
+  ROOM_IN_USE: (label) => `${label} 现在有客人，请换一间；同一间房再加一位客人，点开这间房用「同房加人」`,
+  ROOM_BOOKED: (label) => `${label} 这个时段已有预约，不能再排：是预约的客人到了，请前厅在「预约」里点到店；不是的请换一间`,
+  ROOM_MAINTENANCE: (label) => `${label} 在维修，不参与自动派房：要用请手动选这间，或换一间`,
+  ROOM_BLOCKED: (label) => `${label} 占用中：取消占用以后才能用，请换一间`,
+};
+
+export function statusOnlyRefusal(e: unknown, label: string, texts: Record<string, (label: string) => string> = STATUS_ONLY_REFUSALS): unknown {
   if (!(e instanceof AppError)) return e;
-  const text = STATUS_ONLY_REFUSALS[e.code];
+  const text = texts[e.code];
   return text ? new AppError(e.status, e.code, text(label)) : e;
 }
+
+/** 「项目安排」一次出单里的一行被拦：康美部的账户（FT-13）照 STATUS_ONLY_OPEN_REFUSALS 改说法，别的账户照原样 */
+export const openRefusalFor =
+  (actor: Actor, label: string) =>
+  (e: unknown): unknown =>
+    isRoomStatusOnly(actor) ? statusOnlyRefusal(e, label, STATUS_ONLY_OPEN_REFUSALS) : e;
 
 /** 接在换房（整间、只换一位）的 runRoomOp 后面：to.label 在事务里读到换去的房间以后填上 */
 export const refuseAsStatusOnly =

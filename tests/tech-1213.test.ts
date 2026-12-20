@@ -3,7 +3,7 @@
 //   · 离职与复职：停用记离职日期、名册不再列；复职清掉离职日期，岗位与组别照旧；
 //   · 班次结束自动下牌：规则关着不动；开了以后手上没钟的马上下牌，在钟上的记下钟后下牌、不再接新钟，
 //     下钟时下牌；下钟时已进了下一个班次的留在牌上；人工下了牌的不动；每位每个班次只做一次；开关只给有权限的；
-//   · 预约技师（第 5 条）：四个必填；待支付 → 待接单 → 待确认 → 待使用 → 到店；没走完的不能到店；技师邀约跳过接单；提成人按工号找；原样重提不重复建。
+//   · 预约技师（第 5 条）：四个必填；待支付 → 待接单 → 待确认 → 待使用 → 到店；没走完的不能到店；技师邀约跳过接单；原样重提不重复建。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -308,7 +308,7 @@ test('预约技师（第 5 条）', async ({ step: checkStep }) => {
   const step = (b: TechBookingRow, action: string) =>
     api<TechBookingRow>(ctx.app, ctx.owner, 'POST', `/api/tech-bookings/${b.id}/step`, { clientKey: randomUUID(), action, expectedVersion: b.version });
 
-  await checkStep('四个必填；先付款的走完四步才能到店；提成人按工号找；原样重提不重复建', async () => {
+  await checkStep('四个必填；先付款的走完四步才能到店；原样重提不重复建', async () => {
     tomorrow = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
     // 必填：姓名、电话、技师、时间
     expect((await create({ startsAt: startAt('14:00'), guestName: '' })).status).toBe(400);
@@ -328,7 +328,6 @@ test('预约技师（第 5 条）', async ({ step: checkStep }) => {
       guestPhone: '138 0000 0001',
       startsAt: startAt('14:00'),
       tagCode: 'm7',
-      creditNo: '72',
       note: '靠窗',
       payFirst: true,
     };
@@ -340,18 +339,15 @@ test('预约技师（第 5 条）', async ({ step: checkStep }) => {
       status: 'confirmed',
       guestPhone: '13800000001',
       tagCode: 'M7',
-      creditNo: '72',
-      creditName: '技师72',
       techNo: '71',
       itemTier: null,
     });
+    expect('creditNo' in r.body).toBe(false);
     // 原样重提：还是这一张
     const again = await api<TechBookingRow>(ctx.app, ctx.owner, 'POST', '/api/tech-bookings', body);
     expect(again.body.id).toBe(r.body.id);
     const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM bookings WHERE client_key = ${key}`;
     expect(n!.n).toBe(1);
-    // 提成人找不到的拒绝
-    expect((await create({ startsAt: startAt('16:00'), creditNo: 'nobody' })).status).toBeGreaterThanOrEqual(400);
 
     // 没走完的不能到店；做错一步的拒绝
     let b = r.body;
