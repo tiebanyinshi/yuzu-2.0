@@ -186,8 +186,9 @@ describe('房型进商品库（第 6.3 节，JG27）', () => {
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, item_code, sort_order)
       VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, 'FX0907', 1)`;
     await syncProductLibrary(ctx.sql);
-    const [entry] = await ctx.sql<{ sku: string }[]>`SELECT sku_code AS sku FROM product_skus WHERE source_kind = 'price_entry' AND source_key = 'FX0907'`;
-    expect(entry?.sku).toBe('FX0907');
+    // 2026-12-19：全品类价目表的「房间价格」表已下线，不再作为独立的 price_entry 进商品库；
+    // 轰趴房等房型在「房间 → 价格表」导入时仍会沿用旧价目表里的编码 FX0907。
+    expect(await ctx.sql`SELECT 1 FROM product_skus WHERE source_kind = 'price_entry' AND source_key = 'FX0907'`).toHaveLength(0);
 
     const rows = [...ROWS, ['轰趴房', '轰趴房', '20', '1', '999/6小时', '1599/12小时', '', '', 'P201'], ['休息大厅', '休息大厅', '1', '', '免费', '', '', '', '待补充']];
     const codes = { 台球01: 'TQ01', 台球02: 'TQ02' };

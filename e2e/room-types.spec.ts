@@ -54,14 +54,14 @@ test.describe('房间导入：预览', () => {
     const devices = ['填写须知：请勿修改表格结构', '设备号,设备名称,mac地址,英文名,设备类型,设备分组,位置号,消费分区,设备描述,设备品牌,型号', ',,,,e2e合成电玩,,E2E01,三楼,,,'].join('\r\n');
     const roomList = ['填写须知：请勿修改表格结构', '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述', `Q${String(Date.now()).slice(-4)},e2e合成茶室,一楼,4,,,`].join('\r\n');
     const ledger = ['房型,总数,收费参考,费用备注,区域,CRM模块,房间备注,其他备注', '头疗房,8间,399/2H起开,,SPA,房态中心,"单人间：S310—S311（2间）\n双人间：S312—S318（6间）",'].join('\r\n');
-    for (const [file, text, name, href] of [
-      ['娱乐设备.csv', devices, '娱乐设备', '/api/admin/table-prices/sheet'],
-      ['房间列表.csv', roomList, '房间列表', '/api/admin/room-categories/price-sheet'],
-      ['房型台账.csv', ledger, '房型台账', '/api/admin/room-categories/price-sheet'],
+    for (const [file, text, msg, href] of [
+      ['娱乐设备.csv', devices, '《娱乐设备》不再收', '/api/admin/table-prices/sheet'],
+      ['房间列表.csv', roomList, '《房间列表》已整合到「房间 → 价格表 → 导入房间列表」', '/admin/rooms'],
+      ['房型台账.csv', ledger, '《房型台账》不再收', '/api/admin/room-categories/price-sheet'],
     ] as const) {
       await choose(page, file, text);
       await page.getByTestId('room-type-preview').click();
-      await expect(page.getByTestId('space-import-retired')).toContainText(`《${name}》不再收`);
+      await expect(page.getByTestId('space-import-retired')).toContainText(msg);
       await expect(page.getByTestId('space-import-retired-go')).toHaveAttribute('href', href);
       await expect(page.getByTestId('room-type-result')).toHaveCount(0);
     }
@@ -207,7 +207,7 @@ test.describe('房间导入：有问题的行', () => {
 test.describe('空间台账：停用的空间多选删除', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
 
-  test('点「多选删除」勾上一间、确认删除以后停用列表与台账都不再有它', async ({ page }) => {
+  test('停用的空间在台账默认隐藏，不再展示停用列表（后台 API 仍支持删除）', async ({ page }) => {
     const code = `Q4${String(Date.now()).slice(-5)}`;
     await page.goto('/login');
     await page.fill('#username', 'linlan');
@@ -224,19 +224,11 @@ test.describe('空间台账：停用的空间多选删除', () => {
     expect(off.status(), await off.text()).toBe(200);
 
     await page.goto('/admin/rooms');
-    await page.getByTestId('spaces-inactive-toggle').click();
-    await expect(page.getByTestId(`spaces-inactive-${code}`)).toBeVisible();
-    await page.getByTestId('spaces-inactive-delete-pick').click();
-    await expect(page.getByTestId('spaces-inactive-delete-delete')).toBeDisabled();
-    await page.getByTestId(`spaces-inactive-delete-item-${code}`).check();
-    await expect(page.getByTestId('spaces-inactive-delete-count')).toHaveText('已选 1 个');
-    await page.getByTestId('spaces-inactive-delete-delete').click();
-    await expect(page.getByTestId('spaces-inactive-delete-dialog')).toContainText(code);
-    await expect(page.getByTestId('spaces-inactive-delete-confirm')).toBeDisabled();
-    await page.getByTestId('spaces-inactive-delete-sure').click();
-    await page.getByTestId('spaces-inactive-delete-confirm').click();
-    await expect(page.getByText('删除了 1 个停用的空间')).toBeVisible();
+    await expect(page.getByTestId('spaces-inactive-toggle')).toHaveCount(0);
     await expect(page.getByTestId(`spaces-inactive-${code}`)).toHaveCount(0);
+    // 清理：通过 API 删除合成停用空间
+    const del = await page.request.post('/api/admin/spaces/delete', { data: { items: [{ id: made.id, version: made.version + 1 }] } });
+    expect(del.ok()).toBe(true);
     expect((await ledger()).spaces.find((s) => s.code === code)).toBeUndefined();
   });
 });
