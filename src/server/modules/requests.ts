@@ -9,6 +9,7 @@
 // 8.1.10 核库转领用（request-stock.ts）：提交、主管确认以后选了物料、总仓有结存的进「待核库」，核完才能审核通过；
 // 已经从库存领用的行不能再改、整单不能退回修改；全部领用的变成「已转领用」。
 
+import { assertSupplyOpen, assertRequestSupplyOpen } from './supplier-eligibility';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -570,8 +571,7 @@ export async function validateLines(db: Db, lines: LineWrite[], opts: { mall?: b
   }
   const supplierIds = [...new Set(lines.map((l) => l.supplierId ?? null).filter((x): x is number => x !== null))];
   if (supplierIds.length) {
-    const ok = new Set((await db<{ id: number }[]>`SELECT id FROM suppliers WHERE id IN ${db(supplierIds)} AND active`).map((r) => Number(r.id)));
-    for (const sid of supplierIds) if (!ok.has(sid)) throw unprocessable('SUPPLIER_INACTIVE', '选的供应商不存在或已停用');
+    await assertSupplyOpen(db, ...supplierIds);
   }
 }
 
@@ -840,6 +840,7 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         if (action === 'dept-confirm') {
           if (r.deptConfirm === 'confirmed') return;
           if (r.status !== 'submitted' || r.deptConfirm !== 'pending') throw conflict('INVALID_STATE', '这张需求单现在不用主管确认');
+          await assertRequestSupplyOpen(tx, requestId);
           await tx`UPDATE purchase_requests SET dept_confirm = 'confirmed', dept_confirmed_by = ${actor.id}, dept_confirmed_at = now(), updated_at = now() WHERE id = ${requestId}`;
           await logApproval(tx, 'purchase_request', requestId, 'approve', actor.id, '部门主管确认');
           // 主管确认以后看要不要核库（8.1.10，CK13）
@@ -874,6 +875,7 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         if (r.approvableOn && r.approvableOn > todayIn(deps.config.timezone) && (await loadPurchaseRules(tx)).cutoffEnabled) {
           throw conflict('CUTOFF_LOCKED', `这张需求单是截单以后提交的，今天不能审核通过，${r.approvableOn} 起可以通过（可以先退回或定为不采购）`, { approvableOn: r.approvableOn });
         }
+        await assertRequestSupplyOpen(tx, requestId);
         await tx`UPDATE purchase_requests SET status = 'approved', reviewed_by = ${actor.id}, reviewed_at = now(), reason = NULL, updated_at = now() WHERE id = ${requestId}`;
         await closeDraftsOfRequest(tx, requestId);
         return logApproval(tx, 'purchase_request', requestId, 'approve', actor.id);

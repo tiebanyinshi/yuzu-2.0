@@ -189,3 +189,30 @@ it('零采转正式单带入来源，申请人即使是店主也须等待独立�
   expect((await post('/api/erp/requests', { ...submitBody, clientKey: randomUUID() })).body.error.code).toBe('DRAFT_CLOSED');
   await cancel(r.body.request.id);
 });
+
+it('22 同信用代码在 OA 停用后商城、零采、采购均拒绝，撤销和重放保留原结果', async () => {
+  const d = await dept();
+  const code = '91110000123456789A';
+  const [s] = await ctx.sql`UPDATE suppliers SET credit_code=${code} WHERE code='S004' RETURNING id`;
+  const [m] = await ctx.sql`SELECT id FROM materials WHERE code='M016'`;
+  const opened = await mall(d, 1000);
+  expect(opened.status, JSON.stringify(opened.body)).toBe(201);
+  const request = opened.body.request.id;
+  const payload = { clientKey: randomUUID(), supplierId: Number(s!.id), orderDate: day, action: 'save', lines: [{ materialId: Number(m!.id), purchaseQtyMilli: 1000, priceCents: 100 }] };
+  const saved = await post('/api/purchase-orders', payload);
+  expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+  const id = saved.body.po.id;
+  await ctx.sql`INSERT INTO gf_suppliers(supplier_no,name,credit_code,status,created_by) VALUES ('GFTEST22','停用合成供应商',${code},'disabled',${p.ids.gf_sc!}),('GFTEST22B','合成已退出厂商','91110000123456789B','exited',${p.ids.gf_sc!})`;
+  const refused = await mall(d, 1000);
+  expect(refused.body.error?.code, JSON.stringify(refused.body)).toBe('GF_SUPPLIER_STOPPED');
+  for (const name of [canonical, '停用合成供应商', '合成 已退出厂商']) {
+    const r = await submit(form(p.deptId, name, 10000));
+    expect(r.body.error?.code, JSON.stringify(r.body)).toBe('GF_SUPPLIER_STOPPED');
+  }
+  const blocked = await post('/api/purchase-orders/' + id + '/submit', {});
+  expect(blocked.body.error?.code, JSON.stringify(blocked.body)).toBe('GF_SUPPLIER_STOPPED');
+  expect((await post('/api/purchase-orders', payload)).body.po.id).toBe(id);
+  expect((await ctx.sql`SELECT status FROM purchase_orders WHERE id=${id}`)[0]!.status).toBe('draft');
+  await cancel(request);
+  expect((await post('/api/purchase-orders/' + id + '/cancel', { reason: '供应商停用' })).status).toBe(200);
+});

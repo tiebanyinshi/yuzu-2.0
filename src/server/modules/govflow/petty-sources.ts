@@ -1,4 +1,5 @@
 // 03、25、26、33。两个入口使用同一套占用口径。商城记录仍由原需求单管理，撤销后自然释放。
+import { assertSupplyOpen, assertUnlinkedSupplyOpen } from '../supplier-eligibility';
 import { lineGrossCents, grossCents } from '@shared/shop';
 import type { Db } from '../../db';
 import { storeTimeZone } from '../../lib/dates';
@@ -45,8 +46,12 @@ export async function vendor(db: Db, entity: number, raw: string, byId?: number)
  ORDER BY s.id LIMIT 2`;
   if (matches.length > 1) throw conflict('GF_PETTY_AMBIGUOUS', '供应商名称对应多份档案，请由供应链核对统一信用代码。');
   const m = matches[0];
-  if (!m && byId == null) return { id: null, key, names: [key] };
+  if (!m && byId == null) {
+    await assertUnlinkedSupplyOpen(db, key);
+    return { id: null, key, names: [key] };
+  }
   if (!m?.active) throw unprocessable('SUPPLIER_INACTIVE', '供应商已停用或不存在，请核实后再申请。');
+  await assertSupplyOpen(db, Number(m.id));
   const aliases = await db<{ name: string }[]>`SELECT name_key AS name FROM gf_petty_aliases WHERE entity_id=${entity} AND supplier_id=${m.id}
  UNION ALL SELECT name FROM gf_suppliers WHERE credit_code<>'' AND credit_code=${m.creditCode}`;
   return { id: Number(m.id), key: `erp:${m.id}`, names: [...new Set([m.name, m.code, m.creditCode, ...aliases.map((a) => a.name)].filter(Boolean).map(normSupplier))] };

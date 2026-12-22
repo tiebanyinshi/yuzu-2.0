@@ -1,6 +1,6 @@
 // 8.0.7 供应链收尾（docs/ERP_V807.md 第 2 节）与合同扫描件 PDF（A4）：
 //   · 2.1 供应商准入与证照：页面新建的是待准入；准入要有没过期的营业执照；暂停写原因；证照不能删、撤下写原因；
-//     打开「只能给已准入的供应商」后，待准入、暂停的采购单提交被拒（SUPPLIER_NOT_ADMITTED），关着不拦；到期提醒；
+//     打开「只能给已准入的供应商」后，待准入的采购单提交被拒，关着允许待准入；22 明确暂停始终阻断；到期提醒；
 //   · 2.2 季度评分：准时率、合格率、价格指数、分数、观察名单；导出；
 //   · 2.3 部门耗用的用途与经办人：用途只能从设置的列表选；耗用记录按用途筛、能导出；之前的单据为空；
 //   · 2.4 久未出库与周转：超过天数没出库的标「久未出库」；
@@ -161,7 +161,7 @@ test('2.1 供应商准入与证照', async ({ step }) => {
     const suspended = await ok(api(ctx.app, mgr, 'POST', `/api/inventory/suppliers/${sid}/admission`, { action: 'suspend', note: '质量问题待整改' }), 200);
     expect(suspended.admission).toBe('suspended');
   });
-  await step('打开「只能给已准入的供应商」后，暂停的供应商采购单提交被拒；关着照常', async () => {
+  await step('22 暂停始终拦截；待准入随经营设置控制', async () => {
     const draft = async () =>
       (
         await ok(
@@ -180,7 +180,24 @@ test('2.1 供应商准入与证照', async ({ step }) => {
     expect(blocked.body.error.code).toBe('SUPPLIER_NOT_ADMITTED');
     expect(blocked.body.error.message).toContain('已暂停');
     await settings({ supplierApprovedOnly: false });
-    const passed = await api(ctx.app, ctx.owner, 'POST', `/api/purchase-orders/${await draft()}/submit`, {});
+    const suspended = await api(ctx.app, ctx.owner, 'POST', `/api/purchase-orders/${await draft()}/submit`, {});
+    expect(suspended.status).toBe(422);
+    expect(suspended.body.error.code).toBe('SUPPLIER_NOT_ADMITTED');
+    const pending = await newSupplier('S807P22', '待准入样例');
+    const open = await ok(
+      api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+        clientKey: randomUUID(),
+        supplierId: pending,
+        orderDate: today,
+        action: 'save',
+        lines: [{ materialId: matId, purchaseQtyMilli: q(1), priceCents: 10_00 }],
+      }),
+    );
+    await settings({ supplierApprovedOnly: true });
+    const stillPending = await api(ctx.app, ctx.owner, 'POST', `/api/purchase-orders/${open.po.id}/submit`, {});
+    expect(stillPending.body.error.code).toBe('SUPPLIER_NOT_ADMITTED');
+    await settings({ supplierApprovedOnly: false });
+    const passed = await api(ctx.app, ctx.owner, 'POST', `/api/purchase-orders/${open.po.id}/submit`, {});
     expect(passed.status, JSON.stringify(passed.body)).toBe(200);
   });
 });

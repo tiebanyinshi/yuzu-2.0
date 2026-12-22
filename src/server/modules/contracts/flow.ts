@@ -5,6 +5,7 @@
 // 审批：合同（或变更单、用印申请）一行 → 审批单一行；变更单最后一级同意时 变更单 → 审批单 → 合同一行（写新版本）。
 // 新建合同、变更单、用印申请先取操作编号的咨询锁（与「确认作废」串行），同一编号重提返回原来那一条。
 
+import { assertSupplyOpen } from '../supplier-eligibility';
 import { z } from 'zod';
 import { isLegalStep } from '@shared/approvals';
 import {
@@ -202,6 +203,7 @@ export async function submitContract(deps: Deps, contractId: number, raw: unknow
     if (c.status === 'reviewing') return;
     assertVersion(c, version);
     if (!CONTRACT_EDITABLE.includes(c.status)) throw conflict('INVALID_STATE', '只有起草中、已退回的合同可以提交审查');
+    await assertSupplyOpen(tx, c.supplierId);
     const content = readContent(c.draft);
     await assertSubmittable(tx, c.category, content);
     const r = await submitForApproval(tx, 'contract', contractId, { actor, timeZone: deps.config.timezone }, { fallback: true });
@@ -281,6 +283,7 @@ export async function signContract(deps: Deps, contractId: number, raw: unknown,
     const c = await lockContract(tx, contractId);
     assertVersion(c, input.version);
     if (c.status !== 'approved') throw conflict('INVALID_STATE', '只有审批通过（待签署）的合同可以登记签署');
+    await assertSupplyOpen(tx, c.supplierId);
     if (input.signedOn > todayIn(deps.config.timezone)) throw badRequest('签订日不能晚于今天');
     await tx`
       UPDATE contracts SET status = 'signed', signed_on = ${input.signedOn}, our_signatory = ${input.ourSignatory}, their_signatory = ${input.theirSignatory},
@@ -401,6 +404,7 @@ export async function actOnContract(deps: Deps, contractId: number, action: 'app
       // 已经通过的（最后一级的重提）照旧按成功返回，与采购单一样
       if (['approved', 'signed', 'archived', 'terminated'].includes(c.status)) return;
       if (c.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审查中的合同可以同意');
+      await assertSupplyOpen(tx, c.supplierId);
       const outcome = await approveReviewable(tx, 'contract', contractId, input, ctx);
       if (outcome !== 'final') return;
       const [rev] = await tx<{ id: number }[]>`
@@ -523,9 +527,12 @@ export async function submitChange(deps: Deps, changeId: number, raw: unknown, a
     if (x.status === 'reviewing') return;
     assertVersion(x, version);
     if (!['draft', 'returned'].includes(x.status)) throw conflict('INVALID_STATE', '只有起草中、已退回的变更单可以提交');
-    const [c] = await tx<{ category: ContractCategory; status: ContractStatus; currentVersion: number }[]>`SELECT category, status, current_version FROM contracts WHERE id = ${x.contractId}`;
+    const [c] = await tx<
+      { category: ContractCategory; status: ContractStatus; currentVersion: number; supplierId: number | null }[]
+    >`SELECT category, status, current_version, supplier_id FROM contracts WHERE id = ${x.contractId}`;
     if (!['signed', 'archived'].includes(c!.status)) throw conflict('INVALID_STATE', '合同已经不在生效中（终止了），变更单不能再提交');
     if (c!.currentVersion !== x.baseVersion) throw conflict('VERSION_CONFLICT', '合同已经有了新的版本，请作废这张变更单、在新版本上重开');
+    await assertSupplyOpen(tx, c!.supplierId);
     const content = readContent(x.draft);
     await assertSubmittable(tx, c!.category, content);
     const r = await submitForApproval(tx, 'contract_change', changeId, { actor, timeZone: deps.config.timezone }, { fallback: true });
@@ -577,6 +584,7 @@ export async function actOnChange(deps: Deps, changeId: number, action: 'approve
       const outcome = await approveReviewable(tx, 'contract_change', changeId, input, ctx);
       if (outcome !== 'final') return;
       const c = await lockContract(tx, x.contractId);
+      await assertSupplyOpen(tx, c.supplierId);
       if (!['signed', 'archived'].includes(c.status)) throw conflict('INVALID_STATE', '合同已经不在生效中（终止了），变更单不能生效');
       if (c.currentVersion !== x.baseVersion) throw conflict('VERSION_CONFLICT', '合同已经有了新的版本，这张变更单不能生效，请退回');
       const [rev] = await tx<{ id: number }[]>`
@@ -640,6 +648,7 @@ export async function createSeal(deps: Deps, contractId: number, raw: unknown, a
       if (existing) return { id: existing, replayed: true };
       const c = await lockContract(tx, contractId);
       if (!['approved', 'signed'].includes(c.status)) throw conflict('INVALID_STATE', '合同审批通过以后、归档以前才能申请用印');
+      await assertSupplyOpen(tx, c.supplierId);
       await checkOperator(tx, input.operatorId);
       const sealNo = await nextDocNo(tx, 'contract_seal', 'YY', todayIn(deps.config.timezone));
       const [row] = await tx<{ id: number }[]>`
@@ -685,7 +694,8 @@ export async function resubmitSeal(deps: Deps, sealId: number, raw: unknown, act
     if (s.status === 'reviewing' && s.version === input.version + 1) return;
     assertVersion(s, input.version);
     if (s.status !== 'returned') throw conflict('INVALID_STATE', '只有已退回的用印申请可以改了再提交');
-    const [c] = await tx<{ status: ContractStatus }[]>`SELECT status FROM contracts WHERE id = ${s.contractId}`;
+    const [c] = await tx<{ status: ContractStatus; supplierId: number | null }[]>`SELECT status, supplier_id FROM contracts WHERE id = ${s.contractId}`;
+    await assertSupplyOpen(tx, c!.supplierId);
     if (!['approved', 'signed'].includes(c!.status)) throw conflict('INVALID_STATE', '合同审批通过以后、归档以前才能申请用印');
     await checkOperator(tx, input.operatorId);
     await tx`
@@ -727,7 +737,8 @@ export async function actOnSeal(deps: Deps, sealId: number, action: 'approve' | 
       if (s.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审批中的用印申请可以同意');
       const outcome = await approveCurrent(tx, 'contract_seal', sealId, ctx, { requestId: input.requestId, level: input.level, comment: input.comment });
       if (outcome !== 'final') return;
-      const [c] = await tx<{ status: ContractStatus }[]>`SELECT status FROM contracts WHERE id = ${s.contractId}`;
+      const [c] = await tx<{ status: ContractStatus; supplierId: number | null }[]>`SELECT status, supplier_id FROM contracts WHERE id = ${s.contractId}`;
+      await assertSupplyOpen(tx, c!.supplierId);
       if (!['approved', 'signed'].includes(c!.status)) throw conflict('INVALID_STATE', '合同已经不在审批通过、已签署（作废、终止或已归档），用印申请不能生效');
       await tx`UPDATE contract_seals SET status = 'approved', version = version + 1, updated_at = now() WHERE id = ${sealId}`;
       await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract_seal', targetId: sealId, detail: { op: 'approved', sealNo: s.sealNo } });

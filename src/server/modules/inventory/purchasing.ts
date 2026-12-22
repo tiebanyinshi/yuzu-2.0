@@ -4,6 +4,7 @@
 // 已确认的采购单改供应商、数量或价格时，先存一份旧版本，再回到待确认。
 // 先收货后补单：补单采购单确认后只关联原收货单，不再入库、不再形成应付。
 
+import { assertSupplyOpen } from '../supplier-eligibility';
 import { PO_PAGE_SIZE, PO_SORTS, type PoSort, type SortDir } from '@shared/purchase-sort';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -699,6 +700,7 @@ export async function lockPo(tx: Tx, poId: number): Promise<PoRow> {
 }
 
 async function approveLocked(tx: Tx, po: PoRow, actor: Actor, reason = '') {
+  if (!po.backfill) await assertSupplyOpen(tx, po.supplierId);
   if (po.backfill && po.backfillReceiptId) {
     // 补单：把原收货单关联到这张采购单。只建立关联，不新增库存流水或应付
     const [rc] = await tx<{ status: string; purchaseOrderId: number | null; supplierId: number }[]>`
@@ -799,7 +801,8 @@ async function submitLocked(tx: Tx, po: PoRow, actor: Actor, approveNow: boolean
   if (po.purchaseMethod !== 'self') await assertQuotesForPo(tx, po.id);
   // 挂了合同的（v0.7.31，C9）：合同仍要生效中；超价、超量的要写原因（在采购单的锁里再核对一次，读合同不加锁）
   await assertContractDeviation(tx, po.id);
-  // 供应商准入（8.0.7 A2，V2）：打开了「只能给已准入的供应商」时，待准入、暂停的拒绝（只读供应商）
+  // 22：明确停用优先，待准入仍适用原有经营规则，历史补单只关联原收货单。
+  if (!po.backfill) await assertSupplyOpen(tx, po.supplierId);
   if (po.purchaseMethod !== 'self') await assertSupplierAdmitted(tx, po.id);
   await tx`UPDATE purchase_orders SET status = 'submitted', submitted_by = ${actor.id}, submitted_at = now(), updated_at = now() WHERE id = ${po.id}`;
   await logApproval(tx, 'purchase_order', po.id, 'submit', actor.id, '', po.revision);

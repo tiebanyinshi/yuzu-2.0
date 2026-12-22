@@ -6,6 +6,7 @@
 // 只有「已生效」才写库存流水和应付流水；草稿、待确认、已退回都不影响库存或货款。
 // 新建单据带操作编号（幂等键），重复提交只得到同一张单；提交、确认、退回、冲销按状态幂等。
 
+import { assertSupplyOpen } from '../supplier-eligibility';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -1475,6 +1476,7 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
       FROM inv_docs d JOIN purchase_orders p ON p.id = d.purchase_order_id WHERE d.id = ${doc.id}`;
     if (stale?.changed) throw conflict('PO_RECEIPT_STALE', '采购单内容已变化，请重新打开收货单，按最新采购单核对后再提交');
   }
+  if (doc.docType === 'receipt') await assertSupplyOpen(tx, doc.supplierId);
   const mats = await lockMaterials(
     tx,
     lines.map((l) => l.materialId),

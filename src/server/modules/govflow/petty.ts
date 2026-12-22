@@ -411,12 +411,21 @@ async function deferredGap(tx: Tx, doc: DocRow) {
   return { day, deptId, amount, q, includesMall: t.mallMonth > 0 || doc.payload.includesMall === true };
 }
 
+async function checkPettySupplier(tx: Tx, doc: DocRow) {
+  const raw = String(doc.payload.supplierName ?? '');
+  const byId = doc.payload.erpSupplierId ? Number(doc.payload.erpSupplierId) : undefined;
+  if (!byId && !raw) return;
+  await vendor(tx, Number(doc.entityId ?? 0), raw, byId);
+}
+
 registerHooks('petty_purchase', {
-  beforeExecute: async (_tx, doc, step) => {
+  beforeExecute: async (tx, doc, step) => {
+    if (step === 'start') await checkPettySupplier(tx, doc);
     if (step !== 'start' && !doc.payload.acceptance) throw conflict('GF_ACCEPT_REQUIRED', '请先由实际收货人或使用人验收，不能直接标记完成');
   },
   lockedNodes: (doc) => (doc.payload.serialSpecial === true ? serialSpecialNodes() : null),
   beforeSubmit: async (tx, doc, actor) => {
+    await checkPettySupplier(tx, doc);
     if (doc.payload.needSpecial !== true || (await latestFlow(tx, doc.id))?.status !== 'returned') return;
     if (doc.payload.deferredQuota !== true) return assertNewSpecialAllowed(tx, doc.entityId, doc.departmentId);
     // 退回重提开新一轮，前轮签字作废，保留最初缺口和每轮变动记录。
@@ -436,6 +445,7 @@ registerHooks('petty_purchase', {
   fixedNodes: (doc) => (doc.payload.needSpecial === true ? [PETTY_SPECIAL_NODE] : []),
   ccRoles: (doc) => (doc.payload.needSpecial ? ['chairman', 'business_gm', 'finance_chief', 'cfo'] : []),
   approved: async (tx, doc, actor) => {
+    await checkPettySupplier(tx, doc);
     if (doc.payload.deferredQuota === true) {
       const { day, deptId, amount, q, includesMall } = await deferredGap(tx, doc);
       const cap = Number(doc.payload.requestedGapCents);
@@ -487,6 +497,7 @@ async function accept(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: s
     if (input.actualCents > l.frozen) throw unprocessable('GF_OVER_APPROVED', `实际金额 ${yuan(input.actualCents)} 超过审批冻结的 ${yuan(l.frozen)}：超出部分要重新申请`);
     // 冻结转实际占用、差额释放（台账按原申请那天记）：先占普通额度里冻结的那部分，超出的才算专项特批
     if (l.dept !== doc.departmentId || l.day !== doc.payload.day) throw conflict('GF_LEDGER', '原申请与冻结台账不一致，请财务核对');
+    await checkPettySupplier(tx, doc);
     const stock = await acceptStock(tx, doc, input, actor, todayIn(deps.config.timezone), requestHash);
     const normalUse = Math.min(input.actualCents, l.normalFrozen);
     const base = { deptId: l.dept!, day: l.day!, docId: id, actorId: actor.id };

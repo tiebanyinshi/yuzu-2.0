@@ -4,6 +4,7 @@
 // 锁：新建先取操作编号的咨询锁（与「确认作废」串行）→ 合同一行（FOR NO KEY UPDATE，与新建付款申请串行：付款计划算的时候验收不在变）；
 // 作废、标记已处理也只锁合同一行，再改那一条。维护合同的人登记。
 
+import { assertSupplyOpen } from '../supplier-eligibility';
 import { z } from 'zod';
 import { ACCEPTANCE_ITEM_MAX_CHARS, ACCEPTANCE_ITEMS_MAX, type ContractStatus } from '@shared/contracts';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
@@ -21,13 +22,13 @@ import { PAYABLE_CONTRACT_STATUSES } from './plan';
 const Reason = z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(200, '原因最多 200 个字');
 const ClientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
-async function lockContractRow(tx: Tx, contractId: number): Promise<{ contractNo: string; status: ContractStatus }> {
-  const [c] = await tx<{ contractNo: string; status: ContractStatus }[]>`SELECT contract_no, status FROM contracts WHERE id = ${contractId} FOR NO KEY UPDATE`;
+async function lockContractRow(tx: Tx, contractId: number): Promise<{ contractNo: string; status: ContractStatus; supplierId: number | null }> {
+  const [c] = await tx<{ contractNo: string; status: ContractStatus; supplierId: number | null }[]>`SELECT contract_no, status, supplier_id FROM contracts WHERE id = ${contractId} FOR NO KEY UPDATE`;
   if (!c) throw notFound('合同不存在');
   return c;
 }
 
-function assertSigned(c: { contractNo: string; status: ContractStatus }) {
+function assertSigned(c: { contractNo: string; status: ContractStatus; supplierId: number | null }) {
   if (!PAYABLE_CONTRACT_STATUSES.includes(c.status)) throw conflict('INVALID_STATE', `合同 ${c.contractNo} 还没签署，签署以后才能登记验收、质量问题`);
 }
 
@@ -69,6 +70,7 @@ export async function createAcceptance(deps: Deps, contractId: number, raw: unkn
       if (existing) return { id: existing, replayed: true };
       const c = await lockContractRow(tx, contractId);
       assertSigned(c);
+      await assertSupplyOpen(tx, c.supplierId);
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO contract_acceptances (contract_id, accepted_on, result, signer, note, items, client_key, request_hash, created_by)
         VALUES (${contractId}, ${input.acceptedOn}, ${input.result}, ${input.signer}, ${input.note},
