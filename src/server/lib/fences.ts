@@ -272,6 +272,9 @@ export const FENCED_OPS = [
   'oa_announcement',
   // 采购商城 V1.1（迁移 370）：主数据维护（供应商编辑/启停、物料编辑/启停、批量改分类）；编号记在 idempotency_keys
   'shop_master',
+  // 部门资产 A 线（迁移 1099）：物品分类的增改、导入、整批归类（ref_id 是审计记录）；新增与修改 SKU（ref_id 是物料）
+  'material_category',
+  'material_save',
   // 8.1.51 商城试点（迁移 520）：记成交方案、原单补资料重提；编号记在 idempotency_keys（ref_id 是那张需求单）
   'mall_quote',
   'mall_resubmit',
@@ -297,10 +300,10 @@ export const FENCED_OPS = [
   // 部门自己的东西（迁移 1083，docs/DEPT_ITEMS.md）：虚拟资产的登记与改动（ref_id 是那条资产）、部门退库的提交与处理（ref_id 是那张申请）
   'virtual_asset',
   'dept_return',
+  // 部门按位置盘点（迁移 1108）：开始、存一处、提交、不盘了（ref_id 是那次盘点）
+  'stock_count',
   // 申请后终止（迁移 1085）：申请、同意、不同意、撤回（ref_id 是那张需求单）
   'request_stop',
-  // 申购留货（迁移 1117）：调给别人、放掉、重新排队（ref_id 是那一行申购）
-  'request_hold',
   // 部门最低数量（ref_id 是物料）、库管直接下单（ref_id 是采购单）（迁移 1120）
   'dept_minimum',
   'keeper_order',
@@ -308,6 +311,12 @@ export const FENCED_OPS = [
   'dept_place',
   // 库存单据（迁移 1104）：部门资产页上直接填的耗用、报损走「结果待确认」（ref_id 是那张单）
   'inv_doc',
+  // 部门的设备（迁移 1106）：换保管人与位置、申请报损、撤回（ref_id 是那张资产卡片）
+  'dept_asset',
+  // 入库价格差（迁移 1112，docs/DEPT_ASSETS.md 第 6 节）：库管补报、撤回，采购确认（ref_id 是那张收货单）
+  'receipt_price',
+  // 申购留货（迁移 1117）：调给别人、放掉、重新排队（ref_id 是那一行申购）
+  'request_hold',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 

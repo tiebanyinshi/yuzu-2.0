@@ -11,6 +11,7 @@ import { COMPARE_DEFAULT_DAYS, type SupplierCompare, type SupplierCompareRow } f
 import { shiftDate } from '@shared/labels';
 import { priceChangePercent } from '@shared/quantity';
 import { readSnapshot, type Db } from '../../db';
+import { actualPriceSql } from './common';
 import type { Deps } from '../../lib/context';
 import { guardAny } from '../../auth/guard';
 import { checkDateRange, daysBetween, todayIn } from '../../lib/dates';
@@ -40,8 +41,10 @@ export async function supplierCompare(db: Db, timezone: string, raw: unknown): P
   // 单价折算到物料现在的采购单位：行的单价 × 现在的换算 ÷ 收货时的换算
   const rows = await db<(Omit<SupplierCompareRow, 'changePercent' | 'returnRatePct'> & { prevAvgPriceCents: number | null })[]>`
     WITH lines AS (
-      SELECT l.material_id, d.supplier_id, d.id AS doc_id, d.doc_date, l.qty_milli, l.amount_cents,
-             (l.price_cents::numeric * m.purchase_factor_milli / nullif(l.factor_milli, 0)) AS unit_price,
+      SELECT l.material_id, d.supplier_id, d.id AS doc_id, d.doc_date, l.qty_milli,
+             -- 采购确认过的入库差价一起算（docs/DEPT_ASSETS.md 第 6 节）
+             l.amount_cents + coalesce((SELECT pf.delta_cents FROM receipt_price_diffs pf WHERE pf.line_id = l.id AND pf.status = 'accepted'), 0) AS amount_cents,
+             ((${actualPriceSql(db)})::numeric * m.purchase_factor_milli / nullif(l.factor_milli, 0)) AS unit_price,
              (l.qty_milli::numeric / nullif(m.purchase_factor_milli, 0)) AS packs
       FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id JOIN materials m ON m.id = l.material_id
       WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.qty_milli > 0 AND l.price_cents IS NOT NULL

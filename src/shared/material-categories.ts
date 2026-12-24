@@ -50,3 +50,79 @@ export interface MaterialCategory {
   active: boolean;
   version: number;
 }
+
+/** 物料的文字分类最多 16 个字：「大类/小类」要放得下 */
+export const CATEGORY_TEXT_MAX = 16;
+/** 新 SKU 的编码 = 小类四位 + 流水六位 */
+export const MATERIAL_SERIAL_DIGITS = 6;
+
+/** 「分类与编码」页的一行：多带有几样 SKU（有 SKU 的小类编码不能改） */
+export interface MaterialCategoryRow extends MaterialCategory {
+  /** 在用的 SKU 几样 */
+  skuCount: number;
+  /** 连停用的一起几样 */
+  skuTotal: number;
+}
+
+export interface MaterialCategoryList {
+  rows: MaterialCategoryRow[];
+  /** 还没归类的 SKU（在用的 / 连停用的） */
+  unclassified: { active: number; total: number };
+}
+
+/** 还没归类的 SKU，按原来的文字分类分的一组 */
+export interface UnclassifiedGroup {
+  /** 原来的文字分类，'' = 没填分类 */
+  text: string;
+  active: number;
+  total: number;
+  /** 举几样名字，不展开也大概知道是什么 */
+  samples: string[];
+  /** 名字和某个小类一模一样的，先替人选上（要人确认才写） */
+  suggestedId: number | null;
+}
+
+export interface UnclassifiedItem {
+  id: number;
+  code: string;
+  name: string;
+  specification: string;
+  active: boolean;
+}
+
+/** 分类操作（增改、导入、归类）的结果：opId 是那条审计记录 */
+export interface MaterialCategoryOpResult {
+  opId: number;
+  /** 改到的小类几个（归类时是 0） */
+  categories: number;
+  /** 跟着改到的 SKU 几样 */
+  materials: number;
+}
+
+export const CATEGORY_IMPORT_MAX_ROWS = 500;
+export const CATEGORY_IMPORT_TEMPLATE_FILE = '物品分类表.xlsx';
+export interface CategoryImportRow {
+  row: number;
+  code: string;
+  majorName: string;
+  name: string;
+  manageMode: ManageMode;
+  action: 'create' | 'update' | 'unchanged';
+  /** 改了什么，如「名称：蔬菜 → 蔬菜类」 */
+  changes: string[];
+}
+export interface CategoryImportPreview {
+  fileName: string;
+  rowCount: number;
+  rows: CategoryImportRow[];
+  issues: { row: number; label: string; message: string }[];
+  /** 导入前看一眼的（大类改名、停用的照旧停用……） */
+  notices: string[];
+  createCount: number;
+  updateCount: number;
+  unchangedCount: number;
+  /** 改名会跟着改分类文字的 SKU 几样 */
+  materialCount: number;
+  /** 这份预览的摘要：写入时带上，这期间分类表变了就要重新预览 */
+  digest: string;
+}

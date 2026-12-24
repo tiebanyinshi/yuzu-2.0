@@ -11,6 +11,8 @@ export interface StocktakeProgress {
   /** 本月已经盘到的 */
   counted: number;
   done: boolean;
+  /** 部门小仓正在进行的那次按位置盘点；没有为空 */
+  openCountId: number | null;
   /** 还没盘到的物料（最多 30 种） */
   missing: { materialId: number; code: string; name: string; bookMilli: number; inventoryUnit: string; decimals: number }[];
 }

@@ -358,6 +358,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
                   >
                     <span className="num font-semibold whitespace-nowrap">{r.docNo}</span>
                     <span className="num whitespace-nowrap text-ink-3">{r.docDate}</span>
+                    {r.priceFix && <Badge tone="lake">入库差价</Badge>}
                     <span className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
                       <Money cents={r.amountCents} className="font-semibold" />
                       <span className={cn('text-[12px] font-semibold', r.status === 'confirmed' ? 'text-pine' : 'text-ink-3')}>{INV_STATUS_LABELS[r.status]}</span>

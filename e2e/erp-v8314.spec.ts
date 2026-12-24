@@ -111,23 +111,30 @@ test.describe('8.3.14 ERP 单价与导入', () => {
     expect(after.find((m) => m.code === scm)).toBeUndefined();
   });
 
-  test('单价保密：库管读到的参考价与金额为空，收货单详情不显示货款；店主看得到', async ({ page }) => {
+  test('单价保密：库管读到的参考价与采购单合计为空，只看得到收货单的货款；店主都看得到', async ({ page }) => {
     await login(page, 'lixiao');
     const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { refPriceCents: number | null }[];
     expect(mats.length).toBeGreaterThan(0);
     expect(mats.every((m) => m.refPriceCents === null)).toBe(true);
     const docs = (await (await page.request.get('/api/inventory/docs?type=receipt&status=confirmed')).json()) as { id: number; noPo: boolean; amountCents: number | null }[];
+    // 店主 2026-12-25 起库管看得到收货单的价（docs/DEPT_ASSETS.md 第 6.1 节），采购单的合计照旧看不到
     const rc = docs.find((d) => !d.noPo)!;
     expect(rc).toBeTruthy();
-    expect(rc.amountCents).toBeNull();
+    expect(rc.amountCents).toBeGreaterThan(0);
+    const po = async () => {
+      const doc = (await (await page.request.get(`/api/inventory/docs/${rc.id}`)).json()) as { purchaseOrder: { id: number } };
+      return ((await (await page.request.get(`/api/purchase-orders/${doc.purchaseOrder.id}`)).json()) as { totalCents: number | null }).totalCents;
+    };
+    expect(await po()).toBeNull();
     await page.goto(`/inventory/docs?doc=${rc.id}`);
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').getByText('确认货款')).toHaveCount(0);
+    await expect(page.getByRole('dialog').getByText('确认货款')).toBeVisible();
 
     await page.context().clearCookies();
     await login(page, 'linlan');
     const full = (await (await page.request.get(`/api/inventory/docs/${rc.id}`)).json()) as { amountCents: number | null };
-    expect(full.amountCents).toBeGreaterThan(0);
+    expect(full.amountCents).toBe(rc.amountCents);
+    expect(await po()).toBeGreaterThan(0);
     await page.goto(`/inventory/docs?doc=${rc.id}`);
     await expect(page.getByRole('dialog').getByText('确认货款')).toBeVisible();
   });

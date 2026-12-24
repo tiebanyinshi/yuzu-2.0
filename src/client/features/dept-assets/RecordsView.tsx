@@ -12,6 +12,8 @@ import { useSession } from '../../lib/session';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Input, Segmented, Select } from '../../components/ui';
 import { DeptReturnsView } from '../dept-items/DeptReturns';
+import { CountHistory } from '../dept-count/CountHistory';
+import { useDeptCounts } from '../dept-count/queries';
 import { DocList } from './DocList';
 
 export const RECORD_VIEWS = ['docs', 'use', 'returns', 'counts'] as const;
@@ -52,7 +54,18 @@ export function RecordsView({
       {view === 'docs' && <DocsView deptId={dept.id} onOpen={onDoc} />}
       {view === 'use' && <ConsumptionView deptId={dept.id} meta={meta} onOpen={onDoc} />}
       {view === 'returns' && <DeptReturnsView dept={dept} canOperate={mine} onOpen={onReturn} />}
-      {view === 'counts' && <DocList deptId={dept.id} filter={{ type: 'count' }} empty="还没有盘点" onOpen={onDoc} />}
+      {view === 'counts' && <CountsView deptId={dept.id} onOpen={onDoc} />}
+    </div>
+  );
+}
+
+/** 盘点：每一次盘的结果，下面是生成的盘点单 */
+function CountsView({ deptId, onOpen }: { deptId: number; onOpen: (id: number) => void }) {
+  const q = useDeptCounts(deptId);
+  return (
+    <div className="space-y-4">
+      {q.data && q.data.recent.length > 0 && <CountHistory list={q.data.recent} />}
+      <DocList deptId={deptId} filter={{ type: 'count' }} empty="还没有盘点单" onOpen={onOpen} />
     </div>
   );
 }

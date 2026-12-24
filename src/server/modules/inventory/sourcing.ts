@@ -25,7 +25,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { lockOpKey } from '../../lib/fences';
 import { idParam, parse } from '../../lib/validate';
 import { shiftDate } from '@shared/labels';
-import { docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, requestLineIssuedSql, requestLineStopLiveSql, setTxTimeouts, sourcingHolds, todayIn } from './common';
+import { actualPriceSql, docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, requestLineIssuedSql, requestLineStopLiveSql, setTxTimeouts, sourcingHolds, todayIn } from './common';
 import { requestLineHeldSql } from './holds';
 import { loadPurchaseRules } from './purchase-rules';
 import { createPo } from './purchasing';
@@ -556,7 +556,7 @@ export async function priceHistory(db: Db, timezone: string, materialId: number,
   const basis = (await loadInventorySettings(db)).priceBasis;
   const points = await db<PriceHistory['points']>`
     SELECT * FROM (
-      SELECT d.doc_date::text AS date, 'receipt'::text AS source, d.doc_no, s.name AS supplier_name, l.price_cents, l.purchase_unit, l.qty_milli
+      SELECT d.doc_date::text AS date, 'receipt'::text AS source, d.doc_no, s.name AS supplier_name, ${actualPriceSql(db)} AS price_cents, l.purchase_unit, l.qty_milli
       FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id JOIN suppliers s ON s.id = d.supplier_id
       WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.material_id = ${materialId} AND l.qty_milli > 0
         AND l.price_cents IS NOT NULL AND d.price_basis = ${basis} AND d.doc_date >= ${since}

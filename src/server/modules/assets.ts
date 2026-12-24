@@ -9,6 +9,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ASSET_BATCH_MAX, ASSET_CATEGORIES, ASSET_STATUSES, type AssetCard, type AssetChange, type AssetDetail, type AssetReceiptLine, type AssetStocktake } from '@shared/assets';
+import { ASSET_USEFUL_MONTHS_MAX } from '@shared/dept-cost';
 import type { Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -23,7 +24,7 @@ import { erpOpAbandoned } from './erp-ops';
 
 const CARD_SELECT = (db: Db) => db`
   SELECT c.id, c.asset_no, c.name, c.category, c.department_id, d.name AS department_name, c.location, c.keeper, c.original_cents,
-         c.acquired_on::text AS acquired_on, c.status, c.material_id, c.note, c.version, c.created_at,
+         c.acquired_on::text AS acquired_on, c.useful_months, c.status, c.material_id, c.note, c.version, c.created_at,
          CASE WHEN c.receipt_line_id IS NULL THEN NULL
               ELSE json_build_object('docId', doc.id, 'docNo', doc.doc_no, 'lineId', c.receipt_line_id) END AS receipt
   FROM asset_cards c
@@ -182,7 +183,14 @@ const ChangeInput = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('status'), expectedVersion: z.number().int().positive(), status: z.enum(['in_use', 'idle', 'repair'], '请选择状态'), reason: z.string().trim().max(200).default('') }),
   z.object({ kind: z.literal('scrap'), expectedVersion: z.number().int().positive(), reason: z.string('请写报废原因').trim().min(2, '请写报废原因（至少 2 个字）').max(200) }),
-  z.object({ kind: z.literal('edit'), expectedVersion: z.number().int().positive(), name: z.string().trim().min(1, '请填写名称').max(60), note: z.string().trim().max(200).default('') }),
+  z.object({
+    kind: z.literal('edit'),
+    expectedVersion: z.number().int().positive(),
+    name: z.string().trim().min(1, '请填写名称').max(60),
+    note: z.string().trim().max(200).default(''),
+    /** 按几个月摊（每月使用成本里单列）：不带 = 不改，null = 默认 36 个月 */
+    usefulMonths: z.number('使用月数要是数字').int('使用月数要是整数').min(1, '至少 1 个月').max(ASSET_USEFUL_MONTHS_MAX, `最多 ${ASSET_USEFUL_MONTHS_MAX} 个月`).nullable().optional(),
+  }),
 ]);
 
 /** 调拨、改状态、报废、改名称与备注：只锁卡片一行，带版本号；记变动记录 */
@@ -200,7 +208,7 @@ export async function changeAsset(deps: Deps, id: number, raw: unknown, actor: A
         const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
         if (!d || !d.active) throw unprocessable('DEPARTMENT_INACTIVE', '使用部门不存在或已停用');
       }
-      await tx`UPDATE asset_cards SET department_id = ${input.departmentId}, location = ${input.location}, keeper = ${input.keeper}, version = version + 1, updated_at = now() WHERE id = ${id}`;
+      await tx`UPDATE asset_cards SET department_id = ${input.departmentId}, place_id = CASE WHEN department_id IS DISTINCT FROM ${input.departmentId} THEN NULL ELSE place_id END, location = ${input.location}, keeper = ${input.keeper}, version = version + 1, updated_at = now() WHERE id = ${id}`;
       await tx`INSERT INTO asset_changes (asset_id, kind, detail, reason, created_by) VALUES (${id}, 'transfer', ${tx.json({ from: { departmentId: c.departmentId, location: c.location, keeper: c.keeper }, to: { departmentId: input.departmentId, location: input.location, keeper: input.keeper } } as never)}, ${input.reason}, ${actor.id})`;
     } else if (input.kind === 'status') {
       await tx`UPDATE asset_cards SET status = ${input.status}, version = version + 1, updated_at = now() WHERE id = ${id}`;
@@ -209,8 +217,8 @@ export async function changeAsset(deps: Deps, id: number, raw: unknown, actor: A
       await tx`INSERT INTO asset_changes (asset_id, kind, detail, reason, created_by) VALUES (${id}, 'scrap', ${tx.json({ from: c.status } as never)}, ${input.reason}, ${actor.id})`;
       await tx`UPDATE asset_cards SET status = 'scrapped', version = version + 1, updated_at = now() WHERE id = ${id}`;
     } else {
-      await tx`UPDATE asset_cards SET name = ${input.name}, note = ${input.note}, version = version + 1, updated_at = now() WHERE id = ${id}`;
-      await tx`INSERT INTO asset_changes (asset_id, kind, detail, created_by) VALUES (${id}, 'edit', ${tx.json({ from: c.name, to: input.name } as never)}, ${actor.id})`;
+      await tx`UPDATE asset_cards SET name = ${input.name}, note = ${input.note}, useful_months = ${input.usefulMonths === undefined ? tx`useful_months` : input.usefulMonths}, version = version + 1, updated_at = now() WHERE id = ${id}`;
+      await tx`INSERT INTO asset_changes (asset_id, kind, detail, created_by) VALUES (${id}, 'edit', ${tx.json({ from: c.name, to: input.name, ...(input.usefulMonths === undefined ? {} : { usefulMonths: input.usefulMonths }) } as never)}, ${actor.id})`;
     }
     await writeAudit(tx, { staffId: actor.id, action: 'asset_card', targetType: 'asset_card', targetId: id, detail: { op: input.kind, assetNo: c.assetNo }, ip });
   });

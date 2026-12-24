@@ -160,6 +160,108 @@ test.describe('部门资产', () => {
     await expect(pending).toHaveCount(0);
     expect(await left(code)).toBe(17);
   });
+
+  test('位置：设两处、排路线、站在一处勾东西、一样放两处；签收时写出放哪；二维码打开这一处', async ({ page }) => {
+    await login(page, 'linlan', '会员工作台');
+    const { bar, items } = await prepare(page, ['位置抹布', '位置纸杯']);
+    const tag = String(Date.now()).slice(-6);
+    const [front, back] = [`前台${tag}`, `库房${tag}`];
+    await page.goto(`/erp/dept-assets?dept=${bar.id}`);
+    await page.getByTestId('places-open').click();
+    const sheet = page.getByTestId('places-sheet');
+    for (const name of [front, back]) {
+      if (!(await sheet.getByTestId('place-name').isVisible())) await sheet.getByTestId('place-add').click();
+      await sheet.getByTestId('place-name').fill(name);
+      await sheet.getByTestId('place-save').click();
+      await expect(sheet.getByRole('button', { name: new RegExp(name) }).first()).toBeVisible();
+    }
+    const places = async () =>
+      await getJson<{ places: { id: number; name: string; active: boolean }[]; materials: { materialId: number; placeId: number; parMilli: number | null; receiveHere: boolean }[] }>(
+        page,
+        `/api/erp/dept-stock/${bar.id}/places`,
+      );
+    const idOf = async (name: string) => (await places()).places.find((p) => p.name === name)!.id;
+    const [frontId, backId] = [await idOf(front), await idOf(back)];
+    await sheet.getByRole('button', { name: `${back}往前` }).click();
+    await expect.poll(async () => (await places()).places.filter((p) => p.id === frontId || p.id === backId).map((p) => p.id)).toEqual([backId, frontId]);
+
+    // 站在库房勾
+    await sheet
+      .getByTestId(`place-${backId}`)
+      .getByRole('button', { name: new RegExp(back) })
+      .first()
+      .click();
+    await expect(page.getByTestId('place-here')).toContainText(back);
+    await page.getByTestId('add-here').click();
+    for (const x of items) await page.getByTestId(`here-${x.code}`).check();
+    await page.getByTestId('add-here-save').click();
+    const list = page.getByTestId('dept-stock-list');
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+
+    // 抹布另放前台，来货先放前台
+    await page.getByTestId(`row-place-${items[0]!.code}`).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByTestId(`at-${frontId}`).check();
+    await dialog.getByLabel(`${front}应放多少`).fill('5');
+    await dialog.getByRole('checkbox', { name: '来货先放这里' }).last().check();
+    await dialog.getByTestId('item-places-save').click();
+    await expect(dialog).toBeHidden();
+    expect((await places()).materials.filter((m) => m.materialId === items[0]!.id && m.receiveHere).map((m) => m.placeId)).toEqual([frontId]);
+
+    // 仓库再发来 3 个抹布：签收时写着放前台
+    const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    const post = async (data: Record<string, unknown>) => {
+      const r = await page.request.post('/api/inventory/docs', { data: { clientKey: crypto.randomUUID(), docDate: me.calendarToday, ...data } });
+      expect(r.status(), await r.text()).toBe(201);
+      return ((await r.json()) as { doc: { id: number } }).doc.id;
+    };
+    await post({ docType: 'opening', approveNow: true, lines: [{ materialId: items[0]!.id, qtyMilli: 9000 }] });
+    const issue = await post({ docType: 'issue', departmentId: bar.id, handler: 'E2E', lines: [{ materialId: items[0]!.id, qtyMilli: 3000 }] });
+    await page.goto(`/erp/dept-assets?dept=${bar.id}&view=todo&doc=${issue}`);
+    await expect(page.getByTestId(`sign-place-${items[0]!.code}`)).toContainText(front);
+    await page.getByTestId('dept-sign-submit').click();
+    await expect(page.getByText('没有差异', { exact: true })).toBeVisible();
+
+    await page.goto(`/print/dept-places/${bar.id}`);
+    const label = page.getByTestId('place-label').filter({ hasText: back });
+    const url = await label.locator('svg').getAttribute('data-qr');
+    await page.goto(url!);
+    await expect(page.getByTestId('place-here')).toContainText(back);
+
+    // 停用以后不再出现，不留给别的用例
+    await page.getByTestId('places-open').click();
+    for (const id of [frontId, backId]) {
+      await page.getByTestId(`place-edit-${id}`).click();
+      await page.getByTestId('place-stop').click();
+      await expect(page.getByTestId(`place-${id}`)).toHaveCount(0);
+    }
+  });
+
+  test('设备：换保管人；报损批准以后卡片报废、从列表去掉', async ({ page }) => {
+    await login(page, 'linlan', '会员工作台');
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    const made = await page.request.post('/api/erp/assets', {
+      data: { clientKey: crypto.randomUUID(), name: `E2E 冰箱${Date.now()}`, category: 'fixed', departmentId: bar.id, originalCents: 200_000, acquiredOn: me.calendarToday },
+    });
+    expect(made.status(), await made.text()).toBe(201);
+    const card = ((await made.json()) as { card: { id: number; assetNo: string; name: string } }).card;
+    await page.goto(`/erp/dept-assets?dept=${bar.id}&cat=fixed`);
+    const row = page.getByTestId(`asset-${card.assetNo}`);
+    await expect(row).toContainText('没有保管人');
+    await expect(row).not.toContainText('2,000');
+    await page.getByTestId(`asset-move-${card.assetNo}`).click();
+    await page.getByTestId('asset-keeper').selectOption({ index: 1 });
+    await page.getByTestId('asset-move-save').click();
+    await expect(row).toContainText('保管人');
+    // 店主自己报的一并批准：卡片直接报废、从列表里去掉
+    await page.getByTestId(`asset-scrap-${card.assetNo}`).click();
+    await expect(page.getByTestId('asset-scrap-save')).toBeDisabled();
+    await page.getByTestId('asset-scrap-reason').fill('E2E 压缩机烧了');
+    await page.getByTestId('asset-scrap-save').click();
+    await expect(row).toHaveCount(0);
+    expect((await getJson<{ status: string }>(page, `/api/erp/assets/${card.id}`)).status).toBe('scrapped');
+  });
 });
 
 test('部门资产在各种宽度都不横向溢出', async ({ page }) => {

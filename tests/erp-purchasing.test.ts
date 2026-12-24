@@ -72,7 +72,7 @@ afterAll(async () => ctx.close());
 
 test('① 采购途径（E1）', async ({ step }) => {
   await step('规则：途径固定三类（网购、自采、供应商），改不了、加不了；其余规则只改提交的字段；没有「维护采购规则」的不能改（8.0.1，CG01、CG08）', async () => {
-    // 提需核库（8.1.10）、申购留货与免审批（2026-12-25）在用例基线里关着（tests/helpers.ts），别的都是默认
+    // 提需核库（8.1.10）、申购留货与免审批天数（部门资产 E 线）在用例基线里关着（tests/helpers.ts），别的都是默认
     const baseline = { ...DEFAULT_PURCHASE_RULES, stockCheckEnabled: false, stockHoldEnabled: false, approvalFreeDays: 0 };
     expect(await rules()).toEqual(baseline);
     expect((await rules()).channels).toEqual(PURCHASE_CHANNELS);

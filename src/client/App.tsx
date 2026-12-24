@@ -145,6 +145,7 @@ const AssetsPage = lazyPage(() => import('./features/assets/AssetsPage').then((m
 const LinenPage = lazyPage(() => import('./features/linen/LinenPage').then((m) => m.LinenPage));
 const CostCardsPage = lazyPage(() => import('./features/cost-cards/CostCardsPage').then((m) => m.CostCardsPage));
 const PettyUsesPage = lazyPage(() => import('./features/expenses/PettyUsesPage').then((m) => m.PettyUsesPage));
+const PlaceLabelsPrintPage = lazyPage(() => import('./features/dept-assets/PlaceLabelsPrintPage').then((m) => m.PlaceLabelsPrintPage));
 const AssetLabelsPrintPage = lazyPage(() => import('./features/assets/AssetLabelsPrintPage').then((m) => m.AssetLabelsPrintPage));
 const ReceivablesPage = lazyPage(() => import('./features/receivables/ReceivablesPage').then((m) => m.ReceivablesPage));
 const InvoicesPage = lazyPage(() => import('./features/invoices/InvoicesPage').then((m) => m.InvoicesPage));
@@ -153,6 +154,13 @@ const BankPage = lazyPage(() => import('./features/bank/BankPage').then((m) => m
 const RequestsPage = lazyPage(() => import('./features/requests/RequestsPage').then((m) => m.RequestsPage));
 const RequestFormPage = lazyPage(() => import('./features/requests/RequestFormPage').then((m) => m.RequestFormPage));
 const RequestSheetImportPage = lazyPage(() => import('./features/requests/RequestSheetImportPage').then((m) => m.RequestSheetImportPage));
+const DeptCostPage = lazyPage(() => import('./features/dept-cost/DeptCostPage').then((m) => m.DeptCostPage));
+const DeptCountPage = lazyPage(() => import('./features/dept-count/DeptCountPage').then((m) => m.DeptCountPage));
+const CountPage = lazyPage(() => import('./features/dept-count/DeptCountPage').then((m) => m.CountPage));
+const CountSpotPage = lazyPage(() => import('./features/dept-count/CountSpotPage').then((m) => m.CountSpotPage));
+const CountCheckPage = lazyPage(() => import('./features/dept-count/CountCheckPage').then((m) => m.CountCheckPage));
+const CountOverviewPage = lazyPage(() => import('./features/dept-count/CountOverviewPage').then((m) => m.CountOverviewPage));
+const MissingAssetsPage = lazyPage(() => import('./features/dept-count/CountOverviewPage').then((m) => m.MissingAssetsPage));
 const DeptRequestPage = lazyPage(() => import('./features/dept-request/DeptRequestPage').then((m) => m.DeptRequestPage));
 const DeptAssetsPage = lazyPage(() => import('./features/dept-assets/DeptAssetsPage').then((m) => m.DeptAssetsPage));
 const DeptDocFormPage = lazyPage(() => import('./features/dept-stock/DeptDocFormPage').then((m) => m.DeptDocFormPage));
@@ -180,6 +188,7 @@ const SourcingDetailPage = lazyPage(() => import('./features/purchasing/Sourcing
 const UrgentPage = lazyPage(() => import('./features/purchasing/UrgentPage').then((m) => m.UrgentPage));
 const RequestImportPage = lazyPage(() => import('./features/purchasing/RequestImportPage').then((m) => m.RequestImportPage));
 const ComparePage = lazyPage(() => import('./features/purchasing/ComparePage').then((m) => m.ComparePage));
+const PriceDiffsPage = lazyPage(() => import('./features/inventory/PriceDiffs').then((m) => m.PriceDiffsPage));
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
@@ -508,6 +517,8 @@ const router = createBrowserRouter([
       { path: 'patrol-codes/:ids', element: <PatrolCodesPrintPage /> },
       // 资产标签（8.0.7）
       { path: 'asset-labels/:ids', element: <AssetLabelsPrintPage /> },
+      // 小仓位置的二维码（docs/DEPT_ASSETS.md 第 4 节）
+      { path: 'dept-places/:dept', element: <PlaceLabelsPrintPage /> },
       // 本机打印（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：这台电脑的标签纸、资产标签排版；试打小票与标签
       { path: 'setup', element: <LocalPrintSetupPage /> },
       { path: 'test-receipt', element: <TestReceiptPrintPage /> },
@@ -605,12 +616,20 @@ const router = createBrowserRouter([
           { path: 'usage', element: <UsagePage /> },
           // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
           { path: 'shop/*', element: <ShopPage /> },
+          { path: 'dept-cost', element: <DeptCostPage /> },
           // 一键申购（docs/DEPT_ASSETS.md 第 7.2 节）
           { path: 'dept-request', element: <DeptRequestPage /> },
           // 部门资产（店主 2026-12-25，docs/DEPT_ASSETS.md）；/erp/dept-stock 是以前的「本部门小仓」，收藏的链接、发出去的提醒都转过来
           { path: 'dept-assets', element: <DeptAssetsPage /> },
           { path: 'dept-assets/new/:type', element: <DeptDocFormPage /> },
           { path: 'dept-assets/docs/:id/edit', element: <DeptDocFormPage /> },
+          // 按位置盘点（同上第 5 节）
+          { path: 'dept-count', element: <DeptCountPage /> },
+          { path: 'dept-count/overview', element: <CountOverviewPage /> },
+          { path: 'dept-count/missing', element: <MissingAssetsPage /> },
+          { path: 'dept-count/:id', element: <CountPage /> },
+          { path: 'dept-count/:id/spot/:placeId', element: <CountSpotPage /> },
+          { path: 'dept-count/:id/check', element: <CountCheckPage /> },
           { path: 'dept-stock/*', element: <DeptStockNavigate /> },
           { path: 'requests/new', element: <RequestFormPage mode="new" /> },
           { path: 'requests/import', element: <RequestSheetImportPage /> },
@@ -667,6 +686,7 @@ const router = createBrowserRouter([
       { path: 'purchasing/import', element: <RequestImportPage /> },
       // 供应商比价看板（8.0.1 采购组整改 07）
       { path: 'purchasing/compare', element: <ComparePage /> },
+      { path: 'purchasing/prices', element: <PriceDiffsPage /> },
       { path: 'purchasing/scores', element: <ScoresPage /> },
       { path: 'purchasing/:id/edit', element: <PoFormPage mode="edit" /> },
       { path: 'purchasing/:id/revise', element: <PoFormPage mode="revise" /> },

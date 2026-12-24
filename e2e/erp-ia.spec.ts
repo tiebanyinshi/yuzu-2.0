@@ -35,7 +35,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(group('审批')).toHaveText([/^审批中心/]);
     // 8.0.20 加了布草洗涤，8.1.32 加了采购商城（8.1.50 排到第一），2026-12-06 加了成本卡；8.1.9 加的零采备用金 8.1.42 并进了「费用与备用金」；
     // 2026-12-13「用料与扣料」从信息管理拎出来，排在成本卡上面
-    await expect(group('供应链')).toHaveText([/^采购商城/, /^库存/, /^信息管理/, /^采购(\d|$)/, /^采购需求单/, /^部门资产/, /^资产与易耗/, /^布草洗涤/, /^用料与扣料/, /^成本卡/]);
+    await expect(group('供应链')).toHaveText([/^采购商城/, /^库存/, /^信息管理/, /^采购(\d|$)/, /^采购需求单/, /^部门资产/, /^每月使用成本/, /^资产与易耗/, /^布草洗涤/, /^用料与扣料/, /^成本卡/]);
     await expect(group('财务')).toHaveText([/^付款/, /应付货款/, /费用与备用金/, /发票台账/, /^开票/, /应收与挂账/, /银行流水/]);
     await expect(group('合同')).toHaveText([/合同/]);
     await expect(page.getByTestId('erp-nav-settings')).toHaveText('ERP 设置');
@@ -123,13 +123,14 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await login(page, 'linlan');
     await page.goto('/purchasing');
     const tabs = page.getByTestId('purchasing-tabs').getByRole('link');
-    await expect(tabs).toHaveText([/^采购单$/, /^询价比价$/, /^补货建议/, /^下单物料$/, /^急采$/, /^供应商比价$/, /^供应商评分$/, /^集采导入$/]);
+    await expect(tabs).toHaveText([/^采购单$/, /^询价比价$/, /^补货建议/, /^下单物料$/, /^急采$/, /^价格确认/, /^供应商比价$/, /^供应商评分$/, /^集采导入$/]);
     await expect(page.getByTestId('purchasing-tab-orders')).toHaveAttribute('aria-current', 'page');
     for (const [testId, url] of [
       ['sourcing-link', /\/purchasing\/sourcing$/],
       ['suggestions-link', /\/purchasing\/suggestions$/],
       ['ordered-link', /\/purchasing\/ordered$/],
       ['urgent-link', /\/purchasing\/urgent$/],
+      ['prices-link', /\/purchasing\/prices$/],
       ['compare-link', /\/purchasing\/compare$/],
       ['scores-link', /\/purchasing\/scores$/],
       ['request-import-link', /\/purchasing\/import$/],
@@ -138,7 +139,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
       await expect(page, testId).toHaveURL(url);
       await expect(page.getByTestId(testId), testId).toHaveAttribute('aria-current', 'page');
       // 每个子页都还有这一排（不用点「返回」）
-      await expect(page.getByTestId('purchasing-tabs').getByRole('link')).toHaveCount(8);
+      await expect(page.getByTestId('purchasing-tabs').getByRole('link')).toHaveCount(9);
     }
     await page.getByTestId('purchasing-tab-orders').click();
     await expect(page).toHaveURL(/\/purchasing$/);
@@ -223,8 +224,8 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await page.goto('/erp/info');
     await expect(page.getByTestId('erp-nav-info')).toHaveClass(/nav-on/);
     // 店主 2026-12-10：物料档案并进「SKU 维护」，排第一（物品资料）；商城的 SKU 维护是里面的「供应商报价」
-    // 店主 2026-12-13：「用料与扣料」拎出去做成导航里单独的一项，信息管理剩三个页签
-    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['SKU 维护', '供应商档案', '部门档案']);
+    // 店主 2026-12-13：「用料与扣料」拎出去做成导航里单独的一项；2026-12-25 加了「分类与编码」
+    await expect(page.getByTestId('subnav').getByRole('link')).toHaveText(['SKU 维护', '分类与编码', '供应商档案', '部门档案']);
     await expect(page.getByTestId('info-materials')).toBeVisible();
     await page.getByRole('radiogroup', { name: 'SKU 维护的视图' }).getByRole('radio', { name: '供应商报价' }).click();
     await expect(page).toHaveURL(/\/erp\/info\?view=quotes$/);
@@ -237,6 +238,7 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(page).toHaveURL(/\/erp\/info$/);
     await expect(page.getByTestId('info-materials')).toBeVisible();
     for (const [tab, testId] of [
+      ['categories', 'info-categories'],
       ['suppliers', 'info-suppliers'],
       ['departments', 'departments'],
     ] as const) {

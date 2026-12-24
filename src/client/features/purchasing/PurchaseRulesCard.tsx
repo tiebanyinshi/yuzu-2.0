@@ -37,6 +37,7 @@ interface Draft {
   contractDueDays: string;
   /** 自购店主复核金额（PS5） */
   selfOwnerReview: string;
+  priceAlert: string;
   /** 部门资产 E 线（DA6、DA7） */
   stockHoldEnabled: boolean;
   approvalFreeDays: string;
@@ -60,6 +61,7 @@ const toDraft = (r: PurchaseRules): Draft => ({
   urgentContractMin: centsToInput(r.urgentContractMinCents),
   contractDueDays: String(r.contractDueDays),
   selfOwnerReview: centsToInput(r.selfOwnerReviewCents),
+  priceAlert: String(r.priceAlertPct),
   stockHoldEnabled: r.stockHoldEnabled,
   approvalFreeDays: String(r.approvalFreeDays),
   holdRemindDays: String(r.holdRemindDays),
@@ -91,6 +93,7 @@ export function PurchaseRulesCard() {
       flowStallDays: Number(draft.flowStallDays),
       stockCheckHours: Number(draft.stockCheckHours),
       contractDueDays: Number(draft.contractDueDays),
+      priceAlertPct: Number(draft.priceAlert),
       approvalFreeDays: Number(draft.approvalFreeDays),
       holdRemindDays: Number(draft.holdRemindDays),
     };
@@ -199,6 +202,17 @@ export function PurchaseRulesCard() {
             onChange={(e) => setDraft({ ...draft, selfOwnerReview: e.target.value })}
             className="h-10"
             data-testid="pr-self-owner"
+          />
+        </Field>
+        <Field label="入库价贵多少（%）提醒" htmlFor="pr-price-alert" hint="收货时比上次进价贵到这个数，提醒采购和财务；默认 10，填 0 不提醒">
+          <Input
+            id="pr-price-alert"
+            inputMode="numeric"
+            value={draft.priceAlert}
+            disabled={!editable}
+            onChange={(e) => setDraft({ ...draft, priceAlert: e.target.value })}
+            className="h-10"
+            data-testid="pr-price-alert"
           />
         </Field>
         <Field label="定标至少要几家报价" htmlFor="pr-min" hint="默认 2 家；不够的标单一来源、由负责人定标">

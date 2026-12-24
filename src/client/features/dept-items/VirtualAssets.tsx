@@ -1,6 +1,7 @@
 // 本部门小仓 → 虚拟资产（店主 2026-12-23，docs/DEPT_ITEMS.md 第 2 节）：部门自己买的软件、会员、账号、域名。
 // 部门员工登记、部门主管确认；到期前提醒保管人选续费或停用。不进库存，不存密码。
 
+import { VIRTUAL_PLANNED_MONTHS_MAX } from '@shared/dept-cost';
 import { useState } from 'react';
 import { CalendarClock, Check, CircleStop, FilePen, Plus, RefreshCw, Undo2, X } from 'lucide-react';
 import {
@@ -130,6 +131,7 @@ const blank = (today: string, keeperId: number) => ({
   cost: '',
   boughtOn: today,
   expiresOn: '',
+  plannedMonths: '',
   remindDays: String(VIRTUAL_ASSET_REMIND_DEFAULT),
   note: '',
 });
@@ -153,6 +155,7 @@ function AssetForm({ open, onClose, people, deptId, hint, editing }: { open: boo
             cost: editing.costCents === null ? '' : centsToInput(editing.costCents),
             boughtOn: editing.boughtOn,
             expiresOn: editing.expiresOn ?? '',
+            plannedMonths: editing.plannedMonths === null ? '' : String(editing.plannedMonths),
             remindDays: String(editing.remindDays),
             note: editing.note,
           }
@@ -163,6 +166,7 @@ function AssetForm({ open, onClose, people, deptId, hint, editing }: { open: boo
   const costHidden = editing?.costCents === null;
   const cost = costHidden ? null : parseYuan(f.cost);
   const days = Number(f.remindDays);
+  const planned = f.expiresOn || !f.plannedMonths.trim() ? null : Number(f.plannedMonths);
   const problem =
     pending.length > 0
       ? '上一次的结果待确认，请先在页面上方处理'
@@ -178,7 +182,9 @@ function AssetForm({ open, onClose, people, deptId, hint, editing }: { open: boo
                 ? '到期日不能早于购买日期'
                 : !Number.isInteger(days) || days < 1 || days > VIRTUAL_ASSET_REMIND_MAX
                   ? `提前提醒的天数要在 1–${VIRTUAL_ASSET_REMIND_MAX} 之间`
-                  : null;
+                  : planned !== null && (!Number.isInteger(planned) || planned < 1 || planned > VIRTUAL_PLANNED_MONTHS_MAX)
+                    ? `打算用几个月要在 1–${VIRTUAL_PLANNED_MONTHS_MAX} 之间`
+                    : null;
   const save = async () => {
     if (problem) return;
     const fields = {
@@ -190,6 +196,7 @@ function AssetForm({ open, onClose, people, deptId, hint, editing }: { open: boo
       costCents: cost,
       boughtOn: f.boughtOn,
       expiresOn: f.expiresOn || null,
+      plannedMonths: planned,
       remindDays: days,
       note: f.note.trim(),
     };
@@ -263,6 +270,11 @@ function AssetForm({ open, onClose, people, deptId, hint, editing }: { open: boo
           {f.expiresOn && (
             <Field label="到期前几天提醒" htmlFor="va-remind">
               <Input id="va-remind" inputMode="numeric" value={f.remindDays} onChange={(e) => set({ remindDays: e.target.value })} />
+            </Field>
+          )}
+          {!f.expiresOn && (
+            <Field label="打算用几个月（选填）" htmlFor="va-planned" hint="每月成本按这么久平摊；不填就全算在购买那个月">
+              <Input id="va-planned" inputMode="numeric" value={f.plannedMonths} onChange={(e) => set({ plannedMonths: e.target.value.replace(/\D/g, '') })} data-testid="virtual-planned" />
             </Field>
           )}
           <Field label="备注（选填）" htmlFor="va-note" className="sm:col-span-2">
@@ -356,6 +368,7 @@ const FIELD_LABELS: Record<string, string> = {
   costCents: '费用',
   boughtOn: '购买日期',
   expiresOn: '到期日',
+  plannedMonths: '打算用几个月',
   remindDays: '提醒天数',
   note: '备注',
 };

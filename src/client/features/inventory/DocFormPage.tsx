@@ -55,6 +55,9 @@ import { ReceiptPoCheck, ReceiptPoPicker } from './ReceiptPos';
 import { LedgerActions } from './LedgerActions';
 import { StockFill } from './StockFill';
 import { consumptionNoteMissing } from '@shared/supply';
+import { ReceiptPriceRow, type PriceMode } from './ReceiptPriceRow';
+import { useReceiptPriceHints } from './receipt-price-queries';
+import { seesReceiptPrices, type ReceiptPriceHint } from '@shared/receipt-price';
 
 // ───────────────────────── 表单状态 ─────────────────────────
 
@@ -84,8 +87,10 @@ interface LineDraft {
    */
   measureUnit?: string;
   measureFactor?: string;
-  /** 每采购单位价格（元）：只有急采（采购登记）填；库管登记的收货不填、不显示（2026-12-13） */
+  /** 每采购单位价格（元）：急采的成交价；没有采购单的行按票据填（空着按参考价）；按采购单收的行是送货单上的实际价 */
   price: string;
+  /** 按采购单收的行：和送货单核对过，价不一样（docs/DEPT_ASSETS.md 第 6 节）。没有 = 一样 */
+  priceMode?: PriceMode;
   sourceLineId: number | null;
   /** 改单时这一行原来的明细编号（#549）：收货没有采购单的行由服务端按它沿用原来那一行的单价；新加的行、新建的单没有 */
   lineId?: number | null;
@@ -281,7 +286,7 @@ export function deptScope(dept: { id: number; name: string; warehouseId: number 
 export const DEPT_DOC_TYPES: InvDocType[] = ['direct_use', 'damage', 'count', 'opening'];
 
 /** 部门小仓的物料：部门的员工看不到总仓结存与参考价，库存按本部门小仓 */
-function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStockRow | undefined): Material {
+export function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStockRow | undefined): Material {
   return {
     ...m,
     refPriceCents: null,
@@ -295,7 +300,7 @@ function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStock
     active: true,
     stockMilli: row?.stockMilli ?? 0,
     deptStockMilli: 0,
-    manageMode: row?.manageMode,
+    effectiveMode: row?.manageMode,
     formerCodes: row?.formerCodes,
     isLow: row?.isLow ?? false,
     dailyUsageMilli: row?.dailyUsageMilli ?? 0,
@@ -374,6 +379,8 @@ function writeDraft(type: InvDocType, scope: FormScope, form: FormState | null) 
   }
 }
 
+const priceText = (cents: number | null | undefined) => (cents == null ? '' : centsToInput(cents));
+
 function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
   return {
     clientKey: uuid(),
@@ -407,7 +414,9 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
         batchNo: l.batchNo ?? '',
         producedOn: l.producedOn ?? '',
         expiresOn: l.expiresOn ?? '',
-        price: l.priceCents === null ? '' : centsToInput(l.priceCents),
+        // 按采购单收的行带的是送货单上的实际价（和采购单不一样才有），别的行带单价
+        price: priceText(l.poLineId !== null ? l.paperPriceCents : l.priceCents),
+        ...(l.poLineId !== null && l.paperPriceCents != null ? { priceMode: 'differs' as const } : {}),
         sourceLineId: l.sourceLineId,
         lineId: l.id,
         poLineId: l.poLineId,
@@ -443,7 +452,7 @@ const INTRO: Record<InvDocType, string> = {
 
 /** 本部门小仓的说明（v0.7.11） */
 const DIRECT_INTRO =
-  '库管入库：没有采购单的到货直接入库（直接选物料、填数量；不用填价格，系统按物料档案的参考价记账），其余与收货入库一样：按合格数量入库、挂账供应商记应付、现付的货款走报销。之后可以在单据上「补采购单」。';
+  '库管入库：没有采购单的到货直接入库（直接选物料、填数量，照票据填价；看不到价格的不用填，按参考价记账），其余与收货入库一样：按合格数量入库、挂账供应商记应付、现付的货款走报销。之后可以在单据上「补采购单」。';
 const URGENT_INTRO = '急采：没有采购单、临时给部门买的东西，由采购登记。合计不超过急采上限；提交后按金额分级审批，批了以后仓库到部门验收、进部门小仓，之后补采购单（提交即确认）。';
 
 const DEPT_INTRO: Partial<Record<InvDocType, string>> = {
@@ -620,6 +629,12 @@ function DocForm({
   const Icon = visual.icon;
   const locked = phase.kind !== 'edit';
 
+  /**
+   * 总仓盘点「没填的当作一致」（docs/DEPT_ASSETS.md 第 5.1 节）：勾的时候没填的是哪几样就只管那几样，
+   * 之后又带出来的要重新勾；部门小仓走按位置盘点，不在这里
+   */
+  const [sameIds, setSameIds] = useState<ReadonlySet<number>>(() => new Set());
+
   const materials = useMemo(() => new Map((data.materials ?? []).map((m) => [m.id, m])), [data.materials]);
 
   // ── 入库的仓库与货架位置（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 2 节） ──
@@ -731,7 +746,7 @@ function DocForm({
   });
   const addMaterial = (m: Material, over: Partial<LineDraft> = {}) => {
     const line = blankLine(m.id, {
-      // 单价只有急采（采购登记）填；库管登记的收货不填、不显示（2026-12-13）
+      // 急采带出参考价当成交价的起点；别的收货由库管照票据填
       price: urgent && m.refPriceCents !== null ? centsToInput(m.refPriceCents) : '',
       ...over,
     });
@@ -780,6 +795,9 @@ function DocForm({
     { open: '1', method: selfReceipt ? 'self' : 'supplier', supplierId: form.supplierId ? String(form.supplierId) : undefined },
     central && type === 'receipt' && (!!form.supplierId || selfReceipt),
   );
+  // 入库价格（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6 节）：看得到的人核对采购价、按票据填价；看不到的照旧没有价格
+  const showPrice = receiptForm && scope.kind !== 'dept' && !urgent && seesReceiptPrices(can);
+  const priceHints = useReceiptPriceHints(showPrice ? form.lines.filter((l) => l.poLineId === null).map((l) => l.materialId) : []);
   const poLines = new Map(pos.flatMap((p) => p.lines.map((l) => [l.id, l] as const)));
   const poOfLine = new Map(pos.flatMap((p) => p.lines.map((l) => [l.id, p] as const)));
   /** 采购单的一行带进明细：送达默认按剩余数量（能整箱时按箱），单价取采购单 */
@@ -791,7 +809,6 @@ function DocForm({
       poId: p.id,
       delivered: remaining,
       accepted: remaining,
-      price: l.priceCents == null ? '' : centsToInput(l.priceCents),
       shelf: defaultShelf(materials.get(l.materialId)),
     });
   };
@@ -830,7 +847,7 @@ function DocForm({
   const poLineFor = (m: Material): Partial<LineDraft> => {
     for (const p of pos) {
       const pl = p.lines.find((x) => x.materialId === m.id && !form.lines.some((l) => l.poLineId === x.id));
-      if (pl) return { poLineId: pl.id, poId: p.id, price: pl.priceCents == null ? '' : centsToInput(pl.priceCents) };
+      if (pl) return { poLineId: pl.id, poId: p.id };
     }
     return {};
   };
@@ -858,6 +875,7 @@ function DocForm({
     let book: number | null = null;
     let diff: number | null = null;
     let big = false;
+    let same = false;
     let accepted: ReturnType<typeof resolveQty> | null = null;
     let delivered: ReturnType<typeof resolveQty> | null = null;
     let price: number | null = null;
@@ -899,8 +917,10 @@ function DocForm({
         break;
       case 'count':
         book = l.bookMilli ?? m.stockMilli;
-        if (qty.milli !== null) diff = qty.milli - book;
-        ready = qty.milli !== null;
+        same = scope.kind !== 'dept' && !l.qty.text.trim() && sameIds.has(l.materialId);
+        if (same) diff = 0;
+        else if (qty.milli !== null) diff = qty.milli - book;
+        ready = same || qty.milli !== null;
         if (l.stale) errorText = '盘点后又有收发，需重新核对账面';
         // 大差异（v0.7.30）：差异超过账面的 2% 或差异金额超过 ¥500，要写原因类别与说明（部门小仓看不到参考价，只按比例；服务端照两样核对）
         big = diff !== null && isBigVariance(book, diff, m.refPriceCents === null ? null : lineAmountCents(Math.abs(diff), m.refPriceCents, m.purchaseFactorMilli), data.countBig);
@@ -913,9 +933,8 @@ function DocForm({
         const tier = receiptUnitTier(m, mi);
         delivered = resolveQty(l.delivered, tier);
         accepted = l.acceptedTouched ? resolveQty(l.accepted, tier) : delivered;
-        // 单价（店主 2026-12-13：登记收货不出现价格）：只有急采（采购登记）填；按采购单的由服务端取采购单价，
-        // 没有采购单的由服务端取物料参考价，页面上都不填、不显示
-        price = urgent ? parseYuan(l.price) : null;
+        // 单价：急采填成交价；看得到入库价格的，没有采购单的按票据填（空着按参考价），按采购单收的只在和送货单不一样时填实际价
+        price = urgent || (showPrice && (!pl || l.priceMode === 'differs')) ? parseYuan(l.price) : null;
         errorText = mi.error ?? delivered.error ?? accepted.error;
         // 关联采购单后另加的行（IB7）：不能是采购单里有的物料（绕过采购单价与未到数量），库管入库关着时不能另加（服务端同样核对）
         if (!pl && posReady) {
@@ -953,9 +972,18 @@ function DocForm({
           if (l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
           if (!l.price.trim()) errorText = errorText ?? `请填写单价（元/${m.purchaseUnit}）`;
           if (accepted.milli !== null && price !== null) amount = lineAmountCents(accepted.milli, price, m.purchaseFactorMilli);
+        } else if (showPrice && (!pl || l.priceMode === 'differs')) {
+          if (l.price.trim() && price === null) errorText = errorText ?? '价格格式不正确';
+          else if (pl && price === null) errorText = errorText ?? '请填送货单上的价，或选「一样」';
+          else if (!pl && !editing && price === null && m.hasRefPrice === false) errorText = errorText ?? `请照票据填单价（元/${m.purchaseUnit}）：这样东西没有参考价`;
         } else if (!pl && !editing && m.hasRefPrice === false) {
           // 没有采购单的行按物料参考价记账：没有参考价的服务端会拒绝，这里先说明（修改已有的单沿用原来的单价，由服务端核对）
           errorText = errorText ?? '这个物料没有采购单、也没有参考价，系统不知道按什么价入账：请让采购先开采购单，或在物料档案里填参考价';
+        }
+        if (showPrice && accepted.milli !== null) {
+          // 金额照入账的价算：按采购单收的一律按采购价，不一样的等采购确认
+          const charge = pl ? pl.priceCents : (price ?? priceHints.get(m.id)?.refPriceCents ?? null);
+          if (charge != null) amount = lineAmountCents(accepted.milli, charge, pl?.factorMilli ?? m.purchaseFactorMilli);
         }
         ready = delivered.milli !== null && delivered.milli > 0 && accepted.milli !== null && (!urgent || price !== null) && !errorText;
         break;
@@ -975,6 +1003,7 @@ function DocForm({
       book,
       diff,
       big,
+      same,
       accepted,
       delivered,
       price,
@@ -996,6 +1025,7 @@ function DocForm({
   /** 有问题的是第几行（P03：整单保存前逐行核对，列出行号） */
   const rowNumbers = (list: Row[]) => list.map((r) => rows.indexOf(r) + 1).join('、');
   const totalAmount = activeRows.reduce((sum, r) => sum + (r.amount ?? 0), 0);
+  const blankCounts = type === 'count' ? rows.filter((r) => !r.error && !r.line.qty.text.trim()) : [];
   const countDiffs = type === 'count' ? rows.filter((r) => r.diff != null && r.diff !== 0).length : 0;
 
   const rules = data.approvalRules;
@@ -1083,7 +1113,9 @@ function DocForm({
           ? type === 'receipt'
             ? `第 ${rowNumbers(unfilled)} 行没填完整`
             : type === 'count'
-              ? `还有 ${unfilled.length} 项没填实盘数`
+              ? scope.kind === 'dept'
+                ? `还有 ${unfilled.length} 项没填实盘数`
+                : `还有 ${unfilled.length} 项没填：和账面一样的，勾上确认就不用填`
               : `还有 ${unfilled.length} 行没填完整`
           : !poChecked
             ? '明细与采购单有不一致的地方：核对后勾选「已核对」'
@@ -1121,9 +1153,9 @@ function DocForm({
           ...(countLocations.length ? { locations: countLocations } : {}),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
-            countedMilli: r.qty!.milli,
+            countedMilli: r.same ? r.book : r.qty!.milli,
             expectedBookMilli: r.book ?? null,
-            note: r.line.note,
+            note: r.same ? r.line.note || '没填，按账面一致' : r.line.note,
             ...(r.diff ? { diffReason: r.line.diffReason || null, diffNote: (r.line.diffNote ?? '').trim() } : {}),
           })),
         };
@@ -1165,8 +1197,9 @@ function DocForm({
             rejectReason: r.rejected && r.rejected > 0 ? r.line.rejectReason.trim() : '',
             redeliverMilli: r.rejected && r.rejected > 0 && r.line.redeliver.trim() ? (parseQty(r.line.redeliver) ?? 0) : 0,
             holdMilli: r.gap && r.gap > 0 && r.line.hold?.trim() ? (parseQty(r.line.hold) ?? 0) : 0,
-            // 单价只有急采带；别的收货由服务端取（采购单价 / 物料参考价 / 改单时原来的单价）
-            priceCents: urgent ? (r.price ?? null) : null,
+            // 没填价的由服务端取（采购单价 / 物料参考价 / 改单时原来的单价）；按采购单收、和送货单不一样的另带实际价
+            priceCents: urgent || (showPrice && (!ids.length || r.line.poLineId === null)) ? (r.price ?? null) : null,
+            ...(showPrice && ids.length && r.line.poLineId !== null && r.line.priceMode === 'differs' ? { paperPriceCents: r.price ?? null } : {}),
             // 改单时带上原明细编号（#549）：服务端按它对上原来那一行的单价；新建的单没有、不带（与升级前的请求一样）
             ...(editing && r.line.lineId ? { lineId: r.line.lineId } : {}),
             batchNo: r.line.batchNo?.trim() || null,
@@ -1556,7 +1589,9 @@ function DocForm({
           )}
           {type === 'receipt' && pos.length > 0 && (
             <Notice tone="info" title={`按采购单 ${pos.map((p) => p.docNo).join('、')} 收货`}>
-              价格与包装换算以采购单为准（这里不用填价格）；本次合格实收不能超过未到数量，拒收部分不入库、不计货款。数量可以按实际改，没到的行可以删掉；采购单以外另加的物品按物料档案的参考价入账，不算这张采购单的到货。
+              {showPrice ? '照送货单核对每一样的价：一样的直接收，不一样的填实际价，采购确认后才改货款和成本。' : '价格与包装换算以采购单为准（这里不用填价格）；'}
+              本次合格实收不能超过未到数量，拒收部分不入库、不计货款。数量可以按实际改，没到的行可以删掉；采购单以外另加的物品{showPrice ? '照票据填价' : '按物料档案的参考价入账'}
+              ，不算这张采购单的到货。
               {pos.length > 1 && <> 几张一起验收：提交后按采购单和入库仓库各生成一张收货单，一起生效（有一张不过，整次都不保存）；另加的物品记在同一个仓里排在最前面的那张采购单的收货单上。</>}
               {pos.some((p) => p.lines.some((l) => l.weighed)) && <> 称重的物料按实际称重填，可以比订购数量多出 {data.weighTolerancePct}%，货款按实收重量算。</>}
             </Notice>
@@ -1653,6 +1688,8 @@ function DocForm({
                   locked={locked}
                   qtyRef={(el) => qtyRefs.current.set(r.line.key, el)}
                   priced={urgent}
+                  showPrice={showPrice}
+                  priceHint={priceHints.get(r.line.materialId)}
                   onPatch={(p) => patchLine(r.line.key, p)}
                   onRemove={isReturn ? undefined : () => removeLine(r.line.key)}
                   place={
@@ -1776,10 +1813,10 @@ function DocForm({
         <div className="mx-auto flex w-full max-w-[1180px] flex-wrap items-center gap-x-5 gap-y-2.5">
           {/* 起始宽 basis-56：手机宽度放不下时整组换到按钮上面一行，不被按钮挤成一列一个字（2026-12-14） */}
           <div className="flex min-w-0 flex-1 basis-56 flex-wrap items-center gap-x-4 gap-y-1">
-            {/* 登记收货不出现价格（店主 2026-12-13）：合计货款只在急采（采购登记，要对上限）与退供应商上显示 */}
-            {(urgent || type === 'supplier_return') && (
+            {/* 合计货款：急采（要对上限）、看得到入库价格的收货、退供应商 */}
+            {(urgent || showPrice || type === 'supplier_return') && (
               <span className="flex items-baseline gap-2">
-                <span className="text-[12.5px] font-semibold text-ink-3">{type === 'receipt' ? '确认货款' : '退货扣款'}</span>
+                <span className="text-[12.5px] font-semibold text-ink-3">{urgent ? '确认货款' : type === 'receipt' ? '入库金额' : '退货扣款'}</span>
                 <Money cents={totalAmount} className={cn('text-[20px] font-bold', type === 'receipt' ? 'text-pine' : 'text-clay')} />
               </span>
             )}
@@ -1803,6 +1840,19 @@ function DocForm({
             </span>
             {blocking && phase.kind === 'edit' && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
           </div>
+          {type === 'count' && scope.kind !== 'dept' && blankCounts.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
+              <input
+                type="checkbox"
+                className="size-4 accent-[var(--color-pine)]"
+                checked={blankCounts.every((r) => r.same)}
+                disabled={locked}
+                onChange={(e) => setSameIds(new Set(e.target.checked ? blankCounts.map((r) => r.line.materialId) : []))}
+                data-testid="count-blank-same"
+              />
+              没填的 {blankCounts.length} 项都点过，和账面一样
+            </label>
+          )}
           {needsApproval && canApprove && (
             <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
               <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={approveNow} disabled={locked} onChange={(e) => setApproveNow(e.target.checked)} />
@@ -1847,6 +1897,8 @@ interface Row {
   diff?: number | null;
   /** 盘点大差异（v0.7.30） */
   big?: boolean;
+  /** 没填、勾了「和账面一样」的（总仓盘点） */
+  same?: boolean;
   accepted?: Resolved | null;
   delivered?: Resolved | null;
   price?: number | null;
@@ -1863,7 +1915,7 @@ const GRID: Record<InvDocType, string> = {
   issue_return: '@3xl:grid-cols-[minmax(0,1fr)_120px_200px_110px_minmax(0,0.5fr)_40px]',
   supplier_return: '@3xl:grid-cols-[minmax(0,1fr)_120px_200px_110px_110px_40px]',
   count: '@3xl:grid-cols-[minmax(0,1fr)_120px_200px_130px_minmax(0,0.5fr)_40px]',
-  // 收货列多：容器足够宽（≥1024px）才排成一行，平板上分两行并显示字段名。登记收货不出现价格（店主 2026-12-13）：没有单价、金额两列
+  // 收货列多：容器足够宽（≥1024px）才排成一行，平板上分两行并显示字段名。价格在明细下面单独一行核对（docs/DEPT_ASSETS.md 第 6 节），没有单价、金额两列
   receipt: '@lg:grid-cols-3 @5xl:grid-cols-[minmax(0,1fr)_190px_190px_170px_40px]',
   transfer_out: '@3xl:grid-cols-[minmax(0,1fr)_200px_minmax(0,0.6fr)_40px]',
   transfer_in: '@3xl:grid-cols-[minmax(0,1fr)_200px_minmax(0,0.6fr)_40px]',
@@ -1938,6 +1990,8 @@ function LineRow({
   row,
   locked,
   priced,
+  showPrice,
+  priceHint,
   qtyRef,
   onPatch,
   onRemove,
@@ -1946,8 +2000,11 @@ function LineRow({
   type: InvDocType;
   row: Row;
   locked: boolean;
-  /** 收货明细带不带单价、金额（只有急采带，2026-12-13） */
+  /** 收货明细带不带单价、金额两列（只有急采带） */
   priced?: boolean;
+  /** 收货明细下面带一行入库价格（看得到入库价格的人） */
+  showPrice?: boolean;
+  priceHint?: ReceiptPriceHint;
   qtyRef: (el: HTMLInputElement | null) => void;
   onPatch: (p: Partial<LineDraft>) => void;
   onRemove?: () => void;
@@ -1967,7 +2024,7 @@ function LineRow({
   return (
     <li className={cn('grid grid-cols-1 items-start gap-x-3 gap-y-2 px-5 py-3', type !== 'receipt' && '@lg:grid-cols-2', gridOf(type, priced), row.error && line.qty.text && 'bg-clay-soft/25')}>
       {type === 'receipt' ? (
-        <ReceiptCells row={row} locked={locked} priced={!!priced} qtyRef={qtyRef} onPatch={onPatch} remove={remove} place={place} />
+        <ReceiptCells row={row} locked={locked} priced={!!priced} showPrice={!!showPrice} priceHint={priceHint} qtyRef={qtyRef} onPatch={onPatch} remove={remove} place={place} />
       ) : (
         <>
           <div className="flex items-start justify-between gap-2 @lg:col-span-2 @3xl:col-span-1">
@@ -2160,6 +2217,8 @@ function ReceiptCells({
   row,
   locked,
   priced,
+  showPrice,
+  priceHint,
   qtyRef,
   onPatch,
   remove,
@@ -2167,8 +2226,10 @@ function ReceiptCells({
 }: {
   row: Row;
   locked: boolean;
-  /** 带单价、金额两格（只有急采，2026-12-13） */
+  /** 带单价、金额两格（只有急采） */
   priced: boolean;
+  showPrice: boolean;
+  priceHint?: ReceiptPriceHint;
   qtyRef: (el: HTMLInputElement | null) => void;
   onPatch: (p: Partial<LineDraft>) => void;
   remove: ReactNode;
@@ -2362,7 +2423,7 @@ function ReceiptCells({
           <span className="block text-ink-4 @5xl:pt-2.5 @5xl:text-right">无</span>
         )}
       </div>
-      {/* 单价、金额（店主 2026-12-13：登记收货不出现价格）：只有急采（采购登记）有这两格 */}
+      {/* 单价、金额两格只有急采（采购登记）有；别的收货在下面单独一行核对 */}
       {priced && (
         <>
           <div className="min-w-0">
@@ -2377,6 +2438,19 @@ function ReceiptCells({
         </>
       )}
       <span className="hidden justify-self-end @5xl:block">{remove}</span>
+      {showPrice && (
+        <ReceiptPriceRow
+          purchaseUnit={row.poLine?.purchaseUnit ?? m.purchaseUnit}
+          poPriceCents={row.poLine ? row.poLine.priceCents : undefined}
+          mode={line.priceMode ?? 'same'}
+          price={line.price}
+          priceCents={row.price ?? null}
+          amountCents={row.amount ?? null}
+          hint={priceHint}
+          locked={locked}
+          onChange={onPatch}
+        />
+      )}
       {/* 有效期（8.3.12 FR-01）：每行都能填；管效期的物料必填，其余选填 */}
       {/* 计量方式（8.3.13 FR-02；店主 2026-12-13 加自定义单位）：按台 / 件数（整数）、按重量、自定义单位，同一条不混用 */}
       <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-measure">
@@ -2515,7 +2589,7 @@ function SourcePicker({
 }) {
   const docs = useInvDocs({ type, status: 'confirmed' });
   const [q, setQ] = useState('');
-  const list = (docs.data ?? []).filter((d: InvDocSummary) => !q || `${d.docNo} ${d.partyName ?? ''} ${d.summary}`.includes(q.trim()));
+  const list = (docs.data ?? []).filter((d: InvDocSummary) => !d.priceFix && (!q || `${d.docNo} ${d.partyName ?? ''} ${d.summary}`.includes(q.trim())));
   return (
     <Field label={type === 'issue' ? '原领料单' : '原收货单'} className={className} hint={value ? undefined : '只列出已生效的单据'}>
       <div className="flex gap-2">

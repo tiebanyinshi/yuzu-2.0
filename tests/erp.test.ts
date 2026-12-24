@@ -95,6 +95,8 @@ test('ERP 模块开关', async ({ step }) => {
         // 采购商城（8.1.32）依赖采购需求单
         ['shop', true, false],
         ['deptStock', true, false],
+        // 每月使用成本（2026-12-25）从库存流水取数，依赖库存
+        ['deptCost', true, false],
         ['payables', true, false],
         // 资产与易耗（8.0.7）依赖库存
         ['assets', true, false],

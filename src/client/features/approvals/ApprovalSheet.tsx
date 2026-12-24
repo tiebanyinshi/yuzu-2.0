@@ -12,6 +12,7 @@ import { formatDateTime } from '../../lib/utils';
 import { Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
+import { ImageThumbs } from '../../components/Images';
 import { Money } from '../../components/Money';
 import { Badge, Button, IconButton, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { checklistBody, checklistProblem, LegalChecklistEditor, type ChecklistDraft } from '../contracts/LegalChecklist';
@@ -196,6 +197,13 @@ function Body({ id, onClose }: { id: number; onClose: () => void }) {
                 <h3 className="text-[13px] font-bold text-ink-2">法务审查</h3>
                 <ReviewsView reviews={d.doc.contract.reviews} />
                 {legal && d.canAct && !uncertain && <LegalChecklistEditor value={checklist} onChange={setChecklist} disabled={!!busy} />}
+              </section>
+            )}
+
+            {!!d.doc.photos?.length && (
+              <section>
+                <h3 className="mb-1.5 text-[13px] font-bold text-ink-2">照片</h3>
+                <ImageThumbs images={d.doc.photos} size={64} />
               </section>
             )}
 

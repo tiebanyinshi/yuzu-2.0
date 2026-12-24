@@ -107,6 +107,8 @@ export interface SessionInfo {
   emenu: boolean;
   /** ERP 里能用的模块（v0.7.3：店主的模块开关与依赖算好的结果） */
   erpModules: import('./erp').ErpModuleKey[];
+  /** 自己当主管的部门（部门档案，docs/DEPT_ASSETS.md 第 3.2 节）：看得到这几个部门的每月使用成本 */
+  headOf: number[];
   /** 微信小程序已开启（8.0.19：没开的门店，会员详情不显示「微信小程序」一行——还绑着的例外） */
   miniProgram: boolean;
   /** 组织架构里新建的部门的名字（8.2.41）：页面上显示这些部门的岗位名用（positionLabel） */

@@ -305,7 +305,7 @@ export interface PurchaseOrder {
   paidCents: number;
   /** 本单未付 = 已确认收货 − 退货抵扣 − 已付（与应付未结清一致） */
   unpaidCents: number;
-  receipts: (DocRef & { docDate: string; amountCents: number })[];
+  receipts: (DocRef & { docDate: string; amountCents: number; priceFix?: boolean })[];
   revisions: PoRevision[];
   approvals: ApprovalLog[];
   /** 审批中心（v0.7.30）：在审的审批单，没有在审的取最近一张；从没走过审批中心的为空 */
@@ -721,6 +721,8 @@ export interface PurchaseRules {
   urgentContractMinCents: number;
   /** 补合同期限（天，CK19）：从急采生效那天算 */
   contractDueDays: number;
+  /** 收货时比上次进价贵多少（%）提醒采购和财务（DA20）；0 = 不提醒 */
+  priceAlertPct: number;
   /** 自购店主复核（分，PS5）：自购采购单合计超过它的，负责人之后加一级店主；提交时按当时的值定审批级数 */
   selfOwnerReviewCents: number;
   /** 申购先提交先留货（DA6，docs/DEPT_ASSETS.md 第 7 节）：开着时一提交就按先后留总仓的货；关掉以后已经留的都放出来 */
@@ -758,6 +760,7 @@ export const DEFAULT_PURCHASE_RULES: PurchaseRules = {
   contractDueDays: 15,
   // 自购超过 ¥2,000 加店主复核（PS5，8.2.13 起；之后在采购规则里可改）
   selfOwnerReviewCents: SELF_REVIEW_CENTS,
+  priceAlertPct: 10,
   // 部门资产 E 线（店主 2026-12-25，DA6、DA7）
   stockHoldEnabled: true,
   approvalFreeDays: 30,

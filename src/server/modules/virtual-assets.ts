@@ -23,6 +23,7 @@ import {
   type VirtualAssetList,
   type VirtualAssetStatus,
 } from '@shared/dept-items';
+import { VIRTUAL_PLANNED_MONTHS_MAX } from '@shared/dept-cost';
 import { can } from '@shared/permissions';
 import { readSnapshot, type Db, type Sql, type Tx } from '../db';
 import { guard } from '../auth/guard';
@@ -81,6 +82,7 @@ interface Row {
   costCents: number;
   boughtOn: string;
   expiresOn: string | null;
+  plannedMonths: number | null;
   remindDays: number;
   note: string;
   status: VirtualAssetStatus;
@@ -97,7 +99,7 @@ interface Row {
 const SELECT = (db: Db) => db`
   SELECT a.id, a.asset_no, a.department_id, d.name AS department_name, a.name, a.kind, a.platform, a.account,
          a.keeper_id, k.display_name AS keeper_name, k.active AS keeper_active, a.cost_cents,
-         a.bought_on::text AS bought_on, a.expires_on::text AS expires_on, a.remind_days, a.note, a.status, a.returned_reason, a.stop_reason,
+         a.bought_on::text AS bought_on, a.expires_on::text AS expires_on, a.planned_months, a.remind_days, a.note, a.status, a.returned_reason, a.stop_reason,
          a.version, a.created_by, c.display_name AS created_by_name, a.created_at, f.display_name AS confirmed_by_name, a.confirmed_at
   FROM virtual_assets a JOIN departments d ON d.id = a.department_id JOIN staff k ON k.id = a.keeper_id JOIN staff c ON c.id = a.created_by
   LEFT JOIN staff f ON f.id = a.confirmed_by`;
@@ -121,6 +123,7 @@ function toAsset(v: Viewer, r: Row, today: string): VirtualAsset {
     costCents: v.prices || isInside(v, departmentId) ? Number(r.costCents) : null,
     boughtOn: r.boughtOn,
     expiresOn: r.expiresOn,
+    plannedMonths: r.plannedMonths,
     remindDays: r.remindDays,
     expiry: expiryState(r.expiresOn, r.remindDays, today),
     daysLeft: r.expiresOn === null ? null : daysUntil(r.expiresOn, today),
@@ -211,6 +214,8 @@ const Fields = z.object({
   boughtOn: dateSchema('购买日期'),
   /** 不填是长期有效 */
   expiresOn: dateSchema('到期日').nullable().default(null),
+  /** 长期有效的打算用几个月：每月使用成本按这么久摊，不填全算在购买那天（docs/DEPT_ASSETS.md 第 3.2 节） */
+  plannedMonths: z.number('打算用几个月要是数字').int('打算用几个月要是整数').min(1, '至少 1 个月').max(VIRTUAL_PLANNED_MONTHS_MAX, `最多 ${VIRTUAL_PLANNED_MONTHS_MAX} 个月`).nullable().default(null),
   remindDays: z.number('提前提醒的天数要是数字').int().min(1, '至少提前 1 天提醒').max(VIRTUAL_ASSET_REMIND_MAX, `最多提前 ${VIRTUAL_ASSET_REMIND_MAX} 天提醒`).default(VIRTUAL_ASSET_REMIND_DEFAULT),
   note: text(200, '备注').default(''),
 });
@@ -279,10 +284,10 @@ export async function createVirtualAsset(deps: Deps, raw: unknown, actor: Actor,
     const direct = isHead(v, input.departmentId);
     const assetNo = await nextDocNo(tx, 'virtual_asset', 'XN', today);
     const [row] = await tx<{ id: number }[]>`
-      INSERT INTO virtual_assets (asset_no, department_id, name, kind, platform, account, keeper_id, cost_cents, bought_on, expires_on, remind_days, note,
+      INSERT INTO virtual_assets (asset_no, department_id, name, kind, platform, account, keeper_id, cost_cents, bought_on, expires_on, planned_months, remind_days, note,
                                   status, created_by, confirmed_by, confirmed_at)
       VALUES (${assetNo}, ${input.departmentId}, ${input.name}, ${input.kind}, ${input.platform}, ${input.account}, ${input.keeperId}, ${input.costCents},
-              ${input.boughtOn}, ${input.expiresOn}, ${input.remindDays}, ${input.note}, ${direct ? 'active' : 'pending'}, ${actor.id},
+              ${input.boughtOn}, ${input.expiresOn}, ${input.expiresOn === null ? input.plannedMonths : null}, ${input.remindDays}, ${input.note}, ${direct ? 'active' : 'pending'}, ${actor.id},
               ${direct ? actor.id : null}, ${direct ? tx`now()` : null})
       RETURNING id`;
     const id = Number(row!.id);
@@ -333,14 +338,14 @@ export async function actVirtualAsset(deps: Deps, id: number, raw: unknown, acto
         if (!asset.can.edit) throw deny('修改');
         // 费用对他是遮住的：不收他交的数，照原来的留着（Codex 审查 afeb16b 的 P1）
         if (asset.costCents === null && input.fields.costCents !== null) throw forbidden('你看不到这一条的费用，不能改费用');
-        const f: FieldValues = { ...input.fields, costCents: input.fields.costCents ?? Number(r.costCents) };
+        const f: FieldValues = { ...input.fields, costCents: input.fields.costCents ?? Number(r.costCents), plannedMonths: input.fields.expiresOn === null ? input.fields.plannedMonths : null };
         await assertFields(tx, f, today, Number(r.keeperId));
         const detail = diffOf(r, f);
         const wasReturned = r.status === 'returned';
         if (Object.keys(detail).length === 0 && !wasReturned) throw conflict('NO_CHANGES', '没有要改的内容');
         await tx`
           UPDATE virtual_assets SET name = ${f.name}, kind = ${f.kind}, platform = ${f.platform}, account = ${f.account}, keeper_id = ${f.keeperId}, cost_cents = ${f.costCents},
-                 bought_on = ${f.boughtOn}, expires_on = ${f.expiresOn}, remind_days = ${f.remindDays}, note = ${f.note},
+                 bought_on = ${f.boughtOn}, expires_on = ${f.expiresOn}, planned_months = ${f.plannedMonths}, remind_days = ${f.remindDays}, note = ${f.note},
                  status = ${wasReturned ? 'pending' : r.status}, returned_reason = '', version = version + 1, updated_at = now()
           WHERE id = ${id}`;
         await addEvent(tx, id, 'edit', actor.id, { detail });

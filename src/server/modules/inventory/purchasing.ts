@@ -61,7 +61,7 @@ import { poContractDue } from './contract-due';
 import { poLineBreakdowns } from './po-breakdown';
 import { reissueByLines } from '../request-reissue';
 import { registerPoRejectRoutes } from './po-reject';
-import { priceGuard } from './price-guard';
+import { poPriceGuard, priceGuard } from './price-guard';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -292,7 +292,7 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
   }
 
   const receipts = await db<PurchaseOrder['receipts']>`
-    SELECT id, doc_no, doc_type, status, doc_date, amount_cents FROM inv_docs
+    SELECT id, doc_no, doc_type, status, doc_date, amount_cents, (price_fix_of IS NOT NULL) AS price_fix FROM inv_docs
     WHERE purchase_order_id = ${poId} AND doc_type = 'receipt' ORDER BY doc_date, id`;
   const money = await poMoney(db, poId);
   const revisions = await db<PoRevision[]>`
@@ -1302,7 +1302,7 @@ export function registerPurchasingRoutes(app: FastifyInstance, deps: Deps) {
     const [row] = await sql<{ id: number }[]>`SELECT id FROM purchase_orders WHERE client_key = ${key}`;
     return row ? { found: true, po: await getPo(sql, row.id) } : { found: false };
   });
-  app.get('/api/purchase-orders/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-orders/:id', { preSerialization: poPriceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const id = poId(req);
     // 8.1.10：补单采购单的急采要补合同时写着期限（CK19）
     return { ...(await getPo(sql, id)), contractDue: await poContractDue(sql, id, deps.config.timezone) };

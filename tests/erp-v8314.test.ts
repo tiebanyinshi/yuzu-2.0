@@ -44,6 +44,8 @@ beforeAll(async () => {
   today = todayIn(ctx.config.timezone);
   await createStaff(ctx.sql, { username: 'keeper', displayName: '物资小林', role: 'backoffice', duties: ['stock'], password: PASSWORD, mustChangePassword: false });
   buyerId = await createStaff(ctx.sql, { username: 'buyer1', displayName: '采购小陈', role: 'backoffice', duties: ['purchase'], password: PASSWORD, mustChangePassword: false });
+  // 这里的库管去掉「看、核对入库价格」（店主 2026-12-25 起库管默认有，见 tests/receipt-price.test.ts），核对的是看不到价格的人
+  await ctx.sql`UPDATE staff SET permission_adjust = ${ctx.sql.json({ add: [], remove: ['inventory.receiptPrice'] })} WHERE username = 'keeper'`;
   keeper = await login(ctx.app, 'keeper');
   buyer = await login(ctx.app, 'buyer1');
   const s = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'S001', name: '合成供应商' });

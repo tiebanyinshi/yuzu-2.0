@@ -178,6 +178,7 @@ export async function inventoryOverview(db: Db, timeZone: string): Promise<Inven
       (SELECT count(*) FROM materials WHERE tracked AND active) AS material_count,
       (SELECT count(*) FROM inv_docs WHERE doc_type = 'count' AND status IN ('draft', 'submitted', 'returned')) AS pending_counts,
       (SELECT count(*) FROM inv_docs WHERE status = 'submitted') AS pending_approvals,
+      (SELECT count(DISTINCT doc_id)::int FROM receipt_price_diffs WHERE store_id = ${currentStoreId()} AND status = 'pending') AS price_diffs_pending,
       (SELECT count(DISTINCT doc_id) FROM stock_moves WHERE doc_date = ${today} AND qty_delta_milli > 0 AND move_type <> 'void') AS today_in,
       (SELECT count(DISTINCT doc_id) FROM stock_moves WHERE doc_date = ${today} AND qty_delta_milli < 0 AND move_type <> 'void') AS today_out`;
   // 提醒线（#22）：设了提醒天数且有用量的按可用天数，否则按固定数量
@@ -426,6 +427,20 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     label: '核销与供应商退款不超过可抵扣，核销不超过未付',
     ok: overUsed.length === 0,
     detail: overUsed.length ? overUsed.map((o) => `${o.docNo}${o.problem}`).join('、') : '一致',
+  });
+
+  // 入库差价单（docs/DEPT_ASSETS.md 第 6 节）：金额等于它补的那几条价格差的合计，对库存数量没有影响
+  const badFix = await db<{ docNo: string }[]>`
+    SELECT d.doc_no FROM inv_docs d
+    WHERE d.price_fix_of IS NOT NULL AND d.status IN ('confirmed', 'voided') AND (
+      d.amount_cents <> abs(coalesce((SELECT sum(f.delta_cents) FROM receipt_price_diffs f WHERE f.adjust_doc_id = d.id), 0))
+      OR EXISTS (SELECT 1 FROM inv_doc_lines l WHERE l.doc_id = d.id AND l.qty_milli <> 0)
+      OR coalesce((SELECT sum(sm.qty_delta_milli) FROM stock_moves sm WHERE sm.doc_id = d.id), 0) <> 0)`;
+  items.push({
+    key: 'receipt_price_fixes',
+    label: '入库差价单与采购确认的价格差一致，不动库存数量',
+    ok: badFix.length === 0,
+    detail: badFix.length ? badFix.map((o) => o.docNo).join('、') : '一致',
   });
 
   // 待供应商确认的退货（#20）：没有库存流水、没有应付流水

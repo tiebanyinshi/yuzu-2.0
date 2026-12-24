@@ -1,0 +1,21 @@
+-- yuzu:no-transaction
+-- 入库价格接 1112：约束单独 VALIDATE（不在事务里跑：1112 先提交；校验只拿 SHARE UPDATE EXCLUSIVE）。已做过的再跑一遍什么也不做。
+-- 风险已知：只校验约束，不改数据（新列都是空的，新表是空的，业务类型只放宽）。回滚：docs/rollback/1113_receipt_price_validate.down.sql。
+ALTER TABLE inv_doc_lines VALIDATE CONSTRAINT inv_doc_lines_paper_price_check;
+ALTER TABLE inv_doc_lines VALIDATE CONSTRAINT inv_doc_lines_paper_price_by_fkey;
+ALTER TABLE inv_doc_lines VALIDATE CONSTRAINT inv_doc_lines_paper_price_by_check;
+ALTER TABLE inv_docs VALIDATE CONSTRAINT inv_docs_price_fix_of_fkey;
+ALTER TABLE inv_docs VALIDATE CONSTRAINT inv_docs_price_fix_kind_check;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_store_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_doc_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_line_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_material_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_raised_by_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_handled_by_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_adjust_doc_fkey;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_price_check;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_status_check;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_handled_check;
+ALTER TABLE receipt_price_diffs VALIDATE CONSTRAINT receipt_price_diffs_text_check;
+ALTER TABLE idempotency_keys VALIDATE CONSTRAINT idempotency_keys_op_type_check;
+ALTER TABLE op_fences VALIDATE CONSTRAINT op_fences_op_type_check;

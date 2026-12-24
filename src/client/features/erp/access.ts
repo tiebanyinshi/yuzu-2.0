@@ -1,7 +1,12 @@
 import { visibleBoardSections } from '@shared/admin';
-import { ERP_MODULE_KEYS, ERP_MODULES } from '@shared/erp';
+import { ERP_MODULE_KEYS, ERP_MODULES, type ErpModuleKey } from '@shared/erp';
+import type { Permission } from '@shared/permissions';
 import { useCan, useSession } from '../../lib/session';
 import { isStoreWorkPage, useStoreNavItems } from '../../components/storeNav';
+
+/** 看不看得到这个模块：有它要的权限之一；每月使用成本另给部门主管（没有单独的权限，按部门档案里的主管认） */
+export const moduleAllowed = (key: ErpModuleKey, can: (p: Permission) => boolean, headOf: readonly number[] | undefined): boolean =>
+  ERP_MODULES[key].perms.some((p) => can(p)) || (key === 'deptCost' && !!headOf?.length);
 
 /**
  * 当前账号在 ERP 里能用的模块（店主开着、依赖满足、有权限），能不能进 ERP、登录后落在哪一页，
@@ -12,7 +17,7 @@ export function useErpAccess() {
   const can = useCan();
   // 对客导览不算门店的工作页面（所有岗位都能看，只用 ERP 的人不因此多出「返回门店」）
   const storeNav = useStoreNavItems().filter(isStoreWorkPage);
-  const modules = ERP_MODULE_KEYS.filter((k) => session.erpModules.includes(k) && ERP_MODULES[k].perms.some((p) => can(p)));
+  const modules = ERP_MODULE_KEYS.filter((k) => session.erpModules.includes(k) && moduleAllowed(k, can, session.headOf));
   const canSettings = can('settings.manage');
   // 原来后台里归 ERP 的分区（门店与主体、对外接口、期初与旧账、操作审计，店主 2026-11-24，docs/BOARDS.md）：
   // 只有这些权限（比如只看审计）、没有能用的 ERP 模块的，也要进得了 ERP 找到它们（Codex 审查 292af3d）

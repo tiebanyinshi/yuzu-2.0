@@ -4,19 +4,24 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { FilePen, PackageCheck, Send, Undo2, X } from 'lucide-react';
 import { COUNT_REASON_LABELS, INV_DOC_META, type DeptStockMeta, type InvDoc } from '@shared/inventory';
+import { splitToPlaces } from '@shared/dept-places';
 import { formatQty } from '@shared/quantity';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
 import { Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, IconButton, Notice, Spinner, Textarea } from '../../components/ui';
+import { Badge, Button, IconButton, Notice, Select, Spinner, Textarea } from '../../components/ui';
 import { ReturnForm } from '../dept-items/DeptReturns';
-import { useDeptDoc, useInvalidateDept } from '../dept-stock/queries';
+import { useErpSubmit } from '../dept-items/useErpSubmit';
+import { useDeptDoc, useDeptPlaces, useInvalidateDept } from '../dept-stock/queries';
 import { Qty, SimRule, StatusChip } from '../inventory/parts';
 import { docTitle } from './DocList';
+import { placesUrl } from './PlacesSheet';
 
 export function DeptDocSheet({ id, dept, meta, onClose }: { id: number | null; dept: { id: number; name: string }; meta: DeptStockMeta; onClose: () => void }) {
   return (
@@ -181,6 +186,7 @@ function DeptDocDetail({ id, dept, meta, onClose }: { id: number; dept: { id: nu
               <SimRule />
             </p>
             <p className="mt-1 text-[12.5px] text-ink-3">对照实物核对数量；有差异写在下面，仓库据此做退回或盘点。超过 {meta.signDueDays} 天没签收会在仓库的待办里标出。</p>
+            <SignPlaces deptId={dept.id} lines={doc.lines} />
             <Textarea value={signNote} onChange={(e) => setSignNote(e.target.value)} maxLength={200} rows={2} placeholder="差异说明（没有差异可以不填）" aria-label="签收差异说明" className="mt-2" />
             <div className="mt-2 flex justify-end">
               <Button variant="primary" loading={busy === 'sign'} icon={<PackageCheck className="size-4" />} onClick={sign} data-testid="dept-sign-submit">
@@ -271,6 +277,66 @@ function Info({ label, value, wide }: { label: string; value: string; wide?: boo
     <div className={cn('min-w-0', wide && 'col-span-2')}>
       <dt className="text-[12px] font-semibold text-ink-3">{label}</dt>
       <dd className="truncate">{value}</dd>
+    </div>
+  );
+}
+
+/** 签收时写出每样该放哪（店主 2026-12-25）：一处的直接写；放几处的按「来货先放这里」或应放数量分；第一次来的点一下选，不选也能签收 */
+function SignPlaces({ deptId, lines }: { deptId: number; lines: InvDoc['lines'] }) {
+  const data = useDeptPlaces(deptId).data;
+  const { submit, busy, error } = useErpSubmit('dept_place');
+  const waiting = useErpPending(['dept_place']).length > 0;
+  const live = data?.places.filter((p) => p.active) ?? [];
+  // 台面日耗品领到就算用掉，不标位置
+  const rows = lines.filter((l) => !l.autoConsumed);
+  if (!data || live.length === 0 || rows.length === 0) return null;
+  const name = (id: number) => live.find((p) => p.id === id)?.name ?? '';
+  return (
+    <div className="mt-2 space-y-1.5" data-testid="sign-places">
+      <p className="text-[12.5px] font-bold text-ink-2">放到哪</p>
+      <ErpPendingPanel types={['dept_place']} />
+      <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card">
+        {rows.map((l) => {
+          const at = data.materials.filter((m) => m.materialId === l.materialId);
+          const split = splitToPlaces(l.qtyMilli, at, 10 ** (3 - l.decimals));
+          return (
+            <li key={l.id} className="flex min-h-11 items-center gap-3 px-3 py-1.5 text-[13px]" data-testid={`sign-place-${l.materialCode}`}>
+              <span className="min-w-0 flex-1 truncate font-semibold">{l.materialName}</span>
+              {split ? (
+                <span className="shrink-0 text-right font-bold text-pine">{split.map((s) => (split.length === 1 ? name(s.placeId) : `${name(s.placeId)} ${formatQty(s.qtyMilli)}`)).join('、')}</span>
+              ) : at.length > 0 ? (
+                <span className="shrink-0 text-right text-ink-2">{at.map((m) => name(m.placeId)).join(' 或 ')}</span>
+              ) : data.can.tag ? (
+                <Select
+                  fullWidth={false}
+                  value=""
+                  disabled={busy || waiting}
+                  className="h-9 w-36 text-[13px]"
+                  aria-label={`${l.materialName}放在哪`}
+                  onChange={(e) =>
+                    void submit({
+                      url: placesUrl(deptId),
+                      body: { action: 'put', placeId: Number(e.target.value), materialIds: [l.materialId], mode: 'add' },
+                      summary: `${l.materialName} 放在 ${name(Number(e.target.value))}`,
+                      done: '位置已标好',
+                    })
+                  }
+                >
+                  <option value="">选位置</option>
+                  {live.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <span className="shrink-0 text-ink-3">没标位置</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {error && <Notice tone="error" title={error} />}
     </div>
   );
 }

@@ -7,15 +7,22 @@ export { loadPurchaseRules } from './purchase-rules';
 export { canSeePrices, priceGuard } from './price-guard';
 export { sweepStockAlerts } from './stock-alerts';
 export { effectiveCost } from './cost';
+export { registerDeptCostRoutes } from './dept-cost';
 export { registerInboundRoutes } from './inbound';
 export { registerInTransitRoutes } from './in-transit';
 export { attachReceiptPhotos } from './attachments';
 export { actorDepartmentId, applyMove, departmentWarehouse, loadInventorySettings, lockDeptWarehouse, lockMaterials } from './common';
 export { nextReceiptNo } from './docs';
 export { registerDeptReturnRoutes } from './dept-returns';
-export { registerDeptAssetRoutes } from './dept-assets';
+export { registerCountRoutes } from './counts';
+export { sweepCountReminders } from './count-reminders';
+export { manageModeSql } from './categories';
+export { registerDeptAssetRoutes, actOnAssetScrap } from './dept-assets';
 export { registerDeptPlaceRoutes } from './places';
 export { registerRequestStopRoutes } from './request-stops';
+export { registerMaterialCategoryRoutes } from './category-admin';
+export { registerMaterialSaveRoutes } from './material-save';
+export { registerReceiptPriceRoutes } from './receipt-price-routes';
 // 申购留货（docs/DEPT_ASSETS.md 第 7 节）
 export {
   dropHolds,

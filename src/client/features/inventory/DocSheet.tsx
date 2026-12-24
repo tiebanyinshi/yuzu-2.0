@@ -18,6 +18,7 @@ import { DOC_VISUAL, DocTypeChip, PackHint, Qty, SimRule, StatusChip } from './p
 import { CompareChip } from '../purchasing/parts';
 import { useInvDoc, useInvalidateInventory } from './queries';
 import { IssueSourceInfo, ReceiptSourceRequests } from './DocProcurement';
+import { DocPriceDiffs } from './PriceDiffs';
 
 const ACTION_LABELS: Record<InvDoc['approvals'][number]['action'], string> = {
   create: '创建',
@@ -67,7 +68,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
   const [reasons, setReasons] = useState<Record<number, CountReason>>({});
   useEffect(() => setReasons({}), [doc.id]);
 
-  const meta = doc.urgent ? { ...INV_DOC_META[doc.docType], title: '急采收货' } : INV_DOC_META[doc.docType];
+  const meta = doc.urgent ? { ...INV_DOC_META[doc.docType], title: '急采收货' } : doc.priceFixOf ? { ...INV_DOC_META[doc.docType], title: '入库差价' } : INV_DOC_META[doc.docType];
   const visual = DOC_VISUAL[doc.docType];
   // v0.7.11：部门小仓的单据（耗用、报损、盘点、初始库存）由部门在「本部门小仓」登记，这里只看、冲销与确认；
   // 急采 8.0.1 起由采购在「采购 → 急采」登记（CG05），这里能改、提交、撤回；库管收货选了部门小仓的（2026-12-09 需求 3）也是仓库的单据
@@ -228,6 +229,11 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             {doc.supplierAnswer.note || '没有写说明。'}
           </Notice>
         )}
+        {doc.priceFixOf && (
+          <Notice tone="info" title={`补 ${doc.priceFixOf.docNo} 的差价`}>
+            只动货款和成本，库存数量不变。价格确认错了可以冲销这张单，再重新填。
+          </Notice>
+        )}
         {doc.returnCredit && doc.amountCents !== null && doc.amountCents > 0 && (
           <div className="rounded-lg border border-line bg-card px-4 py-3 text-[13px]" data-testid="return-credit">
             <p className="font-bold text-ink-2">退货扣款的去向</p>
@@ -328,6 +334,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             </Info>
           )}
         </dl>
+        <DocPriceDiffs doc={doc} />
         {/* 收货单的来源需求单与到货待补发（8.2.32 R1） */}
         {doc.docType === 'receipt' && !!doc.procurement?.requests.length && <ReceiptSourceRequests doc={doc} />}
 
@@ -372,7 +379,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                   </div>
                 </div>
 
-                {doc.docType === 'receipt' && (
+                {doc.docType === 'receipt' && !doc.priceFixOf && (
                   <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md bg-paper-2/60 px-3 py-2 text-[12.5px] sm:grid-cols-4">
                     <Mini label="送达">
                       <Qty milli={l.deliveredMilli ?? 0} unit={l.inventoryUnit} />
@@ -484,7 +491,9 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                     {doc.docType === 'supplier_return' && l.amountCents !== null && (
                       <>
                         扣款 <Money cents={l.amountCents} className="font-semibold text-clay" />
-                        （按原收货价 <Money cents={l.priceCents ?? 0} />/{l.purchaseUnit}）
+                        {doc.priceFixOf ? '' : '（按原收货价 '}
+                        {!doc.priceFixOf && <Money cents={l.priceCents ?? 0} />}
+                        {doc.priceFixOf ? '' : `/${l.purchaseUnit}）`}
                       </>
                     )}
                   </p>
@@ -495,7 +504,9 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
           </ul>
           {(doc.docType === 'receipt' || doc.docType === 'supplier_return') && doc.amountCents !== null && (
             <div className="mt-2 flex items-baseline justify-end gap-2 px-1">
-              <span className="text-[12.5px] font-semibold text-ink-3">{doc.docType === 'receipt' ? '确认货款' : '退货扣款'}</span>
+              <span className="text-[12.5px] font-semibold text-ink-3">
+                {doc.priceFixOf ? (doc.docType === 'receipt' ? '补记货款' : '减少货款') : doc.docType === 'receipt' ? '确认货款' : '退货扣款'}
+              </span>
               <Money cents={doc.amountCents} className={cn('text-[20px] font-bold', doc.docType === 'receipt' ? 'text-pine' : 'text-clay')} />
             </div>
           )}

@@ -304,7 +304,7 @@ test('称重（#14）', async ({ step }) => {
     const po = await approvedPo(m.id, q(20), 1_500); // 订 20 斤，15 元 / 斤
     // 第一批称了 20.6 斤
     const r1 = await ok(receivePo(po, m.id, q(20.6)));
-    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: null });
+    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: 30_900 });
     expect((await ok(api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r1.doc.id}`), 200)).amountCents).toBe(30_900);
     // 再收 1.4 斤正好到 22 斤（容差 10% 的上限）
     const r2 = await ok(receivePo(po, m.id, q(1.4)));

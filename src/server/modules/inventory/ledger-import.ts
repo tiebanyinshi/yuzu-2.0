@@ -926,7 +926,7 @@ export async function ledgerExport(db: Db, month: string, withPrice = true): Pro
     SELECT s.material_id, s.move_type, s.doc_date, sum(s.qty_delta_milli)::bigint AS delta, d.doc_type, p.name AS dept_name, d.handler, sp.name AS supplier_name
     FROM stock_moves s JOIN inv_docs d ON d.id = s.doc_id
     LEFT JOIN departments p ON p.id = d.department_id LEFT JOIN suppliers sp ON sp.id = d.supplier_id
-    WHERE s.warehouse_id = ${wh} AND s.doc_date >= ${start} AND s.doc_date < ${next}
+    WHERE s.warehouse_id = ${wh} AND s.doc_date >= ${start} AND s.doc_date < ${next} AND d.price_fix_of IS NULL
     GROUP BY s.material_id, s.move_type, s.doc_date, d.doc_type, p.name, d.handler, sp.name, s.qty_delta_milli > 0
     ORDER BY s.doc_date, s.material_id`;
   const byMat = new Map<number, (typeof moves)[number][]>();

@@ -65,6 +65,7 @@ export const APPROVAL_DOC_KINDS = [
   'contract_change',
   'contract_seal',
   'payment_request',
+  'asset_scrap',
   'purchase_request',
 ] as const;
 export type ApprovalDocKind = (typeof APPROVAL_DOC_KINDS)[number];
@@ -289,6 +290,8 @@ export interface ApprovalDocDigest {
       reasonNote: string;
     };
   }[];
+  /** 照片（设备报损） */
+  photos?: { id: number; url: string }[];
   /** 合同类单据（v0.7.31）：合同号、这张审批单对着的提交记录与上面已有的审查清单结论；变更单另有改前改后 */
   contract?: {
     kind: 'contract' | 'contract_change' | 'contract_seal';

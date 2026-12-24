@@ -162,7 +162,7 @@ export function SupplierImportPage() {
               </li>
               <li>CSV 只能放一张表；Excel 按工作表名「供应商主档」「结算资料」读。一份最多 {SUPPLIER_IMPORT_MAX_ROWS} 家。</li>
             </ul>
-            {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护物料、供应商、部门档案」的同事导入" />}
+            {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护 SKU 与供应商档案」的同事导入" />}
             {!canSettle && <Notice tone="info" title="结算资料要应付岗导入：表里「结算资料」那张空着就行" />}
             <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
               <FileUp className="size-5 text-ink-3" aria-hidden />

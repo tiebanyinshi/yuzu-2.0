@@ -344,7 +344,7 @@ export function RulesTab() {
   );
 }
 
-type CycleKey = 'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct';
+type CycleKey = 'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'assetCountMonths';
 const CYCLE_FIELDS: { key: CycleKey; label: string; hint: string; min: number; max: number }[] = [
   { key: 'weighTolerancePct', label: '称重收货容差（%）', hint: '称重的物料按实际称重收货，可以比采购单多出这么多（0–30）', min: 0, max: 30 },
   { key: 'stocktakeDay', label: '每月盘点日', hint: '每月几号起提醒盘点（1–28）', min: 1, max: 28 },
@@ -353,6 +353,7 @@ const CYCLE_FIELDS: { key: CycleKey; label: string; hint: string; min: number; m
   { key: 'monthlyReconGraceDays', label: '月结对账宽限天数', hint: '对账日过了几天还没登记标红', min: 0, max: 27 },
   { key: 'batchReconGraceDays', label: '按批次对账宽限天数', hint: '按批次的供应商，收货后几天还没登记对账标红', min: 0, max: 30 },
   { key: 'countBigPct', label: '盘点大差异（超过账面的 %）', hint: '差异超过账面的这个比例算大差异：要写原因、走审批（v0.7.30，1–50）', min: 1, max: 50 },
+  { key: 'assetCountMonths', label: '设备、虚拟资产几个月盘一次', hint: '部门盘点默认几个月带上一次设备和软件账号（1、2、3、4、6 或 12）', min: 1, max: 12 },
 ];
 
 /** 库存与采购的经营规则（模拟规则，可由店主调整） */
@@ -374,6 +375,7 @@ export function InventoryRules() {
     monthlyReconGraceDays: '',
     batchReconGraceDays: '',
     countBigPct: '',
+    assetCountMonths: '',
   });
   // 盘点大差异的金额（v0.7.30）：差异数量 × 参考价超过它也算大差异
   const [bigCentsText, setBigCentsText] = useState('');

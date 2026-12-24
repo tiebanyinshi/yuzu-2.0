@@ -62,7 +62,7 @@ export const DEFAULT_USAGE_WINDOW_DAYS = 28;
 /** 称重容差与盘点、对账提醒的规则（#14、#23，v0.7.13，可调）：存成一条设置 inventory_cycle_rules */
 export type CycleRules = Pick<
   InventorySettings,
-  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents'
+  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents' | 'assetCountMonths'
 >;
 export const DEFAULT_CYCLE_RULES: CycleRules = {
   weighTolerancePct: 10,
@@ -74,6 +74,8 @@ export const DEFAULT_CYCLE_RULES: CycleRules = {
   // 盘点大差异（v0.7.30，A8）
   countBigPct: DEFAULT_COUNT_BIG_PCT,
   countBigCents: DEFAULT_COUNT_BIG_CENTS,
+  // 设备、虚拟资产几个月盘一次（DA16）
+  assetCountMonths: 3,
 };
 const CYCLE_RULE_KEYS = Object.keys(DEFAULT_CYCLE_RULES) as (keyof CycleRules)[];
 function pickCycleRules(raw: unknown): Partial<CycleRules> {
@@ -462,6 +464,9 @@ export async function poSettlement(db: Db, poId: number): Promise<'credit' | 'ca
   return row?.settlement ?? 'credit';
 }
 
+/** 收货行 l 的实际进价：采购确认过送货单上的价的按那个价，其余是单据上的单价（docs/DEPT_ASSETS.md 第 6 节） */
+export const actualPriceSql = (db: Db) => db`coalesce((SELECT pf.actual_price_cents FROM receipt_price_diffs pf WHERE pf.line_id = l.id AND pf.status = 'accepted'), l.price_cents)`;
+
 /**
  * 同口径的最近一次成交价：同一物料（即同规格）、同采购单位与换算、同价格口径的已生效收货。
  * 没有可比历史时返回 null，页面显示「暂无可比成交价」，不计算涨跌。
@@ -472,7 +477,7 @@ export async function priceBaseline(
   scope: { onOrBefore: string; excludePoId?: number | null; beforeDoc?: { date: string; id: number } | null },
 ) {
   const [row] = await db<{ priceCents: number; docId: number; docNo: string; docDate: string; supplierName: string }[]>`
-    SELECT l.price_cents, d.id AS doc_id, d.doc_no, d.doc_date, s.name AS supplier_name
+    SELECT ${actualPriceSql(db)} AS price_cents, d.id AS doc_id, d.doc_no, d.doc_date, s.name AS supplier_name
     FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id JOIN suppliers s ON s.id = d.supplier_id
     WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.material_id = ${key.materialId}
       AND l.purchase_unit = ${key.purchaseUnit} AND l.factor_milli = ${key.factorMilli} AND d.price_basis = ${key.priceBasis}

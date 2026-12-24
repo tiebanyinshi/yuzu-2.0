@@ -144,6 +144,7 @@ export function DocsTab() {
                       </span>
                       {d.partyName && <span className="truncate text-[13px] font-semibold">{d.partyName}</span>}
                       {d.direct && <Badge tone="lake">库管入库</Badge>}
+                      {d.priceFix && <Badge tone="lake">入库差价</Badge>}
                       {d.noPo && d.docType === 'receipt' && !d.urgent && !d.direct && <Badge tone="ember">缺少采购依据</Badge>}
                       {d.urgent && <Badge tone="yuzu">急采</Badge>}
                       {d.needsBackfill && <Badge tone="clay">待补采购单</Badge>}

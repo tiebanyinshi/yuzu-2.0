@@ -185,6 +185,7 @@ test('部门小仓与总仓', async ({ step }) => {
         'print.network',
         'inventory.read',
         'inventory.operate',
+        'inventory.receiptPrice',
         'supplierReturn.create',
         'request.stock',
         'linen.read',

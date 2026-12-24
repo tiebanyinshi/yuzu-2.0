@@ -1,0 +1,35 @@
+-- yuzu:no-transaction
+-- 1108_dept_counts.sql 的外键与 CHECK 校验（新表没有旧数据；操作类型的约束只放宽，现有数据照旧满足）。
+-- 风险已知：VALIDATE 只取 SHARE UPDATE EXCLUSIVE 锁，不挡读写；只读一遍 idempotency_keys、op_fences。
+-- 回滚：docs/rollback/1109_dept_counts_validate.down.sql。
+
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_store_id_fkey;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_warehouse_id_fkey;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_started_by_fkey;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_submitted_by_fkey;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_cancelled_by_fkey;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_status_check;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_submitted_check;
+ALTER TABLE stock_counts VALIDATE CONSTRAINT stock_counts_cancelled_check;
+
+ALTER TABLE stock_count_spots VALIDATE CONSTRAINT stock_count_spots_count_id_fkey;
+ALTER TABLE stock_count_spots VALIDATE CONSTRAINT stock_count_spots_place_id_fkey;
+ALTER TABLE stock_count_spots VALIDATE CONSTRAINT stock_count_spots_claimed_by_fkey;
+ALTER TABLE stock_count_spots VALIDATE CONSTRAINT stock_count_spots_done_by_fkey;
+ALTER TABLE stock_count_spots VALIDATE CONSTRAINT stock_count_spots_pair_check;
+
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_count_id_fkey;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_place_id_fkey;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_material_id_fkey;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_book_move_id_fkey;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_counted_by_fkey;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_qty_check;
+ALTER TABLE stock_count_entries VALIDATE CONSTRAINT stock_count_entries_how_check;
+
+ALTER TABLE stock_count_results VALIDATE CONSTRAINT stock_count_results_count_id_fkey;
+ALTER TABLE stock_count_results VALIDATE CONSTRAINT stock_count_results_material_id_fkey;
+ALTER TABLE stock_count_results VALIDATE CONSTRAINT stock_count_results_doc_id_fkey;
+ALTER TABLE stock_count_results VALIDATE CONSTRAINT stock_count_results_outcome_check;
+
+ALTER TABLE idempotency_keys VALIDATE CONSTRAINT idempotency_keys_op_type_check;
+ALTER TABLE op_fences VALIDATE CONSTRAINT op_fences_op_type_check;

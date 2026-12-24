@@ -1,6 +1,6 @@
 // 收货怎么点数（店主 2026-12-13「按台数、按重量，或者自定义填写单位收货」，docs/ERP_SUPPLY_1209.md 第 24 节）与
-// 登记收货不出现价格（同天，第 22 节）的浏览器验收：
-//   库管入库加一行一次性内裤（M007，库存单位「条」）：页面上没有单价、金额、确认货款；「怎么点数」有三个选项，
+// 照票据填价（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6 节）的浏览器验收：
+//   库管入库加一行一次性内裤（M007，库存单位「条」）：单价空着按参考价；「怎么点数」有三个选项，
 //   选自定义单位、填「袋」与 1 袋 = 10 条，数量框跟着按袋填；送达 2（袋）确认入库 → 库存多 20 条，
 //   单据详情写「自定义单位（袋）：1 袋 = 10 条，送达 2 袋、合格实收 2 袋」。
 //   另一条（Codex 审查 1875829）：库存单位本身是 kg 的物料、接口按斤登记的草稿，编辑页照原单位与换算带回，只改备注存草稿数量不变。
@@ -25,7 +25,7 @@ async function login(page: Page) {
 test.describe('收货怎么点数（2026-12-13）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
-  test('库管入库：没有单价；选自定义单位、按袋填数量，入库按库存单位记，单据上写明换算', async ({ page }) => {
+  test('库管入库：单价空着按参考价；选自定义单位、按袋填数量，入库按库存单位记，单据上写明换算', async ({ page }) => {
     test.setTimeout(120_000);
     await login(page);
     const stockOf = async () => (await getJson<{ code: string; stockMilli: number }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M007')!.stockMilli;
@@ -38,9 +38,8 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     await expect(page.getByTestId('inbound-option').first()).toContainText('M007');
     await page.keyboard.press('Enter');
 
-    // 登记收货不出现价格
-    await expect(page.getByLabel(/^单价（元\//)).toHaveCount(0);
-    await expect(page.getByText('确认货款')).toHaveCount(0);
+    // 照票据填价；空着按参考价（占位里写着）
+    await expect(page.getByLabel(/^单价（元\//)).toHaveAttribute('placeholder', /^参考 /);
 
     // 三种点数方式；默认按物料推断（条 → 按条数）
     await expect(page.getByTestId('receipt-measure-count')).toHaveText('按条数');

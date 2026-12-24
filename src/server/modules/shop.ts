@@ -904,6 +904,9 @@ async function shopOverview(db: Db): Promise<ShopOverview> {
   };
 }
 
+/** 已经归到小类的，文字分类由小类决定（docs/DEPT_ASSETS.md 第 3.1 节）：这里只改得了那段字，改了就和小类对不上 */
+const classifiedText = (n: number) => unprocessable('MATERIAL_CLASSIFIED', `有 ${n} 样已经归到小类了：请在「信息管理 → SKU 维护」里改小类`);
+
 export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const P = '/api/erp/shop';
@@ -974,9 +977,10 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
         }
         return;
       }
-      const [cur] = await tx<{ id: number; category: string; note: string; active: boolean }[]>`
-        SELECT id, category, note, active FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
+      const [cur] = await tx<{ id: number; category: string; categoryId: number | null; note: string; active: boolean }[]>`
+        SELECT id, category, category_id, note, active FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
       if (!cur) throw notFound('库存物料不存在');
+      if (cur.categoryId !== null && v.category !== undefined && v.category !== cur.category) throw classifiedText(1);
       await tx`
         UPDATE materials SET category = ${v.category ?? cur.category}, note = ${v.note ?? cur.note}, active = ${v.active ?? cur.active}, updated_at = now()
         WHERE id = ${materialId}`;
@@ -1018,8 +1022,10 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
         const [cnt] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM materials WHERE id IN ${tx(ids)} AND tracked`;
         return { id: Number(done.refId), updated: Number(cnt?.n ?? 0) };
       }
-      const locked = await tx<{ id: number }[]>`SELECT id FROM materials WHERE id IN ${tx(ids)} AND tracked ORDER BY id FOR UPDATE`;
+      const locked = await tx<{ id: number; categoryId: number | null }[]>`SELECT id, category_id FROM materials WHERE id IN ${tx(ids)} AND tracked ORDER BY id FOR UPDATE`;
       if (locked.length === 0) throw notFound('未找到可修改的库存物料');
+      const classified = locked.filter((r) => r.categoryId !== null).length;
+      if (classified) throw classifiedText(classified);
       const foundIds = locked.map((r) => Number(r.id));
       await tx`UPDATE materials SET category = ${category}, updated_at = now() WHERE id IN ${tx(foundIds)}`;
       await writeAudit(tx, {

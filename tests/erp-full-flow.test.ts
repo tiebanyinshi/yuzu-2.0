@@ -189,8 +189,8 @@ describe('ERP 全流程试跑（8.0.7）', () => {
         }),
       )
     ).doc;
-    // 仓库看不到单价与金额（8.3.14 FR-08），采购看得到
-    expect(receipt).toMatchObject({ status: 'confirmed', amountCents: null });
+    // 仓库、采购都看得到收货金额（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6.1 节）
+    expect(receipt).toMatchObject({ status: 'confirmed', amountCents: 36_000 });
     expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${receipt.id}`)).body.amountCents).toBe(36_000);
     const lotsAfterReceipt = (await api(ctx.app, keeper, 'GET', '/api/inventory/expiry-lots')).body as { materialId: number; batchNo: string; remainingMilli: number; daysLeft: number }[];
     expect(lotsAfterReceipt.filter((l) => l.materialId === mat.id)).toEqual([expect.objectContaining({ batchNo: 'FL-B01', remainingMilli: q(30), daysLeft: 20 })]);

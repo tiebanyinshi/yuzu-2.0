@@ -84,6 +84,7 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
     rooms: (await loadRoomRules(rows)).enabled,
     emenu: await emenuEnabled(rows),
     erpModules: [...(await enabledErpModules(rows))],
+    headOf: (await sql<{ id: number }[]>`SELECT id FROM departments WHERE head_id = ${actor.id} ORDER BY sort_order, id`).map((d) => Number(d.id)),
     miniProgram: { ...DEFAULT_MP_RULES, ...mp }.enabled,
     customDepartments: await sql<{ key: string; name: string }[]>`SELECT key, name FROM org_departments WHERE key ~ '^x[a-z]{9}$' ORDER BY sort, key`,
   };

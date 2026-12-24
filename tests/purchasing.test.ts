@@ -222,8 +222,8 @@ describe('采购单', () => {
 
       const r1 = await receive(po.id, po.lines[0].id, 500);
       expect(r1.status).toBe(201);
-      // 库管看不到金额（8.3.14 FR-08），采购看得到
-      expect(r1.body.doc.amountCents).toBeNull();
+      // 库管看得到收货单上的金额（店主 2026-12-25），采购照旧
+      expect(r1.body.doc.amountCents).toBe(45000);
       expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r1.body.doc.id}`)).body.amountCents).toBe(45000);
       const over = await receive(po.id, po.lines[0].id, 600);
       expect(over.status).toBe(422);

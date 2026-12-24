@@ -58,7 +58,7 @@ export async function shelfStock(db: Db, warehouseId: number): Promise<ShelfStoc
       FROM stock_moves sm
       JOIN inv_docs d ON d.id = sm.doc_id
       LEFT JOIN inv_doc_lines l ON l.id = sm.doc_line_id
-      WHERE sm.warehouse_id = ${warehouseId} AND sm.qty_delta_milli > 0 AND sm.move_type <> 'void' AND d.status <> 'voided'
+      WHERE sm.warehouse_id = ${warehouseId} AND sm.qty_delta_milli > 0 AND sm.move_type <> 'void' AND d.status <> 'voided' AND d.price_fix_of IS NULL
         AND sm.material_id IN (SELECT material_id FROM bal)
     )
     SELECT i.material_id, i.shelf, sum(greatest(0, least(i.q, b.stock_milli - (i.cum - i.q))))::bigint AS qty_milli
