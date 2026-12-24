@@ -49,7 +49,9 @@ export async function legacySwitchesOff(sql: Sql): Promise<void> {
     ('auto_replenish', ${sql.json({ enabled: false })}),
     -- 提需核库（8.1.10，CK12）：开着时选了物料、总仓有货的需求单先进「待核库」、核完才能审核；之前的用例按提交即待审核编写，
     -- 这里关上，核库的行为由 tests/stock-check.test.ts 打开了验证
-    ('purchase_rules', ${sql.json({ stockCheckEnabled: false })}),
+    -- 部门资产 E 线（DA6、DA7）：先提交先留货、常规物资免审批默认开；之前的用例按「提交即待审核、总仓结存谁都能领」编写，
+    -- 这里关上，新行为由 tests/request-holds.test.ts、tests/request-route.test.ts 打开了验证
+    ('purchase_rules', ${sql.json({ stockCheckEnabled: false, stockHoldEnabled: false, approvalFreeDays: 0 })}),
     -- 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md）：开着时发牌会把会员当天待到店的预约顺带标成「已到店」，
     -- 之前的预约用例是发牌以后再点到店；这里关上，风控的行为由 tests/frontdesk-risk.test.ts 打开了验证
     ('frontdesk_risk_rules', ${sql.json(off)}),
@@ -841,12 +843,25 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1089_desk_conflict_daily.sql',
   '1097_dept_assets_base.sql',
   '1098_dept_assets_base_validate.sql',
+  '1099_dept_assets_category_perms.sql',
+  '1100_dept_assets_category_perms_validate.sql',
+  '1101_dept_cost.sql',
+  '1102_dept_cost_validate.sql',
   '1104_dept_place_ops.sql',
   '1105_dept_place_ops_validate.sql',
+  '1106_asset_scrap_requests.sql',
+  '1107_asset_scrap_requests_validate.sql',
+  '1108_dept_counts.sql',
+  '1109_dept_counts_validate.sql',
+  '1110_dept_count_assets.sql',
+  '1111_dept_count_assets_validate.sql',
   '1112_receipt_price.sql',
   '1113_receipt_price_validate.sql',
   '1114_dept_inbound.sql',
   '1115_dept_inbound_validate.sql',
+  '1117_request_holds.sql',
+  '1118_request_holds_validate.sql',
+  '1119_request_create_positions.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

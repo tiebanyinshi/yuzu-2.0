@@ -38,6 +38,10 @@ interface Draft {
   /** 自购店主复核金额（PS5） */
   selfOwnerReview: string;
   priceAlert: string;
+  /** 部门资产 E 线（DA6、DA7） */
+  stockHoldEnabled: boolean;
+  approvalFreeDays: string;
+  holdRemindDays: string;
 }
 
 const toDraft = (r: PurchaseRules): Draft => ({
@@ -58,6 +62,9 @@ const toDraft = (r: PurchaseRules): Draft => ({
   contractDueDays: String(r.contractDueDays),
   selfOwnerReview: centsToInput(r.selfOwnerReviewCents),
   priceAlert: String(r.priceAlertPct),
+  stockHoldEnabled: r.stockHoldEnabled,
+  approvalFreeDays: String(r.approvalFreeDays),
+  holdRemindDays: String(r.holdRemindDays),
 });
 
 export function PurchaseRulesCard() {
@@ -87,6 +94,8 @@ export function PurchaseRulesCard() {
       stockCheckHours: Number(draft.stockCheckHours),
       contractDueDays: Number(draft.contractDueDays),
       priceAlertPct: Number(draft.priceAlert),
+      approvalFreeDays: Number(draft.approvalFreeDays),
+      holdRemindDays: Number(draft.holdRemindDays),
     };
     const urgentContractMinCents = draft.urgentContractMin.trim() === '' ? 0 : parseYuan(draft.urgentContractMin);
     if (quoteThresholdCents === null) return setError('询价门槛的金额格式不正确');
@@ -106,6 +115,7 @@ export function PurchaseRulesCard() {
         requestPoDirect: draft.requestPoDirect,
         deptConfirm: draft.deptConfirm,
         stockCheckEnabled: draft.stockCheckEnabled,
+        stockHoldEnabled: draft.stockHoldEnabled,
         urgentContractMinCents,
         selfOwnerReviewCents,
       });
@@ -276,6 +286,38 @@ export function PurchaseRulesCard() {
           />
         </Field>
       </div>
+
+      <section className="space-y-3 border-t border-line pt-4" data-testid="pr-request-route">
+        <h3 className="text-[13.5px] font-bold">部门申购：免审批与留货</h3>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="多少天的用量以内不用审批"
+            htmlFor="pr-free-days"
+            hint="部门现有的、在路上的和这次要的加起来，按近 28 天的用量算。没超过就不用主管确认、不用采购审核；超过的写原因，由总经办批。新东西照旧审批。默认 30 天，填 0 = 都照旧审批；改了只管以后的申购"
+          >
+            <Input
+              id="pr-free-days"
+              inputMode="numeric"
+              value={draft.approvalFreeDays}
+              disabled={!editable}
+              onChange={(e) => setDraft({ ...draft, approvalFreeDays: e.target.value })}
+              className="h-10"
+              data-testid="pr-free-days"
+            />
+          </Field>
+          <Field label="备好几天没来领就提醒" htmlFor="pr-remind-days" hint="提醒一次以后，库管可以把留的货放给别的部门。默认 3 天">
+            <Input
+              id="pr-remind-days"
+              inputMode="numeric"
+              value={draft.holdRemindDays}
+              disabled={!editable}
+              onChange={(e) => setDraft({ ...draft, holdRemindDays: e.target.value })}
+              className="h-10"
+            />
+          </Field>
+        </div>
+        {toggle('先提交先留货：申购一提交就按先后留总仓的货，别的部门领不走；关掉以后留着的都放出来', draft.stockHoldEnabled, (v) => setDraft({ ...draft, stockHoldEnabled: v }), 'pr-stock-hold')}
+      </section>
 
       <section className="space-y-3 border-t border-line pt-4" data-testid="pr-8110">
         <h3 className="text-[13.5px] font-bold">提需核库与急采补合同（8.1.10）</h3>

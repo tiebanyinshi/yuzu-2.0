@@ -225,6 +225,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'report.executive': 'cross',
   'report.commission': 'cross',
   'inventory.cost': 'cross',
+  'deptCost.read': 'cross',
   'deptStock.audit': 'cross',
   'audit.read': 'cross',
   'location.view': 'cross',
@@ -296,6 +297,8 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'dish.import': 'base',
   'technician.manage': 'base',
   'inventory.master': 'base',
+  'inventory.category': 'base',
+  'inventory.department': 'base',
   'purchase.rules': 'base',
   'budget.manage': 'base',
   'device.manage': 'base',
@@ -644,6 +647,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'report.commission',
     'report.technicians',
     'inventory.cost',
+    'deptCost.read',
     'deptStock.audit',
     'expense.manage',
     'petty.manage',
@@ -701,7 +705,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'payable.read',
     'contract.read',
     'expense.read',
-    'inventory.cost',
+    // 「看成本」2026-12-25 收回（DA24）：采购价由「编制与提交采购单」看得到
     'purchase.manage',
     'supplierReturn.answer',
     'request.stock',
@@ -776,6 +780,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
         ...perms,
         ...(inDepartments(key, COSTCARD_DAILY_DEPARTMENTS) ? (['costcard.daily'] as const) : []),
         ...(inDepartments(key, DEPT_STOCK_DEPARTMENTS) ? (['deptStock.operate'] as const) : []),
+        // 提申购（店主 2026-12-25 DA18，迁移 1119）：有小仓的部门负责人与员工都有，只能给自己部门提；库管、保安部、客服部不加
+        ...(inDepartments(key, DEPT_STOCK_DEPARTMENTS) ? (['request.create'] as const) : []),
       ]),
     ],
   ]),
@@ -786,8 +792,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
  * 员工只有人人都有的几项与本部门小仓（店主 2026-12-16，迁移 699）；负责人另有审批、本部门员工的账号、排班考勤与带教签核（不含当日流水）
  */
 export const CUSTOM_DEFAULTS: Record<'lead' | 'staff', readonly Permission[]> = {
-  lead: [...BASE_OWN, 'deptStock.operate', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'],
-  staff: [...BASE_OWN, 'deptStock.operate'],
+  lead: [...BASE_OWN, 'deptStock.operate', 'request.create', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'],
+  staff: [...BASE_OWN, 'deptStock.operate', 'request.create'],
 };
 
 const LEAD_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColumn, string>>>> = {
@@ -799,7 +805,7 @@ const LEAD_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColum
   wellness: { member: '保健项目权益', account: '本部门员工' },
   eng: { cross: '维修 / 资产范围', account: '本部门员工' },
   finance: { cross: '全店财务数据', approve: '财务审核' },
-  outreach: { cross: '供应商 / 采购范围', approve: '采购审核', account: '本部门员工' },
+  outreach: { approve: '采购审核', account: '本部门员工' },
   vip: { cross: '大客户 / 会员范围', member: '大客户权益', account: '本部门员工' },
 };
 const STAFF_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColumn, string>>>> = {
@@ -828,7 +834,8 @@ const LEAD_COLUMNS: Record<LinedDepartment, PermissionColumn[]> = {
   wellness: ['own', 'dept', 'entry', 'approve', 'member', 'account'],
   eng: ['own', 'dept', 'cross', 'entry', 'approve', 'account'],
   finance: ['own', 'dept', 'cross', 'entry', 'approve', 'member'],
-  outreach: ['own', 'dept', 'cross', 'entry', 'approve', 'account'],
+  // 外联部负责人的「跨部门数据」只有「看成本」一项，店主 2026-12-25 收回（DA24）：采购价照旧看得到
+  outreach: ['own', 'dept', 'entry', 'approve', 'account'],
   vip: ['own', 'dept', 'cross', 'entry', 'approve', 'member', 'account'],
   // 保安部负责人：只看巡场记录（算「本部门台账」）
   security: ['dept'],
@@ -991,11 +998,16 @@ function gmoDefaults(all: readonly Permission[]): Permission[] {
  * 表 3 以外、店主另定的岗位默认权限：表 3 里「基础数据 / 价格配置」那一列没有岗位默认有，下面这几项是店主点名给的例外
  * （tests/positions.test.ts 只放过这里列的）。
  *   · 导入菜品表（dish.import）：店主 2026-12-13 LS2「出品部负责人及以上岗位有权限更改」（总裁本来全有）；
+ *   · 维护 SKU 与供应商（inventory.master）给外联部，维护物品分类（inventory.category）给财务部负责人：店主 2026-12-25 DA3
+ *     「财务维护分类表，采购建 SKU，库管只补条码和库位」（迁移 1099）；部门档案仍只有总裁、技术支持部；
  *   · 维护技师名册（technician.manage）：店主 2026-12-22 技师板块 0→1 断点 1 方案 A，默认纳入保健部负责人与总经办（迁移 1072）。
  */
 export const OWNER_GRANTS: Partial<Record<BuiltinPositionKey, readonly Permission[]>> = {
   'kitchen.lead': ['dish.import'],
   'wellness.lead': ['technician.manage'],
+  'finance.lead': ['inventory.category'],
+  'outreach.lead': ['inventory.master'],
+  'outreach.staff': ['inventory.master'],
   gmo: ['dish.import', 'technician.manage'],
 };
 

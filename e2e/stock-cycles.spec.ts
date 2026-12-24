@@ -67,6 +67,8 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
     const dialog = page.getByRole('dialog', { name: '新增物料' });
     await dialog.getByRole('textbox', { name: '编码', exact: true }).fill(code);
     await dialog.getByRole('textbox', { name: '名称', exact: true }).fill(`E2E 一次性牙刷 ${code}`);
+    await dialog.getByTestId('material-category').click();
+    await dialog.getByTestId('material-category-0202').click();
     await dialog.getByRole('textbox', { name: '库存单位', exact: true }).fill('支');
     await dialog.getByRole('textbox', { name: '采购单位', exact: true }).fill('盒');
     await dialog.getByRole('textbox', { name: '1 盒 =', exact: true }).fill('100');

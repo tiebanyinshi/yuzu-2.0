@@ -3,6 +3,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { approvalChecks } from '../approvals/engine';
+import { holdChecks } from './holds';
 import { z } from 'zod';
 import { currentStoreId } from '../../lib/store-context';
 import {
@@ -468,6 +469,8 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
 
   // 审批中心（v0.7.30）
   items.push(await approvalChecks(db));
+  // 申购留货（docs/DEPT_ASSETS.md 第 7 节）
+  items.push(await holdChecks(db));
   return items;
 }
 

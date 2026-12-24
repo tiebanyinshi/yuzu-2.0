@@ -25,6 +25,7 @@ import {
 } from '@shared/requests';
 import { PRICE_HIDDEN_TEXT } from '@shared/request-prices';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { RouteNotice, useRoutePreview } from '../dept-request/RouteNotice';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, formatTime, uuid } from '../../lib/utils';
@@ -315,6 +316,8 @@ function RequestForm({
   const [boxOpen, setBoxOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 超过免审批天数时写的原因（DA7） */
+  const [overReason, setOverReason] = useState(existing?.overReason ?? '');
   const [uncertainEdit, setUncertainEdit] = useState(false);
   // 还在上传图片的行：上传完之前不能提交
   const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
@@ -391,6 +394,12 @@ function RequestForm({
       ...(l.supplierInfo.trim() ? { supplierInfo: l.supplierInfo.trim() } : {}),
     }));
 
+  const routeLines = rows.flatMap(({ l, qty }) => (qty && l.unit.trim() ? [{ materialId: l.kind === 'material' ? l.materialId : null, qtyMilli: qty, unit: l.unit.trim() }] : []));
+  // 有新品的照旧审批，不用测算
+  const route = useRoutePreview(routeLines.every((l) => l.materialId !== null) ? routeLines : [], free ? departmentId : null);
+  const needReason = route?.route === 'gmo' && overReason.trim().length < 2;
+  const withReason = route?.route === 'gmo' ? { overReason: overReason.trim() } : {};
+
   // ── 草稿：页面上填到哪存到哪（不按提交的规则核对），各栏只按草稿的长度上限截一下 ──
   const draftSnapshot = (): { body: RequestDraftSaveInput['body']; blank: boolean } => ({
     body: {
@@ -440,15 +449,23 @@ function RequestForm({
     setError(null);
     try {
       if (existing) {
-        const r = await api.put<PurchaseRequest>(`/api/erp/requests/${existing.id}`, { departmentId: null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), draftKey });
+        const r = await api.put<PurchaseRequest>(`/api/erp/requests/${existing.id}`, {
+          departmentId: null,
+          needBy: needBy || null,
+          priority,
+          note: note.trim(),
+          lines: payloadLines(),
+          ...withReason,
+          draftKey,
+        });
         autosave.stop();
         await invalidate();
-        toast({ tone: 'success', title: '需求单已修改，重新等待审核', body: r.docNo });
+        toast({ tone: 'success', title: r.status === 'approved' ? '已修改，不用审批，等仓库发货' : '需求单已修改，重新等待审核', body: r.docNo });
         navigate(`/erp/requests?request=${r.id}`);
       } else {
         // 每次提交用新的操作编号；结果不明的那一笔存在本机，由页面顶部按原编号处理
         // 带上这一页的草稿编号：提交成功时服务端在同一个事务里把草稿关掉
-        const body = { clientKey: uuid(), departmentId: free ? departmentId : null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), draftKey };
+        const body = { clientKey: uuid(), departmentId: free ? departmentId : null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), ...withReason, draftKey };
         const first = rows[0]?.l.name.trim() ?? '';
         const r = await sendErpOp<{ request: PurchaseRequest }>({
           key: body.clientKey,
@@ -460,7 +477,11 @@ function RequestForm({
         });
         autosave.stop();
         await invalidate();
-        toast({ tone: 'success', title: '需求单已提交，等待采购审核', body: r.request.docNo });
+        toast({
+          tone: 'success',
+          title: r.request.reviewRoute === 'auto' ? '已提交，不用审批，等仓库发货' : r.request.reviewRoute === 'gmo' ? '已提交，等总经办批' : '需求单已提交，等待采购审核',
+          body: r.request.docNo,
+        });
         navigate(`/erp/requests?request=${r.request.id}`);
       }
     } catch (e) {
@@ -807,6 +828,7 @@ function RequestForm({
             加一行
           </Button>
 
+          <RouteNotice preview={route} reason={overReason} onReason={setOverReason} disabled={busy} />
           {error && (
             <Notice tone="error" title={error} icon={<CircleAlert className="size-5" />}>
               需求单没有提交，内容仍保留在页面上。
@@ -834,10 +856,18 @@ function RequestForm({
                 {PRICE_HIDDEN_TEXT}
               </span>
             )}
-            {blocking && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
+            {(blocking || needReason) && <span className="text-[12.5px] font-semibold text-clay">{blocking ?? '请写为什么要这么多'}</span>}
             <DraftStatusText status={autosave.status} />
           </div>
-          <Button variant="primary" size="lg" disabled={busy || !!blocking} loading={busy} icon={<CircleCheck className="size-[18px]" />} onClick={() => void submit()} data-testid="rq-submit">
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={busy || !!blocking || needReason}
+            loading={busy}
+            icon={<CircleCheck className="size-[18px]" />}
+            onClick={() => void submit()}
+            data-testid="rq-submit"
+          >
             {existing ? '提交修改' : '提交需求单'}
           </Button>
         </div>

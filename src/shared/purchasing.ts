@@ -725,6 +725,12 @@ export interface PurchaseRules {
   priceAlertPct: number;
   /** 自购店主复核（分，PS5）：自购采购单合计超过它的，负责人之后加一级店主；提交时按当时的值定审批级数 */
   selfOwnerReviewCents: number;
+  /** 申购先提交先留货（DA6，docs/DEPT_ASSETS.md 第 7 节）：开着时一提交就按先后留总仓的货；关掉以后已经留的都放出来 */
+  stockHoldEnabled: boolean;
+  /** 免审批天数（DA7）：常规物资连现有的、在路上的一起不超过这么多天的用量，申购不用审批；0 = 都照原来审批 */
+  approvalFreeDays: number;
+  /** 备好货几天没领提醒一次，之后库管能放掉（DA6） */
+  holdRemindDays: number;
 }
 
 /** 默认规则（待确认，E1、E4–E6、CG01、CG03–CG05）：在「采购 → 采购规则」里改 */
@@ -755,6 +761,10 @@ export const DEFAULT_PURCHASE_RULES: PurchaseRules = {
   // 自购超过 ¥2,000 加店主复核（PS5，8.2.13 起；之后在采购规则里可改）
   selfOwnerReviewCents: SELF_REVIEW_CENTS,
   priceAlertPct: 10,
+  // 部门资产 E 线（店主 2026-12-25，DA6、DA7）
+  stockHoldEnabled: true,
+  approvalFreeDays: 30,
+  holdRemindDays: 3,
 };
 
 /** 急采上限：分级的最高一档 */

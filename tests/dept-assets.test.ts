@@ -102,7 +102,7 @@ describe('部门资产页', () => {
     const gone = await api(ctx.app, ctx.owner, 'POST', '/api/erp/assets', card('资产页旧电视'));
     await api(ctx.app, ctx.owner, 'POST', `/api/erp/assets/${gone.body.card.id}/change`, { kind: 'scrap', expectedVersion: 1, reason: '屏幕坏了' });
     const r = await api(ctx.app, staff, 'GET', `/api/erp/dept-stock/${dept.id}/assets`);
-    expect(r.body.map((a: { name: string }) => a.name)).toEqual(['资产页冰箱']);
+    expect(r.body.items.map((a: { name: string }) => a.name)).toEqual(['资产页冰箱']);
     expect(JSON.stringify(r.body)).not.toContain('123400');
     expect((await api(ctx.app, other, 'GET', `/api/erp/dept-stock/${dept.id}/assets`)).status).toBe(403);
   });

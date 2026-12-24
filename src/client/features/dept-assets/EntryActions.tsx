@@ -1,5 +1,5 @@
 // 部门资产页上的申购、入库、盘点三个按钮，和每一行的「申购」（店主 2026-12-25，docs/DEPT_ASSETS.md 第 4、9 节）。
-// 申购、盘点现在接到现有的商城、盘点单，入库接到签收、部门入库登记（features/dept-inbound）、初始库存和虚拟资产；一键申购（E 线）、按位置盘点（C 线）做好以后只改这个文件。
+// 盘点接到按位置盘点；入库接到签收、部门入库登记（features/dept-inbound）、初始库存和虚拟资产；申购现在接到现有的商城，一键申购（E 线）做好以后只改这个文件。
 
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -59,7 +59,7 @@ export function EntryActions({ dept, mine, canCount, unsigned }: EntryContext) {
         </Button>
       )}
       {canCount && (
-        <Link to={`/erp/dept-assets/new/count?dept=${dept.id}`} className="flex-1 sm:flex-none" data-testid="dept-new-count">
+        <Link to={`/erp/dept-count?dept=${dept.id}`} className="flex-1 sm:flex-none" data-testid="dept-new-count">
           <Button variant="secondary" icon={<ClipboardCheck className="size-4" />} className="w-full">
             盘点
           </Button>

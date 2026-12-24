@@ -32,7 +32,7 @@ import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
-import { createRequestIssue, loadPurchaseRules, logApproval } from './inventory';
+import { createRequestIssue, lockStock, parkBoughtHolds, settleRequestHolds, heldByOthersSql, heldTotalSql, loadPurchaseRules, logApproval, settleHolds } from './inventory';
 import { recordIssue } from './request-dispatch';
 import { closeDraftsOfRequest } from './request-drafts';
 import { getRequest } from './requests';
@@ -52,8 +52,10 @@ export async function enterStockCheck(tx: Tx, requestId: number): Promise<StockC
   if (r.deptConfirm === 'pending') state = 'none';
   else if (r.priority === 'urgent' || r.source === 'import' || !(await loadPurchaseRules(tx)).stockCheckEnabled) state = 'skipped';
   else {
+    // 总仓有没有货：留给别的部门的不算（docs/DEPT_ASSETS.md 第 7 节）
+    const has = tx`m.stock_milli - ${heldByOthersSql(tx)} > 0`;
     // 商城按物品下单的行（ES38，没有 SKU 编码）总仓没货也核库，看有没有能平替的；选了报价的行照旧只有总仓有结存才核
-    const needs = r.source === 'mall' ? tx`(m.stock_milli > 0 OR l.mall_sku_code = '')` : tx`m.stock_milli > 0`;
+    const needs = r.source === 'mall' ? tx`(${has} OR l.mall_sku_code = '')` : has;
     const [n] = await tx<{ lines: number }[]>`
       SELECT count(*)::int AS lines FROM purchase_request_lines l JOIN materials m ON m.id = l.material_id
       WHERE l.request_id = ${requestId} AND m.active AND m.tracked AND ${needs}
@@ -120,10 +122,10 @@ export const LINE_STOCK_SQL = (db: Db) => db`
      LEFT JOIN materials sm ON sm.id = s.substitute_material_id LEFT JOIN inv_docs d ON d.id = s.inv_doc_id
      WHERE s.request_line_id = l.id)`;
 
-/** 选了物料的行：物料在总仓的结存与换算（getRequest 里用，部门也看得到这几样，CK9、CK17） */
+/** 选了物料的行：物料在总仓的结存（扣掉已经留给别的部门的）与换算（getRequest 里用，部门也看得到这几样，CK9、CK17） */
 export const CENTRAL_STOCK_SQL = (db: Db) => db`
   CASE WHEN m.id IS NULL THEN NULL
-       ELSE json_build_object('stockMilli', m.stock_milli, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli,
+       ELSE json_build_object('stockMilli', m.stock_milli - ${heldByOthersSql(db)}, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli,
                               'category', m.category) END`;
 
 export function lineStockOf(raw: RequestLineStock | null): RequestLineStock | null {
@@ -158,8 +160,9 @@ export function centralStockOf(
 /** 替代品能选的物料：库存物料、在用、总仓有结存的；带分类，核库时同类的排前面当「平替」推荐（ES38） */
 export async function stockMaterialOptions(db: Db): Promise<StockMaterialOption[]> {
   return db<StockMaterialOption[]>`
-    SELECT id, code, name, specification, category, inventory_unit, decimals, stock_milli FROM materials
-    WHERE active AND tracked AND stock_milli > 0 ORDER BY code LIMIT 2000`;
+    SELECT * FROM (SELECT m.id, m.code, m.name, m.specification, m.category, m.inventory_unit, m.decimals, m.stock_milli - ${heldTotalSql(db)} AS stock_milli
+                   FROM materials m WHERE m.active AND m.tracked) x
+    WHERE stock_milli > 0 ORDER BY code LIMIT 2000`;
 }
 
 /** 待核库的张数（ERP 导航「需求单」上的待办数，给库管） */
@@ -216,11 +219,14 @@ interface StockMaterial {
   decimals: number;
 }
 
-async function loadStockMaterials(db: Db, ids: number[]): Promise<Map<number, StockMaterial>> {
+/** 结存扣掉留给别的申购的；这张单自己留的照算能用 */
+async function loadStockMaterials(db: Db, ids: number[], requestId: number): Promise<Map<number, StockMaterial>> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return new Map();
   const rows = await db<StockMaterial[]>`
-    SELECT id, name, active, tracked, stock_milli, inventory_unit, purchase_unit, purchase_factor_milli, decimals FROM materials WHERE id IN ${db(unique)}`;
+    SELECT m.id, m.name, m.active, m.tracked, m.inventory_unit, m.purchase_unit, m.purchase_factor_milli, m.decimals,
+           m.stock_milli - coalesce((SELECT sum(h.held_milli) FROM request_holds h WHERE h.material_id = m.id AND h.need_milli > 0 AND h.request_id <> ${requestId}), 0)::bigint AS stock_milli
+    FROM materials m WHERE m.id IN ${db(unique)}`;
   return new Map(rows.map((m) => [Number(m.id), { ...m, id: Number(m.id), stockMilli: Number(m.stockMilli), purchaseFactorMilli: Number(m.purchaseFactorMilli) }]));
 }
 
@@ -298,10 +304,11 @@ export async function submitStockCheck(deps: Deps, requestId: number, raw: unkno
       const missing = lines.filter((l) => l.materialId !== null && !seen.has(l.id));
       if (missing.length) throw unprocessable('STOCK_LINE_MISSING', `每一行都要选领用、替代或转采购：第 ${missing.map((l) => l.lineNo).join('、')} 行还没选`);
 
-      const mats = await loadStockMaterials(tx, [
-        ...lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId])),
-        ...input.lines.flatMap((d) => (d.decision === 'substitute' ? [d.materialId] : [])),
-      ]);
+      const mats = await loadStockMaterials(
+        tx,
+        [...lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId])), ...input.lines.flatMap((d) => (d.decision === 'substitute' ? [d.materialId] : []))],
+        requestId,
+      );
       const issues: { materialId: number; qtyMilli: number; enteredQtyMilli: number | null; enteredUnit: string | null; note: string }[] = [];
       const plans: { lineId: number; decision: 'issue' | 'substitute' | 'purchase'; issued: number; subId: number | null; subQty: number | null }[] = [];
       for (const d of input.lines) {
@@ -331,6 +338,9 @@ export async function submitStockCheck(deps: Deps, requestId: number, raw: unkno
         if (q > m.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${m.name}」总仓只有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}，领用合计 ${formatQty(q)} ${m.inventoryUnit}`);
       }
 
+      // 这次要动的物料（领的、转采购放留货的、提议替代的）一次按 id 升序锁齐：开领料单的在取完单号以后锁
+      const touching = [...mats.keys()];
+      if (!issues.length) await lockStock(tx, touching);
       const doc = issues.length
         ? await createRequestIssue(
             tx,
@@ -341,6 +351,7 @@ export async function submitStockCheck(deps: Deps, requestId: number, raw: unkno
               note: `需求单 ${r.docNo} 核库转领用`,
               lines: issues,
               source: { type: 'stock_check', requestId: r.id, requestLineId: null, receiptDocId: null },
+              alsoLock: touching,
             },
             actor,
           )
@@ -356,6 +367,21 @@ export async function submitStockCheck(deps: Deps, requestId: number, raw: unkno
                   ${p.decision === 'issue' ? doc!.id : null}, ${actor.id})`;
       }
       const subs = plans.filter((p) => p.decision === 'substitute').length;
+      // 留货：领走的扣掉；有货却定了转采购的、只领了一部分的，剩下的不再占着，等它自己的货到
+      const leftover = input.lines.flatMap((d) => {
+        const l = byId.get(d.lineId)!;
+        if (d.decision === 'purchase') return [{ lineId: l.id, issuedMilli: 0 }];
+        if (d.decision !== 'issue') return [];
+        const q = issueQty(l, mats.get(l.materialId!)!, d.qtyMilli);
+        return q.issued < l.qtyMilli ? [{ lineId: l.id, issuedMilli: q.base }] : [];
+      });
+      if (leftover.length) await parkBoughtHolds(tx, leftover, actor.id);
+      await settleHolds(tx, [...issues.map((i) => i.materialId), ...input.lines.filter((d) => d.decision === 'purchase').map((d) => byId.get(d.lineId)!.materialId!)], {
+        cause: 'issue',
+        actorId: actor.id,
+        strict: true,
+        keepRequestId: requestId,
+      });
       await tx`
         UPDATE purchase_requests SET stock_check = ${subs ? 'confirming' : 'done'}, stock_checked_by = ${actor.id}, stock_checked_at = now(), updated_at = now()
         WHERE id = ${requestId}`;
@@ -413,6 +439,8 @@ export async function answerSubstitute(deps: Deps, requestId: number, lineId: nu
       if (input.accept) {
         const [p] = await tx<{ id: number; username: string; displayName: string; role: Role }[]>`SELECT id, username, display_name, role FROM staff WHERE id = ${s.decidedBy}`;
         const proposer: Actor = { id: Number(p!.id), username: p!.username, displayName: p!.displayName, role: p!.role, duties: [], mustChangePassword: false };
+        // 用了替代品，这张单原来留的货也要跟着重算：和替代品一起锁齐
+        const heldIds = (await tx<{ materialId: number }[]>`SELECT DISTINCT material_id FROM request_holds WHERE request_id = ${requestId}`).map((h) => Number(h.materialId));
         try {
           const doc = await tx.savepoint((sp) =>
             createRequestIssue(
@@ -432,6 +460,7 @@ export async function answerSubstitute(deps: Deps, requestId: number, lineId: nu
                   },
                 ],
                 source: { type: 'stock_check', requestId, requestLineId: lineId, receiptDocId: null },
+                alsoLock: heldIds,
               },
               proposer,
             ),
@@ -441,6 +470,9 @@ export async function answerSubstitute(deps: Deps, requestId: number, lineId: nu
             UPDATE request_line_stock SET substitute_state = 'accepted', issued_qty_milli = ${Number(s.qtyMilli)}, inv_doc_id = ${doc.id},
                    answered_by = ${actor.id}, answered_at = now()
             WHERE request_line_id = ${lineId}`;
+          // 用了替代品：原来那样不用留了；替代品发走的不能是留给别人的
+          await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
+          await settleHolds(tx, [Number(s.substituteMaterialId)], { cause: 'issue', actorId: actor.id });
           reason = `部门同意第 ${s.lineNo} 行用替代品（${doc.docNo}）`;
         } catch (error) {
           if (!(error instanceof AppError) || !SUBSTITUTE_FAILURES.has(error.code)) throw error;

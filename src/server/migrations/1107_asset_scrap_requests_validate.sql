@@ -1,0 +1,17 @@
+-- yuzu:no-transaction
+-- 1106_asset_scrap_requests.sql 的外键与 CHECK 校验（新表没有旧数据；放宽的约束现有数据照旧满足）。
+-- 风险已知：VALIDATE 只取 SHARE UPDATE EXCLUSIVE 锁，不挡读写；只读一遍 approval_requests、idempotency_keys、op_fences。
+-- 回滚：docs/rollback/1107_asset_scrap_requests_validate.down.sql。
+
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_asset_id_fkey;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_department_id_fkey;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_created_by_fkey;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_handled_by_fkey;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_text_check;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_status_check;
+ALTER TABLE asset_scrap_requests VALIDATE CONSTRAINT asset_scrap_requests_handled_check;
+ALTER TABLE asset_scrap_photos VALIDATE CONSTRAINT asset_scrap_photos_request_id_fkey;
+ALTER TABLE asset_scrap_photos VALIDATE CONSTRAINT asset_scrap_photos_image_id_fkey;
+ALTER TABLE approval_requests VALIDATE CONSTRAINT approval_requests_doc_kind_check;
+ALTER TABLE idempotency_keys VALIDATE CONSTRAINT idempotency_keys_op_type_check;
+ALTER TABLE op_fences VALIDATE CONSTRAINT op_fences_op_type_check;

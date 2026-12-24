@@ -250,8 +250,8 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
   };
   /** 把一行需求并进明细：已有这个物料的行就合并（数量能换算的加上去），没有就新加一行 */
   const mergeRequest = (ls: Line[], m: Material, o: OpenRequestLine): Line[] => {
-    // 核库时已经从库存领了一部分的（8.1.10）：默认只买剩下的
-    const qty = requestQtyInPurchase({ qtyMilli: o.qtyMilli - (o.issuedQtyMilli ?? 0), unit: o.unit }, m);
+    // 核库时已经从库存领了一部分的（8.1.10）、总仓已经留好的：默认只买剩下的
+    const qty = requestQtyInPurchase({ qtyMilli: o.qtyMilli - (o.issuedQtyMilli ?? 0) - (o.heldQtyMilli ?? 0), unit: o.unit }, m);
     const plan = planPriceOf(o, m);
     const existingLine = ls.find((l) => l.materialId === m.id);
     if (existingLine) {

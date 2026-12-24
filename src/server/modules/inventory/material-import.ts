@@ -167,6 +167,7 @@ interface Existing {
   stockMilli: number;
   tracked: boolean;
   note: string;
+  formerCodes: string[];
 }
 interface Plan {
   sheet: Sheet;
@@ -337,7 +338,7 @@ const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).r
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
-         m.barcode, m.stock_milli, m.tracked, m.note
+         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
@@ -368,6 +369,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   const existing = await loadExisting(db);
   const byCode = new Map(existing.map((m) => [m.code, m]));
+  /** 换编码之前用过的旧编码 → 是哪一样：不再给别的物品 */
+  const formerOwner = new Map(existing.flatMap((m) => m.formerCodes.map((c) => [c, m] as const)));
   const barcodeOwner = new Map(existing.filter((m) => m.barcode).map((m) => [m.barcode!, m.id]));
   const supplierByCode = new Map((await db<{ id: number; code: string; active: boolean }[]>`SELECT id, code, active FROM suppliers`).map((s) => [s.code, s]));
   const lines = sheet.rows.map((r) => readLine(r, fmt, supplierByCode));
@@ -469,6 +472,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   for (const l of live2) {
     const t = target.get(l)?.m ?? null;
+    const former = l.code ? formerOwner.get(l.code) : undefined;
+    if (former && former.id !== t?.id) l.problems.push(`编码 ${l.code} 是「${former.name}」（现在是 ${former.code}）换编码之前用过的，不能再给别的物品`);
     const bc = l.patch.barcode;
     if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
     else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
@@ -710,10 +715,12 @@ async function insertRows(tx: Tx, rows: Ready[], importId: number) {
   const hit = await tx<{ id: number; code: string }[]>`
     INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                            ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                           replenish_mode, tracked, active, note, location, barcode, import_id)
+                           replenish_mode, tracked, active, note, location, barcode, import_id, category_id)
     SELECT x.code, x.name, x.category, x.specification, x.inventory_unit, x.decimals, x.purchase_unit, x.purchase_factor_milli,
            x.ref_price_cents, x.default_supplier_id, x.low_stock_milli, NULL, false, false, x.expiry_tracked, x.shelf_life_days,
-           'auto', true, true, x.note, x.location, x.barcode, ${importId}
+           'auto', true, true, x.note, x.location, x.barcode, ${importId},
+           -- 分类那段字和某个在用的小类一模一样（「大类/小类」）的，直接归进去
+           (SELECT mc.id FROM material_categories mc WHERE mc.active AND mc.major_name || '/' || mc.name = x.category ORDER BY mc.code LIMIT 1)
     FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(ord int, code text, name text, category text, specification text, inventory_unit text,
          decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
          expiry_tracked boolean, shelf_life_days int, note text, location text, barcode text)
@@ -801,7 +808,10 @@ async function updateRows(tx: Tx, rows: Upd[]) {
     note: p.note,
   }));
   await tx`
-    UPDATE materials m SET code = x.code, name = x.name, category = coalesce(x.category, m.category), specification = coalesce(x.specification, m.specification),
+    UPDATE materials m SET code = x.code, name = x.name,
+           -- 改了编号的，旧编码记下来照样搜得到；已经归到小类的，文字分类由小类决定，表里的那段字不改它
+           former_codes = CASE WHEN m.code = x.code THEN m.former_codes ELSE array_append(array_remove(m.former_codes, x.code), m.code) END,
+           category = CASE WHEN m.category_id IS NULL THEN coalesce(x.category, m.category) ELSE m.category END, specification = coalesce(x.specification, m.specification),
            inventory_unit = coalesce(x.inventory_unit, m.inventory_unit), decimals = coalesce(x.decimals, m.decimals),
            purchase_unit = coalesce(x.purchase_unit, m.purchase_unit), purchase_factor_milli = coalesce(x.purchase_factor_milli, m.purchase_factor_milli),
            -- 参考价按采购单位记；SCM 表的单价是每个库存单位的，按（表里或原有的）换算折成每个采购单位的价，整数四舍五入（Codex 审查 e255fc2）

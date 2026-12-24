@@ -74,6 +74,10 @@ export interface DispatchRow {
   pendingMilli: number;
   /** 总仓按先申请先给分到这一行的可发量（库存单位） */
   availableMilli: number;
+  /** 给这一行留好的（库存单位，docs/DEPT_ASSETS.md 第 7 节）；没排队的（以前的单、单位换不成的）为空 */
+  heldMilli: number | null;
+  /** released 没来领、放掉了；buy 等自己的采购到货 */
+  holdPaused: 'released' | 'buy' | null;
   /** 关联采购单还没到的（库存单位） */
   inTransitMilli: number;
   expectedDate: string | null;

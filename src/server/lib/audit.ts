@@ -121,6 +121,10 @@ export type AuditAction =
   | 'member_history_voided'
   | 'export'
   | 'inventory_master_saved'
+  // 部门资产 A 线：物品分类的增改、导入、把 SKU 归类（谁、什么时候、归到哪个小类都在里面）
+  | 'material_category_saved'
+  // 每月使用成本从哪个月开始算
+  | 'dept_cost_start'
   | 'inventory_doc'
   | 'purchase_order'
   | 'payable_doc'
@@ -435,14 +439,18 @@ export type AuditAction =
   // 部门自己的东西（迁移 1083，docs/DEPT_ITEMS.md）：虚拟资产的登记与改动、部门退库的提交与处理
   | 'virtual_asset'
   | 'dept_return'
+  // 部门按位置盘点（迁移 1108，docs/DEPT_ASSETS.md 第 5.1 节）
+  | 'stock_count'
   // 申请后终止（迁移 1085）
   | 'request_stop'
-  // 入库价格差（迁移 1112）
-  | 'receipt_price'
   // 部门入库登记（迁移 1114）
   | 'dept_inbound'
   // 小仓的位置（迁移 1104）
   | 'dept_place'
+  // 入库价格差（迁移 1112）
+  | 'receipt_price'
+  // 申购留货（迁移 1117）
+  | 'request_hold'
   | 'wecom_push'
   // 8.0.9 安保巡场（docs/PATROL_V809.md）：场所的新建、修改、换码、停用 / 启用；作废打卡记录
   | 'patrol_point'

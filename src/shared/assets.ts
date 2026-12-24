@@ -22,6 +22,8 @@ export interface AssetCard {
   keeper: string;
   originalCents: number;
   acquiredOn: string;
+  /** 按几个月摊（每月使用成本里单列），null = 默认 36 个月 */
+  usefulMonths: number | null;
   status: AssetStatus;
   materialId: number | null;
   /** 从哪张收货单转来的 */

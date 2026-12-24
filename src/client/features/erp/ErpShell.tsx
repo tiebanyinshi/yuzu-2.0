@@ -32,6 +32,7 @@ import {
   Store,
   Soup,
   type LucideIcon,
+  ChartColumn,
 } from 'lucide-react';
 import type { ApprovalCounts } from '@shared/approvals';
 import type { ContractExpiryItem } from '@shared/contracts';
@@ -51,7 +52,7 @@ import { PortalBackButton } from '../../components/PortalBack';
 import { LogoMark } from '../../components/Brand';
 import { InstanceBadge } from '../../components/InstanceTag';
 import { Notice } from '../../components/ui';
-import { useErpAccess } from './access';
+import { moduleAllowed, useErpAccess } from './access';
 import { erpSettingsTabs } from './settingsTabs';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 
@@ -63,6 +64,7 @@ const ICONS: Record<ErpModuleKey, LucideIcon> = {
   requests: ClipboardList,
   shop: Store,
   deptStock: Package,
+  deptCost: ChartColumn,
   payables: HandCoins,
   assets: Monitor,
   linen: Shirt,
@@ -333,7 +335,7 @@ function ErpModuleGate({ module, children }: { module: ErpModuleKey | null; chil
   const can = useCan();
   if (!module) return <>{children}</>;
   const def = ERP_MODULES[module];
-  if (!def.perms.some((p) => can(p))) return <Navigate to="/erp" replace />;
+  if (!moduleAllowed(module, can, session.headOf)) return <Navigate to="/erp" replace />;
   if (!session.erpModules.includes(module)) {
     return (
       <div className="mx-auto w-full max-w-[720px] px-5 py-8" data-testid="erp-module-off">

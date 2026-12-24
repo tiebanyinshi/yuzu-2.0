@@ -67,7 +67,7 @@ import { loadExpenseRules } from './expenses';
 import { docDateSchema, logApproval, requestLineStoppedSql } from './inventory/common';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { checkMallPetty, deptDailyQuota } from './govflow/index';
-import { enterStockCheck } from './request-stock';
+import { applyRoute, decideRoute } from './request-route';
 import { seesRequestPricesNow } from './requester-prices';
 import { fixItemsOf, saveVersion, terminationOf, versionsOf } from './mall-fix';
 import { canConfirmPlan, canSeeDealPrices, CustomSpecInput, requestQuotes, sourcingOwner, terminationAbility } from './mall-pilot';
@@ -278,7 +278,9 @@ export async function createMallRequest(
       const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', today);
       const approvableOn = await approvableOnFor(tx, deps.config.timezone);
       // 全部需求单都要部门主管确认（店主 2026-11-24）：商城来的不看金额门槛
-      const confirm = await deptConfirmFor(tx, deptId, actor, lines, true);
+      // 常规物资不用审批（店主 2026-12-25 DA7，改掉这一半）；部门备用金付款的照旧审
+      const route = await decideRoute(tx, deps.config.timezone, { departmentId: deptId, actor, lines, note: input.note, allowed: input.paymentIntent !== 'dept_petty' });
+      const confirm = route.route === 'standard' ? await deptConfirmFor(tx, deptId, actor, lines, true) : { state: 'none' as const, headId: null };
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, client_key, priority, approvable_on,
                                        dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at,
@@ -290,10 +292,10 @@ export async function createMallRequest(
         RETURNING id`;
       await writeLines(tx, row!.id, lines);
       await saveVersion(tx, row!.id, 'submit', actor.id);
-      await enterStockCheck(tx, row!.id);
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'purchase_request', ${requestHash}, ${row!.id}, ${actor.id})`;
       await logApproval(tx, 'purchase_request', row!.id, 'create', actor.id);
       await logApproval(tx, 'purchase_request', row!.id, 'submit', actor.id);
+      await applyRoute(tx, deps.config.timezone, Number(row!.id), actor, route);
       await writeAudit(tx, {
         staffId: actor.id,
         action: 'purchase_request',
@@ -553,6 +555,7 @@ export async function mallRequest(deps: Deps, actor: Actor, requestId: number): 
       customSpec: l.mall?.customSpec ?? null,
       stock: l.stock,
       centralStock: l.centralStock,
+      hold: l.hold,
       progress: {
         state: l.progress.state,
         poNo: l.progress.po?.docNo ?? null,

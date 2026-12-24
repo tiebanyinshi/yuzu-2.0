@@ -62,7 +62,7 @@ export const DEFAULT_USAGE_WINDOW_DAYS = 28;
 /** 称重容差与盘点、对账提醒的规则（#14、#23，v0.7.13，可调）：存成一条设置 inventory_cycle_rules */
 export type CycleRules = Pick<
   InventorySettings,
-  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents'
+  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents' | 'assetCountMonths'
 >;
 export const DEFAULT_CYCLE_RULES: CycleRules = {
   weighTolerancePct: 10,
@@ -74,6 +74,8 @@ export const DEFAULT_CYCLE_RULES: CycleRules = {
   // 盘点大差异（v0.7.30，A8）
   countBigPct: DEFAULT_COUNT_BIG_PCT,
   countBigCents: DEFAULT_COUNT_BIG_CENTS,
+  // 设备、虚拟资产几个月盘一次（DA16）
+  assetCountMonths: 3,
 };
 const CYCLE_RULE_KEYS = Object.keys(DEFAULT_CYCLE_RULES) as (keyof CycleRules)[];
 function pickCycleRules(raw: unknown): Partial<CycleRules> {

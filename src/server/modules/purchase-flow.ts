@@ -33,6 +33,7 @@ import { parse } from '../lib/validate';
 import { shiftDate } from '@shared/labels';
 import { approvalBrief } from './approvals/engine';
 import { poSettlement, requestLineStoppedSql } from './inventory/common';
+import { requestLineHeldSql, requestLineIssuedSql } from './inventory';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { poMoney } from './inventory/purchasing';
 import { loadPaymentRules } from './payments/rules';
@@ -98,6 +99,11 @@ function requestFact(c: Ctx, id: number) {
                coalesce((SELECT string_agg(l.name, '、' ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND l.line_no <= 3), '') AS summary,
                (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND ${UNORDERED(db)}) AS unordered_lines,
                NOT EXISTS (SELECT 1 FROM purchase_request_lines l WHERE l.request_id = r.id AND ${requestLineStoppedSql(db)} < l.qty_milli) AS all_stopped,
+               r.review_route = 'gmo' AS over_limit,
+               -- 每一行都从总仓发（留好的加已经发的够了）：不用买
+               (SELECT CASE WHEN bool_and(${requestLineIssuedSql(db)} + ${requestLineStoppedSql(db)} >= l.qty_milli) THEN 'issued'
+                            WHEN bool_and(${requestLineIssuedSql(db)} + ${requestLineStoppedSql(db)} + ${requestLineHeldSql(db)} >= l.qty_milli) THEN 'held' END
+                FROM purchase_request_lines l WHERE l.request_id = r.id) AS from_stock,
                coalesce((SELECT sum(round(l.qty_milli::numeric * l.ref_price_cents / 1000)) FROM purchase_request_lines l
                          WHERE l.request_id = r.id AND l.ref_price_cents IS NOT NULL), 0)::float8 AS estimate_cents,
                (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND l.ref_price_cents IS NOT NULL) AS priced_lines,
@@ -142,6 +148,8 @@ function requestFact(c: Ctx, id: number) {
         summary: lineCount > 3 ? `${String(r.summary)} 等 ${lineCount} 项` : String(r.summary),
         unorderedLines: Number(r.unorderedLines),
         allStopped: status === 'approved' && r.allStopped === true,
+        overLimit: r.overLimit === true,
+        fromStock: status === 'approved' ? ((r.fromStock as 'held' | 'issued' | null) ?? null) : null,
         estimateCents: Math.round(Number(r.estimateCents)),
         pricedLines: Number(r.pricedLines),
         poIds: ids(r.poIds),

@@ -14,6 +14,7 @@ import { deptPettyToday } from './mall';
 import { pettyBalances, pettyOccupied } from './petty-uses';
 import { allowedStores } from './stores';
 import { myContext } from './requests';
+import { requestLimits, routeOf } from './request-route';
 import { seesRequestPricesNow } from './requester-prices';
 
 const RoutePreviewQuery = z.object({
@@ -207,8 +208,43 @@ export async function routePreview(deps: Deps, actor: Actor, raw: unknown): Prom
     }
   }
 
+  // 常规物资不用审批、超量由总经办批（docs/DEPT_ASSETS.md 第 7 节）：与 createMallRequest 的 decideRoute 同一份算法
+  let route: 'standard' | 'auto' | 'gmo' = 'standard';
+  if (q.kind !== 'custom' && deptId && q.paymentIntent !== 'dept_petty' && rules.approvalFreeDays > 0) {
+    const skus = parsePreviewLines(q.lines);
+    const byItem = parsePreviewLines(q.materials);
+    const lines = [
+      ...(skus.length
+        ? (
+            await db<{ id: number; materialId: number; unit: string; name: string }[]>`
+            SELECT k.id, k.material_id, k.unit, m.name FROM mall_skus k JOIN materials m ON m.id = k.material_id WHERE k.id IN ${db(skus.map((l) => l.skuId))}`
+          ).map((k) => ({ materialId: Number(k.materialId), unit: k.unit, name: k.name, qtyMilli: skus.find((l) => l.skuId === Number(k.id))!.qtyMilli }))
+        : []),
+      ...(byItem.length
+        ? (await db<{ id: number; unit: string; name: string }[]>`SELECT id, purchase_unit AS unit, name FROM materials WHERE id IN ${db(byItem.map((l) => l.skuId))}`).map((m) => ({
+            materialId: Number(m.id),
+            unit: m.unit,
+            name: m.name,
+            qtyMilli: byItem.find((l) => l.skuId === Number(m.id))!.qtyMilli,
+          }))
+        : []),
+    ];
+    if (lines.length) {
+      const { items, regular } = await requestLimits(db, tz, deptId, lines);
+      const r = routeOf(items, regular, true);
+      route = r.route === 'gmo' && actor.role === 'owner' ? 'auto' : r.route;
+      if (r.route !== 'standard') {
+        hints.unshift({
+          code: route === 'auto' ? 'route_auto' : 'route_over',
+          tone: route === 'auto' ? 'info' : 'warning',
+          text: route === 'auto' ? '常规物资，不用审批：提交后仓库有的直接发，没有的转采购。' : `${r.note}。请在备注里写明为什么要这么多。`,
+        });
+      }
+    }
+  }
+
   // 3) 每日截单提醒
-  if (rules.cutoffEnabled && clockIn(tz) >= rules.cutoffTime) {
+  if (route === 'standard' && rules.cutoffEnabled && clockIn(tz) >= rules.cutoffTime) {
     hints.push({
       code: 'cutoff',
       tone: 'info',
@@ -251,9 +287,15 @@ export async function routePreview(deps: Deps, actor: Actor, raw: unknown): Prom
   });
 
   const nodes: ShopRoutePreviewNode[] = [
-    deptNode,
-    stockNode,
-    { key: 'purchase_review', label: '采购审核', role: '采购审核', status: 'active' },
+    ...(route === 'standard'
+      ? [deptNode, stockNode, { key: 'purchase_review', label: '采购审核', role: '采购审核', status: 'active' } as const]
+      : [
+          { key: 'dept_confirm', label: '部门主管确认', role: '不用', status: 'skipped' } as const,
+          { key: 'stock_check', label: '留货', role: '提交就留，仓库按留好的发', status: 'auto' } as const,
+          route === 'gmo'
+            ? ({ key: 'purchase_review', label: '总经办审批', role: '超过免审批天数', status: 'active' } as const)
+            : ({ key: 'purchase_review', label: '采购审核', role: '不用', status: 'skipped' } as const),
+        ]),
     { key: 'po_order', label: '下单', role: rules.requestPoDirect ? '采购下单（免二次审）' : '采购下单', status: 'active' },
     { key: 'receive', label: '到货', role: '门店 / 仓库验收', status: 'active' },
   ];

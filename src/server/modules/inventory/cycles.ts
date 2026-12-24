@@ -71,6 +71,10 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
       FROM inv_docs d JOIN inv_doc_lines l ON l.doc_id = d.id
       WHERE d.doc_type = 'count' AND d.status IN ('submitted', 'confirmed') AND d.doc_date BETWEEN ${window.from} AND ${window.to}
         AND coalesce(d.warehouse_id, ${CENTRAL_WAREHOUSE_ID}) IN ${db(ids)}
+      UNION
+      -- 部门按位置盘点（迁移 1108）里对得上的没有单据，按那次盘点的记录算；有差异的在上面按它生成的盘点单算
+      SELECT c.warehouse_id, r.material_id FROM stock_counts c JOIN stock_count_results r ON r.count_id = c.id
+      WHERE c.status = 'submitted' AND r.outcome = 'same' AND c.submitted_on BETWEEN ${window.from} AND ${window.to} AND c.warehouse_id IN ${db(ids)}
     )
     SELECT sb.warehouse_id, sb.material_id, m.code, m.name, sb.qty_after_milli AS book_milli, m.inventory_unit, m.decimals,
            (c.material_id IS NOT NULL) AS counted
@@ -79,6 +83,7 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
     WHERE sb.qty_after_milli > 0 AND m.tracked AND m.active
       AND NOT (m.counter_use AND sb.warehouse_id <> ${CENTRAL_WAREHOUSE_ID})
     ORDER BY sb.warehouse_id, m.code`;
+  const open = await db<{ warehouseId: number; id: number }[]>`SELECT warehouse_id, id FROM stock_counts WHERE status = 'open' AND warehouse_id IN ${db(ids)}`;
   return warehouses.map((w) => {
     const mine = rows.filter((r) => r.warehouseId === w.id);
     const missing = mine.filter((r) => !r.counted);
@@ -90,6 +95,7 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
       required: mine.length,
       counted: mine.length - missing.length,
       done: missing.length === 0,
+      openCountId: open.find((o) => o.warehouseId === w.id)?.id ?? null,
       missing: missing.slice(0, 30).map(({ warehouseId: _w, counted: _c, ...m }) => m),
     };
   });
@@ -105,6 +111,12 @@ async function stocktakeWindow(db: Db, timeZone: string) {
   // 月初 0 点（门店时区）
   const [b] = await db<{ at: Date }[]>`SELECT ((${month}::date)::timestamp AT TIME ZONE ${timeZone}) AS at`;
   return { today, month, startDate, dueDate, active: today >= startDate, overdue: today >= dueDate, bookBefore: b!.at };
+}
+
+/** 本月存货盘点的窗口（部门盘点的总览、提醒主管用） */
+export async function deptStocktakeWindow(db: Db, timeZone: string) {
+  const win = await stocktakeWindow(db, timeZone);
+  return { bookBefore: win.bookBefore, from: win.month, to: win.today, active: win.active };
 }
 
 /** 当前账号能看的仓：总仓——仓库、成本核算、负责人；部门小仓——成本核算、负责人（本部门的在「本部门小仓」里看） */

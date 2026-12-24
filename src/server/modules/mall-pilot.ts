@@ -23,7 +23,10 @@ import { docDateSchema, logApproval } from './inventory/common';
 import { erpOpAbandoned } from './erp-ops';
 import { ensureBaseline, type FixHeader, type FixLine, headerFieldValue, lineFieldValue, openFixItems, resolveAllOpen, resolveFixItem, saveVersion, stripCustomHead } from './mall-fix';
 import { closeDraftsOfRequest } from './request-drafts';
-import { clearStockDecisions, closeOpenStockCheck, enterStockCheck, hasIssuedLines } from './request-stock';
+import { clearStockDecisions, closeOpenStockCheck, hasIssuedLines } from './request-stock';
+import { applyRoute, decideRoute } from './request-route';
+import { closeApproval } from './approvals';
+import { dropHolds, settleHolds, settleRequestHolds } from './inventory';
 import { notify } from './oa';
 import { approvableOnFor, deptConfirmFor, isHeadOf, lockRequest, myContext, validateLines, type LineWrite } from './requests';
 
@@ -257,6 +260,12 @@ export async function resubmitMallRequest(deps: Deps, requestId: number, raw: un
     await validateLines(tx, lines, { mall: true });
     await assertMoq(tx, lines);
     await clearStockDecisions(tx, requestId);
+    const freed = await dropHolds(
+      tx,
+      requestId,
+      lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId])),
+      actor.id,
+    );
     // 版本快照：升级前就提交的单先补记原版本，写完明细再存这一版
     await ensureBaseline(tx, requestId);
     await rewriteLinesInPlace(
@@ -277,7 +286,16 @@ export async function resubmitMallRequest(deps: Deps, requestId: number, raw: un
       return !o || l.qtyMilli > o.qtyMilli || l.name !== o.name || l.unit !== o.unit;
     });
     const keepConfirm = fix && r.deptConfirm === 'confirmed' && !widened;
-    const confirm = keepConfirm ? null : await deptConfirmFor(tx, r.departmentId, actor, lines, true);
+    const [pay] = await tx<{ intent: string | null }[]>`SELECT payment_intent AS intent FROM purchase_requests WHERE id = ${requestId}`;
+    const route = await decideRoute(tx, deps.config.timezone, {
+      departmentId: r.departmentId,
+      actor,
+      lines,
+      note: input.note,
+      allowed: pay?.intent !== 'dept_petty',
+      exceptRequestId: requestId,
+    });
+    const confirm = route.route !== 'standard' ? { state: 'none' as const, headId: null } : keepConfirm ? null : await deptConfirmFor(tx, r.departmentId, actor, lines, true);
     await tx`
       UPDATE purchase_requests SET need_by = ${input.needBy}, note = ${input.note}, priority = ${input.priority}, contact_name = ${input.contactName},
              budget_project = ${input.budgetProject}, delivery_address = ${input.deliveryAddress},
@@ -302,7 +320,8 @@ export async function resubmitMallRequest(deps: Deps, requestId: number, raw: un
     // 审批记录：先记补了什么（修改），再记重新提交
     await logApproval(tx, 'purchase_request', requestId, 'revise', actor.id, `${fix ? '补必补项' : '补资料'}：${remark}`);
     await logApproval(tx, 'purchase_request', requestId, 'submit', actor.id);
-    await enterStockCheck(tx, requestId);
+    await applyRoute(tx, deps.config.timezone, requestId, actor, route);
+    await settleHolds(tx, freed, { cause: 'free', actorId: actor.id });
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'purchase_request',
@@ -470,11 +489,13 @@ async function canApproveTermination(db: Db, actor: Actor, r: { departmentId: nu
 }
 
 /** 终止：需求单结束（撤回同一个状态 cancelled，原因写「终止：…」），核库收起、草稿关掉；已发配的记录照旧留着 */
-async function endRequest(tx: Tx, requestId: number, reason: string, actorId: number) {
+async function endRequest(tx: Tx, requestId: number, reason: string, actor: Actor) {
   await closeOpenStockCheck(tx, requestId);
   await tx`UPDATE purchase_requests SET status = 'cancelled', reason = ${MALL_TERMINATE_PREFIX + reason}, updated_at = now() WHERE id = ${requestId}`;
   await closeDraftsOfRequest(tx, requestId);
-  await logApproval(tx, 'purchase_request', requestId, 'cancel', actorId, MALL_TERMINATE_PREFIX + reason);
+  await logApproval(tx, 'purchase_request', requestId, 'cancel', actor.id, MALL_TERMINATE_PREFIX + reason);
+  await closeApproval(tx, 'purchase_request', requestId, actor);
+  await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
 }
 
 /**
@@ -506,7 +527,7 @@ export async function terminateMallRequest(deps: Deps, requestId: number, raw: u
       VALUES (${requestId}, ${input.reason}, ${status}, ${actor.id}, ${approver ? actor.id : null}, ${approver ? tx`now()` : null})
       ON CONFLICT (request_id) DO UPDATE SET reason = EXCLUDED.reason, status = EXCLUDED.status, requested_by = EXCLUDED.requested_by, requested_at = now(),
         decided_by = EXCLUDED.decided_by, decided_at = EXCLUDED.decided_at, decide_note = ''`;
-    if (approver) await endRequest(tx, requestId, input.reason, actor.id);
+    if (approver) await endRequest(tx, requestId, input.reason, actor);
     else {
       await tx`UPDATE purchase_requests SET updated_at = now() WHERE id = ${requestId}`;
       const heads = await tx<{ id: number }[]>`
@@ -553,7 +574,7 @@ export async function decideTermination(deps: Deps, requestId: number, raw: unkn
     await tx`
       UPDATE request_terminations SET status = ${input.approve ? 'approved' : 'declined'}, decided_by = ${actor.id}, decided_at = now(), decide_note = ${input.note}
       WHERE request_id = ${requestId}`;
-    if (input.approve) await endRequest(tx, requestId, t.reason, actor.id);
+    if (input.approve) await endRequest(tx, requestId, t.reason, actor);
     else await tx`UPDATE purchase_requests SET updated_at = now() WHERE id = ${requestId}`;
     await notify(tx, [Number(t.requestedBy)], {
       kind: 'system',

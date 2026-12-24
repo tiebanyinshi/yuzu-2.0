@@ -61,6 +61,9 @@ const RulesInput = z
     contractDueDays: z.number().int().min(1, '补合同期限至少 1 天').max(90, '补合同期限最多 90 天'),
     priceAlertPct: z.number().int().min(0, '涨价提醒不能为负').max(500, '涨价提醒最多 500%'),
     selfOwnerReviewCents: z.number().int().min(0, '自购店主复核金额不能为负').max(100_000_000, '自购店主复核金额不能超过 100 万元'),
+    stockHoldEnabled: z.boolean(),
+    approvalFreeDays: z.number().int().min(0, '免审批天数不能为负').max(365, '免审批天数最多 365 天'),
+    holdRemindDays: z.number().int().min(1, '没领提醒至少 1 天').max(30, '没领提醒最多 30 天'),
     urgentTiers: z
       .array(
         z.object({

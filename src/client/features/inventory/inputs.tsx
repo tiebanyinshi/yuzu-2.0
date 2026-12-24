@@ -11,7 +11,7 @@ import { autoFocusOn } from '../../lib/keysMode';
 
 // ───────────────────────── 物料选择 ─────────────────────────
 
-/** 搜物料：编码、条码、名称、规格、分类、库位的原文，或名称的拼音首字母（拖鞋打 tx）；空格隔开的几段都要对得上 */
+/** 搜物料：编码（换过的旧编码也认）、条码、名称、规格、分类、库位的原文，或名称的拼音首字母（拖鞋打 tx）；空格隔开的几段都要对得上 */
 export function matchesMaterial(m: Pick<Material, 'code' | 'barcode' | 'name' | 'specification' | 'category' | 'formerCodes'> & { location?: string }, q: string) {
   const text = `${m.code} ${m.formerCodes?.join(' ') ?? ''} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location ?? ''}`.toLowerCase();
   return q

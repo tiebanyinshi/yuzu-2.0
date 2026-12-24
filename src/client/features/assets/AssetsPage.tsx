@@ -4,7 +4,7 @@
 
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate } from 'react-router';
+import { Navigate, Link, useSearchParams } from 'react-router';
 import { Plus, Printer, ScanLine } from 'lucide-react';
 import {
   ASSET_CATEGORIES,
@@ -18,6 +18,7 @@ import {
   type AssetStatus,
   type AssetStocktake,
 } from '@shared/assets';
+import { ASSET_USEFUL_MONTHS_DEFAULT, ASSET_USEFUL_MONTHS_MAX } from '@shared/dept-cost';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
@@ -45,7 +46,9 @@ export function AssetsPage() {
   const [status, setStatus] = useState<AssetStatus | ''>('');
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [creating, setCreating] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  // 从「找不到的设备」、通知点进来直接打开那一张（?asset=）
+  const [params] = useSearchParams();
+  const [openId, setOpenId] = useState<number | null>(() => Number(params.get('asset')) || null);
   const qs = new URLSearchParams(Object.entries({ q, status }).filter(([, v]) => v) as [string, string][]).toString();
   const cards = useQuery({ queryKey: [...KEY, 'list', qs], queryFn: () => api.get<AssetCard[]>(`/api/erp/assets?${qs}`) });
   if (!can('asset.read')) return <Navigate to="/erp" replace />;
@@ -140,7 +143,17 @@ export function AssetsPage() {
             />
           </>
         ) : (
-          <StocktakeView manage={manage} />
+          <>
+            <p className="text-[13px] leading-relaxed text-ink-3">
+              部门盘点时会一起盘本部门的设备，这里扫码盘的也算数。
+              {manage && (
+                <Link to="/erp/dept-count/missing" className="ml-1 font-semibold text-lake underline-offset-2 hover:underline">
+                  看部门说找不到的设备
+                </Link>
+              )}
+            </p>
+            <StocktakeView manage={manage} />
+          </>
         )}
       </div>
       <CreateDialog open={creating} onClose={() => setCreating(false)} />
@@ -362,6 +375,9 @@ function AssetSheet({ id, manage, onClose }: { id: number | null; manage: boolea
             {a.receipt && <span className="text-ink-3">来自收货单 {a.receipt.docNo}</span>}
           </p>
           <p className="text-ink-2">{[a.departmentName ?? '不分部门', a.location, a.keeper].filter(Boolean).join(' · ')}</p>
+          {a.category === 'fixed' && (
+            <UsefulMonths key={a.version} asset={a} editable={manage && a.status !== 'scrapped'} onSave={(usefulMonths) => change({ kind: 'edit', name: a.name, note: a.note, usefulMonths })} />
+          )}
           {manage && a.status !== 'scrapped' && (
             <div className="flex flex-wrap gap-1.5">
               <Button size="sm" variant="secondary" onClick={() => setTransfer({ departmentId: a.departmentId ? String(a.departmentId) : '', location: a.location, keeper: a.keeper })}>
@@ -438,6 +454,37 @@ function AssetSheet({ id, manage, onClose }: { id: number | null; manage: boolea
         }}
       />
     </Dialog>
+  );
+}
+
+/** 设备按几个月摊：每月使用成本里单列，不进部门合计 */
+function UsefulMonths({ asset: a, editable, onSave }: { asset: AssetDetail; editable: boolean; onSave: (months: number | null) => Promise<void> }) {
+  const [text, setText] = useState(a.usefulMonths === null ? '' : String(a.usefulMonths));
+  const months = text.trim() ? Number(text) : null;
+  const bad = months !== null && (!Number.isInteger(months) || months < 1 || months > ASSET_USEFUL_MONTHS_MAX);
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2" data-testid="asset-useful-months">
+      <label className="flex items-center gap-2">
+        每月成本按
+        <Input
+          fullWidth={false}
+          inputMode="numeric"
+          className="h-9 w-20 text-right"
+          value={text}
+          disabled={!editable}
+          placeholder={String(ASSET_USEFUL_MONTHS_DEFAULT)}
+          onChange={(e) => setText(e.target.value.replace(/\D/g, ''))}
+          aria-label="按几个月摊"
+        />
+        个月摊
+      </label>
+      {editable && months !== a.usefulMonths && (
+        <Button size="sm" variant="secondary" disabled={bad} onClick={() => void onSave(months)}>
+          保存
+        </Button>
+      )}
+      {bad && <span className="text-clay">要在 1–{ASSET_USEFUL_MONTHS_MAX} 之间</span>}
+    </div>
   );
 }
 

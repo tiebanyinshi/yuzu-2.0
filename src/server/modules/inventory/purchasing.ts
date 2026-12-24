@@ -4,6 +4,7 @@
 // 已确认的采购单改供应商、数量或价格时，先存一份旧版本，再回到待确认。
 // 先收货后补单：补单采购单确认后只关联原收货单，不再入库、不再形成应付。
 
+import { requestLineHeldSql } from './holds';
 import { PO_PAGE_SIZE, PO_SORTS, type PoSort, type SortDir } from '@shared/purchase-sort';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -598,11 +599,12 @@ async function checkRequestLinks(tx: Tx, poId: number | null, lines: PreparedLin
       ORDER BY r.id FOR UPDATE`;
   }
   const rows = await tx<
-    { id: number; name: string; materialId: number | null; status: string; docNo: string; takenBy: string | null; inSourcing: string | null; issued: boolean; stopping: boolean }[]
+    { id: number; name: string; materialId: number | null; status: string; docNo: string; takenBy: string | null; inSourcing: string | null; issued: boolean; held: boolean; stopping: boolean }[]
   >`
     SELECT l.id, l.name, l.material_id, r.status, r.doc_no, ${requestLineStopLiveSql(tx)} AS stopping,
            -- 整行从库存领用、补发齐了的（8.1.10 核库转领用；8.2.6 起补发也算）不再买
            ${requestLineIssuedSql(tx)} >= l.qty_milli AS issued,
+           ${requestLineHeldSql(tx)} > 0 AND ${requestLineIssuedSql(tx)} + ${requestLineHeldSql(tx)} >= l.qty_milli AS held,
            (SELECT po.doc_no FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
               JOIN purchase_orders po ON po.id = pl.po_id
              WHERE x.request_line_id = l.id AND po.status <> 'cancelled' ${poId ? tx`AND po.id <> ${poId}` : tx``} LIMIT 1) AS taken_by,
@@ -621,6 +623,7 @@ async function checkRequestLinks(tx: Tx, poId: number | null, lines: PreparedLin
       if (r.status !== 'approved') throw conflict('REQUEST_NOT_APPROVED', `需求单 ${r.docNo} 还没通过审核，不能转采购单`);
       if (r.stopping) throw conflict('REQUEST_LINE_STOPPED', `「${r.name}」部门已经终止、或在等终止确认（需求单 ${r.docNo}），不能转采购单`);
       if (r.issued) throw conflict('REQUEST_LINE_ISSUED', `「${r.name}」已经从库存领用，不用再买`);
+      if (r.held) throw conflict('REQUEST_LINE_HELD', `「${r.name}」总仓已经留好货，等库管发，不用再买`);
       if (r.takenBy) throw conflict('REQUEST_LINE_ORDERED', `「${r.name}」已经在采购单 ${r.takenBy} 里`, { docNo: r.takenBy });
       if (r.inSourcing) throw conflict('REQUEST_LINE_IN_SOURCING', `「${r.name}」在询价单 ${r.inSourcing} 里，请定标后从询价单转采购单`, { docNo: r.inSourcing });
     }

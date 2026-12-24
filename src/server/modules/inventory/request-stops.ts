@@ -28,6 +28,7 @@ import { stopFigures } from '../request-reissue';
 import { isHeadOf, myContext, visible } from '../requests';
 import { sourcingHolds } from './common';
 import { closePoLocked, lockPo } from './purchasing';
+import { settleRequestHolds } from './holds';
 
 // ───────────────────────── 谁能做 ─────────────────────────
 
@@ -39,9 +40,10 @@ interface Head {
   departmentName: string;
   requesterId: number;
   deptHeadId: number | null;
+  reviewRoute: string;
 }
 const HEAD = (db: Db) => db`
-  SELECT r.id, r.doc_no, r.status, r.department_id, d.name AS department_name, r.requester_id, r.dept_head_id
+  SELECT r.id, r.doc_no, r.status, r.department_id, d.name AS department_name, r.requester_id, r.dept_head_id, r.review_route
   FROM purchase_requests r JOIN departments d ON d.id = r.department_id`;
 
 interface Ability {
@@ -60,7 +62,12 @@ async function abilityOf(db: Db, actor: Actor, r: Head): Promise<Ability | null>
   const buyer = can(actor, 'purchase.manage') || can(actor, 'inventory.approve');
   if (!visible(me, actor, r) && !buyer) return null;
   const head = isHeadOf(me, actor, r);
-  return { request: r.requesterId === actor.id || head || me.canReview || buyer, head, unordered: head || me.canReview, ordered: buyer };
+  return {
+    request: r.requesterId === actor.id || head || me.canReview || buyer,
+    head, // 不用审批的申购没有人确认过，提单人自己也能直接终止（DA71）
+    unordered: head || me.canReview || (r.reviewRoute === 'auto' && r.requesterId === actor.id),
+    ordered: buyer,
+  };
 }
 
 // ───────────────────────── 现在终止会怎样 ─────────────────────────
@@ -408,6 +415,8 @@ export async function createRequestStops(deps: Deps, requestId: number, raw: unk
         direct += 1;
       } else waiting[o.stage === 'unordered' && !o.row.sourcingNo ? 'unordered' : 'ordered'].push(lineText(o, Number(o.row.qtyMilli)));
     }
+    // 终止了的不再留货，放出来先补给后面排队的
+    if (direct > 0) await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
     const ask = async (people: number[], what: string[]) =>
       notify(
         tx,
@@ -489,6 +498,7 @@ export async function actRequestStops(deps: Deps, requestId: number, raw: unknow
         if (!now.plan) throw conflict('STOP_BLOCKED', `「${now.row.name}」${now.blocked}`);
         await apply(tx, Number(s.id), now, items.get(Number(s.id))!.keepExtra, input.note, s.reason, r, pos, actor);
       }
+      await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
     } else {
       for (const { s } of picked) {
         await tx`

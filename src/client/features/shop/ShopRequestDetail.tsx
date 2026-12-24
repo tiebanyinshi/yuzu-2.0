@@ -22,6 +22,7 @@ import { RequestStopsPanel } from '../requests/RequestStops';
 import { MallFixSection } from './ShopFix';
 import { CustomSpecView, lineDetailsText, ResubmitPanel, SourcingPanel } from './ShopPilot';
 import { MallLineStock } from './ShopStock';
+import { LineHoldText } from '../dept-request/holds';
 
 const BASE = '/erp/shop';
 type Cart = ShopCart;
@@ -198,6 +199,7 @@ export function RequestDetail({ id, cart, setCart, c }: { id: number; cart: Cart
                 .join(' · ')}
             </p>
             <CustomSpecView l={l} />
+            <LineHoldText line={l} approved={r.status === 'approved'} canRequeue />
             <MallLineStock r={r} l={l} />
             {l.imageIds.length > 0 && <ImageThumbs images={l.imageIds.map((i) => ({ id: i, url: `/api/erp/images/${i}` }))} className="mt-1.5" />}
             {l.link && (

@@ -180,6 +180,14 @@ export async function describeDoc(db: Db, kind: ApprovalDocKind, docId: number):
       if (!o) throw new AppError(404, 'NOT_FOUND', '期初未付记录不存在');
       return { docType: 'opening', docNo: o.docNo, amountCents: Number(o.amountCents), departmentId: null, submittedBy: Number(o.createdBy) };
     }
+    // 设备报损（迁移 1106，DA12）：按「报损」的规则走，金额 = 原值
+    case 'asset_scrap': {
+      const [r] = await db<{ docNo: string; amountCents: number; departmentId: number; submittedBy: number }[]>`
+        SELECT r.request_no AS doc_no, c.original_cents AS amount_cents, r.department_id, r.created_by AS submitted_by
+        FROM asset_scrap_requests r JOIN asset_cards c ON c.id = r.asset_id WHERE r.id = ${docId}`;
+      if (!r) throw new AppError(404, 'NOT_FOUND', '报损申请不存在');
+      return { docType: 'damage', docNo: r.docNo, amountCents: Number(r.amountCents), departmentId: Number(r.departmentId), submittedBy: Number(r.submittedBy) };
+    }
     // 超预算的报销（8.0.3，BI04）是单独的单据类型「超预算报销」：登记（或退回后再提交）时记在报销单上
     case 'expense_claim': {
       const [c] = await db<{ docNo: string; amountCents: number; departmentId: number; createdBy: number; overBudget: boolean }[]>`
@@ -224,6 +232,16 @@ export async function describeDoc(db: Db, kind: ApprovalDocKind, docId: number):
         FROM contract_seals s JOIN contracts c ON c.id = s.contract_id WHERE s.id = ${docId}`;
       if (!s) throw new AppError(404, 'NOT_FOUND', '用印申请不存在');
       return { docType: 'contract_seal', docNo: s.docNo, amountCents: Number(s.totalCents), departmentId: s.departmentId === null ? null : Number(s.departmentId), submittedBy: Number(s.createdBy) };
+    }
+    // 超量申购（DA7）：金额按参考价估，有一行没有参考价就算不出
+    case 'purchase_request': {
+      const [r] = await db<{ docNo: string; amountCents: number | null; departmentId: number; requesterId: number }[]>`
+        SELECT r.doc_no, r.department_id, r.requester_id,
+               (SELECT CASE WHEN bool_and(l.ref_price_cents IS NOT NULL) THEN sum(round(l.qty_milli::numeric * l.ref_price_cents / 1000))::bigint END
+                FROM purchase_request_lines l WHERE l.request_id = r.id) AS amount_cents
+        FROM purchase_requests r WHERE r.id = ${docId}`;
+      if (!r) throw new AppError(404, 'NOT_FOUND', '需求单不存在');
+      return { docType: 'request_over', docNo: r.docNo, amountCents: r.amountCents === null ? null : Number(r.amountCents), departmentId: Number(r.departmentId), submittedBy: Number(r.requesterId) };
     }
     // 付款申请（v0.7.32）：提前付款是单独的单据类型；金额 = 申请金额、部门 = 合同的部门；提交人取最近一次提交的人
     case 'payment_request': {
@@ -619,6 +637,8 @@ export async function approvalChecks(db: Db): Promise<{ key: string; label: stri
       UNION ALL SELECT 'contract_change', id, change_no FROM contract_changes WHERE status = 'reviewing'
       UNION ALL SELECT 'contract_seal', id, seal_no FROM contract_seals WHERE status = 'reviewing'
       UNION ALL SELECT 'payment_request', id, request_no FROM payment_requests WHERE status = 'submitted'
+      UNION ALL SELECT 'asset_scrap', id, request_no FROM asset_scrap_requests WHERE status = 'submitted'
+      UNION ALL SELECT 'purchase_request', id, doc_no FROM purchase_requests WHERE status = 'submitted' AND review_route = 'gmo'
     ) d
     WHERE (SELECT count(*) FROM approval_requests r WHERE r.doc_kind = d.kind AND r.doc_id = d.id AND r.status = 'pending') <> 1`;
   const orphans = await db<{ docNo: string }[]>`
@@ -633,6 +653,8 @@ export async function approvalChecks(db: Db): Promise<{ key: string; label: stri
       WHEN 'contract_change' THEN (SELECT CASE status WHEN 'reviewing' THEN 'submitted' ELSE status END FROM contract_changes WHERE id = r.doc_id)
       WHEN 'contract_seal' THEN (SELECT CASE status WHEN 'reviewing' THEN 'submitted' ELSE status END FROM contract_seals WHERE id = r.doc_id)
       WHEN 'payment_request' THEN (SELECT status FROM payment_requests WHERE id = r.doc_id)
+      WHEN 'asset_scrap' THEN (SELECT status FROM asset_scrap_requests WHERE id = r.doc_id)
+      WHEN 'purchase_request' THEN (SELECT status FROM purchase_requests WHERE id = r.doc_id)
     END, '') <> 'submitted'`;
   const bad = [...docs.map((d) => `${d.docNo} 待确认但${d.n === 0 ? '没有在审的审批单' : `有 ${d.n} 张在审的审批单`}`), ...orphans.map((o) => `${o.docNo} 的审批单在审，单据已不在待确认`)];
   return {

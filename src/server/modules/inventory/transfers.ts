@@ -24,6 +24,8 @@ import { idParam, parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { allowedStores } from '../stores';
 import { applyMove, lockDeptWarehouse, lockMaterials, warehouseInfo, type LockedMaterial } from './common';
+import { settleHolds } from './holds';
+import { CENTRAL_WAREHOUSE_ID } from '@shared/inventory';
 
 const LineInput = z.object({ materialId: z.number().int().positive(), qtyMilli: z.number().int().positive().max(1_000_000_000) });
 const CreateInput = z.object({
@@ -122,6 +124,12 @@ async function postDoc(tx: Tx, kind: 'transfer_out' | 'transfer_in', warehouseId
       warehouseName: name,
     });
   }
+  if (warehouseId === CENTRAL_WAREHOUSE_ID)
+    await settleHolds(
+      tx,
+      lines.map((l) => l.m.id),
+      { cause: 'stock', actorId: actor.id },
+    );
   return Number(doc!.id);
 }
 

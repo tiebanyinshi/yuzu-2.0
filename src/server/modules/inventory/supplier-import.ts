@@ -874,9 +874,9 @@ async function duplicateOf(db: Db, sha256: string): Promise<SupplierProfileImpor
   return row ? { ...row, id: Number(row.id) } : null;
 }
 
-/** 两张表各要什么权限：主档要「维护物料、供应商、部门档案」，结算资料要应付岗（结算资料那一条在 plan 里报成问题行） */
+/** 两张表各要什么权限：主档要「维护 SKU 与供应商档案」，结算资料要应付岗（结算资料那一条在 plan 里报成问题行） */
 function assertMainPermission(actor: Actor, p: Plan) {
-  if (p.mainCount > 0 && !can(actor, 'inventory.master')) throw forbidden('导入供应商主档要有「维护物料、供应商、部门档案」：只交结算资料的，把主档那张表的内容删掉再导');
+  if (p.mainCount > 0 && !can(actor, 'inventory.master')) throw forbidden('导入供应商主档要有「维护 SKU 与供应商档案」：只交结算资料的，把主档那张表的内容删掉再导');
 }
 
 export async function previewSupplierProfileImport(deps: Deps, raw: unknown, actor: Actor): Promise<SupplierProfileImportPreview> {
@@ -1256,7 +1256,7 @@ export function supplierProfileTemplate(): Buffer {
 }
 
 export function registerSupplierProfileImportRoutes(app: FastifyInstance, deps: Deps) {
-  // 主档要「维护物料、供应商、部门档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
+  // 主档要「维护 SKU 与供应商档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
   const either = guardAny('inventory.master', 'payable.manage');
   const bodyLimit = 4 * 1024 * 1024;
   app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => {

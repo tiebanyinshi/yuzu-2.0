@@ -175,14 +175,20 @@ export const PERMISSIONS = {
   /** 初始库存录入、收货、领用、退回、直接耗用、报损申请、盘点录入 */
   // 8.0.20 成本核算（docs/ERP_V8020.md 第 1 节）：库存金额、耗用成本、项目毛利、用料的理论成本
   'inventory.cost': { roles: ['owner', 'store_manager'], duties: ['cost', 'payable', 'approve'] },
+  /** 每月使用成本：看全部部门（2026-12-25，docs/DEPT_ASSETS.md 第 3.2 节）；部门主管看自己部门不用这一项 */
+  'deptCost.read': { roles: ['owner', 'store_manager'], duties: ['cost'] },
   'inventory.operate': { roles: ['owner'], duties: ['stock'] },
   /**
    * 看、核对入库价格（店主 2026-12-25「库管要管入库价格呀」，docs/DEPT_ASSETS.md 第 6 节，迁移 1112）：只管收货单据上的单价与金额；
    * 成本报表、各部门成本、应付照旧看不到。和采购单不一样的价由采购确认后才入账
    */
   'inventory.receiptPrice': { roles: ['owner'], duties: ['stock'] },
-  /** 物料、供应商、部门档案 */
+  /** SKU 与供应商档案（2026-12-25 拆开，docs/DEPT_ASSETS.md 第 3.1 节：物品分类、部门档案另成两项，原来有这一项的都补上了） */
   'inventory.master': { roles: ['owner'], duties: ['purchase'] },
+  /** 物品分类与编码：小类、管法、导入分类表、把 SKU 归到小类 */
+  'inventory.category': { roles: ['owner'], duties: ['purchase'] },
+  /** 部门档案：新建、停用部门，设部门主管 */
+  'inventory.department': { roles: ['owner'], duties: ['purchase'] },
   /** 采购单 */
   'purchase.manage': { roles: ['owner'], duties: ['purchase'] },
   /** 采购规则（途径、询价门槛、截单、急采分级审批……）：8.0.1 采购组整改 01（CG01），默认只有店主，可在岗位权限里下放给采购 */
@@ -720,9 +726,12 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'coupon.void': '作废会员没用过的券',
   'inventory.read': '查看库存与物资单据',
   'inventory.cost': '看成本：库存金额、耗用成本、项目毛利',
+  'deptCost.read': '看全部部门的每月使用成本（部门主管看自己部门不用这一项）',
   'inventory.operate': '初始库存、收货、领料、退回、耗用、报损、盘点录入（总仓）',
   'inventory.receiptPrice': '看、核对入库价格（只限收货单据）',
-  'inventory.master': '维护物料、供应商、部门档案',
+  'inventory.master': '维护 SKU 与供应商档案',
+  'inventory.category': '维护物品分类与编码（小类、管法、把 SKU 归类）',
+  'inventory.department': '维护部门档案（新建、停用、设主管）',
   'purchase.manage': '编制与提交采购单',
   'purchase.rules': '维护采购规则（截单、急采分级审批、询价门槛……）',
   'supplierReturn.create': '发起退供应商',
@@ -963,9 +972,12 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
     items: [
       'inventory.read',
       'inventory.cost',
+      'deptCost.read',
       'inventory.operate',
       'inventory.receiptPrice',
       'inventory.master',
+      'inventory.category',
+      'inventory.department',
       'purchase.manage',
       'purchase.rules',
       'supplierReturn.create',

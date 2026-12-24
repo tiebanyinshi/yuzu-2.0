@@ -30,7 +30,7 @@ import { loadExpenseRules } from './expenses';
 import { logApproval } from './inventory/common';
 import { isoDate, PRIORITY_NAMES, qtyMilliOf } from './request-import';
 import { approvableOnFor, deptConfirmFor } from './requests';
-import { enterStockCheck } from './request-stock';
+import { applyRoute, decideRoute } from './request-route';
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
@@ -283,12 +283,22 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
       const head = rows[0]!;
       const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', today);
       // 主管确认（8.0.17，LC1）：与手填的一样，按这一张的估价与部门的主管算
-      const confirm = await deptConfirmFor(
-        tx,
-        head.department!.id,
+      // 常规物资没超免审批天数的不用审批（DA7）；表格里没有写原因的地方，超量的整张照旧审
+      const route = await decideRoute(tx, deps.config.timezone, {
+        departmentId: head.department!.id,
         actor,
-        rows.map((l) => ({ qtyMilli: l.qtyMilli ?? 0, refPriceCents: l.refPriceCents ?? null })),
-      );
+        lines: rows.map((l) => ({ materialId: l.material!.id, qtyMilli: l.qtyMilli ?? 0, unit: l.unit, name: l.material!.name })),
+        overToStandard: true,
+      });
+      const confirm =
+        route.route === 'standard'
+          ? await deptConfirmFor(
+              tx,
+              head.department!.id,
+              actor,
+              rows.map((l) => ({ qtyMilli: l.qtyMilli ?? 0, refPriceCents: l.refPriceCents ?? null })),
+            )
+          : { state: 'none' as const, headId: null };
       const [req] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, priority, approvable_on, source, import_id,
                                        dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at)
@@ -307,8 +317,8 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
       }
       await logApproval(tx, 'purchase_request', requestId, 'create', actor.id, `表格导入：${f.fileName}`.slice(0, 200));
       await logApproval(tx, 'purchase_request', requestId, 'submit', actor.id);
-      // 核库（8.1.10，CK13）：与手填的一样
-      await enterStockCheck(tx, requestId);
+      // 留货、不用审批或照旧核库：与手填的一样
+      await applyRoute(tx, deps.config.timezone, requestId, actor, route);
     }
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'purchase_request', ${requestHash}, ${firstRequestId}, ${actor.id})`;
     await writeAudit(tx, {

@@ -53,7 +53,7 @@ export function StockFill({
   const all = useMemo(
     () =>
       (materials ?? [])
-        .filter((m) => first.current.has(m.id) || (m.tracked && m.active && m.stockMilli > 0 && !(dept && m.counterUse) && takes(m.manageMode ?? DEFAULT_MANAGE_MODE)))
+        .filter((m) => first.current.has(m.id) || (m.tracked && m.active && m.stockMilli > 0 && !(dept && m.counterUse) && takes(m.effectiveMode ?? DEFAULT_MANAGE_MODE)))
         .sort((a, b) => Number(first.current.has(b.id)) - Number(first.current.has(a.id)) || a.code.localeCompare(b.code)),
     [materials, dept, takes],
   );

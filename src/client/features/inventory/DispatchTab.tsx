@@ -32,6 +32,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { ReissuePanel } from './ReissuePanel';
+import { ShipPanel } from '../dept-request/ShipPanel';
+import { TakeHeldDialog, takenHolds } from '../dept-request/holds';
 
 const STORE_KEY = 'yuzu.dispatch.filters';
 interface Filters {
@@ -88,7 +90,9 @@ export function DispatchTab() {
 
   return (
     <div className="space-y-4" data-testid="dispatch-tab">
-      <ErpPendingPanel types={['request_dispatch']} className="space-y-2" />
+      <ErpPendingPanel types={['request_dispatch', 'request_hold']} className="space-y-2" />
+      {/* 按留好的发货（docs/DEPT_ASSETS.md 第 7 节） */}
+      {canIssue && <ShipPanel />}
       {/* 到货待补发（8.2.32 R1）：库存首页待办点进来的列表 */}
       <ReissuePanel focused={params.get('view') === 'reissue'} />
       <Card className="space-y-3 p-4">
@@ -123,7 +127,7 @@ export function DispatchTab() {
           </div>
         </div>
         <p className="text-[12.5px] text-ink-3">
-          时间按最近一次发配筛，还没发过的按申请提交时间。部分发配的留在「未完成」，发齐了自动转「已完成」并通知申请人；库存可发量是总仓结存按先申请先给分到这一行的。
+          时间按最近一次发配筛，还没发过的按申请提交时间。部分发配的留在「未完成」，发齐了自动转「已完成」并通知申请人；库存可发量是总仓给这一行留好的；以前的单没有留货，按先申请先给分没留出去的。
           {board.data?.since && ` 从 ${formatDateTime(board.data.since)} 起提交的需求单记在这里。`}
         </p>
       </Card>
@@ -279,9 +283,10 @@ function IssueDialog({ row, onClose }: { row: DispatchRow; onClose: () => void }
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [taking, setTaking] = useState<ReturnType<typeof takenHolds>>(null);
   const q = parseQty(amount);
   const sq = parseQty(stockAmount);
-  const submit = async () => {
+  const submit = async (takeHeldReason?: string) => {
     if (!q) return;
     setBusy(true);
     setError(null);
@@ -292,7 +297,7 @@ function IssueDialog({ row, onClose }: { row: DispatchRow; onClose: () => void }
         type: 'request_dispatch',
         method: 'POST',
         url: dispatchUrl(row.lineId),
-        body: { clientKey: key, qtyMilli: q, ...(row.unitMode === null && sq ? { stockQtyMilli: sq } : {}), note: note.trim() },
+        body: { clientKey: key, qtyMilli: q, ...(row.unitMode === null && sq ? { stockQtyMilli: sq } : {}), note: note.trim(), ...(takeHeldReason ? { takeHeldReason } : {}) },
         summary: `补发 ${row.docNo} ${row.name} ${formatQty(q)} ${row.unit} 给${row.departmentName}`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
@@ -301,7 +306,9 @@ function IssueDialog({ row, onClose }: { row: DispatchRow; onClose: () => void }
       void qc.invalidateQueries({ queryKey: ['inv'] });
       onClose();
     } catch (e) {
-      if (e instanceof UncertainError) {
+      const holds = takenHolds(e);
+      if (holds) setTaking(holds);
+      else if (e instanceof UncertainError) {
         toast({ tone: 'info', title: '结果待确认', body: '网络中断，记录留在本机；请在页面顶部查回结果、按原内容重新提交或确认作废。' });
         onClose();
       } else setError(errorMessage(e));
@@ -349,6 +356,7 @@ function IssueDialog({ row, onClose }: { row: DispatchRow; onClose: () => void }
         </Field>
         <p className="text-[12.5px] text-ink-3">与部门领料同一条路：开一张部门领料单、马上生效，记一条发配记录。</p>
         {error && <Notice tone="error">{error}</Notice>}
+        {taking && <TakeHeldDialog holds={taking} busy={busy} onClose={() => setTaking(null)} onConfirm={(reason) => void submit(reason)} />}
       </div>
     </Dialog>
   );

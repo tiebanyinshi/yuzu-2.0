@@ -22,11 +22,13 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { SubNav, useSubTabs, type SubTab } from '../../components/SubNav';
 import { Segmented, Skeleton } from '../../components/ui';
 import { SkuAdmin } from '../shop/SkuAdmin';
+import { CategoriesTab } from './categories/CategoriesTab';
 import { MasterSection, type MasterSectionKey, type MaterialQuotes } from './MasterTab';
 import { useMaterials } from './queries';
 
 /** SKU 维护（物品资料 + 供应商报价）排第一，地址就是 /erp/info；原来的 /erp/info/skus（报价）跳到 /erp/info?view=quotes */
 const SKUS: SubTab = { key: 'skus', label: 'SKU 维护', testId: 'info-tab-skus' };
+const CATEGORIES: SubTab = { key: 'categories', label: '分类与编码', testId: 'info-tab-categories' };
 const SUPPLIERS: SubTab = { key: 'suppliers', label: '供应商档案', testId: 'info-tab-suppliers' };
 const DEPARTMENTS: SubTab = { key: 'departments', label: '部门档案', testId: 'info-tab-departments' };
 
@@ -43,7 +45,7 @@ export function InfoPage() {
   const catalog = useShopCatalog(readable && shopOn);
   const c = catalog.data;
   const { tab } = useParams();
-  const tabs = readable ? [SKUS, SUPPLIERS, DEPARTMENTS] : [];
+  const tabs = readable ? [SKUS, CATEGORIES, SUPPLIERS, DEPARTMENTS] : [];
   const { active, redirect } = useSubTabs(tabs, INFO_PATH);
   // 用料与扣料 2026-12-13 拎成导航里单独的一项：旧地址 /erp/info/usage 跳过去（先于权限判断：没有「查看库存」的由那一页送回 ERP 首页）
   if (tab === 'usage') return <Navigate to={USAGE_PATH} replace />;
@@ -53,13 +55,14 @@ export function InfoPage() {
   let body;
   if (active === 'skus')
     body = <SkuViews catalog={c} shopOn={shopOn} loading={catalog.isPending && shopOn} failed={!!catalog.error} retry={() => void catalog.refetch()} retrying={catalog.isFetching} />;
+  else if (active === 'categories') body = <CategoriesTab />;
   // 供应商档案只有一个视图（店主 2026-12-11「档案维护和商城报价与SKU功能冗余、只留一个」，ES33）：商城那个视图独有的报价、历史采购并进档案；
   // 原来的 ?view=shop 地址照样打开这里
   else if (active === 'suppliers') body = <MasterSection section="suppliers" />;
   else body = <MasterSection section={active as MasterSectionKey} />;
   return (
     <>
-      <PageHeader dateMode="calendar" title="信息管理" subtitle="SKU（物品资料与供应商报价）、供应商与部门档案；入库、盘点、采购、成本卡都从这里取档案" />
+      <PageHeader dateMode="calendar" title="信息管理" subtitle="SKU（物品资料与供应商报价）、分类与编码、供应商与部门档案；入库、盘点、采购、成本卡都从这里取档案" />
       <SubNav tabs={tabs} base={INFO_PATH} active={active} label="信息管理的页签" className="shrink-0 px-5 md:px-7" />
       {body}
     </>

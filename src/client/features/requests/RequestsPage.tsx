@@ -26,6 +26,7 @@ import {
 import { channelLabel } from '@shared/purchasing';
 import type { ReissueLine } from '@shared/dispatch';
 import { DOC_ROW } from '../../lib/docRow';
+import { LineHoldText } from '../dept-request/holds';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -60,8 +61,8 @@ export const REQUEST_STATUS_TONE: Record<RequestStatus, 'pine' | 'yuzu' | 'neutr
 };
 
 /** 列表、详情上状态的颜色：等主管确认、在核库的标橙；都转了采购单的标蓝（8.3.8） */
-const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck' | 'unorderedLines' | 'orderedLines'>) =>
-  r.status === 'submitted' && (r.deptConfirm.state === 'pending' || stockCheckOpen(r.stockCheck)) ? 'ember' : requestConverted(r) ? 'lake' : REQUEST_STATUS_TONE[r.status];
+const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck' | 'unorderedLines' | 'orderedLines' | 'reviewRoute'>) =>
+  r.status === 'submitted' && (r.reviewRoute === 'gmo' || r.deptConfirm.state === 'pending' || stockCheckOpen(r.stockCheck)) ? 'ember' : requestConverted(r) ? 'lake' : REQUEST_STATUS_TONE[r.status];
 
 /** 转采购单（8.3.8，店主 2026-12-02）：带这张需求单待转的行去新建采购单（物料、数量带过去；同一行不会被转两次，服务端也拦） */
 const toPoPath = (lineIds: readonly number[]) => `/purchasing/new?requestLines=${lineIds.join(',')}`;
@@ -432,7 +433,13 @@ function OpenLines() {
                 </span>
                 {l.issuedQtyMilli > 0 && (
                   <span className="num text-[12px] font-semibold text-pine" data-testid={`open-line-issued-${l.id}`}>
-                    已从库存领 {formatQty(l.issuedQtyMilli)}，还要买 {formatQty(l.qtyMilli - l.issuedQtyMilli)} {l.unit}
+                    已从库存领 {formatQty(l.issuedQtyMilli)}，还要买 {formatQty(l.qtyMilli - l.issuedQtyMilli - (l.heldQtyMilli ?? 0))} {l.unit}
+                  </span>
+                )}
+                {l.heldQtyMilli > 0 && (
+                  <span className="num text-[12px] font-semibold text-pine" data-testid={`open-line-held-${l.id}`}>
+                    总仓已留 {formatQty(l.heldQtyMilli)}
+                    {l.issuedQtyMilli === 0 && `，还要买 ${formatQty(l.qtyMilli - l.heldQtyMilli)} ${l.unit}`}
                   </span>
                 )}
                 {l.needBy && <span className="text-[12px] text-ink-3">期望 {l.needBy} 到货</span>}
@@ -535,7 +542,7 @@ function ReissueInfo({ r }: { r: ReissueLine }) {
   );
 }
 
-function LineCard({ l, canSeePo, request }: { l: RequestLine; canSeePo: boolean; request: PurchaseRequest }) {
+function LineCard({ l, canSeePo, canRequeue, request }: { l: RequestLine; canSeePo: boolean; canRequeue: boolean; request: PurchaseRequest }) {
   return (
     <li className="space-y-1 px-3 py-2.5 text-[13.5px]" data-testid={`request-line-${l.lineNo}`}>
       <p className="flex flex-wrap items-baseline gap-x-2">
@@ -568,9 +575,11 @@ function LineCard({ l, canSeePo, request }: { l: RequestLine; canSeePo: boolean;
       {l.mall && <MallLineInfo m={l.mall} />}
       {l.link && <ExternalLinkText href={l.link} />}
       <ImageThumbs images={l.images} />
+      <LineHoldText line={l} approved={request.status === 'approved'} canRequeue={canRequeue} />
       <LineStockInfo l={l} request={request} />
       <SubstituteAnswer l={l} request={request} />
-      <ProgressText p={l.progress} canSeePo={canSeePo} done={!!l.reissue?.completed} lineNo={l.lineNo} />
+      {/* 货都留好、还没下过单的，上面那一行已经说清楚了 */}
+      {!(l.progress.state === 'none' && (l.hold?.heldMilli ?? 0) > 0) && <ProgressText p={l.progress} canSeePo={canSeePo} done={!!l.reissue?.completed} lineNo={l.lineNo} />}
       {l.reissue && <ReissueInfo r={l.reissue} />}
     </li>
   );
@@ -635,7 +644,7 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
       </div>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" data-testid="request-sheet">
         {/* 去补发没收到结果的（8.2.32 R1）：在这里查回、原样重提或确认作废 */}
-        {canReissue && <ErpPendingPanel types={['request_dispatch']} className="space-y-2" />}
+        <ErpPendingPanel types={canReissue ? ['request_dispatch', 'request_hold'] : ['request_hold']} className="space-y-2" />
         {!r ? (
           request.error ? (
             <Notice tone="error" title={errorMessage(request.error)} />
@@ -671,6 +680,21 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
               id={r.id}
               version={`${r.status}|${r.deptConfirm.state}|${r.submittedAt}|${r.orderedLines}|${r.receivedLines}|${r.lines.map((l) => `${l.progress.state}${l.progress.po?.status ?? ''}`).join(',')}`}
             />
+            {/* 走哪条路（docs/DEPT_ASSETS.md 第 7 节） */}
+            {r.reviewRoute === 'auto' && (
+              <p className="text-[12.5px] text-ink-2" data-testid="request-route-auto">
+                {r.routeNote}
+              </p>
+            )}
+            {r.reviewRoute === 'gmo' && (
+              <Notice
+                tone={r.status === 'submitted' ? 'warning' : 'info'}
+                title={r.status === 'submitted' ? `等${r.overApproval?.stepLabels[r.overApproval.currentLevel - 1] ?? '总经办'}在「审批」里批` : '超量申购'}
+                data-testid="request-route-over"
+              >
+                {r.routeNote}。{r.overReason && `原因：${r.overReason}`}
+              </Notice>
+            )}
             {/* 部门主管确认（8.0.17，LC1） */}
             {r.deptConfirm.state === 'pending' && r.status === 'submitted' && (
               <Notice tone="warning" title={`等部门主管${r.deptConfirm.head ? `（${r.deptConfirm.head.name}）` : ''}确认`} data-testid="request-dept-pending">
@@ -718,7 +742,7 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
             {r.note && <p className="text-[13px] text-ink-2">备注：{r.note}</p>}
             <ul className="divide-y divide-line rounded-lg border border-line">
               {r.lines.map((l) => (
-                <LineCard key={l.id} l={l} request={r} canSeePo={can('purchase.manage') || can('inventory.read')} />
+                <LineCard key={l.id} l={l} request={r} canRequeue={can('request.create')} canSeePo={can('purchase.manage') || can('inventory.read')} />
               ))}
             </ul>
             {/* 已通过以后不要了（docs/DEPT_ITEMS.md 第 4 节） */}

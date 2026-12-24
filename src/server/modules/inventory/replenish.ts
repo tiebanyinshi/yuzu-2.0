@@ -65,6 +65,7 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
       replenishRev: number;
       consumable: boolean;
       owedMilli: number;
+      reservedMilli: number;
       assetNo: string | null;
       assetCount: number;
       refPriceCents: number | null;
@@ -83,6 +84,12 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
            -- 总仓欠着没扣的（8.0.20：销售 / 出品扣料库存不够时留着的净数）：当成已经用掉的，从可用数量里减
            greatest(0, coalesce((SELECT sum(e.sign * e.qty_milli) FROM stock_usage_events e
                                  WHERE e.material_id = m.id AND e.state = 'pending' AND e.warehouse_id = ${CENTRAL_WAREHOUSE_ID}), 0))::bigint AS owed_milli,
+           -- 申购留出去的算已经用掉；已经下了单、货还没到的，那批在途也是给它买的（docs/DEPT_ASSETS.md 第 7 节）
+           coalesce((SELECT sum(CASE WHEN EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
+                                                    JOIN purchase_orders po ON po.id = pl.po_id
+                                                    WHERE x.request_line_id = h.request_line_id AND po.status IN ('draft', 'submitted', 'returned', 'approved'))
+                                     THEN h.need_milli ELSE h.held_milli END)
+                     FROM request_holds h WHERE h.material_id = m.id AND h.need_milli > 0), 0)::bigint AS reserved_milli,
            ac.asset_no, coalesce(ac.n, 0) AS asset_count,
            coalesce(ds.id, ls.id) AS supplier_id, coalesce(ds.name, ls.name) AS supplier_name
     FROM materials m
@@ -126,7 +133,7 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
     const tr = transitBy.get(Number(m.id));
     const inTransit = tr?.qty ?? 0;
     const owed = Number(m.owedMilli);
-    const available = stock + inTransit - owed;
+    const available = stock + inTransit - owed - Number(m.reservedMilli);
     const usedMilli = used.get(Number(m.id)) ?? 0;
     let reason: ReplenishLine['reason'];
     let needMilli: number;
@@ -144,7 +151,7 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
     } else if (m.lowStockMilli !== null && available < Number(m.lowStockMilli)) {
       reason = 'low_stock';
       needMilli = Number(m.lowStockMilli) - available;
-    } else if (owed > 0 && available < 0) {
+    } else if (available < 0 && (owed > 0 || Number(m.reservedMilli) > 0)) {
       // 没有用量、也没设提醒数量，但已经欠着没扣（一直没货的零售品、原料）：把欠的补上
       reason = 'low_stock';
       needMilli = -available;

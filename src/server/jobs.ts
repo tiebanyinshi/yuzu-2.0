@@ -17,9 +17,11 @@ import { resumeCampaigns } from './modules/coupon-campaigns';
 import { processGiftOuts } from './modules/gift-outs';
 import { processStockUsage } from './modules/stock-usage';
 import { runAutoReplenish } from './modules/inventory/auto-replenish';
-import { sweepStockAlerts } from './modules/inventory';
+import { sweepCountReminders, sweepStockAlerts } from './modules/inventory';
+import { forEachStore } from './lib/store-context';
 import { sweepDrafts } from './modules/request-drafts';
 import { sweepStockChecks } from './modules/request-stock';
+import { sweepHolds } from './modules/request-holds';
 import { sendPendingSms } from './modules/sms';
 import { issueBirthdayCoupons } from './modules/coupons';
 import { runMembershipDaily } from './modules/membership';
@@ -321,6 +323,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const r = await sweepStockChecks({ sql }, now);
     if (r.timedOut + r.expired > 0) log.info(`核库：${r.timedOut} 张需求单超时转采购，${r.expired} 行替代没答复、照原来买`);
   });
+  // 申购留货（docs/DEPT_ASSETS.md 第 7 节）：没算成的重算；备好几天没领的提醒一次
+  await step('申购留货', '申购留货没核完，下一分钟重试', async () => {
+    const r = await sweepHolds({ sql }, now);
+    if (r.settled + r.reminded > 0) log.info(`申购留货：重算 ${r.settled} 样物料、提醒 ${r.reminded} 张没领的申购`);
+  });
   // 批量发券（8.0.4）：请求断了、进程重启时没发完的发券单接着发（同一个人不会发两次）
   await step('批量发券的续发', '批量发券的续发失败，下一分钟重试', async () => {
     const n = await resumeCampaigns({ sql, config });
@@ -427,6 +434,13 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('虚拟资产到期提醒', '虚拟资产到期提醒失败，下一分钟重试', async () => {
     const n = await sweepVirtualAssetExpiry(sql, todayIn(config.timezone));
     if (n > 0) log.info(`虚拟资产到期提醒：${n} 条`);
+  });
+  // 部门盘点（docs/DEPT_ASSETS.md 第 5.2 节）：到了盘点日，没盘完的部门提醒主管一次
+  await step('部门盘点提醒', '部门盘点提醒失败，下一分钟重试', async () => {
+    await forEachStore(sql, async () => {
+      const n = await sweepCountReminders(sql, config.timezone);
+      if (n > 0) log.info(`部门盘点提醒：${n} 条`);
+    });
   });
   // 商品库（docs/PRODUCT_LIBRARY.md）：各处新建、改名、删掉的商品对进商品库——新来的自动归类、发编码（没有要改的只读不写）
   await step('商品库同步建档', '商品库同步建档失败，下一分钟重试', async () => {

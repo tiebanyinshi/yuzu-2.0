@@ -163,6 +163,8 @@ test.describe('8.0.17 ERP 采购流程图', () => {
     test.setTimeout(120_000);
     await login(page, 'linlan');
     const api = page.request;
+    // 这里走的是照旧审批的那条路：常规物资免审批（docs/DEPT_ASSETS.md 第 7 节）先关掉，新流程见 dept-request-hold.spec.ts
+    expect((await api.put('/api/inventory/purchase-rules', { data: { approvalFreeDays: 0 } })).ok()).toBe(true);
     const tag = String(Date.now()).slice(-7);
     const rules = await getJson<{ deptConfirm: string }>(api, '/api/inventory/purchase-rules');
     type Dept = { id: number; name: string; active: boolean; sortOrder: number; head: { id: number } | null };

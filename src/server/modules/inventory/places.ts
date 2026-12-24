@@ -55,7 +55,7 @@ export async function listMaterialPlaces(db: Db, warehouseId: number, materialId
   return rows.map((r) => ({ ...r, materialId: Number(r.materialId), placeId: Number(r.placeId), parMilli: r.parMilli === null ? null : Number(r.parMilli) }));
 }
 
-async function access(db: Db, actor: Actor, departmentId: number) {
+export async function placeAccess(db: Db, actor: Actor, departmentId: number) {
   const d = (await visibleDepartments(db, actor)).find((x) => x.id === departmentId);
   if (!d) throw forbidden('只能看自己所属部门的小仓');
   const [h] = await db<{ headId: number | null }[]>`SELECT head_id FROM departments WHERE id = ${departmentId}`;
@@ -64,7 +64,7 @@ async function access(db: Db, actor: Actor, departmentId: number) {
 }
 
 export async function deptPlaces(db: Db, actor: Actor, departmentId: number): Promise<DeptPlaces> {
-  const a = await access(db, actor, departmentId);
+  const a = await placeAccess(db, actor, departmentId);
   return {
     departmentId,
     warehouseId: a.warehouseId,
@@ -161,7 +161,8 @@ const ActInput = z.discriminatedUnion('action', [
 type Act = z.infer<typeof ActInput>;
 const MANAGE_ACTIONS: ReadonlySet<Act['action']> = new Set(['create', 'edit', 'active', 'sort']);
 
-async function photoId(tx: Tx, sha: string): Promise<number> {
+/** 上传时拿到的摘要 → 图片编号 */
+export async function imageBySha(tx: Tx, sha: string): Promise<number> {
   const [img] = await tx<{ id: number }[]>`SELECT id FROM erp_images WHERE scope = 'general' AND sha256 = ${sha}`;
   if (!img) throw unprocessable('IMAGE_INVALID', '照片没有传上来，请重新上传');
   return Number(img.id);
@@ -188,14 +189,14 @@ async function applyAct(tx: Tx, warehouseId: number, input: Omit<Act, 'clientKey
       if (n!.n >= PLACES_MAX) throw unprocessable('PLACE_TOO_MANY', `一个小仓最多设 ${PLACES_MAX} 个位置`);
       await tx`
         INSERT INTO warehouse_places (warehouse_id, name, note, image_id, sort_no, created_by)
-        VALUES (${warehouseId}, ${a.name}, ${a.note}, ${a.photo ? await photoId(tx, a.photo) : null}, ${n!.last + 1}, ${actor.id})`;
+        VALUES (${warehouseId}, ${a.name}, ${a.note}, ${a.photo ? await imageBySha(tx, a.photo) : null}, ${n!.last + 1}, ${actor.id})`;
       break;
     }
     case 'edit':
       await lockPlace(tx, warehouseId, a.placeId, a.expectedVersion);
       await tx`
         UPDATE warehouse_places SET name = ${a.name}, note = ${a.note}, version = version + 1, updated_at = now()
-               ${a.photo === undefined ? tx`` : tx`, image_id = ${a.photo === null ? null : await photoId(tx, a.photo)}`}
+               ${a.photo === undefined ? tx`` : tx`, image_id = ${a.photo === null ? null : await imageBySha(tx, a.photo)}`}
         WHERE id = ${a.placeId}`;
       break;
     case 'active': {
@@ -246,7 +247,7 @@ export async function actDeptPlaces(deps: Deps, departmentId: number, raw: unkno
     return await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       if ((await findErpOp(tx, op)) !== null) return { replayed: true };
-      const a = await access(tx, actor, departmentId);
+      const a = await placeAccess(tx, actor, departmentId);
       if (MANAGE_ACTIONS.has(input.action) ? !a.manage : !a.tag) throw forbidden(a.tag ? '位置由部门主管设，请找主管或店主' : '只有本部门的人可以标位置');
       await applyAct(tx, a.warehouseId, input, actor);
       const { action, ...detail } = input;

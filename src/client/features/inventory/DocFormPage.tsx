@@ -29,6 +29,7 @@ import {
 import { centsToInput, parseYuan } from '@shared/money';
 import { conversionText, formatQty, lineAmountCents, parseQty } from '@shared/quantity';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { TakeHeldDialog, takenHolds } from '../dept-request/holds';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { ReasonChips } from '../../components/ReasonChips';
 import { cn, uuid } from '../../lib/utils';
@@ -52,11 +53,11 @@ import { ReissueReceiptHint } from '../purchasing/PoLineReject';
 import { CoAcceptorSelect } from './CoAcceptorSelect';
 import { ReceiptPoCheck, ReceiptPoPicker } from './ReceiptPos';
 import { LedgerActions } from './LedgerActions';
+import { StockFill } from './StockFill';
+import { consumptionNoteMissing } from '@shared/supply';
 import { ReceiptPriceRow, type PriceMode } from './ReceiptPriceRow';
 import { useReceiptPriceHints } from './receipt-price-queries';
 import { seesReceiptPrices, type ReceiptPriceHint } from '@shared/receipt-price';
-import { StockFill } from './StockFill';
-import { consumptionNoteMissing } from '@shared/supply';
 
 // ───────────────────────── 表单状态 ─────────────────────────
 
@@ -299,7 +300,7 @@ export function deptMaterial(m: DeptStockMeta['materials'][number], row: Warehou
     active: true,
     stockMilli: row?.stockMilli ?? 0,
     deptStockMilli: 0,
-    manageMode: row?.manageMode,
+    effectiveMode: row?.manageMode,
     formerCodes: row?.formerCodes,
     isLow: row?.isLow ?? false,
     dailyUsageMilli: row?.dailyUsageMilli ?? 0,
@@ -628,6 +629,12 @@ function DocForm({
   const Icon = visual.icon;
   const locked = phase.kind !== 'edit';
 
+  /**
+   * 总仓盘点「没填的当作一致」（docs/DEPT_ASSETS.md 第 5.1 节）：勾的时候没填的是哪几样就只管那几样，
+   * 之后又带出来的要重新勾；部门小仓走按位置盘点，不在这里
+   */
+  const [sameIds, setSameIds] = useState<ReadonlySet<number>>(() => new Set());
+
   const materials = useMemo(() => new Map((data.materials ?? []).map((m) => [m.id, m])), [data.materials]);
 
   // ── 入库的仓库与货架位置（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 2 节） ──
@@ -868,6 +875,7 @@ function DocForm({
     let book: number | null = null;
     let diff: number | null = null;
     let big = false;
+    let same = false;
     let accepted: ReturnType<typeof resolveQty> | null = null;
     let delivered: ReturnType<typeof resolveQty> | null = null;
     let price: number | null = null;
@@ -909,8 +917,10 @@ function DocForm({
         break;
       case 'count':
         book = l.bookMilli ?? m.stockMilli;
-        if (qty.milli !== null) diff = qty.milli - book;
-        ready = qty.milli !== null;
+        same = scope.kind !== 'dept' && !l.qty.text.trim() && sameIds.has(l.materialId);
+        if (same) diff = 0;
+        else if (qty.milli !== null) diff = qty.milli - book;
+        ready = same || qty.milli !== null;
         if (l.stale) errorText = '盘点后又有收发，需重新核对账面';
         // 大差异（v0.7.30）：差异超过账面的 2% 或差异金额超过 ¥500，要写原因类别与说明（部门小仓看不到参考价，只按比例；服务端照两样核对）
         big = diff !== null && isBigVariance(book, diff, m.refPriceCents === null ? null : lineAmountCents(Math.abs(diff), m.refPriceCents, m.purchaseFactorMilli), data.countBig);
@@ -993,6 +1003,7 @@ function DocForm({
       book,
       diff,
       big,
+      same,
       accepted,
       delivered,
       price,
@@ -1014,6 +1025,7 @@ function DocForm({
   /** 有问题的是第几行（P03：整单保存前逐行核对，列出行号） */
   const rowNumbers = (list: Row[]) => list.map((r) => rows.indexOf(r) + 1).join('、');
   const totalAmount = activeRows.reduce((sum, r) => sum + (r.amount ?? 0), 0);
+  const blankCounts = type === 'count' ? rows.filter((r) => !r.error && !r.line.qty.text.trim()) : [];
   const countDiffs = type === 'count' ? rows.filter((r) => r.diff != null && r.diff !== 0).length : 0;
 
   const rules = data.approvalRules;
@@ -1101,7 +1113,9 @@ function DocForm({
           ? type === 'receipt'
             ? `第 ${rowNumbers(unfilled)} 行没填完整`
             : type === 'count'
-              ? `还有 ${unfilled.length} 项没填实盘数`
+              ? scope.kind === 'dept'
+                ? `还有 ${unfilled.length} 项没填实盘数`
+                : `还有 ${unfilled.length} 项没填：和账面一样的，勾上确认就不用填`
               : `还有 ${unfilled.length} 行没填完整`
           : !poChecked
             ? '明细与采购单有不一致的地方：核对后勾选「已核对」'
@@ -1139,9 +1153,9 @@ function DocForm({
           ...(countLocations.length ? { locations: countLocations } : {}),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
-            countedMilli: r.qty!.milli,
+            countedMilli: r.same ? r.book : r.qty!.milli,
             expectedBookMilli: r.book ?? null,
-            note: r.line.note,
+            note: r.same ? r.line.note || '没填，按账面一致' : r.line.note,
             ...(r.diff ? { diffReason: r.line.diffReason || null, diffNote: (r.line.diffNote ?? '').trim() } : {}),
           })),
         };
@@ -1761,6 +1775,15 @@ function DocForm({
             </Notice>
           )}
 
+          {/* 开领料单会用掉留给别的部门的货（docs/DEPT_ASSETS.md 第 7 节）：写了原因照开，用原来的操作编号 */}
+          {takenHolds(error) && (
+            <TakeHeldDialog
+              holds={takenHolds(error)!}
+              busy={false}
+              onClose={() => setError(null)}
+              onConfirm={(takeHeldReason) => void send({ ...buildBody('submit'), clientKey: form.clientKey, approveNow: needsApproval && approveNow, takeHeldReason })}
+            />
+          )}
           {phase.kind === 'uncertain' && (
             <Notice
               tone="warning"
@@ -1817,6 +1840,19 @@ function DocForm({
             </span>
             {blocking && phase.kind === 'edit' && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
           </div>
+          {type === 'count' && scope.kind !== 'dept' && blankCounts.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
+              <input
+                type="checkbox"
+                className="size-4 accent-[var(--color-pine)]"
+                checked={blankCounts.every((r) => r.same)}
+                disabled={locked}
+                onChange={(e) => setSameIds(new Set(e.target.checked ? blankCounts.map((r) => r.line.materialId) : []))}
+                data-testid="count-blank-same"
+              />
+              没填的 {blankCounts.length} 项都点过，和账面一样
+            </label>
+          )}
           {needsApproval && canApprove && (
             <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
               <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={approveNow} disabled={locked} onChange={(e) => setApproveNow(e.target.checked)} />
@@ -1861,6 +1897,8 @@ interface Row {
   diff?: number | null;
   /** 盘点大差异（v0.7.30） */
   big?: boolean;
+  /** 没填、勾了「和账面一样」的（总仓盘点） */
+  same?: boolean;
   accepted?: Resolved | null;
   delivered?: Resolved | null;
   price?: number | null;

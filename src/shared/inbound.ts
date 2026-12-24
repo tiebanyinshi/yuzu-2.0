@@ -33,11 +33,11 @@ export function searchMaterials(materials: readonly Material[], q: string, limit
   const query = norm(q);
   const usable = materials.filter((m) => m.tracked && m.active);
   if (!query) return { exact: [], list: usable.slice(0, limit) };
-  const exact = usable.filter((m) => (m.barcode !== null && norm(m.barcode) === query) || norm(m.code) === query);
+  const exact = usable.filter((m) => (m.barcode !== null && norm(m.barcode) === query) || norm(m.code) === query || !!m.formerCodes?.some((c) => norm(c) === query));
   const parts = query.split(/\s+/).filter(Boolean);
   const fuzzy = usable.filter((m) => {
     if (exact.includes(m)) return false;
-    const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
+    const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
     return parts.every((p) => text.includes(p));
   });
   return { exact, list: [...exact, ...fuzzy].slice(0, limit) };

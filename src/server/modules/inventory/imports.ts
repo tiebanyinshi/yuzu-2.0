@@ -166,7 +166,7 @@ async function duplicateOf(db: Db, kind: ErpImportKind, sha256: string): Promise
 }
 
 function assertKindPermission(actor: Actor, kind: ErpImportKind) {
-  if (kind === 'suppliers' && !can(actor, 'inventory.master')) throw forbidden('导入供应商要有「维护物料、供应商、部门档案」');
+  if (kind === 'suppliers' && !can(actor, 'inventory.master')) throw forbidden('导入供应商要有「维护 SKU 与供应商档案」');
   if (kind === 'opening_payables' && !can(actor, 'payable.manage')) throw forbidden('导入期初未付要有「登记期初未付、付款、核销与供应商退款」');
 }
 

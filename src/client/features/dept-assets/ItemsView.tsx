@@ -3,21 +3,24 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { Droplets, ListChecks, PackageX, Search } from 'lucide-react';
-import { ASSET_STATUS_LABELS } from '@shared/assets';
-import type { DeptAsset } from '@shared/dept-assets';
+import { Droplets, ListChecks, MapPin, PackageX, Search } from 'lucide-react';
 import type { DeptStockMeta, WarehouseStockRow } from '@shared/inventory';
 import { MANAGE_MODE_LABELS, takesConsumption, takesDamage } from '@shared/material-categories';
 import { errorMessage } from '../../lib/api';
 import { cn, relativeTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { ImageThumbs } from '../../components/Images';
 import { Dialog } from '../../components/Overlay';
-import { Badge, Button, Card, Input, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { VirtualAssetsView } from '../dept-items/VirtualAssets';
-import { useDeptAssets, useDeptStock } from '../dept-stock/queries';
+import { useDeptAssets, useDeptPlaces, useDeptStock } from '../dept-stock/queries';
 import { matchesMaterial, noMaterialText, useImeSearch } from '../inventory/inputs';
 import { Qty } from '../inventory/parts';
+import { AssetsView } from './AssetsView';
 import { requestLinkFor, useCanRequest } from './EntryActions';
+import { AddHereDialog, BatchPlaceDialog, ItemPlacesDialog } from './PlaceDialogs';
+import { PlacesSheet } from './PlacesSheet';
 import { QUICK_LABEL, QuickDoc, type QuickKind } from './QuickDoc';
 
 /** 一次先列这么多样，再多点一下接着列（部门的东西有几百样） */
@@ -42,6 +45,8 @@ export function ItemsView({
   can,
   cat,
   onCat,
+  place,
+  onPlace,
   onVirtual,
 }: {
   dept: { id: number; name: string; warehouseId: number };
@@ -49,16 +54,32 @@ export function ItemsView({
   can: Can;
   cat: string | null;
   onCat: (c: string | null) => void;
+  /** 按位置看：某一处、还没标的、全部 */
+  place: number | 'none' | null;
+  onPlace: (p: number | 'none' | null) => void;
   onVirtual: (id: number) => void;
 }) {
   const stock = useDeptStock(dept.id);
   const assets = useDeptAssets(dept.id);
+  const places = useDeptPlaces(dept.id).data;
   const canRequest = useCanRequest();
   const search = useImeSearch();
   const [limit, setLimit] = useState(PAGE);
   const [editing, setEditing] = useState<{ id: number; kind: QuickKind } | null>(null);
   const [picked, setPicked] = useState<Set<number> | null>(null);
-  const [batch, setBatch] = useState<QuickKind | null>(null);
+  const [batch, setBatch] = useState<QuickKind | 'place' | null>(null);
+  const [placing, setPlacing] = useState<{ kind: 'sheet' } | { kind: 'here'; placeId: number } | { kind: 'item'; item: WarehouseStockRow } | null>(null);
+  const live = useMemo(() => places?.places.filter((p) => p.active) ?? [], [places]);
+  const here = typeof place === 'number' ? (live.find((p) => p.id === place) ?? null) : null;
+  /** 每样东西标在哪几处 */
+  const at = useMemo(() => {
+    const names = new Map(live.map((p) => [p.id, p.name]));
+    const m = new Map<number, { id: number; name: string }[]>();
+    for (const x of places?.materials ?? []) m.set(x.materialId, [...(m.get(x.materialId) ?? []), { id: x.placeId, name: names.get(x.placeId) ?? '' }]);
+    return m;
+  }, [places, live]);
+  const canTag = !!places?.can.tag && live.length > 0;
+  const inPlace = (r: WarehouseStockRow) => place === null || (place === 'none' ? !r.counterUse && !at.has(r.materialId) : !!at.get(r.materialId)?.some((p) => p.id === place));
 
   const all = useMemo(
     () =>
@@ -73,13 +94,14 @@ export function ItemsView({
     return [...m].sort((a, b) => (a[0] === '没归类' ? 1 : b[0] === '没归类' ? -1 : a[0].localeCompare(b[0], 'zh-CN')));
   }, [all]);
   const low = all.filter((r) => r.isLow).length;
-  const rows = all.filter((r) => (cat === null || (cat === LOW ? r.isLow : majorOf(r) === cat)) && matchesMaterial(r, search.query));
+  const rows = all.filter((r) => (cat === null || (cat === LOW ? r.isLow : majorOf(r) === cat)) && inPlace(r) && matchesMaterial(r, search.query));
+  const unplaced = all.filter((r) => !r.counterUse && !at.has(r.materialId)).length;
   const chosen = picked ? all.filter((r) => picked.has(r.materialId)) : [];
   const chips: { key: string | null; label: string; n: number }[] = [
     { key: null, label: '全部', n: all.length },
     ...(low ? [{ key: LOW, label: '快用完', n: low }] : []),
     ...majors.map(([key, n]) => ({ key, label: key, n })),
-    ...(assets.data?.length ? [{ key: FIXED, label: '固定资产', n: assets.data.length }] : []),
+    ...(assets.data?.items.length ? [{ key: FIXED, label: '固定资产', n: assets.data.items.length }] : []),
   ];
   const pick = (c: string | null) => {
     onCat(c);
@@ -118,6 +140,51 @@ export function ItemsView({
         <VirtualAssetsView dept={dept} people={meta.staff} onOpen={onVirtual} />
       ) : (
         <>
+          <ErpPendingPanel types={['dept_place']} />
+          {(live.length > 0 || places?.can.manage) && (
+            <div className="flex items-center gap-2" data-testid="place-bar">
+              {live.length > 0 && (
+                <Select
+                  aria-label="按位置看"
+                  value={place ?? ''}
+                  onChange={(e) => {
+                    onPlace(e.target.value === 'none' ? 'none' : Number(e.target.value) || null);
+                    setLimit(PAGE);
+                    setEditing(null);
+                  }}
+                  fullWidth={false}
+                  className="min-w-0 flex-1 sm:w-56 sm:flex-none"
+                  data-testid="place-filter"
+                >
+                  <option value="">全部位置</option>
+                  {live.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  <option value="none">没标位置的（{unplaced}）</option>
+                </Select>
+              )}
+              <Button variant="secondary" icon={<MapPin className="size-4" />} onClick={() => setPlacing({ kind: 'sheet' })} data-testid="places-open">
+                {live.length > 0 ? '位置' : '设位置'}
+              </Button>
+              {live.length === 0 && <span className="min-w-0 text-[12.5px] text-ink-3">设好更衣区、库房这些地方，东西就能按位置找、按位置盘。</span>}
+            </div>
+          )}
+          {here && (
+            <div className="flex items-center gap-3 rounded-lg border border-line bg-card px-3.5 py-2.5" data-testid="place-here">
+              {here.photoUrl && <ImageThumbs images={[{ id: here.id, url: here.photoUrl }]} />}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] font-bold">{here.name}</span>
+                {here.note && <span className="block truncate text-[12px] text-ink-3">{here.note}</span>}
+              </span>
+              {canTag && (
+                <Button variant="secondary" onClick={() => setPlacing({ kind: 'here', placeId: here.id })} data-testid="add-here">
+                  勾这里的东西
+                </Button>
+              )}
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
@@ -133,7 +200,7 @@ export function ItemsView({
                 data-testid="dept-search"
               />
             </div>
-            {cat !== FIXED && (can.use || can.damage) && all.length > 0 && (
+            {cat !== FIXED && (can.use || can.damage || canTag) && all.length > 0 && (
               <Button
                 variant={picked ? 'quiet' : 'secondary'}
                 icon={<ListChecks className="size-4" />}
@@ -161,7 +228,11 @@ export function ItemsView({
             )}
           </div>
           {cat === FIXED ? (
-            <AssetList assets={assets.data ?? []} query={search.query} />
+            assets.data ? (
+              <AssetsView departmentId={dept.id} data={assets.data} places={places} placeId={place} people={meta.staff} query={search.query} />
+            ) : (
+              <Skeleton className="h-64" />
+            )
           ) : stock.isPending ? (
             <Skeleton className="h-64" />
           ) : stock.error ? (
@@ -169,7 +240,7 @@ export function ItemsView({
           ) : all.length === 0 ? (
             <EmptyState art="leaf" title="部门里还没有东西" description="仓库发来的签收以后，或者点「入库」补录现有的，这里就会列出来。" />
           ) : rows.length === 0 ? (
-            <EmptyState art="search" title={search.query ? noMaterialText(search.query).replaceAll('库存物料', '东西') : '这一类没有东西'} />
+            <EmptyState art="search" title={search.query ? noMaterialText(search.query).replaceAll('库存物料', '东西') : here ? '这里还没标东西' : '这一类没有东西'} />
           ) : (
             <Card className="overflow-hidden">
               <ul className="divide-y divide-line/70" aria-label="本部门小仓结存" data-testid="dept-stock-list">
@@ -177,7 +248,9 @@ export function ItemsView({
                   <ItemRow
                     key={r.materialId}
                     r={r}
-                    picking={picked ? { on: picked.has(r.materialId), can: allows(r, can, 'direct_use') || allows(r, can, 'damage'), toggle: () => toggle(r.materialId) } : null}
+                    picking={picked ? { on: picked.has(r.materialId), can: canTag || allows(r, can, 'direct_use') || allows(r, can, 'damage'), toggle: () => toggle(r.materialId) } : null}
+                    at={live.length > 0 && !r.counterUse ? (at.get(r.materialId) ?? []).map((p) => p.name) : null}
+                    onPlace={canTag ? () => setPlacing({ kind: 'item', item: r }) : undefined}
                     actions={
                       <>
                         {canRequest && (
@@ -251,13 +324,23 @@ export function ItemsView({
                   )
                 );
               })}
+              {canTag && (
+                <Button disabled={chosen.length === 0} onClick={() => setBatch('place')} data-testid="batch-place">
+                  标位置
+                </Button>
+              )}
               {chosen.some((r) => !takesConsumption(r.manageMode)) && can.use && <span className="basis-full text-[12.5px] text-ink-3">勾的里面有耐用的或商品，不用填耗用，坏了填报损。</span>}
             </div>
           )}
         </>
       )}
-      <Dialog open={!!batch && chosen.length > 0} onClose={() => setBatch(null)} title={batch === 'damage' ? `一起报损 ${chosen.length} 样` : `一起填耗用 ${chosen.length} 样`} width="max-w-2xl">
-        {batch && (
+      <Dialog
+        open={!!batch && batch !== 'place' && chosen.length > 0}
+        onClose={() => setBatch(null)}
+        title={batch === 'damage' ? `一起报损 ${chosen.length} 样` : `一起填耗用 ${chosen.length} 样`}
+        width="max-w-2xl"
+      >
+        {batch && batch !== 'place' && (
           <QuickDoc
             key={batch}
             kind={batch}
@@ -272,11 +355,56 @@ export function ItemsView({
           />
         )}
       </Dialog>
+      {here && cat === null && assets.data?.items.some((a) => a.placeId === here.id) && (
+        <section>
+          <SectionTitle>放在这里的设备</SectionTitle>
+          <AssetsView departmentId={dept.id} data={assets.data} places={places} placeId={here.id} people={meta.staff} query={search.query} />
+        </section>
+      )}
+      {places && (
+        <PlacesSheet
+          open={placing?.kind === 'sheet'}
+          data={places}
+          onClose={() => setPlacing(null)}
+          onPick={(id) => {
+            setPlacing(null);
+            onPlace(id);
+          }}
+        />
+      )}
+      {places && placing?.kind === 'here' && <AddHereDialog placeId={placing.placeId} stock={all} data={places} onClose={() => setPlacing(null)} />}
+      {places && placing?.kind === 'item' && <ItemPlacesDialog item={placing.item} data={places} onClose={() => setPlacing(null)} />}
+      {places && batch === 'place' && chosen.length > 0 && (
+        <BatchPlaceDialog
+          rows={chosen}
+          data={places}
+          here={here?.id ?? null}
+          onClose={() => setBatch(null)}
+          onDone={() => {
+            setBatch(null);
+            setPicked(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function ItemRow({ r, picking, actions, children }: { r: WarehouseStockRow; picking: { on: boolean; can: boolean; toggle: () => void } | null; actions: ReactNode; children?: ReactNode }) {
+function ItemRow({
+  r,
+  picking,
+  at,
+  onPlace,
+  actions,
+  children,
+}: {
+  r: WarehouseStockRow;
+  at: string[] | null;
+  onPlace?: () => void;
+  picking: { on: boolean; can: boolean; toggle: () => void } | null;
+  actions: ReactNode;
+  children?: ReactNode;
+}) {
   const cover = r.daysOfCover !== null ? `可用 ${r.daysOfCover} 天${r.coverDays !== null ? ` · 提醒 ${r.coverDays} 天` : ''}` : null;
   const Row = picking ? 'label' : 'div';
   return (
@@ -298,38 +426,32 @@ function ItemRow({ r, picking, actions, children }: { r: WarehouseStockRow; pick
           {r.counterUse && <Badge tone="lake">台面日耗品 · 领到即耗用</Badge>}
         </span>
         <Qty milli={r.stockMilli} unit={r.inventoryUnit} className={cn('justify-self-end text-[17px] font-bold', r.isLow && 'text-clay')} />
-        <span className={cn('num truncate text-[12px] text-ink-3', !picking && 'md:col-start-1 md:row-start-2')}>
-          {cover && <span className={cn('md:hidden', r.isLow && 'font-semibold text-clay')}>可用 {r.daysOfCover} 天 · </span>}
-          {r.code}
-          {r.specification && ` · ${r.specification}`}
-          {r.manageMode !== 'consume' && ` · ${MANAGE_MODE_LABELS[r.manageMode]}`}
+        <span className={cn('flex min-w-0 items-center gap-1.5 text-[12px] text-ink-3', !picking && 'md:col-start-1 md:row-start-2')}>
+          {at &&
+            (onPlace && !picking ? (
+              // 自己截短、不靠外面裁：长的位置名在手机上照样点得到
+              <button
+                type="button"
+                onClick={onPlace}
+                className={cn('tap relative max-w-full min-w-0 shrink-0 font-semibold hover:underline', at.length ? 'text-lake' : 'text-ink-3')}
+                data-testid={`row-place-${r.code}`}
+              >
+                <span className="block truncate">{at.join('、') || '标位置'}</span>
+              </button>
+            ) : (
+              at.length > 0 && <span className="min-w-0 truncate">{at.join('、')}</span>
+            ))}
+          <span className="num min-w-0 truncate">
+            {cover && <span className={cn('md:hidden', r.isLow && 'font-semibold text-clay')}>可用 {r.daysOfCover} 天 · </span>}
+            {r.code}
+            {r.specification && ` · ${r.specification}`}
+            {r.manageMode !== 'consume' && ` · ${MANAGE_MODE_LABELS[r.manageMode]}`}
+          </span>
         </span>
         <span className={cn('text-right text-[12px] text-ink-3', !picking && 'hidden md:col-start-2 md:row-start-2 md:block')}>{cover ?? relativeTime(r.lastMoveAt)}</span>
         {!picking && <div className="col-span-2 flex justify-end gap-0.5 md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1 md:gap-1.5">{actions}</div>}
       </Row>
       {children && <div className="mt-2 mb-1 rounded-lg border border-line bg-paper-2/60 p-3">{children}</div>}
     </li>
-  );
-}
-
-function AssetList({ assets, query }: { assets: DeptAsset[]; query: string }) {
-  const rows = assets.filter((a) => matchesMaterial({ code: a.assetNo, barcode: null, name: a.name, specification: a.keeper, category: a.location }, query));
-  if (rows.length === 0) return <EmptyState art="search" title="没有找到" />;
-  return (
-    <Card className="overflow-hidden">
-      <ul className="divide-y divide-line/70" aria-label="本部门的设备" data-testid="dept-asset-list">
-        {rows.map((a) => (
-          <li key={a.id} className="flex items-center gap-4 px-4 py-2.5">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] font-bold">{a.name}</span>
-              <span className="block truncate text-[12px] text-ink-3">
-                <span className="num">{a.assetNo}</span> · {a.location || '没写放哪'} · {a.keeper ? `保管人 ${a.keeper}` : '没有保管人'}
-              </span>
-            </span>
-            <Badge tone={a.status === 'in_use' ? 'pine' : a.status === 'repair' ? 'clay' : 'neutral'}>{ASSET_STATUS_LABELS[a.status]}</Badge>
-          </li>
-        ))}
-      </ul>
-    </Card>
   );
 }
