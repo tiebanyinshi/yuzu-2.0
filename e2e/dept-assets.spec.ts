@@ -169,11 +169,14 @@ test.describe('部门资产', () => {
     await page.goto(`/erp/dept-assets?dept=${bar.id}`);
     await page.getByTestId('places-open').click();
     const sheet = page.getByTestId('places-sheet');
+    await expect(sheet).toBeVisible();
     for (const name of [front, back]) {
       if (!(await sheet.getByTestId('place-name').isVisible())) await sheet.getByTestId('place-add').click();
       await sheet.getByTestId('place-name').fill(name);
       await sheet.getByTestId('place-save').click();
       await expect(sheet.getByRole('button', { name: new RegExp(name) }).first()).toBeVisible();
+      // 列表先刷新、录入框随后才收起：等它收起再加下一处，不然会往正要消失的框里填
+      await expect(sheet.getByTestId('place-name')).toHaveCount(0);
     }
     const places = async () =>
       await getJson<{ places: { id: number; name: string; active: boolean }[]; materials: { materialId: number; placeId: number; parMilli: number | null; receiveHere: boolean }[] }>(
