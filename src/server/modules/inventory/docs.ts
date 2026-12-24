@@ -69,7 +69,7 @@ import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForA
 import { docProcurement } from '../request-reissue';
 import { manageModeSql } from './categories';
 import { urgentPlan } from './urgent';
-import { lockStock, resumeBoughtHolds, settleHolds } from './holds';
+import { lockDirectLines, lockStock, recordDirectReceipt, resumeBoughtHolds, settleHolds } from './holds';
 import { docPriceGuard as priceGuard } from './price-guard';
 import { afterDocVoided, afterReceiptConfirmed, assertCanFillPrices, assertReturnPrices, priceVoidBlock, withPriceDiffs } from './receipt-price';
 import { attachReceiptPhotos, receiptAttachments } from './attachments';
@@ -1534,6 +1534,8 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
       FROM inv_docs d JOIN purchase_orders p ON p.id = d.purchase_order_id WHERE d.id = ${doc.id}`;
     if (stale?.changed) throw conflict('PO_RECEIPT_STALE', '采购单内容已变化，请重新打开收货单，按最新采购单核对后再提交');
   }
+  // 直接收进部门小仓的：对应的申购行在锁物料之前锁好，生效以后算给到了部门
+  const direct = doc.docType === 'receipt' && doc.purchaseOrderId && doc.warehouseId !== null ? await lockDirectLines(tx, doc.id) : [];
   const mats = await lockMaterials(
     tx,
     lines.map((l) => l.materialId),
@@ -1754,6 +1756,10 @@ async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: nu
            submitted_by = coalesce(submitted_by, ${actor.id}), submitted_at = coalesce(submitted_at, now()), updated_at = now()
     WHERE id = ${doc.id}`;
   if (doc.docType === 'receipt') await afterReceiptConfirmed(tx, doc.id, actor);
+  if (direct.length) {
+    await recordDirectReceipt(tx, doc.id, direct, actor.id);
+    await settleHolds(tx, [...mats.keys()], { cause: 'issue', actorId: actor.id, touched: direct });
+  }
   // 申购留的货（docs/DEPT_ASSETS.md 第 7 节）：到货先补给先申请的；货被用掉的从最后提交的往前减
   if (!opts.holds?.defer && (!isDept || doc.docType === 'issue' || doc.docType === 'issue_return')) {
     if (doc.docType === 'receipt' && doc.purchaseOrderId) await resumeBoughtHolds(tx, doc.purchaseOrderId);
@@ -2567,11 +2573,11 @@ async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, r
   await tx`UPDATE inv_docs SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${docId}`;
   await logApproval(tx, 'inv_doc', docId, 'void', actor.id, reason);
   await afterDocVoided(tx, docId, actor);
-  // 冲销领料单：货回到总仓，那几行申购又差着了，照原来的排队号重新留（docs/DEPT_ASSETS.md 第 7 节）
+  // 冲销领料单、直接收进部门小仓的收货单：那几行申购又差着了，照原来的排队号重新留（docs/DEPT_ASSETS.md 第 7 节）
   const issuedLines = await tx<{ id: number }[]>`SELECT request_line_id AS id FROM request_line_issues WHERE inv_doc_id = ${docId}`;
   await settleHolds(
     tx,
-    moves.filter((mv) => mv.warehouseId === CENTRAL_WAREHOUSE_ID).map((mv) => mv.materialId),
+    moves.filter((mv) => mv.warehouseId === CENTRAL_WAREHOUSE_ID || issuedLines.length > 0).map((mv) => mv.materialId),
     { cause: 'stock', actorId: actor.id, touched: issuedLines.map((l) => Number(l.id)) },
   );
 }

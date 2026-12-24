@@ -363,6 +363,52 @@ describe('库管调整、没领', () => {
     }
   });
 
+  it('按采购单直接收进部门小仓的：那行申购算给到了，不再占之后到总仓的货；只到一部分的占剩下的；冲销了又重新排上', async () => {
+    await count(0);
+    const a = await request('a', 12);
+    const b = await request('b', 5);
+    for (const r of [a, b]) await ok(api(ctx.app, ctx.owner, 'POST', `/api/erp/requests/${r.id}/approve`, {}));
+    const code = `HOLDS${seq}`;
+    const suppliers = await ok<{ id: number; code: string }[]>(api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code, name: `直送供应商${seq}` }), 201);
+    const supplierId = suppliers.find((s) => s.code === code)!.id;
+    const { po } = await ok<{ po: { id: number; lines: { id: number }[] } }>(
+      api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+        clientKey: randomUUID(),
+        supplierId,
+        orderDate: todayIn(ctx.config.timezone),
+        approveNow: true,
+        lines: [{ materialId: mat, purchaseQtyMilli: q(2), priceCents: 600, requestLineIds: [a.lines[0]!.id] }],
+      }),
+      201,
+    );
+    const [wh] = await ctx.sql<{ id: number }[]>`SELECT id FROM warehouses WHERE department_id = ${depts.a}`;
+    const receive = (n: number) =>
+      ok<{ doc: { id: number } }>(
+        doc({
+          docType: 'receipt',
+          supplierId,
+          purchaseOrderId: po.id,
+          warehouseId: Number(wh!.id),
+          lines: [{ materialId: mat, poLineId: po.lines[0]!.id, deliveredMilli: q(n), acceptedMilli: q(n) }],
+        }),
+        201,
+      );
+    const needs = async () => Object.fromEntries((await board()).lines.map((l) => [l.docNo, l.needMilli / 1000]));
+    await receive(6);
+    expect(await needs()).toEqual({ [a.docNo]: 6, [b.docNo]: 5 });
+    const second = await receive(6);
+    expect(await needs()).toEqual({ [b.docNo]: 5 });
+    // 到货待补发、物料发配记录里都不再催着给 a 发
+    const row = (await ok<DispatchBoard>(api(ctx.app, ctx.owner, 'GET', `/api/inventory/dispatch?q=${a.docNo}`))).rows.find((r) => r.requestId === a.id);
+    expect(row?.pendingMilli ?? 0).toBe(0);
+    // 之后总仓到了 5 个：给 b，不给已经收到货的 a
+    await count(5);
+    expect([await held(a.id), await held(b.id)]).toEqual([0, 5]);
+    await ok(api(ctx.app, ctx.owner, 'POST', `/api/inventory/docs/${second.doc.id}/void`, { reason: '收错了' }));
+    expect(await needs()).toEqual({ [a.docNo]: 6, [b.docNo]: 5 });
+    expect([await held(a.id), await held(b.id)]).toEqual([0, 5]);
+  });
+
   it('关掉开关：留的都放出来；发配记录照旧按没留出去的分', async () => {
     const a = await request('a', 6);
     await ok(api(ctx.app, ctx.owner, 'POST', `/api/erp/requests/${a.id}/approve`, {}));

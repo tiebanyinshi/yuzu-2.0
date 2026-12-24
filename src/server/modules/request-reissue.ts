@@ -86,7 +86,7 @@ const LINE_SQL = (db: Db, where: Fragment) => db<RawLine[]>`
          ${requestLineIssuedSql(db)} AS issued_milli,
          (SELECT ${requestLineHeldSql(db)} FROM request_holds h WHERE h.request_line_id = l.id AND h.need_milli > 0) AS held_milli,
          (SELECT count(DISTINCT v.id) FROM request_line_issues i JOIN inv_docs v ON v.id = i.inv_doc_id
-          WHERE i.request_line_id = l.id AND v.status = 'confirmed' AND v.warehouse_id IS NOT NULL AND v.dept_signed_at IS NULL)::int AS unsigned_count,
+          WHERE i.request_line_id = l.id AND v.status = 'confirmed' AND v.doc_type = 'issue' AND v.warehouse_id IS NOT NULL AND v.dept_signed_at IS NULL)::int AS unsigned_count,
          EXISTS (SELECT 1 FROM request_terminations t WHERE t.request_id = r.id AND t.status = 'approved') AS terminated
   FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
   JOIN departments d ON d.id = r.department_id JOIN staff rs ON rs.id = r.requester_id
