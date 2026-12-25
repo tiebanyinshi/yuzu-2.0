@@ -386,7 +386,7 @@ function CampaignDialog({ open, onClose, onDone }: { open: boolean; onClose: () 
                     }`
                   : `每张最多抵 ${formatYuan(preview.estimate.perCoupon ?? 0)}，一共最多抵 ${formatYuan(preview.estimate.maxTotal)}`}
                 {preview.estimate.useRate !== null
-                  ? `；这个券以前的核销率 ${(preview.estimate.useRate * 100).toFixed(1)}%${preview.estimate.expectedCost !== null ? `，估计成本约 ${formatYuan(preview.estimate.expectedCost)}${preview.estimate.maxTotal === null ? '（按参考价）' : ''}` : ''}`
+                  ? `；这个券以前的核销率 ${(preview.estimate.useRate * 100).toFixed(1)}%（发过 ${preview.estimate.issuedCount} 张、用了 ${preview.estimate.usedCount} 张）${preview.estimate.expectedCost !== null ? `，估计成本约 ${formatYuan(preview.estimate.expectedCost)}${preview.estimate.maxTotal === null ? '（按参考价）' : ''}` : ''}`
                   : '；这个券还没发过，没有核销率可参考'}
                 。
               </span>

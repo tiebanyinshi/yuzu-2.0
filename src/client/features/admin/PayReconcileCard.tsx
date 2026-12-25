@@ -3,6 +3,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { PAY_TX_STATUS_LABELS, type PayReconcileDay, type PayTxProvider, type PayTxStatus } from '@shared/integrations';
+import { payReconcileVerdict } from '@shared/pay-reconcile';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -10,6 +11,8 @@ import { Badge, Card, Skeleton } from '../../components/ui';
 
 const PROVIDER: Record<PayTxProvider, string> = { wechat: '微信', alipay: '支付宝', bank_card: 'POS 刷卡' };
 const status = (s: string) => PAY_TX_STATUS_LABELS[s as PayTxStatus] ?? (s === 'unknown' ? '查不到' : s);
+/** 对不上红、没查到橙（提醒：还不知道）、对得上绿 */
+const VERDICT_TONE = { mismatch: 'clay', unchecked: 'ember', ok: 'pine' } as const;
 
 export function PayReconcileCard() {
   const q = useQuery({ queryKey: ['admin', 'integrations', 'pay-reconcile'], queryFn: () => api.get<PayReconcileDay[]>('/api/admin/integrations/pay-reconcile?days=14') });
@@ -30,25 +33,37 @@ export function PayReconcileCard() {
         <p className="text-[13px] text-ink-3">还没有对账记录。</p>
       ) : (
         <ul className="divide-y divide-line/70 text-[13px]">
-          {q.data.map((d) => (
-            <li key={d.date} className="space-y-1 py-2" data-testid={`pay-reconcile-${d.date}`}>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="num font-semibold">{d.date}</span>
-                {d.mismatchCount ? <Badge tone="clay">{d.mismatchCount} 笔对不上</Badge> : <Badge tone="pine">对得上</Badge>}
-                <span className="text-ink-3">
-                  到账：
-                  {d.paid.length ? d.paid.map((p) => `${PROVIDER[p.provider]} ${p.count} 笔 ${formatYuan(p.cents)}${p.refundCents ? `（已退 ${formatYuan(p.refundCents)}）` : ''}`).join('，') : '没有'}
-                  ；查了 {d.checked} 笔{d.unreachable ? `，${d.unreachable} 笔通联没回话` : ''}
-                </span>
-              </div>
-              {d.mismatches.map((m) => (
-                <p key={m.id} className="text-[12.5px] text-clay">
-                  {PROVIDER[m.provider]} {formatYuan(m.amountCents)}（单号 {m.outTradeNo}，本店「{status(m.ours)}」，通联「{status(m.theirs)}」）：{m.note}
-                </p>
-              ))}
-              {d.mismatchCount > d.mismatches.length && <p className="text-[12.5px] text-ink-3">只列了前 {d.mismatches.length} 笔，其余的看对外调用记录（reconcile_query）。</p>}
-            </li>
-          ))}
+          {q.data.map((d) => {
+            const verdict = payReconcileVerdict(d);
+            return (
+              <li key={d.date} className="space-y-1 py-2" data-testid={`pay-reconcile-${d.date}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="num font-semibold">{d.date}</span>
+                  <Badge tone={VERDICT_TONE[verdict.kind]} data-testid={`pay-reconcile-verdict-${d.date}`}>
+                    {verdict.label}
+                  </Badge>
+                  <span className="text-ink-3">
+                    到账：
+                    {d.paid.length
+                      ? d.paid.map((p) => `${PROVIDER[p.provider]} ${p.count} 笔 ${formatYuan(p.cents)}${p.refundCents ? `（已退 ${formatYuan(p.refundCents)}）` : ''}`).join('，')
+                      : '没有'}
+                    ；查了 {d.checked} 笔{d.unreachable ? `，${d.unreachable} 笔通联没回话` : ''}
+                  </span>
+                </div>
+                {d.mismatches.map((m) => (
+                  <p key={m.id} className="text-[12.5px] text-clay">
+                    {PROVIDER[m.provider]} {formatYuan(m.amountCents)}（单号 {m.outTradeNo}，本店「{status(m.ours)}」，通联「{status(m.theirs)}」）：{m.note}
+                  </p>
+                ))}
+                {d.mismatchCount > d.mismatches.length && <p className="text-[12.5px] text-ink-3">只列了前 {d.mismatches.length} 笔，其余的看对外调用记录（reconcile_query）。</p>}
+                {verdict.kind === 'unchecked' && (
+                  <p className="text-[12.5px] text-ember-deep">
+                    通联没回话的 {d.unreachable} 笔还不知道客人付没付，这一天不算对完：在对外调用记录（reconcile_query）里找到是哪几笔，按单号到通联商户后台核对。
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>

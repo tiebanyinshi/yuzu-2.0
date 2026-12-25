@@ -126,3 +126,35 @@ test('导入与查看', async ({ step }) => {
     expect((await history(zhang)).total).toBe(3);
   });
 });
+
+test('旧卡号按同一个写法认：库里存的中间带空格、大小写不一样的也对得上', async ({ step }) => {
+  const HEAD = '旧卡号,手机号,姓名,时间,类型,金额,赠金,余额,单号,备注';
+  const preview = async (rows: string[]) =>
+    (await api(ctx.app, ctx.owner, 'POST', '/api/member-history-imports/preview', body([HEAD, ...rows].join('\n'), { fileName: 'ebc-旧卡号.csv' }))).body as MemberHistoryReport;
+  await step('期初导入记下的旧卡号是「e 0077」（原样存，中间有空格、小写），流水里写「E0077」「e 00 77」，都按旧卡号认到这位会员', async () => {
+    const opening = await api(ctx.app, ctx.owner, 'POST', '/api/opening-imports', {
+      clientKey: randomUUID(),
+      source: 'EBC',
+      fileName: 'opening-2.csv',
+      csv: 'name,phone,legacy_no,principal,bonus\n老周,19933330077,e 0077,50.00,0\n',
+    });
+    expect(opening.status, JSON.stringify(opening.body)).toBe(200);
+    expect((await ctx.sql<{ legacyNo: string }[]>`SELECT legacy_no FROM opening_balances WHERE legacy_no ILIKE 'e%0077'`).map((r) => r.legacyNo)).toEqual(['e 0077']);
+    // 两行都没写手机号：旧卡号对不上就只能算认不出（修之前这两行都在 unmatched 里）
+    const p = await preview(['E0077,,老周,2026/9/6 10:00,充值,100,,150,R077,', 'e 00 77,,老周,2026/9/7 10:00,消费,-20,,130,C077,']);
+    expect(p).toMatchObject({ totalRows: 2, matchedRows: 2, memberCount: 1, byLegacyNo: 2, byPhone: 0, errors: [] });
+    expect(p.unmatched).toEqual({ count: 0, lines: [] });
+  });
+  await step('去掉空白以后两位会员撞成同一个旧卡号的，照旧不按旧卡号认（不猜是谁）：没写手机号的列进认不出，写了手机号的按手机号', async () => {
+    const opening = await api(ctx.app, ctx.owner, 'POST', '/api/opening-imports', {
+      clientKey: randomUUID(),
+      source: 'EBC',
+      fileName: 'opening-3.csv',
+      csv: 'name,phone,legacy_no,principal,bonus\n老吴,19933330088,E 0088,10.00,0\n老郑,19933330089,e0088,10.00,0\n',
+    });
+    expect(opening.status, JSON.stringify(opening.body)).toBe(200);
+    const p = await preview(['E0088,,老吴,2026/9/8 10:00,充值,100,,110,R088,', 'E0088,19933330089,老郑,2026/9/8 11:00,充值,100,,110,R089,']);
+    expect(p).toMatchObject({ totalRows: 2, matchedRows: 1, byLegacyNo: 0, byPhone: 1 });
+    expect(p.unmatched).toEqual({ count: 1, lines: [{ line: 2, phone: '', legacyNo: 'E0088', name: '老吴' }] });
+  });
+});

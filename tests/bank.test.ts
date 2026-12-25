@@ -260,4 +260,17 @@ test('银行流水', async ({ step }) => {
     expect(todo.stale).toBeGreaterThanOrEqual(1);
     expect(todo.unmatched).toBeGreaterThanOrEqual(1);
   });
+  await step('大文件的预览：条数按整份文件算，不按带回来的前 200 条算；会新记几条和真导入的结果是同一个数', async () => {
+    // 收入方向、没有对方账号的 260 笔（不会被自动勾到付款上）；最后一笔在文件里写了两遍
+    const row = (i: number) => [today, '散客回款', '', `${(1000 + i) / 100}`, '', '大文件客户', '', `BIG${String(i).padStart(4, '0')}`];
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, k) => row(from + k));
+    expect((await doImport(csv(range(1, 120)), 'big-1.csv')).body.import).toMatchObject({ lineCount: 120, newCount: 120, dupCount: 0 });
+    const big = csv([...range(1, 260), row(260)]);
+    const preview = await api(ctx.app, payer, 'POST', '/api/erp/bank/import/preview', { accountId, fileName: 'big-2.csv', csv: big });
+    expect(preview.status, JSON.stringify(preview.body).slice(0, 300)).toBe(200);
+    // 修之前页面拿 lines.length（200）当条数：写成「认出 200 条」「导入 200 − 120 = 80 条新的」，实际是 261 条、新记 140 条
+    expect(preview.body.lines).toHaveLength(200);
+    expect(preview.body).toMatchObject({ lineCount: 261, duplicates: 120, newCount: 140, problemCount: 0, alreadyImported: false });
+    expect((await doImport(big, 'big-2.csv')).body.import).toMatchObject({ lineCount: 261, newCount: 140, dupCount: 121 });
+  });
 });

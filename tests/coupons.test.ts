@@ -657,6 +657,13 @@ describe('8.1.40 发券试算的上限（合并前 Codex 审查 8a7023d 起几�
     const open = await template({ name: '八折不封顶（试算）', kind: 'discount', ratePercent: 80 });
     expect(await estimateOf(open.id)).toMatchObject({ perCoupon: null, uncappedWhy: '折扣券没设「最多减」' });
   });
+  it('核销率带着是拿几张算的：没发过的没有核销率；发过 3 张还没人用是 0%，页面连「发过 3 张、用了 0 张」一起写，不光写一个 0%', async () => {
+    const fresh = await template({ name: '代金券（试算张数）', kind: 'cash', faceValue: 2000 });
+    expect(await estimateOf(fresh.id)).toMatchObject({ useRate: null, issuedCount: 0, usedCount: 0, expectedCost: null });
+    const m = await createMember(ctx, '试算张数', '19900008140');
+    expect((await issue(m.id, fresh.id, 3)).status).toBe(201);
+    expect(await estimateOf(fresh.id)).toMatchObject({ useRate: 0, issuedCount: 3, usedCount: 0, expectedCost: 0 });
+  });
 });
 
 describe('8.1.40 已发的券说明里带使用限制（合并前 Codex 审查 fca1ba4）', () => {

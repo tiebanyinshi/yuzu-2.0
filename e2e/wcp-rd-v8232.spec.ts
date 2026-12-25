@@ -27,10 +27,10 @@ async function json<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 
 test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记数据，只在门店电脑尺寸跑一次（手机尺寸在用例里自己设）');
 
-type Run = { id: number; kind: string; reversesRunId: number | null; amountCents: number; lines: { departmentName: string; cents: number }[] };
+type Run = { id: number; ruleId: number; kind: string; reversesRunId: number | null; amountCents: number; lines: { departmentName: string; cents: number }[] };
 
-/** 建一条两个部门的分摊规则，执行一次分摊，返回这次分摊 */
-async function allocRun(page: Page, stamp: string, amountCents: number): Promise<Run> {
+/** 建一条两个部门的分摊规则 */
+async function allocRule(page: Page, stamp: string): Promise<{ id: number; name: string }> {
   const meta = await json<{ departments: { id: number; name: string }[] }>(page, 'get', '/api/gf/meta');
   expect(meta.departments.length).toBeGreaterThanOrEqual(2);
   const rules = await json<{ id: number; name: string }[]>(page, 'post', '/api/gf/alloc-rules', {
@@ -40,7 +40,12 @@ async function allocRun(page: Page, stamp: string, amountCents: number): Promise
       { departmentId: meta.departments[1]!.id, bp: 4000 },
     ],
   });
-  const rule = rules.find((r) => r.name === `冲正验收${stamp}`)!;
+  return rules.find((r) => r.name === `冲正验收${stamp}`)!;
+}
+
+/** 建一条两个部门的分摊规则，执行一次分摊，返回这次分摊 */
+async function allocRun(page: Page, stamp: string, amountCents: number): Promise<Run> {
+  const rule = await allocRule(page, stamp);
   return json<Run>(page, 'post', '/api/gf/alloc-runs', { clientKey: randomUUID(), ruleId: rule.id, amountCents });
 }
 
@@ -93,6 +98,51 @@ test.describe('RD-01 冲正二次确认', () => {
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await runsOf(page)).filter((r) => r.reversesRunId === run.id).length).toBe(1);
     await expect(page.getByTestId('gf-alloc')).toContainText(`（冲正 #${run.id}）`);
+  });
+});
+
+test.describe('执行分摊：结果待确认', () => {
+  test('服务端记上了、回包丢了：留在本机只能原样重提，不能换编号再执行；刷新以后还在；重提只记一笔', async ({ page }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    const rule = await allocRule(page, `p${stamp}`);
+    const mine = async () => (await runsOf(page)).filter((r) => r.ruleId === rule.id && r.kind === 'run');
+    await page.goto('/oa/gov?box=hr');
+    const section = page.getByTestId('gf-alloc');
+    const runBtn = page.getByTestId('gf-alloc-run');
+    await section.locator('select').selectOption(String(rule.id));
+    await section.getByPlaceholder('分摊金额（元）').fill('432.10');
+
+    // 第一次：请求到了服务端、记上了，回包在路上丢了
+    let dropped = 0;
+    await page.route('**/api/gf/alloc-runs', async (route) => {
+      if (route.request().method() !== 'POST' || dropped > 0) return route.continue();
+      dropped += 1;
+      await route.fetch();
+      await route.abort('connectionreset');
+    });
+    await runBtn.click();
+    const pending = page.getByTestId('gf-alloc-pending');
+    await expect(pending).toBeVisible();
+    await expect(pending).toContainText(`分摊 ¥432.10（规则 ${rule.id}）`);
+    expect(dropped).toBe(1);
+    expect(await mine()).toHaveLength(1);
+    // 修之前这里提示「没有办成」、按钮还能点，再点一次就是另一个编号的第二笔
+    await expect(runBtn).toBeDisabled();
+
+    // 刷新以后还在（存在本机），照样不能执行别的分摊
+    await page.reload();
+    await expect(pending).toBeVisible();
+    await section.locator('select').selectOption(String(rule.id));
+    await section.getByPlaceholder('分摊金额（元）').fill('432.10');
+    await expect(runBtn).toBeDisabled();
+
+    // 原样重提：同一个编号，服务端拿回原来那一笔，不多记
+    await page.getByTestId('gf-alloc-resend').click();
+    await expect(pending).toHaveCount(0);
+    await expect(page.getByText(`已确认：分摊 ¥432.10（规则 ${rule.id}）`)).toBeVisible();
+    expect(await mine()).toHaveLength(1);
+    await expect(runBtn).toBeEnabled();
   });
 });
 
