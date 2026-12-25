@@ -1,14 +1,25 @@
 # 文档索引
 
-`docs/` 里的文档分三种，读之前先看它是哪一种：
+入口是根目录的 [`AGENTS.md`](../AGENTS.md)（每个会话整份读，按任务指到专题文档），项目介绍在根目录的 [`README.md`](../README.md)。`docs/` 里有三百多份文档，不用通读，按要做的事找：
 
-- **现行规范**：随代码更新，写代码前按需读。和别的文档不一致时以它为准。
+| 要做什么 | 读哪份 |
+| --- | --- |
+| 弄清谁做什么、PR 怎么开、怎么合并、做完怎么收尾 | [`COLLAB.md`](COLLAB.md) · [`MERGE_FLOW.md`](MERGE_FLOW.md) · [`WORKSPACE.md`](WORKSPACE.md) |
+| 看现在做到哪、里程碑、迁移号登记 | [`ROADMAP.md`](ROADMAP.md)（第 1、7 节） |
+| 查店主定过什么、还有什么没定 | [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)（很大，按决定编号或模块名搜，不通读） |
+| 写服务端写入、迁移 | [`LOCKING.md`](LOCKING.md) · [`CONVENTIONS.md`](CONVENTIONS.md) |
+| 写页面 | [`DEVICES.md`](DEVICES.md) · [`DESIGN.md`](DESIGN.md) · [`UI_CRAFT.md`](UI_CRAFT.md) |
+| 跑起来、测、交 PR | [`DEVELOPMENT.md`](DEVELOPMENT.md) · [`COMMANDS.md`](COMMANDS.md) · [`TESTING.md`](TESTING.md) · [`VERIFICATION.md`](VERIFICATION.md) · [`REVIEW.md`](REVIEW.md) |
+| 找某个模块的设计 | 下面「模块设计与专题」，按文件名找；带版本号的是那一版动工时的设计 |
+| 查以前怎么回事 | 交接说明（`HANDOFF_*`）、[`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)、[`ROADMAP_MIGRATIONS.md`](ROADMAP_MIGRATIONS.md)、[发版记录](releases/README.md) |
+
+读之前先看它是哪一种：
+
+- **现行规范**：随代码更新。和别的文档不一致时以它为准。
 - **模块设计与专题**：某个模块、某一版的设计稿与实现说明。模块改了要跟着改；里面标着版本号的是那一版动工时的设计，后来的整改看更新的那一份。
-- **快照**：交接说明、排期、更新记录分卷。写的是当时的状态，写完不再改，**不要当成现在的规则**。
+- **快照**：交接说明、排期、路线图分卷、更新记录分卷。写的是当时的状态，写完不再改，**不要当成现在的规则**。
 
-入口是根目录的 [`AGENTS.md`](../AGENTS.md)（协作约定，按任务指到下面的专题文档）；项目介绍在根目录的 [`README.md`](../README.md)。
-
-新加文档：文件第一行写「# 标题」，然后跑 `npm run check:docs -- --fix`，下面的清单会自动更新（CI 核对）。归到哪一组按文件名定（`scripts/check-docs.mjs` 的 `classifyDoc`）：`HANDOFF_` 开头的是交接说明，`SCHEDULE_` 开头的是排期，`DEPLOY_`、`RELEASE_` 开头的是部署与发版，`MP_` 开头的是小程序线，其余算模块设计。
+新加文档：文件第一行写「# 标题」，然后跑 `npm run check:docs -- --fix`，下面的清单会自动更新（CI 核对）。归到哪一组按文件名定（`scripts/check-docs.mjs` 的 `classifyDoc`）：`HANDOFF_` 开头的是交接说明，`SCHEDULE_`、`ROADMAP_` 开头的是排期与路线图分卷，`DEPLOY_`、`RELEASE_` 开头的是部署与发版，`MP_` 开头的是小程序线，其余算模块设计。长期文档长得读不完时照 `ROADMAP.md` 开头的办法分卷：现行的留在原文件、节号不变，旧的原样搬到分卷。
 
 <!-- docs-index:start（由 npm run check:docs -- --fix 生成，不要手改） -->
 
@@ -292,6 +303,8 @@
 
 - [`ERP_FINANCE_LEGAL_PLAN.md`](ERP_FINANCE_LEGAL_PLAN.md)：ERP 财务与法务审批 · 开发规划与排期
 - [`GOVERNANCE_NOTES.md`](GOVERNANCE_NOTES.md)：学习记录 ·《如何用 AI 长期开发一个复杂项目》与配套开源工具
+- [`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)：路线图历史分卷（2026-10 至 2026-12 上旬，从 ROADMAP.md 原样搬出）
+- [`ROADMAP_MIGRATIONS.md`](ROADMAP_MIGRATIONS.md)：迁移号登记分卷（017 起，从 ROADMAP.md 第 7 节原样搬出）
 - [`SCHEDULE_FINISH.md`](SCHEDULE_FINISH.md)：排期收尾（v0.7.28 设计稿）
 - [`SCHEDULE_V8020.md`](SCHEDULE_V8020.md)：8.0.20–8.0.22 排期 · 原来「店主说要才做」的那一批
 - [`SCHEDULE_V811.md`](SCHEDULE_V811.md)：8.1.1–8.1.2 排期（店主 2026-11-15）
@@ -405,6 +418,10 @@
 
 - [`changelog/CHANGELOG-0.x.md`](changelog/CHANGELOG-0.x.md)：变更记录 · v0.x（v0.1.0 – v0.7.33 与首版之前）
 - [`changelog/CHANGELOG-8.0.md`](changelog/CHANGELOG-8.0.md)：变更记录 · v8.0.x（v8.0.0 – v8.0.22）
+- [`changelog/CHANGELOG-8.1.md`](changelog/CHANGELOG-8.1.md)：变更记录 · v8.1.x（v8.1.0 – v8.1.57）
+- [`changelog/CHANGELOG-8.2.md`](changelog/CHANGELOG-8.2.md)：变更记录 · v8.2.x（v8.2.0 – v8.2.47）
+- [`changelog/CHANGELOG-8.3.md`](changelog/CHANGELOG-8.3.md)：变更记录 · v8.3.x（v8.3.0 – v8.3.92）
+- [`changelog/CHANGELOG-8.4.md`](changelog/CHANGELOG-8.4.md)：变更记录 · v8.4.x（v8.4.0 – v8.4.226）
 - [`changelog/README-0.x.md`](changelog/README-0.x.md)：首版时期的 README（v0.x，2026-10 – 2026-11 初）
 
 ## 发版记录（每个 PR 一份，在 docs/releases/ 下按 PR 号找；这里只列说明，不逐份列）
