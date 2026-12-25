@@ -150,6 +150,15 @@ describe('文档检查', () => {
           'releases/v8.3.15.md',
         ].map(classifyDoc),
       ).toEqual(['core', 'handoff', 'handoff', 'mp', 'ops', 'mp', 'plan', 'module', 'changelog', 'releases']);
+      // 路线图自己是现行规范，搬出来的两份分卷（ROADMAP_ 开头）归到「当时的计划与记录」；合并列车、验证规则、跨机器交接也是现行规范
+      expect(['ROADMAP.md', 'ROADMAP_HISTORY.md', 'ROADMAP_MIGRATIONS.md', 'MERGE_FLOW.md', 'VERIFICATION.md', 'WORKSPACE.md'].map(classifyDoc)).toEqual([
+        'core',
+        'plan',
+        'plan',
+        'core',
+        'core',
+        'core',
+      ]);
       const index = buildIndex([
         { rel: 'TESTING.md', title: '测试' },
         { rel: 'ZEBRA.md', title: '斑马' },
