@@ -228,8 +228,16 @@ test('岗位职权数据（P04）', async ({ step }) => {
         // 1131（店主 2026-12-25 退储值审批，CZT7）：「核对退储值」给财务部负责人与员工；「批准退储值申请」只有店主，不记
         'finance.lead',
         'finance.staff',
+        // 1143（店主 2026-12-25）：「跨部门批量开通员工账号」默认只给人力行政部负责人
+        'hr.lead',
       ].map((k) => ['suggestions', k]),
     );
+    expect(
+      rows
+        .filter((r) => r.permission === 'hr.importCrossDept')
+        .map((r) => r.positionKey)
+        .sort(),
+    ).toEqual(['hr.lead']);
     expect(
       rows
         .filter((r) => r.permission.startsWith('memberRefund.'))

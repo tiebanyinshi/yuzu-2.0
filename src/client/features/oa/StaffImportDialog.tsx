@@ -102,7 +102,7 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
       <div className="space-y-3">
         <p className="text-[13px] text-ink-2">
           用模板填好姓名、手机号、部门（工号、岗位、入职日期选填），一次最多 {STAFF_IMPORT_MAX_ROWS} 人。手机号就是登录账号；岗位按「部门 → 负责人 /
-          员工」定，权限照岗位来；每人一个临时密码，第一次登录必须改。
+          员工」定，权限照岗位来（跨部门开通其他部门「员工」需具备「跨部门批量开通员工账号」权限；部门负责人、总经办、总裁与技术支持部由总裁开）；每人一个临时密码，第一次登录必须改。
         </p>
         <div className="flex flex-wrap gap-2">
           <a href="/api/oa/employees/import/template" download data-testid="staff-import-template">

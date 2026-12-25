@@ -175,7 +175,7 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   member_create: ['member.write'],
   member_card_return: ['member.card'],
   // OA-02 批量开通：与开通接口一致
-  oa_staff_import: ['hr.org', 'staff.manage'],
+  oa_staff_import: ['hr.org', 'staff.manage', 'hr.importCrossDept'],
   // OA-04 考勤设置：与新建接口一致
   oa_attendance_setup: ['hr.attendance'],
   oa_schedule_save: ['hr.attendance'],

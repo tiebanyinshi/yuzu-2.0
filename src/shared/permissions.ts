@@ -333,6 +333,8 @@ export const PERMISSIONS = {
   'staff.dept': { roles: ['owner'] },
   // OA 办公（docs/OA.md 第 2 节）：组织架构与员工档案、办理离职；默认给总裁与人力行政部（岗位模板里）
   'hr.org': { roles: ['owner'] },
+  /** 跨部门批量开通员工账号（店主 2026-12-25）：在「组织架构 → 批量开通」里直接建其他部门的「员工」账号与档案（不含部门负责人、总经办、总裁与技术支持部）；默认只给人力行政部负责人，须后台核实过的岗位才生效 */
+  'hr.importCrossDept': { roles: ['owner'] },
   /** 考勤设置与考勤管理（OA-04 起）：班次、打卡点、考勤组；之后的排班、考勤统计、假种也用它。默认给总裁与人力行政部 */
   'hr.attendance': { roles: ['owner'] },
   /** 本部门的排班与考勤查看（OA-05 起）：只看、不能改；各部门负责人与总经办 */
@@ -561,10 +563,10 @@ export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 // 8.2.44：「管理员工账号」放开给人事（店主 2026-11-30），开、改总裁与技术支持部的账号照旧只有他们自己能（staff.ts 的 assertTopAccount）
 export const LOCKED_PERMISSIONS: readonly Permission[] = ['settings.manage', 'wallet.opening'];
 /**
- * 管账号与权限的两项（8.2.45，Codex 审查 #99）：岗位要由总裁或人事在后台给（核实过）才生效；老账号自己选成人力行政部负责人、
- * 后台还没核实的没有这两项（与 managesOrg 里 hr.org 的规矩一样，Codex 安全审查 fd91220），免得自选岗位就能重置别人的密码、改权限。
+ * 管账号与权限的敏感项（8.2.45，Codex 审查 #99）：岗位要由总裁或人事在后台给（核实过）才生效；老账号自己选成人力行政部负责人、
+ * 后台还没核实的没有这些权限（与 managesOrg 里 hr.org 的规矩一样，Codex 安全审查 fd91220），免得自选岗位就能重置别人的密码、改权限或跨部门批量开账号。
  */
-export const VERIFIED_POSITION_PERMISSIONS: readonly Permission[] = ['staff.manage', 'positions.manage'];
+export const VERIFIED_POSITION_PERMISSIONS: readonly Permission[] = ['staff.manage', 'positions.manage', 'hr.importCrossDept'];
 
 /**
  * 与财务隔离的权限（8.0.4，HY14）：有这些职责的账号一律没有，后台岗位权限加了也不生效；店主不受限制。
@@ -805,6 +807,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'staff.manage': '管理员工账号',
   'staff.dept': '管理本部门员工账号（新建、编辑、停用本部门的员工岗位）',
   'hr.org': '组织架构与员工档案：部门上级与主管、工号、手机号、入职与离职',
+  'hr.importCrossDept': '跨部门批量开通员工账号：批量导入其他部门员工档案与账号（不含部门负责人、总经办、总裁与技术支持部）',
   'hr.attendance': '考勤管理：班次、打卡点、考勤组、排班与考勤统计',
   'hr.attendanceDept': '查看本部门员工的排班与考勤',
   'oa.templates': '办公审批的模板设置：审批人、条件加签、抄送',
@@ -1047,7 +1050,20 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '客服', items: ['csReview.manage'] },
   {
     title: '人事与办公',
-    items: ['hr.org', 'hr.attendance', 'hr.attendanceDept', 'oa.templates', 'oa.templateCreate', 'oa.all', 'payroll.manage', 'training.manage', 'academy.manage', 'academy.coach', 'oa.announce'],
+    items: [
+      'hr.org',
+      'hr.importCrossDept',
+      'hr.attendance',
+      'hr.attendanceDept',
+      'oa.templates',
+      'oa.templateCreate',
+      'oa.all',
+      'payroll.manage',
+      'training.manage',
+      'academy.manage',
+      'academy.coach',
+      'oa.announce',
+    ],
   },
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },

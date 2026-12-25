@@ -282,6 +282,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'positions.manage': 'account',
   'staff.dept': 'account',
   'hr.org': 'account',
+  'hr.importCrossDept': 'account',
   'approval.rules': 'account',
   // 基础数据 / 价格配置
   'settings.manage': 'base',
@@ -426,6 +427,8 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'audit.read',
     'request.create',
     'hr.org',
+    // 跨部门批量开通员工账号（店主 2026-12-25）：默认只给人力行政部负责人，可批量导入其他部门「员工」账号与档案（不含部门负责人、总经办、总裁与技术支持部）
+    'hr.importCrossDept',
     // 8.2.44（店主「人事要给员工账号管理和岗位权限」）：负责人管全部员工账号与岗位权限（开、改总裁与技术支持部的账号不行）
     'staff.manage',
     'positions.manage',

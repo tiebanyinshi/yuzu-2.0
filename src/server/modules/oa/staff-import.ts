@@ -42,7 +42,7 @@ import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { replyOnce, replyXlsx } from '../../lib/replies';
 import { createStaff, lockPosition } from '../staff';
 
-const canImport = guardAny('hr.org', 'staff.manage');
+const canImport = guardAny('hr.org', 'staff.manage', 'hr.importCrossDept');
 const TITLE = '员工批量开通';
 
 /** 员工表格（批量开通、按表覆盖档案共用）：预览只交文件，写入再带操作编号 */
@@ -80,8 +80,10 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
   if (data.length === 0) throw unprocessable('IMPORT_EMPTY', '表里没有要开通的员工');
   if (data.length > STAFF_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一次最多开 ${STAFF_IMPORT_MAX_ROWS} 个账号，这份有 ${data.length} 行，请分几次`);
   const cell = (cells: string[], name: string) => (col(name) < 0 ? '' : (cells[col(name)] ?? '').trim());
-  // 总经办的账号只有总裁（最高权限）能开；人事有「管理员工账号」也不行（8.2.44）
+  // 总经办与各部门负责人的账号只有总裁（最高权限）能开；人事有「管理员工账号」也不行（8.2.44）
   const canLead = isTopAccount(actor.role, actor.position);
+  // 有「跨部门批量开通员工账号」（hr.importCrossDept）的人事可批量开通其他部门的「员工」岗位与档案（不含部门负责人、总经办、总裁与技术支持部）
+  const canCrossDept = canLead || can(actor, 'hr.importCrossDept');
   const depts = await importDepartments(db);
   const deptByName = new Map<string, PositionDepartment>(depts.flatMap((d) => [[d.name.trim(), d.key] as const, [d.key, d.key] as const]));
 
@@ -123,13 +125,20 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
     return { row: r.row, name, phone, empNo, department, position, hireDate, username, issues };
   });
 
-  // 只有 hr.org、没有 staff.manage 的（人力行政部负责人）只能开出权限不超过自己的岗位（Codex 安全审查 5eeb9ed）：
-  // 开通的人拿得到临时密码，开出比自己权限多的账号就等于给自己加了权限（例如开两个财务部员工，绕过财务的一人经办、另一人复核）
-  // 而且只能开人力行政部员工（Codex 安全审查 2d44890、4b31b15）：人事被加了财务的权限、或财务的岗位被加了 hr.org 时，
-  // 权限不超过自己也能开出两个财务部员工，一个改供应商账户、另一个复核，绕过「不是同一个人」的双人复核；别的岗位一律总裁开
-  if (!canLead) {
+  // 非最高权限账号即便拥有「跨部门批量开通员工账号」，也只能开各部门「员工」岗位（不含部门负责人、总经办或全权岗位）
+  if (!canLead && canCrossDept) {
     for (const x of rows) {
-      if (x.position && x.position !== 'hr.staff') x.issues.push(`您只能开「人力行政部员工」，「${positionLabel(x.position)}」的账号要总裁开`);
+      if (x.position && !x.position.endsWith('.staff') && !x.issues.length) {
+        x.issues.push(`「${positionLabel(x.position)}」的账号要总裁开`);
+      }
+    }
+  }
+
+  // 没有「跨部门批量开通员工账号」（hr.importCrossDept）的非最高权限账号：只能开出权限不超过自己的人力行政部员工（Codex 安全审查 5eeb9ed、2d44890、4b31b15），
+  // 防止未授权跨部门开账号的岗位开出财务等其他部门员工绕过双人复核；需要跨部门批量开员工账号时在「岗位权限」或「逐项微调」授予 hr.importCrossDept（一般只给人事部）
+  if (!canCrossDept) {
+    for (const x of rows) {
+      if (x.position && x.position !== 'hr.staff') x.issues.push(`您只能开「人力行政部员工」，「${positionLabel(x.position)}」的账号要总裁开（或在「岗位权限」开通「跨部门批量开通员工账号」）`);
     }
     const overrides = await loadRoleOverrides(db);
     const mine = (p: Permission) => (actor.permissions ? actor.permissions.includes(p) : can(actor, p));

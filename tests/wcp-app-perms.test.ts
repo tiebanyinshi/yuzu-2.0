@@ -202,9 +202,11 @@ test('Codex 审查 #99 的修正（8.2.45）', async ({ step }) => {
     expect(perms).toContain('hr.org');
     expect(perms).not.toContain('staff.manage');
     expect(perms).not.toContain('positions.manage');
+    expect(perms).not.toContain('hr.importCrossDept');
     // 登录回复里的权限与之后每次请求一致（Codex 审查 #101）：页面不会显示能用、点了却 403
     const loginRes = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: '13800000501', password: PASSWORD } });
     expect(loginRes.json().permissions).not.toContain('staff.manage');
+    expect(loginRes.json().permissions).not.toContain('hr.importCrossDept');
     expect(loginRes.json().permissions).toContain('hr.org');
     const hr = await login(ctx.app, '13800000501');
     // 能看（有「看审计」），不能改
@@ -214,7 +216,7 @@ test('Codex 审查 #99 的修正（8.2.45）', async ({ step }) => {
     const s = (await owner<{ id: number; displayName: string }[]>('GET', '/api/staff')).body.find((x) => x.id === id)!;
     expect((await owner('PUT', `/api/staff/${id}`, { displayName: s.displayName, active: true, position: 'front.staff' })).status).toBe(200);
     expect((await owner('PUT', `/api/staff/${id}`, { displayName: s.displayName, active: true, position: 'hr.lead' })).status).toBe(200);
-    expect(await permissionsOf('13800000501')).toEqual(expect.arrayContaining(['staff.manage', 'positions.manage']));
+    expect(await permissionsOf('13800000501')).toEqual(expect.arrayContaining(['staff.manage', 'positions.manage', 'hr.importCrossDept']));
   });
   await step('还在用旧岗位的店总也收得到柚子信箱的新留言提醒', async () => {
     const { mailboxHolders } = await import('../src/server/modules/canteen/mailbox-notify');
