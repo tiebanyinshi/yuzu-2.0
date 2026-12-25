@@ -26,8 +26,11 @@ export interface FaceEngineStatus {
 }
 
 export interface FaceEngine {
-  /** 算一张图：找脸、量质量与姿态；feature 为真时还算主脸的特征。hint 只在模拟模式里用（文件名） */
-  measure(image: Buffer, opts: { feature: boolean; hint?: string }): Promise<MeasureResult>;
+  /**
+   * 算一张图：找脸、量质量与姿态；feature 为真时还算主脸的特征。hint 只在模拟模式里用（文件名）。
+   * turn：横着存的画面怎么转正（worker.ts 的 turnCandidates），不给就不转
+   */
+  measure(image: Buffer, opts: { feature: boolean; hint?: string; turn?: WorkerRequest['turn'] }): Promise<MeasureResult>;
   /**
    * 先备好（8.4.x，docs/FACE_V2.md 第 11.6 节）：没起的起子进程加载模型，起着的闲置计时重来；不等加载完。
    * 饭堂终端看到有人走过来时叫一声，人站到跟前时模型已经好了
@@ -169,7 +172,7 @@ export function createLocalEngine(opts: { idleMinutes: number; dir?: string }): 
         return { ok: false, reason: 'unavailable', message: '人脸模型文件缺了' };
       }
       if (queue.length >= QUEUE_MAX) return { ok: false, reason: 'unavailable', message: '人脸比对排队的太多' };
-      const result = new Promise<MeasureResult>((resolve) => queue.push({ req: { id: ++seq, image: new Uint8Array(image), feature: o.feature }, resolve }));
+      const result = new Promise<MeasureResult>((resolve) => queue.push({ req: { id: ++seq, image: new Uint8Array(image), feature: o.feature, ...(o.turn ? { turn: o.turn } : {}) }, resolve }));
       const ok = await start();
       if (ok) pump();
       return result;
@@ -197,15 +200,19 @@ const MOCK_FEATURE = (other: boolean) => Array.from({ length: 128 }, (_, i) => (
 
 /**
  * 模拟的测量：
- *   · 图片字节是 JSON（{"mock": {...FaceMeasure 的一部分}}）时按它造（用例测活体、质量用）；
+ *   · 图片字节是 JSON（{"mock": {...FaceMeasure 的一部分}}）时按它造（用例测活体、质量用）；带 turned 的是横着存的画面：
+ *     没让转正就找不到脸，转正以后重新存的那一份是去掉 turned 的同一段 JSON；
  *   · 否则按文件名：带 noface 没脸、带 blurry 糊、带 mismatch 不是本人、带「左 / left」「右 / right」是向左 / 向右侧脸，其余是一张清楚的正脸
  */
-export function mockMeasure(image: Buffer, hint: string | undefined, feature: boolean): MeasureResult {
+export function mockMeasure(image: Buffer, hint: string | undefined, feature: boolean, turn?: WorkerRequest['turn']): MeasureResult {
   const text = image.subarray(0, 1).toString() === '{' ? image.toString('utf8') : null;
   if (text) {
     try {
       const m = (JSON.parse(text) as { mock: Partial<FaceMeasure> & { other?: boolean } }).mock;
+      const { turned, ...rest } = m;
+      if (turned && turn !== 'auto' && turn !== turned) return { ok: true, measure: { width: 640, height: 480, faces: [], main: null } };
       const out: FaceMeasure = { width: m.width ?? 480, height: m.height ?? 640, faces: m.faces ?? [], main: m.main ?? null };
+      if (turned) Object.assign(out, { turned, upright: new Uint8Array(Buffer.from(JSON.stringify({ mock: rest }))) });
       if (feature && out.main) out.feature = m.feature ?? MOCK_FEATURE(!!m.other);
       return { ok: true, measure: out };
     } catch {
@@ -230,7 +237,7 @@ export function createMockEngine(): FaceEngine {
   return {
     async measure(image, o) {
       served++;
-      return mockMeasure(image, o.hint, o.feature);
+      return mockMeasure(image, o.hint, o.feature, o.turn);
     },
     warm() {},
     status: () => ({ state: 'mock', lastLoadMs: null, served, lastError: null, idleMinutes: 0 }),

@@ -1,6 +1,6 @@
 // 人脸 2.0（8.3.85，docs/FACE_V2.md 第 3、4 节）：不要数据库的部分——
 //   · 纯计算：姿态（平面照片斜拿仿射坐标不变、真人转头会变）、相似变换、余弦、质量门槛、动作活体的判定；
-//   · 模型文件按 models.sha256.json 核对；本机模型进程真的能起来：一张纯灰的图找不到脸、PNG 不认；
+//   · 模型文件按 models.sha256.json 核对；本机模型进程真的能起来：一张纯灰的图找不到脸、PNG 不认；横着存的画面自己转正（第 10.7 节）；
 //   · 特征加密解密、模拟模式按文件名造结果；
 //   · 饭堂终端浏览器找脸用的「任意尺寸」模型（第 11.6 节）：在 640×640 上与原模型一样，在 256×192 的小画面上也找得到跟前的脸；模型进程用几个线程。
 import { createHash } from 'node:crypto';
@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { DET_BROWSER_LONG, decodeDetections, detInput, detInputSize, DET_SIZE, mainFaceFirst, type DetInputSize, type RgbaImage } from '../src/shared/face-detect';
 import { createLocalEngine, mockMeasure, modelDir } from '../src/server/face/engine';
-import { applyExifOrientation, decodeJpeg, DET_MODEL, DET_MODEL_ANYSIZE, readJpegOrientation, workerThreads } from '../src/server/face/worker';
+import { applyExifOrientation, decodeJpeg, DET_MODEL, DET_MODEL_ANYSIZE, readJpegOrientation, turnCandidates, workerThreads } from '../src/server/face/worker';
 import { cosine, judgeLiveness, poseOf, qualityIssues, randomActions, similarityTransform, type FaceMeasure, type LivenessFrame, type Point } from '../src/server/face/math';
 import { decryptFeature, encryptFeature, faceKeyOf } from '../src/server/face/crypto';
 
@@ -263,6 +263,14 @@ test('人脸 2.0 · 纯计算', async ({ step: checkStep }) => {
     const plain = { width: 2, height: 2, data: new Uint8Array(16) };
     expect(applyExifOrientation(plain, 1)).toBe(plain);
   });
+  await checkStep('横着存的画面要认哪几个方向：竖着的一律只认原样；横着的自己认时三个方向都认，定了方向以后只照那一个', () => {
+    const portrait = { width: 480, height: 640 };
+    const landscape = { width: 640, height: 480 };
+    expect(turnCandidates(landscape, 'auto')).toEqual([null, 6, 8]);
+    expect(turnCandidates(landscape, 6)).toEqual([6]);
+    expect(turnCandidates(landscape, undefined)).toEqual([null]);
+    for (const turn of ['auto', 6, 8, undefined] as const) expect(turnCandidates(portrait, turn)).toEqual([null]);
+  });
   await checkStep('随机动作：2–3 个、左右交替', () => {
     for (let i = 0; i < 50; i++) {
       const a = randomActions();
@@ -320,6 +328,52 @@ describe('人脸 2.0 · 本机模型', () => {
     expect(await engine.measure(Buffer.from([0xff, 0xd8, 0xff, 0x00, 1, 2, 3]), { feature: false })).toMatchObject({ ok: false });
     await engine.stop();
     expect(engine.status().state).toBe('idle');
+  }, 60_000);
+
+  // 店主 2026-12-25：华为 Pura 70 Pro 在员工小程序上人脸录入一直「没看清正脸」（docs/FACE_V2.md 第 10.7 节）。
+  // 前置摄像头横着存像素、靠方向标记转正的手机，照片经微信压缩丢了标记，服务端看到的就是横着的脸。照片出处见下一组
+  it('横着存、方向标记丢了的画面：自己认出该往哪边转，转正以后找得到脸，另存一份正的；本来就正的不动', async () => {
+    const src = jpeg.decode(readFileSync('tests/fixtures/face/grace-hopper.jpg'), { useTArray: true, formatAsRGBA: true });
+    const scene = (W: number, H: number, side: number): RgbaImage => {
+      const data = new Uint8Array(W * H * 4).fill(120);
+      const x0 = Math.round((W - side) / 2);
+      const y0 = Math.round((H - side) / 2);
+      for (let y = 0; y < side; y++) {
+        for (let x = 0; x < side; x++) {
+          const s = (Math.floor((y * src.height) / side) * src.width + Math.floor((x * src.width) / side)) * 4;
+          data.set(src.data.subarray(s, s + 4), ((y0 + y) * W + x0 + x) * 4);
+        }
+      }
+      return { width: W, height: H, data };
+    };
+    const encode = (img: RgbaImage) => Buffer.from(jpeg.encode({ width: img.width, height: img.height, data: img.data as Uint8Array }, 80).data);
+    const upright = scene(480, 640, 480);
+    // 正着的画面按 stored 转过去存，要按 back 转回来
+    for (const [stored, back] of [
+      [6, 8],
+      [8, 6],
+    ] as const) {
+      const sideways = encode(applyExifOrientation(upright, stored));
+      expect(await engine.measure(sideways, { feature: false }), `存 ${stored}，不转`).toMatchObject({ ok: true, measure: { width: 640, height: 480, faces: [] } });
+      const r = await engine.measure(sideways, { feature: true, turn: 'auto' });
+      expect(r, `存 ${stored}，自己认`).toMatchObject({ ok: true, measure: { width: 480, height: 640, turned: back } });
+      if (!r.ok) continue;
+      expect(r.measure.faces).toHaveLength(1);
+      expect(qualityIssues(r.measure, 'front')).toEqual([]);
+      expect(r.measure.feature).toHaveLength(128);
+      // 另存的那一份是竖的、不用再转就认得出，与转正时算的是同一个人
+      const again = await engine.measure(Buffer.from(r.measure.upright!), { feature: true });
+      expect(again).toMatchObject({ ok: true, measure: { width: 480, height: 640 } });
+      expect(again.ok && cosine(again.measure.feature!, r.measure.feature!)).toBeGreaterThan(0.95);
+    }
+    // 本来就正的：竖的、横的（平板横着拿）都不动
+    for (const img of [upright, scene(640, 480, 480)]) {
+      const r = await engine.measure(encode(img), { feature: false, turn: 'auto' });
+      expect(r).toMatchObject({ ok: true, measure: { width: img.width, height: img.height } });
+      if (!r.ok) continue;
+      expect(r.measure.faces).toHaveLength(1);
+      expect([r.measure.turned, r.measure.upright]).toEqual([undefined, undefined]);
+    }
   }, 60_000);
 });
 
