@@ -49,6 +49,8 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]['key'];
 const yuan = (c: number) => `¥${formatAmount(c)}`;
+/** 导入预览里列几条流水看个样子（一共几条写在上面那一行） */
+const SAMPLE_ROWS = 30;
 
 export function BankPage() {
   const can = useCan();
@@ -434,6 +436,8 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
   };
   /** 预览是不是就是现在选的账户、文件（而且没有更新的预览在路上） */
   const previewCurrent = !!preview && !previewing && preview.forAccount === accountId && preview.forFile === file;
+  /** 这份文件里自己重复的几条（同一个流水号出现两次的第二次）：不在库里、导入时也只记一次 */
+  const repeated = preview ? preview.lineCount - preview.newCount - preview.duplicates : 0;
   const commit = async () => {
     if (!file || !accountId || !preview || !previewCurrent) return;
     // 交的列对照就是这一份预览用的（服务端认出来的或员工改过的），与看到的预览一致
@@ -460,11 +464,11 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
           <Button
             variant="primary"
             loading={busy || previewing}
-            disabled={!preview || !previewCurrent || !!preview.problem || preview.alreadyImported || preview.lines.length === 0 || pending.length > 0}
+            disabled={!preview || !previewCurrent || !!preview.problem || preview.alreadyImported || preview.lineCount === 0 || pending.length > 0}
             onClick={() => void commit()}
             data-testid="bank-import-confirm"
           >
-            导入 {preview ? `${preview.lines.length - preview.duplicates} 条新的` : ''}
+            导入 {preview ? `${preview.newCount} 条新的` : ''}
           </Button>
         </>
       }
@@ -549,18 +553,21 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
               ))}
             </div>
             <p className="text-[12.5px] text-ink-3">
-              认出 {preview.lines.length} 条流水，其中 {preview.duplicates} 条已经在系统里
-              {preview.problems.length > 0 &&
-                `；${preview.problems.length} 行认不出（${preview.problems
+              {/* 条数都按整份文件算（lineCount / newCount / problemCount）：lines、problems 只带回前面一截，不能拿它们的长度当条数 */}
+              认出 {preview.lineCount} 条流水，其中 {preview.duplicates} 条已经在系统里
+              {repeated > 0 && `，${repeated} 条在这份文件里重复（只记一次）`}
+              {preview.problemCount > 0 &&
+                `；${preview.problemCount} 行认不出（${preview.problems
                   .slice(0, 3)
                   .map((p) => `第 ${p.row} 行${p.message}`)
-                  .join('，')}）`}
+                  .join('，')}${preview.problemCount > 3 ? ' 等' : ''}）`}
+              {preview.lineCount > SAMPLE_ROWS && `。下面只列前 ${SAMPLE_ROWS} 条`}
             </p>
             {preview.lines.length > 0 && (
               <DataTable
                 hideHeader
                 className="max-h-56 overflow-y-auto"
-                rows={preview.lines.slice(0, 30)}
+                rows={preview.lines.slice(0, SAMPLE_ROWS)}
                 rowKey={(l) => l.row}
                 columns={[
                   { key: 'date', header: '日期', cellClassName: 'num text-ink-3', cell: (l) => l.txnDate },

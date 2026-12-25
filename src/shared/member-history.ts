@@ -102,6 +102,12 @@ function money(text: string): number | null | undefined {
   return negative ? -cents : cents;
 }
 
+/**
+ * 旧卡号拿来认会员时的写法：去掉所有空白、不分大小写。流水文件里的旧卡号和期初导入记下的旧卡号都先过这一个函数再比——
+ * 两边各写各的（原来文件一侧去空白转大写、库里一侧只转大写）时，旧卡号中间带空格的会对不上，那些行被算成认不出会员。
+ */
+export const legacyNoKey = (raw: string): string => raw.replace(/\s/g, '').toUpperCase();
+
 export function parseMemberHistoryCsv(text: string): { rows: MemberHistoryCsvRow[]; errors: { line: number; message: string }[] } {
   const errors: { line: number; message: string }[] = [];
   const { header, rows, unclosedQuoteLine } = readCsvTable(text.replace(/^﻿/, ''));
@@ -126,7 +132,7 @@ export function parseMemberHistoryCsv(text: string): { rows: MemberHistoryCsvRow
     const raw = Object.fromEntries(header.cells.map((h, i) => [h.trim(), (r.cells[i] ?? '').trim()]));
     const problems: string[] = [];
     const phone = cell('phone').replace(/[\s-]/g, '');
-    const legacyNo = cell('legacy_no').replace(/\s/g, '').toUpperCase();
+    const legacyNo = legacyNoKey(cell('legacy_no'));
     if (!phone && !legacyNo) problems.push('手机号和旧卡号都没填');
     if (phone && !/^1\d{10}$/.test(phone)) problems.push(`手机号「${phone}」不对`);
     if (legacyNo.length > 32) problems.push('旧卡号太长');

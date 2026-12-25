@@ -154,6 +154,8 @@ async function estimateOf(db: Db, t: LockedTemplate, coupons: number): Promise<N
     coupons,
     maxTotal,
     useRate,
+    issuedCount: h?.issued ?? 0,
+    usedCount: h?.used ?? 0,
     expectedCost: basis === null || useRate === null ? null : Math.round(basis * useRate),
     ...(uncappedWhy ? { uncappedWhy } : {}),
     ...(referencePerCoupon !== null ? { referencePerCoupon } : {}),

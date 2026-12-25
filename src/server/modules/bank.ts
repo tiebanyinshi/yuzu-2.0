@@ -167,6 +167,11 @@ async function previewImport(db: Db, raw: unknown): Promise<BankImportPreview> {
     problem: r.problem,
     lines: r.lines.slice(0, 200),
     problems: r.problems.slice(0, 50),
+    // 条数按整份文件算，不按带回去的那前 200 条、前 50 行（500 行的文件里 300 行导过，页面曾经写成「认出 200 条」「导入 -100 条新的」）。
+    // 会新记几条和导入时一样算：去重键不在库里的、同一份文件里重复的只算一次（库里同一个账户的去重键不重复，dup 就是「已在库里的键有几个」）
+    lineCount: r.lines.length,
+    newCount: new Set(keys).size - dup!.n,
+    problemCount: r.problems.length,
     duplicates: dup!.n,
     alreadyImported: imp!.n > 0,
   };
