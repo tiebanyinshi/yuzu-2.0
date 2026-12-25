@@ -9,8 +9,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import jpeg from 'jpeg-js';
 import * as ort from 'onnxruntime-web';
-import { decodeDetections, detInput, DET_SIZE, mainFaceFirst, type RgbaImage } from '@shared/face-detect';
-import { alignFace, brightness, poseOf, REC_SIZE, sharpness, type FaceMeasure } from './math';
+import { decodeDetections, detInput, DET_SIZE, mainFaceFirst, type DetectedFace, type RgbaImage } from '@shared/face-detect';
+import { alignFace, brightness, poseOf, REC_SIZE, sharpness, type FaceMeasure, type FaceTurn } from './math';
 
 export const DET_MODEL = 'face_detection_yunet_2023mar.onnx';
 export const REC_MODEL = 'face_recognition_sface_2021dec_int8.onnx';
@@ -29,6 +29,8 @@ export interface WorkerRequest {
   id: number;
   image: Uint8Array;
   feature: boolean;
+  /** 横着存的画面怎么转正：auto 自己认、6 / 8 照这个方向转；不给就不转。竖着的画面一律不转 */
+  turn?: 'auto' | FaceTurn;
 }
 export type WorkerReply =
   | { id: number; ok: true; measure: FaceMeasure }
@@ -146,6 +148,19 @@ export function decodeJpeg(buf: Uint8Array): RgbaImage {
   return applyExifOrientation({ width: img.width, height: img.height, data: img.data }, orientation);
 }
 
+/** 转正以后重新存 JPEG 的质量 */
+const UPRIGHT_QUALITY = 90;
+
+/**
+ * 要认哪几个方向：竖着的画面只认原样；横着的（宽大于高）在 auto 时原样、顺时针 90°、逆时针 90° 都认，分数最高的算正的。
+ * 手机竖着拿，小程序拍的照片应该是竖的；横着的多半是方向标记在压缩时丢了（或已经转正却还带着标记），见 docs/FACE_V2.md 第 10.7 节。
+ * 不能只在「找不到脸」时才转：横着的脸偶尔会被认成一张分数不低的假正脸
+ */
+export function turnCandidates(img: { width: number; height: number }, turn: WorkerRequest['turn']): (FaceTurn | null)[] {
+  if (!turn || img.width <= img.height) return [null];
+  return turn === 'auto' ? [null, 6, 8] : [turn];
+}
+
 async function main() {
   const dir = process.argv[2];
   if (!dir || !process.send) {
@@ -169,12 +184,24 @@ async function main() {
   const send = (r: WorkerReply) => process.send!(r);
 
   async function measure(req: WorkerRequest): Promise<FaceMeasure> {
-    const img = decodeJpeg(req.image);
-    const input = detInput(img);
-    const out = await det.run({ [det.inputNames[0]!]: new ort.Tensor('float32', input.tensor, [1, 3, DET_SIZE, DET_SIZE]) });
+    const stored = decodeJpeg(req.image);
+    let best: { img: RgbaImage; turned: FaceTurn | null; found: DetectedFace[] } | null = null;
+    for (const turned of turnCandidates(stored, req.turn)) {
+      const turnedImg = turned ? applyExifOrientation(stored, turned) : stored;
+      const input = detInput(turnedImg);
+      const out = await det.run({ [det.inputNames[0]!]: new ort.Tensor('float32', input.tensor, [1, 3, DET_SIZE, DET_SIZE]) });
+      // 找到的脸按分数从高到低排；一样高的留先认的（原样优先）
+      const found = decodeDetections(out as never, input.scale);
+      if (!best || (found[0]?.score ?? 0) > (best.found[0]?.score ?? 0)) best = { img: turnedImg, turned, found };
+    }
+    const { img, turned, found } = best!;
     // 主脸 = 最大的那张（离镜头最近的人），排第一；饭堂门口排队时后面的人也会被找到（docs/FACE_V2.md 第 11.2 节）
-    const faces = mainFaceFirst(decodeDetections(out as never, input.scale));
+    const faces = mainFaceFirst(found);
     const result: FaceMeasure = { width: img.width, height: img.height, faces, main: null };
+    if (turned) {
+      result.turned = turned;
+      result.upright = new Uint8Array(jpeg.encode({ width: img.width, height: img.height, data: img.data as Uint8Array }, UPRIGHT_QUALITY).data);
+    }
     const main = faces[0];
     if (!main) return result;
     const aligned = alignFace(img, main.landmarks);

@@ -188,10 +188,17 @@ export const QUALITY_ISSUE_LABELS: Record<QualityIssue, string> = {
   pose: '角度不对',
 };
 
-/** 一张图上的检测与测量结果（子进程算好交回来） */
+/** 横着存的画面要按哪个 EXIF 方向转才正：6 顺时针 90°、8 逆时针 90° */
+export type FaceTurn = 6 | 8;
+
+/** 一张图上的检测与测量结果（子进程算好交回来）；宽高、框、姿态都按转正以后的画面 */
 export interface FaceMeasure {
   width: number;
   height: number;
+  /** 画面是横着存的、按这个方向转正以后才量的（docs/FACE_V2.md 第 10.7 节）；没转就没有 */
+  turned?: FaceTurn;
+  /** 转正以后重新存的 JPEG（只有转了才有）：要留给人事看、提交时再量的用这一份 */
+  upright?: Uint8Array;
   faces: DetectedFace[];
   /** 主脸（最大的那张，排在 faces 第一个；只有一张时就是它）的测量；没有脸就没有 */
   main: { sharpness: number; brightness: number; pose: { u: number; v: number } } | null;
