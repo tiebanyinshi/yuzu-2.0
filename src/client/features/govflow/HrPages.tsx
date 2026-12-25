@@ -353,8 +353,7 @@ function AllocSection({ meta }: { meta: GfMeta }) {
       {pendingRun && (
         <div role="alert" className="space-y-2 rounded-md bg-paper-2 p-3 text-[14px] text-ink-2" data-testid="gf-alloc-pending">
           <p>
-            结果待确认：{formatDateTime(pendingRun.createdAt)} 提交的「{allocRunLabel(pendingRun)}」没收到结果，可能已经记上了，也可能没有。
-            点「原样重提」用原来的编号再交一次——已经记上的不会再记一笔。确认以前不能执行别的分摊。
+            {`结果待确认：${formatDateTime(pendingRun.createdAt)} 提交的「${allocRunLabel(pendingRun)}」没收到结果，可能已经记上了，也可能没有。点「原样重提」用原来的编号再交一次，已经记上的不会再记一笔。确认以前不能执行别的分摊。`}
           </p>
           <Button size="sm" variant="secondary" loading={resending === pendingRun.key} onClick={() => void resend(pendingRun)} data-testid="gf-alloc-resend">
             原样重提
