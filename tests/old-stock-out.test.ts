@@ -103,6 +103,19 @@ describe('出库', () => {
     expect(items.filter((x) => !x.ok)).toEqual([]);
   });
 
+  it('员工餐的食材出到「员工食堂」：单独一张单，领走就算用掉，不记到出品部', async () => {
+    const canteen = (await api<{ id: number; name: string; canteen: boolean }[]>(ctx.app, keeper, 'GET', '/api/inventory/departments')).body.find((d) => d.canteen)!;
+    expect(canteen.name).toBe('员工食堂');
+    const veg = await stocked();
+    const r = await out([row(veg, { departmentId: canteen.id, used: true, qtyMilli: q(6) }), row(veg, { departmentId: kitchen.id, used: true, qtyMilli: q(4) }, 2)]);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.docs.map((d) => d.department).sort()).toEqual(['出品部', '员工食堂']);
+    const used = await ctx.sql<{ departmentId: number; qty: number }[]>`
+      SELECT w.department_id, -sum(v.qty_delta_milli)::int AS qty FROM stock_moves v JOIN warehouses w ON w.id = v.warehouse_id
+      WHERE v.material_id = ${veg.id} AND v.move_type = 'direct_use' GROUP BY w.department_id ORDER BY 1`;
+    expect(Object.fromEntries(used.map((u) => [u.departmentId, u.qty]))).toEqual({ [canteen.id]: q(6), [kitchen.id]: q(4) });
+  });
+
   it('台面日耗品不管怎么标都当场耗用', async () => {
     const soap = await stocked();
     await ctx.sql`UPDATE materials SET counter_use = true WHERE id = ${soap.id}`;

@@ -19,6 +19,7 @@ import { assertFundsHandedOver } from '../advance-controls';
 const listDepartments = (db: Db, includeInactive = false) =>
   db<Department[]>`
     SELECT d.id, d.name, d.active, d.sort_order, d.org_key,
+           EXISTS (SELECT 1 FROM settings WHERE key = 'canteen' AND value -> 'departmentId' = to_jsonb(d.id)) AS canteen,
            CASE WHEN h.id IS NULL THEN NULL ELSE json_build_object('id', h.id, 'name', h.display_name, 'active', h.active) END AS head,
            CASE WHEN oh.id IS NULL THEN NULL ELSE json_build_object('id', oh.id, 'name', oh.display_name) END AS org_head
     FROM departments d LEFT JOIN staff h ON h.id = d.head_id

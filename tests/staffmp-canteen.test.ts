@@ -56,7 +56,7 @@ beforeAll(async () => {
   ctx = await setup();
   const config = { ...ctx.config, canteen: { ...ctx.config.canteen, codeSecret: SECRET } };
   staffApp = await buildStaffMpApp(ctx.sql, config, { code2session: async (c) => `openid-${c}`, openCacheMs: 0, clock: () => lunch });
-  canteenDept = Number((await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('员工食堂') RETURNING id`)[0]!.id);
+  canteenDept = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '员工食堂' AND active`)[0]!.id);
   security = Number((await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('安保部') RETURNING id`)[0]!.id);
 });
 

@@ -309,6 +309,8 @@ export interface Department {
   head: { id: number; name: string; active: boolean } | null;
   /** 对应组织架构里的哪个部门（docs/DEPT_ORG.md）：名称、顺序跟着它；null = 不在组织架构里 */
   orgKey: string | null;
+  /** 员工食堂（docs/DEPT_ORG.md 第 6 节）：员工餐的食材领到这里，不进组织架构 */
+  canteen: boolean;
   /** 组织架构里设的主管和这里不一样时：那边是谁 */
   orgHead: { id: number; name: string } | null;
 }

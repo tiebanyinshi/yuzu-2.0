@@ -254,6 +254,10 @@ describe('页面上每一行', () => {
       ['2026-12-21', null, '后厨', '乙'],
     ]);
     expect([matchDepartment('男宾部小仓', depts)?.id, matchDepartment('宾', depts)]).toEqual([1, null]);
+    const withCanteen = [...depts, { id: 9, name: '员工食堂', canteen: true }];
+    expect(['员工餐', '食堂', '饭堂', '员工食堂小仓', '职工餐'].map((t) => matchDepartment(t, withCanteen)?.id)).toEqual([9, 9, 9, 9, 9]);
+    // 只写「厨房」「餐厅」的分不清，不猜；没有食堂的也不乱认
+    expect([matchDepartment('厨房', withCanteen), matchDepartment('餐厅', withCanteen), matchDepartment('员工餐', depts)]).toEqual([null, null, null]);
   });
 });
 

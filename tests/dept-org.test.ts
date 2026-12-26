@@ -63,7 +63,10 @@ test('组织架构里有几个部门，就有几个部门小仓', async ({ step 
         .map((d) => d.name)
         .sort(),
     ).toEqual(['SPA', '保洁', '前台', '水吧', '浴区', '餐饮']);
-    expect(all.filter((d) => d.active && d.orgKey === null)).toEqual([]);
+    // 员工食堂是单独的小仓（docs/DEPT_ORG.md 第 6 节），别的都在组织架构里
+    expect(all.filter((d) => d.active && d.orgKey === null)).toMatchObject([{ name: '员工食堂', canteen: true }]);
+    expect(all.filter((d) => d.canteen)).toHaveLength(1);
+    expect((await wh((await named('员工食堂'))!.id))!.name).toBe('员工食堂小仓');
   });
 });
 

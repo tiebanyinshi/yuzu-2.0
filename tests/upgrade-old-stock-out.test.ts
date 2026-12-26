@@ -46,7 +46,7 @@ test('迁移 1147、1148 · 旧货出库', async ({ step }) => {
     await sql`INSERT INTO idempotency_keys (key, op_type, request_hash, staff_id, ref_id) VALUES (${key}, 'old_stock', 'h', ${staffId}, ${importId})`;
     await expect(issue('LL-0')).rejects.toThrow('inv_docs_old_stock_kind_check');
     for (const t of TABLES) before.set(t, (await types(t)).all);
-    expect(await migrate(sql)).toEqual(FILES);
+    expect(await migrate(sql)).toEqual(expect.arrayContaining(FILES));
     for (const t of TABLES) {
       const now = await types(t);
       expect(now.valid).toBe(true);
