@@ -46,7 +46,7 @@ export function CategoriesTab() {
       ) : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <p className="min-w-0 flex-1 basis-64 text-[13px] text-ink-3">新 SKU 的编码 = 小类 4 位 + 流水 6 位，选了小类自动编。停用的小类不再给新 SKU 选，已经归好的不受影响。</p>
+            <p className="min-w-0 flex-1 basis-64 text-[13px] text-ink-3">SKU 编码 = 小类 4 位 + 流水 4 位，选了小类自动编，发了以后不再变。停用的小类不再给新 SKU 选，已经归好的不受影响。</p>
             {inactiveCount > 0 && (
               <Button size="sm" variant={inactiveOn ? 'primary' : 'secondary'} aria-pressed={inactiveOn} onClick={() => setInactiveOnly((v) => !v)} data-testid="category-inactive-filter">
                 已停用 {inactiveCount}
@@ -63,11 +63,11 @@ export function CategoriesTab() {
               </>
             )}
           </div>
-          {left!.total > 0 && (
+          {left!.active > 0 && (
             <Notice
               tone="warning"
               icon={<Tags className="size-4" aria-hidden />}
-              title={`还有 ${left!.total} 样 SKU 没归类`}
+              title={`还有 ${left!.active} 样 SKU 没归类`}
               className="mb-4"
               data-testid="unclassified-notice"
               action={
@@ -78,7 +78,7 @@ export function CategoriesTab() {
                 )
               }
             >
-              没归类的都按「消耗」管。按原来的分类一组一组选就行，编码不变。
+              没归类的都按「消耗」管，用的还是旧编码。系统已经按名称先分好小类，核对以后一起换成新编码。
             </Notice>
           )}
           <dl className="mb-4 grid gap-x-5 gap-y-1 text-[12.5px] sm:grid-cols-2">

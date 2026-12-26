@@ -27,6 +27,7 @@ import { parse } from '../lib/validate';
 import { buildWorkbook, colName, type WbSheet, type WbValidation } from '../lib/xlsx';
 import { loadExpenseRules } from './expenses';
 import { logApproval } from './inventory/common';
+import { byMaterialCode } from './inventory';
 import { cellReaders, columnGuide, importedRequests, isoDate, LINK, oneRequestFile, PRIORITY_NAMES, qtyMilliOf, requestGroupKey, RequestFile, rowsInvalid } from './request-import';
 import { approvableOnFor, deptConfirmFor } from './requests';
 import { applyRoute, decideRoute } from './request-route';
@@ -69,9 +70,9 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, actor: Actor, timez
   const depts = await db<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active`;
   const deptByName = new Map(depts.map((d) => [d.name.trim(), { id: Number(d.id), name: d.name }]));
   const deptById = new Map(depts.map((d) => [Number(d.id), { id: Number(d.id), name: d.name }]));
-  const mats = await db<{ id: number; code: string; name: string; purchaseUnit: string }[]>`
-    SELECT id, code, name, purchase_unit FROM materials WHERE active AND tracked ORDER BY code`;
-  const byCode = new Map(mats.map((m) => [m.code.trim().toUpperCase(), m]));
+  const mats = await db<{ id: number; code: string; formerCodes: string[]; name: string; purchaseUnit: string }[]>`
+    SELECT id, code, former_codes, name, purchase_unit FROM materials WHERE active AND tracked ORDER BY code`;
+  const byCode = byMaterialCode(mats);
   type Mat = (typeof mats)[number];
   const byName = new Map<string, Mat[]>();
   for (const m of mats) byName.set(m.name.trim(), [...(byName.get(m.name.trim()) ?? []), m]);

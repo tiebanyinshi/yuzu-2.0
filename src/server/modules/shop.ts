@@ -96,8 +96,8 @@ async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<S
   const pick = [wanted, actor.storeId].find((x) => x != null && stores.some((s) => s.id === x));
   const storeId = pick ?? stores[0]?.id ?? 1;
   const entities = (await db<{ id: number; name: string }[]>`SELECT id, name FROM legal_entities WHERE active ORDER BY id`).map((e) => ({ id: Number(e.id), name: e.name }));
-  const materials = await db<{ id: number; code: string; name: string; category: string; specification: string; unit: string; note: string }[]>`
-    SELECT id, code, name, category, specification, purchase_unit AS unit, note FROM materials WHERE active AND tracked ORDER BY category, code`;
+  const materials = await db<{ id: number; code: string; name: string; category: string; specification: string; unit: string; note: string; formerCodes: string[] }[]>`
+    SELECT id, code, former_codes, name, category, specification, purchase_unit AS unit, note FROM materials WHERE active AND tracked ORDER BY category, code`;
   // 草稿、待审的不给部门看（只有上架过的；停用、改价在审的照样列出来、标原因）
   const skus = await db<SkuRow[]>`
     SELECT ${SKU_COLS(db)} FROM mall_skus k JOIN suppliers sp ON sp.id = k.supplier_id

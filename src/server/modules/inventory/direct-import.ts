@@ -50,7 +50,7 @@ const ApplyInput = sheetFile(120)
 const DATE_COLUMNS = ['入库日期', '生产日期', '到期日'];
 const isHeader = (cells: string[]) => RECEIPT_IMPORT_REQUIRED.every((c) => cells.includes(c));
 
-type Mat = Pick<Material, 'id' | 'code' | 'name' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'expiryTracked' | 'shelfLifeDays'>;
+type Mat = Pick<Material, 'id' | 'code' | 'formerCodes' | 'name' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'expiryTracked' | 'shelfLifeDays'>;
 
 /** 逐行核对。返回预览（含要合成的单据）；读不了文件、表头不对的直接报错 */
 async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): Promise<ReceiptImportPreview> {
@@ -71,7 +71,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
   const settings = await loadInventorySettings(db);
   const matchSupplier = await supplierMatcher(db);
   const mats = await db<Mat[]>`
-    SELECT id, code, name, inventory_unit, purchase_unit, purchase_factor_milli, decimals, expiry_tracked, shelf_life_days
+    SELECT id, code, former_codes, name, inventory_unit, purchase_unit, purchase_factor_milli, decimals, expiry_tracked, shelf_life_days
     FROM materials WHERE active AND tracked`;
   const byCodeOrName = codeNameIndex(mats);
 

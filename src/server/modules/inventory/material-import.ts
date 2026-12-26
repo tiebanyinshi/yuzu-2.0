@@ -39,6 +39,7 @@ import {
   type MaterialImportResult,
   type Material,
 } from '@shared/inventory';
+import { isIssuedCode } from '@shared/material-categories';
 import { can } from '@shared/permissions';
 import { SHOP_SKU_STATUS_LABELS, type ShopSkuStatus } from '@shared/shop';
 import { parseYuan } from '@shared/money';
@@ -60,6 +61,7 @@ import { replyOnce, replyXlsx } from '../../lib/replies';
 import { toColumns } from '../../lib/columns';
 import { enabledErpModules } from '../erp';
 import { loadQuoteRefs, readQuote, type QuoteFields, type QuoteRefs } from '../shop-quote-row';
+import { categoryCodes } from './category-write';
 import { MaterialInput } from './master';
 import {
   choiceProblem,
@@ -355,8 +357,12 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   const existing = await loadExisting(db);
   const byCode = new Map(existing.map((m) => [m.code, m]));
-  /** 换编码之前用过的旧编码 → 是哪一样：不再给别的物品 */
+  /** 换编码之前用过的旧编码 → 是哪一样：不再给别的物品；拿换码以前的表来导，按旧编码也对得上 */
   const formerOwner = new Map(existing.flatMap((m) => m.formerCodes.map((c) => [c, m] as const)));
+  const byAnyCode = (code: string) => (code ? (byCode.get(code) ?? formerOwner.get(code)) : undefined);
+  const issuedPrefixes = await categoryCodes(db);
+  /** 更新以后的编码：已经按现在的规则发过的八位编码不改；表里写的是它换掉的旧编码的，也照旧用现在的 */
+  const codeFor = (m: Existing, code: string) => (isIssuedCode(m.code, issuedPrefixes) || formerOwner.get(code)?.id === m.id ? m.code : code);
   const barcodeOwner = new Map(existing.filter((m) => m.barcode).map((m) => [m.barcode!, m.id]));
   const supplierByCode = new Map((await db<{ id: number; code: string; active: boolean }[]>`SELECT id, code, active FROM suppliers`).map((s) => [s.code, s]));
   const lines = sheet.rows.map((r) => readLine(r, fmt, supplierByCode));
@@ -370,7 +376,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
 
   const skipped: MaterialImportIssue[] = [];
   const oldMatches: Plan['oldMatches'] = [];
-  const target = new Map<Line, { m: Existing; from: string | null }>();
+  const target = new Map<Line, Existing>();
   const claimed = new Set<number>();
   const seenCodes = new Map<string, number>();
   for (const l of lines) {
@@ -380,8 +386,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   /** 追加时编码已有的行：物料不动（ES28 起这一行的报价照建，挂在已有的物料上） */
   const hits = new Map<Line, Existing>();
   const live = lines.filter((l) => {
-    const hit = l.code ? byCode.get(l.code) : undefined;
-    const old = l.oldCode ? byCode.get(l.oldCode) : undefined;
+    const hit = byAnyCode(l.code);
+    const old = byAnyCode(l.oldCode);
     if (mode === 'append' && hit) {
       hits.set(l, hit);
       return false;
@@ -400,17 +406,25 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     for (const l of live) {
       const hit = l.code ? byCode.get(l.code) : undefined;
       if (hit && !l.problems.length) {
-        target.set(l, { m: hit, from: null });
+        target.set(l, hit);
+        claimed.add(hit.id);
+      }
+    }
+    // 表是换编码以前的：按旧编码对，前面没有别的行对上的才算
+    for (const l of live) {
+      const hit = target.has(l) || l.problems.length ? undefined : formerOwner.get(l.code);
+      if (hit && !byCode.has(l.code) && !claimed.has(hit.id)) {
+        target.set(l, hit);
         claimed.add(hit.id);
       }
     }
   }
   if (mode === 'replace' || overwriteOld) {
     for (const l of live) {
-      if (target.has(l) || l.problems.length || !l.oldCode || (l.code && byCode.has(l.code))) continue;
-      const old = byCode.get(l.oldCode);
+      if (target.has(l) || l.problems.length || !l.oldCode || byAnyCode(l.code)) continue;
+      const old = byAnyCode(l.oldCode);
       if (old && !claimed.has(old.id)) {
-        target.set(l, { m: old, from: old.code });
+        target.set(l, old);
         claimed.add(old.id);
       }
     }
@@ -419,7 +433,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   const live2 =
     mode === 'append'
       ? live.filter((l) => {
-          const old = l.oldCode ? byCode.get(l.oldCode) : undefined;
+          const old = byAnyCode(l.oldCode);
           if (!old || target.has(l) || l.problems.length) return true;
           skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 的物料已由别的行覆盖，跳过` });
           return false;
@@ -433,7 +447,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     for (const l of lines) {
       if (!l.quoteCell) continue;
       const hit = hits.get(l);
-      const t = target.get(l)?.m;
+      const t = target.get(l);
       // 按表更新的会重新启用，只看是不是库存物料；不动的那一样还要在用
       if (hit) quoteRes.set(l, quoteOf(l, { id: hit.id, name: hit.name, active: hit.active, tracked: hit.tracked }));
       else if (t) quoteRes.set(l, quoteOf(l, { id: t.id, name: t.name, active: true, tracked: t.tracked }));
@@ -441,6 +455,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     }
   }
   const quotes: QuoteReady[] = [];
+  const nowIs = (code: string, m: Existing) => (m.code === code ? '' : `（换过编码，现在是 ${m.code}）`);
   const seenBarcodes = new Map<string, number>();
   const ready: Ready[] = [];
   const updates: Upd[] = [];
@@ -452,12 +467,12 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     for (const message of qr?.warnings ?? []) warnings.push({ row: l.row, code: l.code, message });
     if (qr?.problems.length) failed.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料「${hit.name}」、资料不改；${qr.problems.join('；')}` });
     else if (qr?.ready) {
-      skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料，资料不改（${SKIP_HINT}）；这一行的报价照建` });
+      skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料${nowIs(l.code, hit)}，资料不改（${SKIP_HINT}）；这一行的报价照建` });
       quotes.push(qr.ready);
-    } else skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料，跳过（${SKIP_HINT}）` });
+    } else skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料${nowIs(l.code, hit)}，跳过（${SKIP_HINT}）` });
   }
   for (const l of live2) {
-    const t = target.get(l)?.m ?? null;
+    const t = target.get(l) ?? null;
     const former = l.code ? formerOwner.get(l.code) : undefined;
     if (former && former.id !== t?.id) l.problems.push(`编码 ${l.code} 是「${former.name}」（现在是 ${former.code}）换编码之前用过的，不能再给别的物品`);
     const bc = l.patch.barcode;
@@ -493,15 +508,19 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     for (const message of l.warnings) warnings.push({ row: l.row, code: l.code, message });
     if (l.problems.length || !input) {
       // 有问题的行：全部覆盖时它对得上的原物料保留不动、不停用
-      const keep = (l.code && byCode.get(l.code)) || (l.oldCode && byCode.get(l.oldCode)) || null;
+      const keep = byAnyCode(l.code) ?? byAnyCode(l.oldCode) ?? null;
       if (keep && mode === 'replace') protectedIds.add(keep.id);
       const kept = keep && mode === 'replace' ? `（原物料 ${keep.code}「${keep.name}」保留不动）` : '';
       failed.push({ row: l.row, code: l.code, name: l.name, message: l.problems.join('；') + kept });
       continue;
     }
     if (qr?.ready) quotes.push(qr.ready);
-    if (t) updates.push({ row: l.row, id: t.id, code: l.code, name: l.name, from: target.get(l)!.from, patch: l.patch, perInventoryUnit: scm });
-    else {
+    if (t) {
+      const code = codeFor(t, l.code);
+      // 早就换成八位新编码的，不再记「新编号待确认」
+      if (l.pendingCode && code !== l.code) l.patch.note = dropPendingNote(l.patch.note ?? '') || null;
+      updates.push({ row: l.row, id: t.id, code, name: l.name, from: code === t.code ? null : t.code, patch: l.patch, perInventoryUnit: scm });
+    } else {
       // 参考价按采购单位记：SCM 表的单价是每个库存单位的，表里另写了换算的折成每个采购单位的价（四舍五入到分，只用整数算）
       if (scm && input.refPriceCents !== null && input.purchaseFactorMilli !== 1000) input.refPriceCents = Math.floor((input.refPriceCents * input.purchaseFactorMilli + 500) / 1000);
       ready.push({ row: l.row, code: l.code, name: l.name, input });
@@ -684,14 +703,19 @@ async function insertRows(tx: Tx, rows: Ready[], importId: number) {
     INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                            ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
                            replenish_mode, tracked, active, note, location, barcode, import_id, category_id)
-    SELECT x.code, x.name, x.category, x.specification, x.inventory_unit, x.decimals, x.purchase_unit, x.purchase_factor_milli,
+    SELECT x.code, x.name, coalesce(mc.major_name || '/' || mc.name, x.category), x.specification, x.inventory_unit, x.decimals, x.purchase_unit, x.purchase_factor_milli,
            x.ref_price_cents, x.default_supplier_id, x.low_stock_milli, NULL, false, false, x.expiry_tracked, x.shelf_life_days,
            'auto', true, true, x.note, x.location, x.barcode, ${importId},
-           -- 分类那段字和某个在用的小类一模一样（「大类/小类」）的，直接归进去
-           (SELECT mc.id FROM material_categories mc WHERE mc.active AND mc.major_name || '/' || mc.name = x.category ORDER BY mc.code LIMIT 1)
+           mc.id
     FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(ord int, code text, name text, category text, specification text, inventory_unit text,
          decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
          expiry_tracked boolean, shelf_life_days int, note text, location text, barcode text)
+    -- 归到小类：分类那段字就是「大类/小类」或「四位编码 + 名称」（门店《SKU 录入》表的写法）的照它；没写的看编码是不是八位新编码
+    LEFT JOIN LATERAL (
+      SELECT c.id, c.major_name, c.name FROM material_categories c
+      WHERE c.active AND (c.major_name || '/' || c.name = x.category OR c.code || ' ' || c.name = x.category OR (x.category = '' AND x.code ~ ('^' || c.code || '[0-9]{4}$')))
+      ORDER BY c.code LIMIT 1
+    ) mc ON true
     ORDER BY x.ord
     ON CONFLICT DO NOTHING
     RETURNING id, code`;
@@ -895,15 +919,15 @@ export function materialImportTemplate(): Buffer {
         {
           cells: [
             {
-              v: '新物品编号、物品名称、单位必填（编码 10 位：大类 2 位 + 子类 2 位 + 流水 6 位）；分类写 B（员工用）或 C（顾客用）；年采购单价写元。原物品编号填了的，选「全部覆盖」时会把原编号的物料改成新编号。供应商编码到适用门店几列是这一家供应商的报价（选填）：写了供应商与未税单价的同一行一并建报价，价格有效期必填，税率空着按 13%，起订量空着按 1，交期空着按 3 天，运费空着按包邮，适用门店空着为全部门店；物品已有的照样建报价。两行示例导入前删掉。',
+              v: '新物品编号、物品名称、单位必填（编码 8 位：小类 4 位 + 流水 4 位，见「信息管理 → 分类与编码」）；分类写 B（员工用）或 C（顾客用）；年采购单价写元。原物品编号填了的，选「全部覆盖」时会把原编号的物料改成新编号。供应商编码到适用门店几列是这一家供应商的报价（选填）：写了供应商与未税单价的同一行一并建报价，价格有效期必填，税率空着按 13%，起订量空着按 1，交期空着按 3 天，运费空着按包邮，适用门店空着为全部门店；物品已有的照样建报价。两行示例导入前删掉。',
               style: 'note',
             },
           ],
           height: 44,
         },
         { cells: head },
-        body(['0101000002', '食品类', '蔬菜', '0101000002', '示例：清水笋 2.5KG*6包（请替换）', '包', 259, 13.47, 3489.28, '0101', '原编号保留', '沿用与新规则一致的编号前缀', 4, 'C', ...noQuote]),
-        body(['0411000866', '物料类', '清洁用具', '0416000123', '示例：清洁车（请替换）', '台', 2, 380, 760, '0411', '重新编码', '换类后按新前缀续编', 5, 'B', ...noQuote]),
+        body(['01010001', '餐饮食材', '鲜蔬与鲜菌', '0101000002', '示例：清水笋 2.5KG*6包（请替换）', '包', 259, 13.47, 3489.28, '0101', '重新编码', '小类 4 位 + 流水 4 位', 4, 'C', ...noQuote]),
+        body(['09070001', '运营器具及设备', '清洁工具及容器', '0416000123', '示例：清洁车（请替换）', '台', 2, 380, 760, '0907', '重新编码', '小类 4 位 + 流水 4 位', 5, 'B', ...noQuote]),
       ],
     },
   ]);

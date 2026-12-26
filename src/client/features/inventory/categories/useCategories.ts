@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { ErpOpType } from '@shared/erp';
-import type { MaterialCategoryList, UnclassifiedGroup } from '@shared/material-categories';
+import type { MaterialCategoryList, UnclassifiedItem } from '@shared/material-categories';
 import { api, errorMessage, UncertainError } from '../../../lib/api';
 import { sendErpOp, useErpRecorded } from '../../../lib/erpPending';
 import { useSession } from '../../../lib/session';
@@ -15,7 +15,7 @@ export const CATEGORY_API = '/api/inventory/material-categories';
 export const useMaterialCategories = (enabled = true) => useQuery({ queryKey: ['inv', 'material-categories'], queryFn: () => api.get<MaterialCategoryList>(CATEGORY_API), staleTime: 60_000, enabled });
 
 export const useUnclassified = (enabled: boolean) =>
-  useQuery({ queryKey: ['inv', 'material-categories', 'unclassified'], queryFn: () => api.get<UnclassifiedGroup[]>(`${CATEGORY_API}/unclassified`), enabled });
+  useQuery({ queryKey: ['inv', 'material-categories', 'unclassified'], queryFn: () => api.get<UnclassifiedItem[]>(`${CATEGORY_API}/unclassified`), enabled });
 
 export type WriteOutcome<T> = { status: 'ok'; result: T } | { status: 'uncertain' } | { status: 'error'; error: unknown };
 

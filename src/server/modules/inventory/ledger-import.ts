@@ -256,7 +256,7 @@ function readLedger(f: { csv?: string; xlsxBase64?: string }): LedgerSheet {
 
 type Mat = Pick<
   Material,
-  'id' | 'code' | 'name' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'refPriceCents' | 'stockMilli' | 'location' | 'expiryTracked'
+  'id' | 'code' | 'formerCodes' | 'name' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'refPriceCents' | 'stockMilli' | 'location' | 'expiryTracked'
 >;
 
 /** 上期库存量、库存量：可以是 0 */
@@ -310,7 +310,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
   const settings = await loadInventorySettings(db);
   const matchSupplier = await supplierMatcher(db, '；先在「供应商」里建档');
   const mats = await db<Mat[]>`
-    SELECT id, code, name, specification, inventory_unit, purchase_unit, purchase_factor_milli, decimals, ref_price_cents, stock_milli, location, expiry_tracked
+    SELECT id, code, former_codes, name, specification, inventory_unit, purchase_unit, purchase_factor_milli, decimals, ref_price_cents, stock_milli, location, expiry_tracked
     FROM materials WHERE active AND tracked`;
   const byCodeOrName = codeNameIndex(mats);
   const depts = await db<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY char_length(name) DESC, id`;

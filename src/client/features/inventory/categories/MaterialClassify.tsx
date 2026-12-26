@@ -1,7 +1,7 @@
 // SKU 上的归类与管法：新增 / 编辑 SKU 里的几格、勾选几样批量改小类、名称相近的提醒、财务与库管点开一样时的小窗（只有自己能改的几项）。
 import { useState, type ReactNode } from 'react';
 import type { Material } from '@shared/inventory';
-import { DEFAULT_MANAGE_MODE, MANAGE_MODE_HINTS, MANAGE_MODE_LABELS, MANAGE_MODES, type ManageMode, type MaterialCategoryOpResult } from '@shared/material-categories';
+import { DEFAULT_MANAGE_MODE, isIssuedCode, MANAGE_MODE_HINTS, MANAGE_MODE_LABELS, MANAGE_MODES, type ManageMode, type MaterialCategoryOpResult } from '@shared/material-categories';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ApiError } from '../../../lib/api';
 import { useCan } from '../../../lib/session';
@@ -26,6 +26,8 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
   const cats = q.data?.rows ?? [];
   const cat = cats.find((c) => c.id === form.categoryId);
   const moved = !!material && !!form.categoryId && form.categoryId !== material.categoryId;
+  // 已经发过八位新编码的不再换；还是旧编码的，归类时默认一起换
+  const issued = !!material && isIssuedCode(material.code, new Set(cats.map((c) => c.code)));
   const ofCategory = cat?.manageMode ?? DEFAULT_MANAGE_MODE;
   return (
     <>
@@ -36,8 +38,7 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
           value={form.categoryId}
           disabled={!q.data}
           placeholder={q.error ? '分类表没取回来，请刷新' : '请选小类'}
-          // 换到另一个小类的默认一起换新编码；头一次归类的编码先不动
-          onChange={(c) => onChange({ categoryId: c.id, recode: !!material?.categoryId && c.id !== material.categoryId })}
+          onChange={(c) => onChange({ categoryId: c.id, recode: !!material && !issued })}
           testId="material-category"
         />
       </Field>
@@ -51,10 +52,11 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
           ))}
         </Select>
       </Field>
-      {moved && (
+      {moved && issued && <p className="text-[12.5px] text-ink-3 sm:col-span-6">编码 {material.code} 不变：发过的编码，改小类也不换。</p>}
+      {material && !issued && !!form.categoryId && (
         <div className="sm:col-span-6">
           <ConfirmCheck checked={form.recode} onChange={(recode) => onChange({ recode })}>
-            <span data-testid="material-recode">按新的小类换一个编码（旧编码 {material.code} 照样搜得到，库存和单据不动）</span>
+            <span data-testid="material-recode">换成小类的 8 位新编码（旧编码 {material.code} 照样搜得到，库存和单据不动）</span>
           </ConfirmCheck>
         </div>
       )}
@@ -89,7 +91,7 @@ export function SimilarNotice({ list, action }: { list: readonly SimilarMaterial
   );
 }
 
-/** 勾了几样一起改小类：编码不变 */
+/** 勾了几样一起改小类：还是旧编码的一起换成新编码，发过新编码的不变 */
 export function BatchClassifyButton({ picked, onDone }: { picked: readonly number[]; onDone: () => void }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -106,11 +108,12 @@ export function BatchClassifyButton({ picked, onDone }: { picked: readonly numbe
     if (!cat) return write.setError('请选小类');
     const r = await write.run<MaterialCategoryOpResult>({
       url: `${CATEGORY_API}/assign`,
-      body: { picked: { materialIds: [...picked].sort((a, b) => a - b), categoryId: cat.id } },
+      body: { groups: [{ categoryId: cat.id, materialIds: [...picked].sort((a, b) => a - b) }], reassign: true },
       summary: `${picked.length} 样 SKU 归到 ${cat.code} ${cat.name}`,
     });
     if (r.status === 'error') return;
-    if (r.status === 'ok') toast({ tone: 'success', title: `${r.result.materials} 样已归到「${cat.name}」` });
+    if (r.status === 'ok')
+      toast({ tone: 'success', title: `${r.result.materials} 样已归到「${cat.name}」`, body: r.result.recoded ? `${r.result.recoded} 样换了新编码，旧编码照样搜得到` : undefined });
     setOpen(false);
     onDone();
   };
@@ -123,7 +126,7 @@ export function BatchClassifyButton({ picked, onDone }: { picked: readonly numbe
         open={open}
         onClose={() => setOpen(false)}
         title={`${picked.length} 样一起改小类`}
-        description="编码不变；要换编码的，点开那一样单独改。"
+        description="还是旧编码的一起换成 8 位新编码，旧编码照样搜得到；已经是新编码的不变。"
         width="max-w-md"
         footer={
           <>
