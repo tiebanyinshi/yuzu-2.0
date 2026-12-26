@@ -88,6 +88,47 @@ test.describe('旧货入库', () => {
     await expect(rowOf(keeper, soap)).toHaveCount(0);
   });
 
+  test('表里的公式坏了：写明是哪一列、怎么改；好的照样入库，坏的在那一行改好再入；出库一样', async ({ browser }) => {
+    const keeper = await as(browser, 'lixiao');
+    const [good, bad] = [`${stamp()}验收毛刷`, `${stamp()}验收水桶`];
+    await keeper.goto('/inventory/old-stock');
+    await upload(keeper, [`1,${good},,把,5,#REF!`, `2,#REF!,,个,2,`, `3,#REF!,,个,2,`]);
+    const notice = keeper.getByTestId('old-formula-errors');
+    await expect(notice).toContainText('品名 · 2 行：表里是 #REF!，公式要取数的工作表或格子被删掉了');
+    await expect(notice).toContainText('粘贴为数值');
+    await expect(keeper.getByTestId('old-row').nth(0)).toContainText('存放位置的公式坏了，表里是 #REF!，当没填');
+    await expect(keeper.getByTestId('old-row').nth(2)).toContainText('名称的公式坏了，表里是 #REF!');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 1 行');
+    await keeper.setViewportSize(PHONE);
+    await fits(keeper);
+    await keeper.setViewportSize({ width: 1280, height: 720 });
+    // 改好一行，那一行的提示就没了
+    await keeper.getByTestId('old-row').nth(1).getByLabel('第 2 行名称').fill(bad);
+    await expect(notice).toContainText('品名 · 1 行');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 2 行');
+    await submit(keeper);
+    await expect(keeper.getByTestId('old-done')).toContainText('已入库 2 行');
+    await expect(keeper.getByTestId('old-row')).toHaveCount(1);
+    const now = await mats(keeper);
+    expect(now.find((m) => m.name === good)).toMatchObject({ stockMilli: 5000 });
+    expect(now.find((m) => m.name === bad)).toMatchObject({ stockMilli: 2000 });
+    expect(now.filter((m) => m.name.startsWith('#'))).toHaveLength(0);
+
+    // 出库：部门坏了的一行一行选，不会选一个就都跟着变
+    await keeper.goto('/inventory/old-stock/out');
+    await keeper.getByTestId('old-file').setInputFiles({
+      name: '出库单.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(`\ufeff商品名称,单位,实发数量,领用部门\n${good},把,1,#REF!\n${bad},个,1,#REF!`),
+    });
+    await expect(notice).toContainText('领用部门 · 2 行');
+    await expect(notice).toContainText('部门要是整列都坏了');
+    await keeper.getByTestId('old-row').nth(0).getByLabel('领用部门').selectOption({ label: '男宾部' });
+    await expect(notice).toContainText('领用部门 · 1 行');
+    await expect(keeper.getByTestId('old-row').nth(1)).toContainText('部门的公式坏了');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以出库 1 行');
+  });
+
   test('断网没收到结果：在页面上查回，只录了一次，录好的那几行去掉', async ({ browser }) => {
     const keeper = await as(browser, 'lixiao');
     const name = `断网旧货${stamp()}`;

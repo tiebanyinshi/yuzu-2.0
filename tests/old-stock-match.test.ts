@@ -19,6 +19,7 @@ import {
   type OldStockContext,
 } from '../src/shared/old-stock';
 import { blankRow, judgeAll, makeJudge, makeMatcher, matchDepartment, rowsFromSheet, toInput, toOutInput, type JudgeOptions, type OldRow } from '../src/client/features/inventory/old-stock/rows';
+import { sumBroken } from '../src/client/features/inventory/old-stock/formulas';
 
 const cats = [
   { id: 1, code: '0201', majorName: '酒水饮料', name: '饮用水', active: true },
@@ -292,5 +293,77 @@ describe('出库的每一行', () => {
     ]);
     expect(all[1]!.judged.issue!.text).toContain('只剩 4 瓶');
     expect(toOutInput(all[2]!)).toEqual({ row: 3, name: '绿茶（盒装）', spec: '', unit: '瓶', qtyMilli: 4000, date: null, again: true, materialId: 3, departmentId: 1, used: false, note: '急用' });
+  });
+});
+
+describe('表里的公式坏了（店主 2026-12-26「旧货入库、旧货出库的导入也加上这个提示」）', () => {
+  const matcher = makeMatcher(mats, cats, context);
+  const HEAD = ['日期', '商品名称', '规格型号', '库存单位', '入库数量', '单价', '存放位置'];
+  const load = (header: string[], lines: string[][], over: Partial<JudgeOptions> = {}) => {
+    const o = options(over);
+    const map = guessColumns(header, o.way);
+    const rows = rowsFromSheet({ name: '表', header, rows: lines.map((cells, i) => ({ row: i + 2, cells })), guess: map }, map, o);
+    const judged = judgeAll(rows, makeJudge(matcher, o), o.way);
+    return { judged, sums: sumBroken(judged, header, map) };
+  };
+
+  it('名称、规格、单位、数量、日期坏了的要改，写明是哪一列；同样写着 #REF! 的几行不当成同一样', () => {
+    const { judged, sums } = load(HEAD, [
+      ['', '#REF!', '', '个', '3', '', ''],
+      ['', '#REF!', '', '盒', '3', '', ''],
+      ['', '甲牌矿泉水', '#N/A', '瓶', '3', '', ''],
+      ['', '新来的', '', ' #ref！', '#VALUE!', '', ''],
+      ['', '新来的', '', '个', '2', '', ''],
+      ['#REF!', '另一样', '', '个', '2', '', ''],
+      ['', '又一样', '', '个', '2', '', ''],
+    ]);
+    expect(judged.map((j) => j.judged.issue?.kind)).toEqual(['formula', 'formula', 'formula', 'formula', undefined, 'formula', 'formula']);
+    expect(judged[0]!.judged.issue!.text).toBe('名称的公式坏了，表里是 #REF!：改成对的内容');
+    expect(judged[2]!.judged).toMatchObject({ near: [], material: null, issue: { text: '规格的公式坏了，表里是 #N/A：改成对的内容' } });
+    expect(judged[3]!.judged.issue!.text).toBe('单位、数量的公式坏了，表里是 #REF!、#VALUE!：改成对的内容');
+    expect(judged.map((j) => j.sameAs?.no ?? 0)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    // 日期空着的跟上面那行：上面那行坏了，跟着的也不知道是哪天
+    expect(sums).toEqual([
+      { col: 'name', column: '商品名称', error: '#REF!', blocks: true, rows: 2 },
+      { col: 'spec', column: '规格型号', error: '#N/A', blocks: true, rows: 1 },
+      { col: 'unit', column: '库存单位', error: '#REF!', blocks: true, rows: 1 },
+      { col: 'qty', column: '入库数量', error: '#VALUE!', blocks: true, rows: 1 },
+      { col: 'date', column: '日期', error: '#REF!', blocks: true, rows: 2 },
+    ]);
+  });
+
+  it('单价、存放位置、备注坏了当没填，不挡这一行，也不把 #REF! 带进去；只有公式没填东西的行不要', () => {
+    const { judged, sums } = load(HEAD, [
+      ['', '新来的', '', '个', '3', '#REF!', '#N/A'],
+      ['', '', '#N/A', '#N/A', '#N/A', '#REF!', ''],
+    ]);
+    expect(judged).toHaveLength(1);
+    expect(judged[0]).toMatchObject({ ready: true, judged: { issue: null, priceE4: null } });
+    expect(toInput(judged[0]!)).toMatchObject({ name: '新来的', location: '', priceE4: null });
+    expect(sums.map((x) => [x.column, x.blocks])).toEqual([
+      ['单价', false],
+      ['存放位置', false],
+    ]);
+    const water = makeMatcher([mat(9, '出库的水', { stockMilli: 9000 })], cats, context);
+    const o = options({ way: 'out', departmentId: 1 });
+    const row = blankRow(1, { name: '出库的水', unit: '瓶', qty: '2', note: '#REF!' });
+    expect(toOutInput(judgeAll([row], makeJudge(water, o), 'out')[0]!)).toMatchObject({ materialId: 9, departmentId: 1, note: '' });
+  });
+
+  it('出库：部门坏了要选，选了就好；编码坏了又没写名称的，说名称没填', () => {
+    const head = ['商品编码', '商品名称', '单位', '实发数量', '领用部门'];
+    const { judged, sums } = load(
+      head,
+      [
+        ['', '绿茶（盒装）', '瓶', '1', '#REF!'],
+        ['#REF!', '', '瓶', '1', '男宾'],
+      ],
+      { way: 'out', departmentId: 2 },
+    );
+    expect(judged[0]!.judged).toMatchObject({ dept: null, issue: { kind: 'formula', text: '部门的公式坏了，表里是 #REF!：改成对的内容' } });
+    expect(judged[1]!.judged.issue).toEqual({ kind: 'name', text: '名称没填' });
+    expect(sums.map((x) => x.column)).toEqual(['领用部门', '商品编码']);
+    const picked = judgeAll([{ ...judged[0]!.row, dept: 1 }], makeJudge(matcher, options({ way: 'out' })), 'out')[0]!;
+    expect(picked.judged).toMatchObject({ dept: { id: 1 }, broken: [] });
   });
 });

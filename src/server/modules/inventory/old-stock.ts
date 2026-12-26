@@ -10,6 +10,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { formulaError } from '@shared/formula-errors';
 import {
   buildMatchIndex,
   guessColumns,
@@ -18,6 +19,7 @@ import {
   isTotalRow,
   looksLikeHeader,
   matchOldStock,
+  OLD_STOCK_COL_LABELS,
   OLD_STOCK_LINES_PER_DOC,
   OLD_STOCK_MAX_ROWS,
   OLD_STOCK_TEMPLATE_FILES,
@@ -236,6 +238,11 @@ async function nextTempCodes(tx: Tx, count: number): Promise<string[]> {
   return codes;
 }
 
+/** 名称、规格、单位还是 #REF! 这样坏了的公式：不能照着建出一样来（页面已经先说过一遍） */
+export function formulaProblem(x: Pick<Row, 'name' | 'spec' | 'unit'>): string | null {
+  const bad = (['name', 'spec', 'unit'] as const).filter((c) => formulaError(x[c]));
+  return bad.length ? `${bad.map((c) => OLD_STOCK_COL_LABELS[c]).join('、')}的公式坏了，表里是 ${formulaError(x[bad[0]!])}：改成对的内容` : null;
+}
 /** 对上了系统里的那一样，这一行能不能记；没问题为 null */
 export function lineProblem(x: Pick<Row, 'unit' | 'qtyMilli'>, m: LockedMaterial): string | null {
   if (!m.active) return `「${m.name}」已停用`;
@@ -263,9 +270,9 @@ async function checkRows(tx: Tx, rows: Row[], mats: Map<number, LockedMaterial>,
   const units = new Map<string, Row>();
   for (const x of rows) {
     const say = (code: RowIssue['code'], message: string) => issues.push({ row: x.row, code, message });
-    const badDate = x.date && oldDateProblem(x.date, today);
-    if (badDate) {
-      say('invalid', badDate);
+    const wrong = formulaProblem(x) ?? (x.date ? oldDateProblem(x.date, today) : null);
+    if (wrong) {
+      say('invalid', wrong);
       continue;
     }
     if (x.materialId === null) {

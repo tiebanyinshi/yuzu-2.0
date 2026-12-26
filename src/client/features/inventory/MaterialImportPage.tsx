@@ -27,7 +27,7 @@ import { Badge, Button, ConfirmCheck, Notice, Segmented, Select } from '../../co
 import { useInvalidateInventory } from './queries';
 import { fileBody, ImportFilePicker, ImportHistory, SheetLink, useErpTableImport } from './importParts';
 import { BackTitle } from './formParts';
-import { FormulaErrors } from './MaterialImportFormulaErrors';
+import { FormulaErrors } from './FormulaErrors';
 import { sameLeft, SameNames } from './MaterialImportSameNames';
 
 // 物料批量导入（8.3.14 ERP V1.1 FR-04；8.3.60 认 SCM 商品分类明细等三种表、加「全部覆盖」）：下载模板 → 选方式 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
@@ -200,7 +200,11 @@ export function MaterialImportPage() {
                 : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。编码不同、名称和规格与已有的相同的，会问你是不是同一样。'}
             </p>
             <ImportFilePicker file={file} busy={busy} onPick={choose} label="选择导入文件" csvFirst repick testId="material-import-file" />
-            {preview && <FormulaErrors items={preview.formulaErrors} />}
+            {preview && (
+              <FormulaErrors items={preview.formulaErrors} testId="material-import-formula-errors">
+                没有原表的，把这一列直接填上内容；选填的列清空也能导，以后在 SKU 维护里补。
+              </FormulaErrors>
+            )}
             {preview && !preview.needsCodeChoice && (
               <ImportProblems
                 title={`有 ${preview.failed.length} 行有问题，不会导入`}
