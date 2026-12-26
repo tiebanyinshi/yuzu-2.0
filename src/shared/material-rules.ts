@@ -1,0 +1,74 @@
+// 新建一样 SKU 要填齐什么（店主 2026-12-26「新建和导入时需要严格按照里面必填和选填的规则来，如果不对需要提醒」）：
+// 照门店《SKU 录入》表「录入示例」写的规则和它「录入检查」那一列的公式。新建 SKU 的页面、接口、按这份表导入共用同一份。
+// 修改已有的不拦：以前建的没有领用单位。旧货入库先录后补，也不走这里（docs/OLD_STOCK.md）。
+
+/** 《SKU 录入》表的列：必填的表里都要有，每一行都要填 */
+export const SKU_SHEET_REQUIRED = ['商品名称', '规格型号', '建档大类', '建档小类', '流水号', '库存单位', '采购单位', '采购换算', '领用单位', '领用换算'] as const;
+/** 选填的；后面几样系统没有单独一栏，导入时记进备注 */
+export const SKU_SHEET_OPTIONAL = [
+  '参考采购价',
+  '品牌',
+  '商品条码',
+  '管理类型',
+  '启用状态',
+  '管理效期',
+  '保质期（天）',
+  '安全库存',
+  '默认供应商',
+  '常用部门',
+  '默认仓库',
+  '是否可售',
+  '库存上限',
+  '采购周期（天）',
+  '最小采购量',
+  '会计科目',
+  '备注',
+] as const;
+
+export interface SkuUnits {
+  inventoryUnit: string;
+  purchaseUnit: string;
+  /** 1 个采购单位合多少库存单位（千分之一）；没填、填得不对是 null */
+  purchaseFactorMilli: number | null;
+  issueUnit: string;
+  issueFactorMilli: number | null;
+}
+const ONE = 1000;
+
+/** 三种单位和两个换算：都要填；单位一样的换算要对得上 */
+export function unitProblems(u: SkuUnits): string[] {
+  const [stock, buy, issue] = [u.inventoryUnit, u.purchaseUnit, u.issueUnit].map((v) => v.trim());
+  const empty = [
+    ['库存单位', stock],
+    ['采购单位', buy],
+    ['领用单位', issue],
+  ].filter(([, v]) => !v);
+  const out = empty.length ? [`没填${empty.map(([label]) => label).join('、')}`] : [];
+  const factor = (label: string, unit: string | undefined, milli: number | null) => {
+    if (milli === null || milli <= 0) out.push(`${label}换算要填大于 0 的数，最多 3 位小数（1 个${label}单位合多少库存单位）`);
+    else if (unit && unit === stock && milli !== ONE) out.push(`${label}单位和库存单位一样，${label}换算要填 1`);
+  };
+  factor('采购', buy, u.purchaseFactorMilli);
+  factor('领用', issue, u.issueFactorMilli);
+  if (buy && buy === issue && buy !== stock && u.purchaseFactorMilli && u.issueFactorMilli && u.purchaseFactorMilli !== u.issueFactorMilli) out.push('领用单位和采购单位一样，两个换算要相等');
+  return out;
+}
+
+export interface SkuBasics extends SkuUnits {
+  name: string;
+  specification: string;
+  /** null = 表里没写 */
+  expiryTracked: boolean | null;
+  shelfLifeDays: number | null;
+}
+
+/** 新建时还差什么、哪里不对；没问题是空的。小类和编码另外核对（要看分类表） */
+export function skuProblems(m: SkuBasics): string[] {
+  const out: string[] = [];
+  if (!m.name.trim()) out.push('没填商品名称');
+  if (!m.specification.trim()) out.push('没填规格型号（不限规格的写「通用」）');
+  out.push(...unitProblems(m));
+  if (m.expiryTracked && !m.shelfLifeDays) out.push('管效期的要填保质期天数');
+  if (m.expiryTracked === false && m.shelfLifeDays !== null) out.push('不管效期的不用填保质期天数');
+  return out;
+}

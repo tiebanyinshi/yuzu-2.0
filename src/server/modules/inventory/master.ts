@@ -49,7 +49,7 @@ const MATERIAL_COLUMNS = (db: Db) => db`
   (m.last_move_id IS NOT NULL) AS has_moves,
   (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves sm WHERE sm.material_id = m.id)) AS any_moves,
   (SELECT created_at FROM stock_moves WHERE id = m.last_move_id) AS last_move_at,
-  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes, (m.old_stock_id IS NOT NULL) AS from_old_stock, ${infoPendingSql(db)} AS info_pending, m.merged_into_id,
+  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes, m.brand, m.issue_unit, m.issue_factor_milli, (m.old_stock_id IS NOT NULL) AS from_old_stock, ${infoPendingSql(db)} AS info_pending, m.merged_into_id,
   coalesce(m.manage_mode, (SELECT mc.manage_mode FROM material_categories mc WHERE mc.id = m.category_id), 'consume') AS effective_mode`;
 
 /**
@@ -159,10 +159,18 @@ export const MaterialInput = z
       .transform((v) => (v === '' ? null : v))
       .nullable()
       .optional(),
+    /** 品牌、领用单位与换算（迁移 1153）：修改不带的保持原样；领用单位空着 = 按库存单位领。新建要填齐，见 @shared/material-rules */
+    brand: text(40, '品牌').optional(),
+    issueUnit: text(8, '领用单位').optional(),
+    issueFactorMilli: z.number('请填写领用换算').int().positive('领用换算必须大于 0').max(1_000_000_000).optional(),
   })
   .refine((m) => fitsDecimals(m.purchaseFactorMilli, m.decimals), {
     message: '换算数量的小数位超过了库存单位允许的精度',
     path: ['purchaseFactorMilli'],
+  })
+  .refine((m) => fitsDecimals(m.issueFactorMilli ?? 1000, m.decimals), {
+    message: '领用换算的小数位超过了库存单位允许的精度',
+    path: ['issueFactorMilli'],
   })
   .refine((m) => m.lowStockMilli === null || fitsDecimals(m.lowStockMilli, m.decimals), {
     message: '低库存阈值的小数位超过了库存单位允许的精度',
@@ -311,11 +319,12 @@ export async function insertMaterial(db: Db, m: MaterialData, extra: SaveExtra =
   const [row] = await db<{ id: number }[]>`
     INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                            ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                           replenish_mode, tracked, active, note, is_synthetic, location, barcode, low_stock_remind_at, expiry_remind_days, category_id, manage_mode)
+                           replenish_mode, tracked, active, note, is_synthetic, location, barcode, low_stock_remind_at, expiry_remind_days, category_id, manage_mode,
+                           brand, issue_unit, issue_factor_milli)
     VALUES (${m.code}, ${m.name}, ${cat?.text ?? m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
             ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
             ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''}, ${m.barcode ?? null}, ${m.lowStockRemindAt ?? null}, ${m.expiryRemindDays ?? null},
-            ${cat?.id ?? null}, ${extra.classify?.manageMode ?? null})
+            ${cat?.id ?? null}, ${extra.classify?.manageMode ?? null}, ${m.brand ?? ''}, ${m.issueUnit ?? ''}, ${m.issueUnit ? (m.issueFactorMilli ?? 1000) : 1000})
     RETURNING id`;
   return Number(row!.id);
 }
@@ -386,7 +395,10 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
            -- 补货方式变了就把它的版本号加一（迁移 161）：补货建议页上没等到回音的旧请求晚到时会被拒绝
            replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
            active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
-           barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode},
+           barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode}, brand = coalesce(${m.brand ?? null}, brand),
+           -- 不带领用单位的（旧页面、别处的调用）保持原样；原来和库存单位一样的，跟着新的库存单位走
+           issue_unit = ${m.issueUnit === undefined ? tx`CASE WHEN issue_unit = inventory_unit THEN ${m.inventoryUnit} ELSE issue_unit END` : m.issueUnit},
+           issue_factor_milli = ${m.issueUnit === undefined ? tx`issue_factor_milli` : m.issueUnit ? (m.issueFactorMilli ?? 1000) : 1000},
            low_stock_remind_at = ${m.lowStockRemindAt === undefined ? tx`low_stock_remind_at` : m.lowStockRemindAt},
            expiry_remind_days = ${m.expiryRemindDays === undefined ? tx`expiry_remind_days` : m.expiryRemindDays}, updated_at = now()
     WHERE id = ${id}`;

@@ -3,7 +3,6 @@
 //     分类 = 物资大类/物资子类，备注拼上使用对象、采购状态、区域、用途；年采购单价四舍五入到分记参考价；单位空着按「个」建并提醒；新编号待确认的行不建
 //   · 追加：编码已有的跳过，原物品编号已有的预览里问要不要覆盖（勾了改成新编号并按表更新，不勾跳过）；全部覆盖：编码已有的按表更新并启用、原物品编号对上的改成新编号、表里没有的停用、
 //     有问题的行对得上的原物料保留不动、已有流水的不改库存单位；要页面确认；同一个文件追加过还能再全部覆盖一次，全部覆盖同一个文件只写一次
-//   · 模板是 SCM 商品分类明细的样式，下载下来原样导入认得出
 //   · 店主 2026-12-10（docs/ERP_SUPPLY_1209.md 第 14 节，ES24）：表里两列以上像 SKU 编码的，预览里由导入的人选哪一列当 SKU 编码，其余记原编码、条形码或不导
 //   · 店主 2026-12-11（同上第 18 节）：「处理结果：待确认」、新编号没定的行有原物品编号的先用原物品编号导入、备注记「新编号待确认」，定了新编号再导就改过去（ES35）；
 //     全部覆盖同一个文件多确认一次可以再写（ES36）
@@ -99,15 +98,6 @@ test('认表头（纯函数）', async ({ step }) => {
 });
 
 test('导入', async ({ step }) => {
-  await step('模板是 SCM 明细的样式，原样导入认得出两行示例', async () => {
-    const t = await ctx.app.inject({ method: 'GET', url: '/api/inventory/material-imports/template', headers: { cookie: ctx.owner } });
-    expect(t.statusCode).toBe(200);
-    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', upload('物料导入模板.xlsx', t.rawPayload.toString('base64'), 'append'));
-    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
-    expect(pv.body.format).toBe('scm');
-    expect(pv.body.ready.map((r: { code: string }) => r.code)).toEqual(['01010001', '09070001']);
-    expect(pv.body.failed).toEqual([]);
-  });
   await step('物资编码总表（第一列空、两张表）追加：只读第一张，分类、备注照拼，单位空的按「个」建并提醒，已有编码跳过', async () => {
     await material('0401000022', '已有的档案袋');
     const items: Cell[][] = [

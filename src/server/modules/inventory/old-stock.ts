@@ -36,7 +36,7 @@ import {
   type OldStockWay,
 } from '@shared/old-stock';
 import { CENTRAL_WAREHOUSE_ID, INV_DOC_META } from '@shared/inventory';
-import { fitsDecimals, formatQty } from '@shared/quantity';
+import { fitsDecimals, formatQty, qtyDecimals } from '@shared/quantity';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -217,8 +217,6 @@ export interface RowIssue {
   code: 'again' | 'exists' | 'stopped' | 'short' | 'invalid';
   message: string;
 }
-
-const qtyDecimals = (milli: number) => (milli % 1000 === 0 ? 0 : milli % 100 === 0 ? 1 : milli % 10 === 0 ? 2 : 3);
 
 /** 临时编号：LS-0001 起，一直往后排、不重用；人手建过同样编号的跳过 */
 async function nextTempCodes(tx: Tx, count: number): Promise<string[]> {

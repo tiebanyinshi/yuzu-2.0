@@ -7,6 +7,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isIssuedCode, MANAGE_MODES, type ManageMode } from '@shared/material-categories';
+import { skuProblems } from '@shared/material-rules';
 import { similarByName, type SimilarMaterial } from '@shared/material-similar';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
@@ -82,6 +83,7 @@ export async function saveMaterialOp(deps: Db1, id: number | null, raw: unknown,
     const classify: MaterialClassify = { category, manageMode: o.manageMode };
     if (id === null) {
       if (category && !category.active) throw inactiveCategory(category);
+      assertComplete(m, category, numbering);
       if (o.confirmSimilar === false) {
         const similar = await similarMaterials(tx, m.name);
         if (similar.length) throw conflict('SIMILAR_MATERIAL', `已经有 ${similar.length} 样名称相同或很相近的，请先看是不是同一样`, { similar });
@@ -111,6 +113,19 @@ export async function saveMaterialOp(deps: Db1, id: number | null, raw: unknown,
     });
     return id;
   });
+}
+
+/**
+ * 新建要填齐（店主 2026-12-26，门店《SKU 录入》表的必填选填）。放在操作编号查回之后：升级前已经建好、没收到结果的照旧查得回来。
+ * 编码自己填的也要是「小类四位 + 流水四位」，不然以后按小类编号对不上
+ */
+function assertComplete(m: z.output<typeof MaterialInput>, category: LockedCategory | null | undefined, numbering: boolean) {
+  const problems = skuProblems({ ...m, issueUnit: m.issueUnit ?? '', issueFactorMilli: m.issueFactorMilli ?? null });
+  if (!category) problems.unshift('没选小类');
+  else if (!numbering && !(isIssuedCode(m.code, new Set([category.code])) && !m.code.endsWith('0000'))) {
+    problems.push(`编码 ${m.code} 不对：前四位是小类 ${category.code}、后四位是 0001–9999 的流水号；空着就自动编`);
+  }
+  if (problems.length) throw unprocessable('SKU_INCOMPLETE', problems.join('；'));
 }
 
 /** 换新编码：已经按现在的规则发过的不再换（店主 2026-12-26，发码以后编码不变） */

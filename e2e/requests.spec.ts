@@ -94,7 +94,7 @@ test.describe('部门采购需求单', () => {
     const newLineId = request.lines[0]!.id;
     await page.getByTestId(`po-unmatched-create-${newLineId}`).click();
     await expect(page.locator('#m-name')).toHaveValue(newName);
-    await page.locator('#m-code').fill(`E${tag}`);
+    if ((await page.getByTestId('material-spec').inputValue()) === '') await page.getByTestId('material-spec').fill('通用');
     await page.getByTestId('material-category').click();
     await page.getByTestId('material-category-0208').click();
     await page.getByRole('button', { name: '保存', exact: true }).click();

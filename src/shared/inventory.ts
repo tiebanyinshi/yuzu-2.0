@@ -462,6 +462,10 @@ export interface Material {
   effectiveMode?: ManageMode;
   /** 换过的旧编码：按旧编码照样搜得到 */
   formerCodes?: string[];
+  /** 品牌（选填）；领用单位空着 = 按库存单位领，换算是 1 个领用单位合多少库存单位（迁移 1153） */
+  brand?: string;
+  issueUnit?: string;
+  issueFactorMilli?: number;
   /** 旧货入库时新建的（docs/OLD_STOCK.md）；infoPending = 小类、参考价、供应商还没填齐，等采购补 */
   fromOldStock?: boolean;
   infoPending?: boolean;
@@ -853,6 +857,8 @@ export const hasPendingCode = (note: string | null | undefined) => (note ?? '').
  *     表里没有的物料一律停用（有库存流水，不能删，停用后档案里默认看不到，要用再启用）。
  */
 export const MATERIAL_IMPORT_MODES = ['append', 'replace'] as const;
+/** 导入认出来的是哪种表：门店《SKU 录入》表（现在的模板，按必填选填逐行核对）、SCM 明细与编码总表、原来的模板 */
+export type MaterialSheetKind = 'sku' | 'scm' | 'plain';
 export type MaterialImportMode = (typeof MATERIAL_IMPORT_MODES)[number];
 export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = { append: '追加', replace: '全部覆盖' };
 
@@ -863,25 +869,6 @@ export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = {
  * 报价编码自动编成「物品编码-供应商编码」；这家供应商已有这样物品的报价的不重复建（提醒，改价到「供应商报价」里改）。
  */
 export const MATERIAL_QUOTE_COLUMNS = ['供应商编码', '供应商名称', '未税单价（元）', '税率（%）', '起订量', '交期（天）', '运费（元）', '价格有效期至', '适用门店'] as const;
-
-/** 下载的模板（8.3.60 改成 SCM 商品分类明细的样式，店主 2026-12-05「下载模版也改成第一个表格这种形式」）：标题、说明两行，第 3 行是表头 */
-export const MATERIAL_TEMPLATE_COLUMNS = [
-  '新物品编号',
-  '物资大类',
-  '物资子类',
-  '原物品编号',
-  '物品名称',
-  '单位',
-  '年采购数量',
-  '年采购单价',
-  '年采购金额',
-  '大类与子类码',
-  '处理结果',
-  '分类说明',
-  '原表行号',
-  '分类',
-  ...MATERIAL_QUOTE_COLUMNS,
-] as const;
 
 export interface MaterialImportIssue {
   /** 文件里的行号（Excel 的行号；CSV 表头是第 1 行） */
@@ -994,7 +981,7 @@ export interface MaterialImportPreview {
   rowCount: number;
   mode: MaterialImportMode;
   /** 认出来的表：scm = SCM 商品分类明细 / 物资编码总表这类，plain = 原来的模板 */
-  format: 'scm' | 'plain';
+  format: MaterialSheetKind;
   ready: { row: number; code: string; name: string }[];
   updates: MaterialImportUpdate[];
   deactivate: MaterialImportDeactivate[];

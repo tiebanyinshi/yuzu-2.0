@@ -421,10 +421,10 @@ describe('FR-04 物料批量导入', () => {
   it('模板能下载；没有维护物料档案权限的不能导入', async () => {
     const t = await ctx.app.inject({ method: 'GET', url: '/api/inventory/material-imports/template', headers: { cookie: ctx.owner } });
     expect(t.statusCode).toBe(200);
-    // 8.3.60 起模板是 SCM 商品分类明细的样式：第 3 行是表头（tests/material-import-v8360.test.ts）
+    // 店主 2026-12-26 起模板是门店《SKU 录入》表的样式：第 3 行是表头（tests/material-sku-rules.test.ts）
     const s = readXlsx(t.rawPayload).sheets[0]!;
     const head = [...(s.rows.get(3)?.values() ?? [])].map((c) => String(c.value ?? ''));
-    expect(head).toEqual(expect.arrayContaining(['新物品编号', '物资大类', '物资子类', '原物品编号', '物品名称', '单位']));
+    expect(head).toEqual(expect.arrayContaining(['SKU编码', '商品名称', '规格型号', '建档大类', '建档小类', '流水号', '库存单位', '采购单位', '采购换算', '领用单位', '领用换算']));
     expect((await api(ctx.app, keeper, 'POST', '/api/inventory/material-imports/preview', file(['IM01,物料,,,瓶,,,,,,,,,,,']))).status).toBe(403);
   });
 
